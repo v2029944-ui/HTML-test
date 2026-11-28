@@ -61,7 +61,7 @@ test('desktop compact scales match the picker and keep existing preference value
   assert.match(html, /id="onlineUpdates"[^>]*>[\s\S]*?Приложение и обновления<\/h2>\s*<span id="appVersion"/);
 });
 
-test('reference table row hover uses readable light-palette colors without changing dark styling', () => {
+test('reference colors stay readable across palettes in both themes', () => {
   const css = fs.readFileSync(path.join(__dirname, '../reference-shell.css'), 'utf8');
   assert.ok(css.includes(':scope[data-theme="light"] :is(#s1,#s2,#sharedHeader,#reportShell) .table-viewport tbody tr:hover {background:var(--hover)}'));
   const luminance = hex => {
@@ -75,14 +75,16 @@ test('reference table row hover uses readable light-palette colors without chang
     const values = [luminance(a), luminance(b)].sort((a,b) => b-a);
     return (values[0]+0.05)/(values[1]+0.05);
   };
-  const palettes = [...original.matchAll(/:root\[data-palette="([^"]+)"\]\[data-theme="light"\]\{([^}]+)\}/g)];
-  assert.ok(palettes.length >= 6);
-  for (const [, name, tokens] of palettes) {
+  const palettes = [...original.matchAll(/:root\[data-palette="([^"]+)"\]\[data-theme="(light|dark)"\]\{([^}]+)\}/g)];
+  assert.ok(palettes.length >= 12);
+  for (const [, name, theme, tokens] of palettes) {
     const color = token => tokens.match(new RegExp('--'+token+':(#[0-9a-f]{6})(?:;|$)', 'i'))[1];
-    for (const ink of ['text','muted','accent','positive','negative','warning']) {
-      assert.ok(ratio(color(ink),color('hover')) >= 4.5, name + ' / ' + ink);
-    }
-    for (const ink of ['#075d87','#9c421e']) assert.ok(ratio(ink,color('hover')) >= 4.5, name + ' / ' + ink);
+    const pairs = ['text','muted','accent','positive','negative','warning'].map(ink => [ink,'hover']);
+    pairs.push(['accent','selected'], ['on-accent','accent-fill'], ['on-accent','accent-hover'], ['warning','warning-bg']);
+    for (const [ink,background] of pairs)
+      assert.ok(ratio(color(ink),color(background)) >= 4.5, [name,theme,ink,background].join(' / '));
+    if (theme === 'light')
+      for (const ink of ['#075d87','#9c421e']) assert.ok(ratio(ink,color('hover')) >= 4.5, name + ' / ' + ink);
   }
   assert.ok(css.includes(':is(#s1,#s2,#sharedHeader,#reportShell) .table-viewport tbody tr:hover {background:#202833}'));
 });

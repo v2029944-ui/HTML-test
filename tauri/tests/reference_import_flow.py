@@ -6,6 +6,7 @@ import time
 import zipfile
 from pathlib import Path
 from playwright.sync_api import expect
+from reference_control_layout import check_control_layout
 from reference_file_dialogs import OwnedFileDialogs
 
 
@@ -45,8 +46,13 @@ def check_reference_import_flow(page, temporary, confirmations, output):
     previous = api(page, 'list')['folder']
     navigate(page, 'upload')
     expect(page.locator('#unifiedUploadImport')).to_have_attribute('aria-pressed', 'true')
-    expect(page.locator('#uploadStep')).to_contain_text('Шаг 1')
-    expect(page.locator('#inspectFileHint')).to_have_text('Сначала выберите файл.')
+    expect(page.locator('#uploadStep [aria-current="step"]')).to_contain_text('Файл')
+    expect(page.locator('#uploadParameterCard')).to_be_hidden()
+    expect(page.locator('#uploadSourceFolder')).to_have_attribute('aria-pressed', 'true')
+    expect(page.locator('#uploadStructureExamples')).to_be_hidden()
+    page.locator('#uploadSourceFile').click()
+    expect(page.locator('#uploadStructureExamples')).to_be_visible()
+    expect(page.locator('#inspectFile')).to_be_hidden()
     expect(page.locator('#uploadReviewCard')).to_be_hidden()
     expect(page.locator('#unifiedImportStatus')).to_be_empty()
     listing = set_folder(page, folder, [p.name for p in folder.glob('*.xlsx')])
@@ -66,12 +72,15 @@ def check_reference_import_flow(page, temporary, confirmations, output):
     hwnd, owner = dialogs.find(title)
     dialogs.open_file_for_preview(hwnd, owner, title, book, output / 'import-flow-xlsx-picker.png')
     wait_for_text(page, '#excelFileStatus', book.name)
+    expect(page.locator('#uploadParameterCard')).to_be_visible()
+    expect(page.locator('#uploadStructureExamples')).to_be_hidden()
+    check_control_layout(page)
     expect(page.locator('#sheetSelect')).to_have_value('xl/worksheets/sheet2.xml')
     expect(page.locator('#importType')).to_have_value('week')
     expect(page.locator('#importWeek')).to_have_value(rule['start'])
     page.locator('#inspectFile').click()
     wait_for_text(page, '#unifiedImportStatus', 'Проверка завершена', 90_000)
-    expect(page.locator('#uploadStep')).to_contain_text('Шаг 4')
+    expect(page.locator('#uploadStep [aria-current="step"]')).to_contain_text('Сохранение')
     expect(page.locator('#saveImport')).to_have_text('Сохранить в личную базу')
     picker_counts = page.locator('#importPreview .kpi strong').all_text_contents()[:2]
     expect(page.locator('#importPreview')).to_contain_text('2031-01-08 — 2031-02-18')

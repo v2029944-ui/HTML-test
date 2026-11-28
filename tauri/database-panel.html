@@ -1,13 +1,13 @@
 <section id="databases" class="view" aria-label="Базы данных">
-  <div class="panel">
+  <div class="database-location">
     <h2>Где хранятся отчёты</h2>
     <p class="muted">Выбранная база используется для импорта и аналитики. При переключении отчёты между базами не копируются.</p>
     <div class="database-sources">
       <section class="database-source" id="personalDatabaseCard">
         <h3>Личная база</h3>
-        <p id="personalDatabasePath" hidden></p>
         <p id="personalDatabaseSelection" class="database-selection"></p>
         <p>Отчёты доступны только на этом компьютере.</p>
+        <p id="personalDatabasePath" hidden></p>
         <button id="sharedWorkspaceDisconnect" type="button" class="button secondary" hidden>Перейти в личную базу</button>
       </section>
       <section class="database-source" id="sharedDatabaseCard">
@@ -31,10 +31,17 @@
       <p>При включённом автоимпорте новые проверенные отчёты сохраняются в выбранную базу. Замены и файлы с замечаниями требуют ручной проверки.</p>
     </details>
   </div>
-  <section class="panel" id="personalTransferPanel" hidden aria-label="Перенос отчётов между базами">
-    <h2>Перенос отчётов между базами</h2>
+  <section class="panel database-report-shortcut" aria-label="Сводка активной базы">
+    <div>
+      <p id="databaseReportSummary" role="status">Загрузка сводки…</p>
+      <p id="databaseReportCoverage" hidden><span aria-hidden="true">⚠</span> Полнота периодов не подтверждена</p>
+    </div>
+    <button type="button" id="databaseReportList" class="button secondary">Открыть список отчётов →</button>
+  </section>
+  <section class="panel" id="personalTransferPanel" hidden aria-labelledby="personalTransferHeading">
+    <h2 id="personalTransferHeading">Перенос отчётов между базами</h2>
     <p class="muted">Отчёты копируются в выбранную базу. Перед записью создаётся проверенная резервная копия базы назначения.</p>
-    <div class="actions">
+    <div class="transfer-fields">
       <label>Направление <select id="reportTransferDirection">
         <option value="toShared">Из личной в общую</option>
         <option value="toPersonal">Из общей в личную</option>
@@ -42,11 +49,11 @@
       <label>С даты <input id="reportTransferFrom" type="date"></label>
       <label>По дату <input id="reportTransferTo" type="date"></label>
     </div>
-    <p class="muted">Если задать обе даты, список покажет отчёты, полностью входящие в период.</p>
-    <div class="actions">
+    <p class="muted small">Если задать обе даты, список покажет отчёты, полностью входящие в период.</p>
+    <div class="actions transfer-actions">
       <button id="personalTransferPreview" type="button" class="button secondary">Проверить личные отчёты</button>
       <button id="personalTransferSelectAll" type="button" class="button secondary" hidden>Выбрать новые на странице</button>
-      <button id="personalTransferApply" type="button" class="button" hidden disabled>Перенести выбранные</button>
+      <button id="personalTransferApply" type="button" class="button primary" hidden disabled>Перенести выбранные</button>
     </div>
     <p id="personalTransferSummary" role="status" aria-live="polite"></p>
     <div id="personalTransferList" class="personal-transfer-list" aria-label="Доступные отчёты для переноса"></div>
@@ -70,7 +77,7 @@
     <p id="databaseRestoreStatus" role="status"></p>
   </section>
   </div>
-  <section class="panel"><h2>Очистка отчётов</h2>
+  <section class="panel danger"><h2>Очистка отчётов</h2>
     <p class="muted">Удалить все импортированные отчёты из активной базы. Группы и файлы Excel сохранятся.</p>
     <button id="clearReports" type="button" class="button danger-button">Удалить все отчёты…</button>
   </section>
