@@ -26,7 +26,8 @@ def check_control_layout(page):
           if (!visible(table)) continue;
           for (const cell of table.querySelectorAll('thead tr:first-child > :is(th,td),tbody tr:first-child > :is(td,th)')) {
             const numeric = cell.matches('#s1 .data-card table :is(th,td):nth-child(n+2),#s2 .changes-table :is(th,td):nth-child(n+3)');
-            const expected = numeric ? 'right' : 'center';
+            const qualityColumn = cell.matches('#qualityTable :is(th,td)');
+            const expected = qualityColumn ? (cell.cellIndex === 4 ? 'end' : 'start') : numeric ? 'right' : 'center';
             if (visible(cell) && getComputedStyle(cell).textAlign !== expected)
               errors.push([table.caption?.innerText || table.className,cell.textContent.slice(0,60),'expected alignment: '+expected]);
           }
@@ -155,7 +156,7 @@ def check_control_layout(page):
           const fields = [...document.querySelectorAll('#reportShell .filter-options > .lbl > :is(select,button)')].filter(visible);
           if (!fields.every(field => close(rect(field).top,rect(metric).top) &&
               close(rect(field).bottom,rect(metric).bottom)))
-            errors.push(['Ещё фильтры', 'advanced fields are not aligned']);
+            errors.push(['Фильтры отчёта', 'adjacent fields are not aligned']);
         }
       }
       const orientation = document.querySelector('#chartOrientation');

@@ -211,9 +211,70 @@
     return before ? {before,after:{from:scope.from,to:scope.to}} : null;
   }
 
+  function addExample(panel, label, isHistory = false) {
+    if (!panel) return;
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'button secondary analytics-example';
+    trigger.textContent = label + ' →';
+    trigger.setAttribute('aria-haspopup', 'dialog');
+    trigger.addEventListener('click', () => {
+      const root = window.referenceDesktop.dialog(label, trigger);
+      const explanation = document.createElement('p');
+      explanation.textContent = isHistory
+        ? 'Учебный пример. Для одной работы соседние периоды сравниваются попарно. Изменение рассчитывается между соседними значениями.'
+        : 'Учебный пример. График показывает направление изменений, диаграмма сравнивает величины, а в таблице видны точные значения.';
+      root.append(explanation);
+      const table = document.createElement('table');
+      const headers = isHistory ? ['Соседние периоды', 'Было', 'Стало', 'Изменение'] : ['Период', 'Значение'];
+      const values = isHistory ? [['1 → 2', 10, 15, '+5'], ['2 → 3', 15, 12, '−3']] : [['1', 10], ['2', 15], ['3', 12]];
+      const heading = table.createTHead().insertRow(), body = table.createTBody();
+      for (const header of headers) {
+        const th = document.createElement('th');
+        th.scope = 'col';
+        th.textContent = header;
+        heading.append(th);
+      }
+      for (const row of values) {
+        const tr = body.insertRow();
+        for (const value of row) tr.insertCell().textContent = String(value);
+      }
+      if (!isHistory) {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 240 70');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.classList.add('analytics-example-plot');
+        const curve = document.createElementNS(svg.namespaceURI, 'polyline');
+        curve.setAttribute('points', values.map(([, value], i) => `${20 + 100 * i},${100 - 5 * value}`).join(' '));
+        curve.setAttribute('fill', 'none');
+        curve.setAttribute('stroke', 'currentColor');
+        curve.setAttribute('stroke-width', '3');
+        svg.append(curve);
+        const bars = svg.cloneNode(false);
+        for (const [i, [, value]] of values.entries()) {
+          const rect = document.createElementNS(svg.namespaceURI, 'rect');
+          rect.setAttribute('x', String(8 + i * 80));
+          rect.setAttribute('y', String(70 - 4 * value));
+          rect.setAttribute('width', '48');
+          rect.setAttribute('height', String(4 * value));
+          rect.setAttribute('fill', 'currentColor');
+          bars.append(rect);
+        }
+        const lineTitle = document.createElement('h3'), barTitle = document.createElement('h3');
+        lineTitle.textContent = 'График';
+        barTitle.textContent = 'Диаграмма';
+        root.append(lineTitle, svg, barTitle, bars);
+      }
+      root.append(table);
+    });
+    panel.append(trigger);
+  }
+
   function init() {
     if (attached) return;
     attached = true;
+    addExample($('chartPanel'), 'Посмотреть пример отображения');
+    addExample($('changes'), 'Посмотреть пример истории', true);
     $('refNative').addEventListener('keydown', closeNested);
     window.unifiedUI.onScope(() => { if (active) scopeLine(active); if(active==='chartPanel') { singlePeriodChart=false; chartButtons(); } if(active==='comparison')compareDates(); });
   }

@@ -19,6 +19,7 @@ async function fixture(storage = new Map(), width = 1440) {
     if (!elements.has(selector)) elements.set(selector, element());
     return elements.get(selector);
   }
+  one('.filter-fold').querySelector = one;
   const panel = one('#reportShell');
   panel.querySelector = one;
   panel.querySelectorAll = selector => {
@@ -369,4 +370,58 @@ test('top filters start folded and their caption identifies detail work and metr
   controls.setMetric('count');
   assert.match(one('.filter-summary').textContent,/количество, в аналитике: Ремонт/);
   assert.equal(panel.querySelectorAll('[data-shift]')[1].title,'Сдвинуть вперёд на 1 нед.');
+});
+
+
+test('period and metric edits update the report only after Apply and are discarded on close', async () => {
+  const {controls,one,seen,selectPeriod} = await fixture();
+  const initial=controls.scope, publications=seen.length;
+  controls.openFilters();
+  selectPeriod('month:single');
+  const metric=one('[data-measure]');
+  metric.value='count';metric.onchange();
+  assert.equal(controls.scope,initial);
+  assert.equal(seen.length,publications);
+  assert.equal(one('[data-apply-filters]').disabled,false);
+  controls.closeFilters();
+  assert.equal(controls.scope,initial);
+  assert.equal(metric.value,'amount');
+  assert.equal(one('[data-period-selection]').value,'week:range');
+
+  controls.openFilters();
+  selectPeriod('month:single');
+  metric.value='count';metric.onchange();
+  await one('[data-apply-filters]').onclick();
+  assert.equal(seen.length,publications+1);
+  assert.equal(controls.scope.displayType,'month');
+  assert.equal(controls.scope.metric,'count');
+  assert.equal(one('.filter-fold').open,false);
+});
+
+test('changing the report source in a draft waits until Apply before reading its bounds', async () => {
+  const {controls,one,source,calls} = await fixture();
+  const initial=controls.scope, reads=calls.length;
+  controls.openFilters();
+  await source('imported');
+  assert.equal(calls.length,reads);
+  assert.equal(controls.scope,initial);
+  await one('[data-apply-filters]').onclick();
+  assert.equal(controls.scope.source,'imported');
+  assert.equal(controls.scope.from,'2026-11-16');
+});
+
+
+test('confirming the work picker changes only the draft until the shared filter is applied', async () => {
+  const {controls,one,findInDialog,checkboxInDialog} = await fixture();
+  controls.openFilters();
+  one('[data-pick=works]').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  findInDialog('Снять выбор').onclick();
+  const check=checkboxInDialog('Ремонт (группа)');
+  check.checked=true;check.onchange();
+  findInDialog('Применить').onclick();
+  assert.equal(controls.scope.allNames,true);
+  assert.match(one('[data-pick=works]').textContent,/1/);
+  await one('[data-apply-filters]').onclick();
+  assert.deepEqual([...controls.scope.selectedKeys],['group:1']);
 });

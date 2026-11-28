@@ -1,5 +1,5 @@
 """Drive the shared period disclosure from a detail tab."""
-from reference_data_smoke import choose_calendar_date, select_filter_period
+from reference_data_smoke import apply_filter_edits, choose_calendar_date, select_filter_period
 
 
 def common_filters(page):
@@ -13,8 +13,6 @@ def common_period(page, unit, start, end=None, base=None, source='daily'):
     fold = common_filters(page)
     select_filter_period(fold, unit, 'range' if end else 'single')
     if fold.locator('#referenceSource').input_value() != source:
-        if not fold.locator('#referenceSource').is_visible():
-            fold.locator('.filter-more > summary').click()
         fold.locator('#referenceSource').select_option(source)
     choose_calendar_date(page, fold.locator('[data-date="start"]'), start)
     if end:
@@ -24,4 +22,6 @@ def common_period(page, unit, start, end=None, base=None, source='daily'):
             choose_calendar_date(page, fold.locator('[data-base-start]'), base)
         else:
             fold.locator('#sum-base').select_option(base)
-    fold.locator(':scope > summary').click()
+    apply_filter_edits(page)
+    if fold.evaluate('node => node.open') and not page.evaluate('window.referenceFilters.atSide()'):
+        fold.locator(':scope > summary').click()

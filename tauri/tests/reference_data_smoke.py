@@ -252,6 +252,12 @@ def select_filter_period(container, unit, mode):
     container.locator('[data-period-selection]').select_option(f'{units[unit]}:{mode}')
 
 
+def apply_filter_edits(page):
+    apply = page.locator('#reportShell [data-apply-filters]')
+    if apply.is_visible() and apply.is_enabled():
+        apply.click()
+
+
 def check_partial_comparison_details(page, organizations):
     def tab(key):
         page.locator(f'#toolsPage .tool-tabs [data-section="{key}"]').click()
@@ -369,6 +375,7 @@ def check_reference_data(page, output):
             choose_calendar_date(page, page.locator('#reportShell [data-date="end"]'), end)
             settled()
         page.locator('#sum-base').select_option(baseline)
+        apply_filter_edits(page)
         settled()
         current = scope()
         assert current['displayFrom'] == start, current
@@ -531,8 +538,6 @@ def check_reference_data(page, output):
         page.set_viewport_size({'width': 1440, 'height': 1000})
         navigate('Сводка')
         fold()
-        if not page.locator('#reportShell').locator('.filter-more').evaluate('el=>el.open'):
-            page.locator('#reportShell').locator('.filter-more > summary').click()
         page.locator('#referenceSource').select_option('daily')
         # Use the real organization picker to establish all four organizations.
         page.locator('#reportShell [data-pick="orgs"]').click()
@@ -575,6 +580,7 @@ def check_reference_data(page, output):
         current = select_period('Месяц', '2024-02-01', baseline='prevMonth')
         assert (current['to'], current['baseFrom'], current['baseTo']) == ('2024-02-29', '2024-01-01', '2024-01-31'), current
         summary(580, 58)
+        fold()
         expect(page.locator('#reportShell .period-length-note')).to_be_visible()
         navigate('Анализ изменений')
         expect(page.locator('#s2 .table-empty')).to_contain_text('Значимых изменений нет')
@@ -687,6 +693,7 @@ def check_reference_data(page, output):
             dialog = page.locator('#sheet')
             dialog.get_by_role('button', name='Снять выбор', exact=True).click()
             dialog.get_by_role('button', name='Применить', exact=True).click()
+            apply_filter_edits(page)
             expect(page.locator('#s2 .table-empty')).to_contain_text('Выберите периоды и подразделения')
             bad = request(organizations=[])
             path = scratch / 'unset.csv'
@@ -697,9 +704,11 @@ def check_reference_data(page, output):
             else:
                 raise AssertionError('Unset organizations produced an invented CSV summary')
             assert not path.exists()
+            fold()
             page.locator('#reportShell [data-pick="orgs"]').click()
             dialog.get_by_role('button', name='Выбрать все', exact=True).click()
             dialog.get_by_role('button', name='Применить', exact=True).click()
+            apply_filter_edits(page)
 
         # Real year matrix has twelve 31-day pages, without adding test reports.
         navigate('Сводка')
@@ -795,6 +804,7 @@ def check_reference_data(page, output):
         # Restore through the real visible reset route; native data are untouched.
         fold()
         page.locator('#reportShell .filter-reset').click()
+        apply_filter_edits(page)
         page.locator('#sharedHeader .main-nav').get_by_role('button', name='Сводка', exact=True).click()
         if initial_viewport:
             page.set_viewport_size(initial_viewport)

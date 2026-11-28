@@ -148,10 +148,14 @@
     if (analyticsTabs.includes(key)) analyticsTab = key;
     const back = byId('backBtn');
     back.hidden = analyticsTabs.includes(key);
-    back.textContent = settingsReturn ? 'Вернуться в раздел «' + (sections[settingsReturn.panel] || (active === 's1' ? 'Сводка' : 'Анализ изменений')) + '»' : 'Назад';
+    const returnTitle = settingsReturn && (sections[settingsReturn.panel] || (active === 's1' ? 'Сводка' : 'Анализ изменений'));
+    back.textContent = returnTitle && (!settingsReturn.panel || analyticsTabs.includes(settingsReturn.panel)) ? '← К анализу' : 'Назад';
+    if (returnTitle) back.setAttribute('aria-label', 'Вернуться в раздел «' + returnTitle + '»');
+    else back.removeAttribute('aria-label');
     tools.hidden = false;
     byId('refNative').dataset.panel = key;
     const manage = management.includes(key);
+    tools.dataset.kind = manage ? 'management' : 'analytics';
     const allowed = manage ? management : analyticsTabs;
     if (nav.firstElementChild?.dataset.section !== allowed[0]) {
       nav.replaceChildren(...allowed.map(item => {
@@ -163,14 +167,17 @@
     for (const tab of nav.children) tab.setAttribute('aria-pressed', String(tab.dataset.section === key));
     nav.hidden = key === 'changes' || key === 'overviewPanel';
     const title = byId('toolsTitle');
-    if (settingsReturn) {
+    if (manage || analyticsTabs.includes(key)) {
       title.setAttribute('role', 'heading');
       title.setAttribute('aria-level', '1');
     } else {
       title.removeAttribute('role');
       title.removeAttribute('aria-level');
     }
-    title.textContent = manage ? sections[key] : key === 'changes' ? 'История соседних периодов' : key === 'overviewPanel' ? 'Сводка' : 'Подробная аналитика';
+    title.textContent = manage ? sections[key] :
+      key === 'changes' ? 'История соседних периодов' :
+      key === 'overviewPanel' ? 'Сводка' :
+      byId(key)?.querySelector('h2')?.textContent || sections[key];
     window.unifiedUI.activate(manage || key === 'changes' ? key : 'dashboard');
     window.referenceDetail.show(key);
     if (!manage) window.referenceFilters.syncDetails();
@@ -230,6 +237,20 @@
     header.querySelectorAll('.main-nav button').forEach((tab, i) =>
       tab.addEventListener('click', () => navigate(i ? 's2' : 's1')));
     byId('refImport').addEventListener('click', event => openPanel('upload', event.currentTarget));
+    byId('databaseReportList').addEventListener('click', event => {
+      openPanel('upload', event.currentTarget);
+      // Activation queues the normal upload view first. Then choose the saved report list.
+      queueMicrotask(() => {
+        if (panel === 'upload') void window.unifiedReports.openView('list');
+      });
+    });
+    const summaryLayout = byId('summaryLayout');
+    summaryLayout.addEventListener('click', () => {
+      const full = summaryLayout.getAttribute('aria-pressed') !== 'true';
+      summaryLayout.setAttribute('aria-pressed', String(full));
+      summaryLayout.textContent = full ? 'Компактная сводка' : 'К полной сводке';
+      byId('s1').toggleAttribute('data-full-summary', full);
+    });
     byId('refSettings').addEventListener('click', event => settingsReturn ? closePanel() : openPanel('storage', event.currentTarget));
     byId('referenceAdjacentHistory')?.addEventListener('click', event => openPanel('changes', event.currentTarget));
     byId('refAnalytics').addEventListener('click', event => {
@@ -267,7 +288,14 @@
     const currentStatus = byId('unifiedIndexStatus'), status = header.querySelector('.source-state');
     status.addEventListener('click', () => openPanel('databases', status));
     function statusChanged() {
-      status.firstElementChild.textContent = currentStatus.firstElementChild.textContent;
+      const full = currentStatus.firstElementChild.textContent;
+      status.title = full + ' · Открыть базы данных';
+      status.setAttribute('aria-label', status.title);
+      status.firstElementChild.textContent = full.replace(/^(Общая|Локальная) база SQLite\. Отчётов: (\d+)$/, (_, mode, count) => {
+        const form = new Intl.PluralRules('ru').select(Number(count));
+        return (mode === 'Общая' ? 'Общая' : 'Личная') + ' · ' + count + ' ' +
+          ({one:'отчёт',few:'отчёта',many:'отчётов',other:'отчёта'}[form]);
+      });
       const failed = !window.unifiedUI.snapshot && !currentStatus.lastElementChild.hidden;
       statusAction.hidden = currentStatus.children[1].hidden && !failed;
       statusAction.textContent = failed ? 'Повторить' : 'Остановить';
