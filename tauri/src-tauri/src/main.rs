@@ -28,7 +28,7 @@ mod native_report_quality;
 mod native_coverage;
 #[path = "commands/native_pagination.rs"]
 mod native_pagination;
-use native_pagination::{unified_report_window, unified_report_org_window, native_quality_matrix_reports_at_page};
+use native_pagination::{unified_report_window, unified_report_org_window, unified_report_rows_window, native_quality_matrix_reports_at_page};
 #[path = "commands/native_reference_changes.rs"]
 mod native_reference_changes;
 use native_reference_changes::{reference_changes,reference_changes_csv,reference_changes_print,reference_summary_csv};
@@ -1881,6 +1881,7 @@ fn main() {
             unified_report_org_page,
             unified_report_window,
             unified_report_org_window,
+            unified_report_rows_window,
             native_quality_matrix_reports_at_page,
             unified_quality_page,
             unified_calendar,

@@ -21,7 +21,7 @@ class Element {
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
 function fixture(overrides={}){
  const nodes=new Map();for(const match of original.matchAll(/<([a-z][\w-]*)\b[^>]*\bid="([^"]+)"[^>]*>/gi)){const el=new Element(match[1]);el.id=match[2];nodes.set(el.id,el);}
- for(const id of ['comparisonPeriodOverride','structurePeriodOverride','changesPeriodOverride','comparisonPeriodReset','structurePeriodReset','changesPeriodReset','changesSensitivityValue','changesSensitivityExample','changesActiveFilter','workViewMode','workViewDescription']){const el=new Element('div');el.id=id;nodes.set(id,el);}
+ for(const id of ['comparisonPeriodOverride','structurePeriodOverride','changesPeriodOverride','comparisonPeriodReset','structurePeriodReset','changesPeriodReset','changesSensitivityExample','changesActiveFilter','workViewMode','workViewDescription']){const el=new Element('div');el.id=id;nodes.set(id,el);}
  for(const id of ['structurePanel','contributions'])nodes.get(id).tagName='SECTION';
  const defaults={changesType:'day',changesMethod:'previous',changesFrom:'2024-01-01',changesTo:'2024-01-02',changesPercent:'30',changesCountMin:'5',changesAmountMin:'1000',changesMode:'all',changesDirection:'all',changesSort:'name',comparisonMode:'periods',periodComparisonScope:'single',comparisonScope:'single',structureMetric:'amount',structureLimit:'10',structureScope:'selected',usualWindow:'4',usualPercent:'30',regularityGap:'4',regularityStatus:'all'};
  for(const [id,value]of Object.entries(defaults))nodes.get(id).value=value;
@@ -182,13 +182,16 @@ test('changing global calendar granularity resets an obsolete local change-view 
  assert.equal(f.nodes.get('changesPeriodOverride').hidden,true);
 });
 
-test('sensitivity slider updates its clear example and preserves numeric SQL thresholds',async()=>{
+test('numeric threshold excludes invalid input and preserves the SQL thresholds',async()=>{
  const args=[];const f=fixture({unifiedChangesPage:async(request,options)=>{args.push({request,options});return page();}});
  f.publish();f.view('changes');await settle();
  assert.match(f.nodes.get('changesSensitivityExample').textContent,/было 100/);
- assert.equal(f.nodes.get('changesSensitivityValue').textContent,'30%');
- f.nodes.get('changesPercent').value='55';f.nodes.get('changesPercent').dispatch('input');
- assert.equal(f.nodes.get('changesSensitivityValue').textContent,'55%');
+ const threshold=f.nodes.get('changesPercent'),initialRequests=args.length;
+ threshold.validity={valid:false};threshold.value='201';threshold.dispatch('input');
+ await new Promise(resolve=>setTimeout(resolve,200));
+ assert.equal(args.length,initialRequests);
+ assert.match(f.nodes.get('changesSensitivityExample').textContent,/30/);
+ threshold.validity={valid:true};threshold.value='55';threshold.dispatch('input');
  assert.match(f.nodes.get('changesSensitivityExample').textContent,/55/);
  await new Promise(resolve=>setTimeout(resolve,200));await settle();
  assert.equal(args.at(-1).request.query.percent,55);

@@ -29,7 +29,10 @@ SHELL_METRICS = """() => {
   });
   const headings=[...document.querySelectorAll('#reportShell .filter-fold > summary strong,#reportShell .date-group-title')].filter(visible)
     .map(el=>({title:el.textContent.trim(),ratio:ratio(el)}));
-  const captions=[...document.querySelectorAll('#reportShell .filter-summary, #s1 .report-range a[href="#reportShell"]')].filter(visible)
+  const filterVisible=visible(document.querySelector('#reportShell .filter-current-period'));
+  const captionSelector=filterVisible?'#reportShell :is(.filter-current-period,.filter-summary)':
+    '#s1 :is(.compact-report-range,#summaryFilters)';
+  const captions=[...document.querySelectorAll(captionSelector)].filter(visible)
     .map(el=>({text:el.textContent.trim(),ratio:ratio(el)}));
   const filterText=[...document.querySelectorAll('#reportShell .lbl, #reportShell .filter-shortcuts :is(.chip,.filter-reset):enabled')].filter(visible)
     .map(el=>({text:el.textContent.trim(),ratio:ratio(el)}));

@@ -96,12 +96,17 @@ def check_control_layout(page):
             !close(f.left, p.left + inset('Left')) || !close(f.right, p.right - inset('Right')))
           errors.push([field.getAttribute('aria-label'), 'calendar field width or caption position']);
       }
-      for (const button of document.querySelectorAll('#refComparisonDates [data-compare-date], #reportShell .date-label-pair > [data-date]')) {
+      for (const button of document.querySelectorAll('#refComparisonDates [data-compare-date], #reportShell .date-label-pair > button')) {
         if (!visible(button)) continue;
         const field = rect(button), parent = rect(button.parentElement);
         const label = button.previousElementSibling;
-        if (!label || rect(label).bottom > field.top+tolerance ||
-            !close(field.left,parent.left) || !close(field.right,parent.right))
+        const inline = Boolean(button.closest('#reportShell'));
+        const value=document.createRange();value.selectNodeContents(button);
+        const labelAligned = label && (inline ?
+          rect(label).left >= field.left && rect(label).right <= value.getBoundingClientRect().left+tolerance &&
+          close((rect(label).top+rect(label).bottom)/2,(field.top+field.bottom)/2) :
+          rect(label).bottom <= field.top+tolerance);
+        if (!labelAligned || !close(field.left,parent.left) || !close(field.right,parent.right))
           errors.push([button.textContent, 'calendar button misaligned with period label']);
       }
       for (const button of document.querySelectorAll('.sql-pager-controls button')) {

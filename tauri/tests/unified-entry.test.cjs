@@ -47,6 +47,24 @@ test('boot failure is visible, resolves safely and never starts a partial worksp
  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../unified-app.js'),'utf8'),{window});
  assert.equal(await window.appReady,false);assert.match(notices[0][0],/Не загружен модуль/);assert.equal(notices[0][1],true);
 });
+test('unsupported HTML launch and missing styles keep the shell hidden before SQLite initialization',async()=>{
+ const code=fs.readFileSync(path.resolve(__dirname,'../unified-app.js'),'utf8');
+ for(const [runtime,sheets,reason] of [
+  [undefined,[],/настольное приложение/],
+  [{core:{invoke(){}},dialog:{open(){}}},[{sheet:null}],/загрузить оформление/]
+ ]){
+  const heading={},message={},shell={hidden:true};
+  const startup={hidden:false,querySelector:()=>heading};
+  const nodes={refRoot:shell,startupStatus:startup,startupMessage:message};
+  const document={getElementById:id=>nodes[id],querySelectorAll:()=>sheets};
+  const window={document,__TAURI__:runtime,unifiedUI:{init:()=>assert.fail('partial boot')}};
+  vm.runInNewContext(code,{window});
+  assert.equal(await window.appReady,false);
+  assert.equal(startup.hidden,false);
+  assert.equal(shell.hidden,true);
+  assert.match(message.textContent,reason);
+ }
+});
 test('generated helper script retains CSV support while every old writer is blocked',()=>{
  const {script}=require('../unified-build.cjs').buildUnified(original),window={},context={window};vm.runInNewContext(script,context);
  assert.equal(typeof window.unifiedOriginal.tableCsvButton,'function');
@@ -124,7 +142,7 @@ test('generated original presentation uses quantity/volume terminology, standalo
 test('Windows CRLF presentation still generates the column-orientation controls',()=>{
  const windows=original.replace(/\r?\n/g,'\r\n');
  const html=prepareHtml(windows);
- assert.match(html,/id="chartOrientation"/);assert.match(html,/id="changesPeriodOverride"/);assert.match(html,/id="analysisBasePeriod"/);assert.match(html,/id="changesSensitivityValue"/);assert.match(html,/id="changesMoreOptions"/);assert.doesNotMatch(html,/data-chart="line"/);
+ assert.match(html,/id="chartOrientation"/);assert.match(html,/id="changesPeriodOverride"/);assert.match(html,/id="analysisBasePeriod"/);assert.match(html,/id="changesSensitivityExample"/);assert.match(html,/id="changesMoreOptions"/);assert.doesNotMatch(html,/data-chart="line"/);
 });
 
 test('Tauri canonical page exposes one shared baseline and visible local period overrides',()=>{
@@ -134,12 +152,12 @@ test('Tauri canonical page exposes one shared baseline and visible local period 
  assert.match(html,/Изменения к базовому периоду/);
 });
 
-test('installed analytics uses an accessible sensitivity slider and folds secondary filters',()=>{
+test('installed analytics uses a labeled numeric threshold and folds secondary filters',()=>{
  const html=prepareHtml(original);
- for(const id of ['changesPercent','changesSensitivityValue','changesSensitivityExample','changesMoreOptions','changesActiveFilter']){
+ for(const id of ['changesPercent','changesSensitivityExample','changesMoreOptions','changesActiveFilter']){
   assert.equal([...html.matchAll(new RegExp('id="'+id+'"','g'))].length,1,id+' should appear once');
  }
- assert.match(html,/<input id="changesPercent" type="range"[^>]*max="200"/);
+ assert.match(html,/<label>Порог изменения, %<input id="changesPercent" type="number" min="0" max="200" step="5" value="30" required><\/label>/);
  assert.match(html,/<details class="changes-more-options" id="changesMoreOptions">/);
  assert.doesNotMatch(html,/Сначала обычная база, затем малая/);
 });

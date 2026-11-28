@@ -38,6 +38,8 @@ function pager(name,result,index){
  if(previous)previous.disabled=index===0;if(next)next.disabled=index+1>=pages;if(label)label.textContent='Показано '+count+' из '+total+' позиций';
 }
 function loading(name,ids,paging=false){
+ const panel={usual:'usualPanel',regularity:'regularityPanel',structure:'structurePanel',comparison:'comparison',changes:'changes'}[name];
+ if(panel)window.referenceDetail?.resetEmpty?.(panel);
  const s=slot(name),ticket=++s.ticket,revision=UI.revision,retain=s.renderedRevision===revision;
  s.page=null;s.captured=null;s.ids=ids;
  if(!retain&&$(name+'Page'))$(name+'Page').textContent='Загрузка…';
@@ -125,8 +127,7 @@ async function history(entry,s,organization,target,trigger){
 function explainSensitivity(){
  const percent=Number(value('changesPercent')),count=Number(value('changesCountMin')),amount=Number(value('changesAmountMin'));
  if(!Number.isFinite(percent)||!Number.isFinite(count)||!Number.isFinite(amount))return;
- const out=$('changesSensitivityValue'),example=$('changesSensitivityExample');
- if(out)out.textContent=percent.toLocaleString('ru-RU',{maximumFractionDigits:1})+'%';
+ const example=$('changesSensitivityExample');
  if(example)example.textContent='Пример: если было 100 единиц количества, изменение на '+percent.toLocaleString('ru-RU',{maximumFractionDigits:1})+
   ' достигает процентного порога. Для «сильного изменения» также нужна абсолютная разница от '+count.toLocaleString('ru-RU')+
   ' по количеству или от '+amount.toLocaleString('ru-RU')+' по сумме. Чем выше процентный порог, тем меньше изменений попадёт в список.';
@@ -136,7 +137,7 @@ function describeActiveFilters(){
  const labels={up:'рост',down:'снижение','significant-up':'значительный рост','significant-down':'значительное снижение',new:'новые',gone:'нет выполнений',small:'малая база',negative:'отрицательные',unchanged:'без изменений'};
  const tags=[],direction=value('changesDirection'),search=value('changesSearch').trim();
  if(labels[direction])tags.push('фильтр: '+labels[direction]);
- if(value('changesMode')==='strong')tags.push('только заметные');
+ if(value('changesMode')==='all')tags.push('все работы');
  if(search)tags.push('поиск: '+search.slice(0,30));
  node.textContent=tags.join(', ');
 }
@@ -174,6 +175,8 @@ function renderChangeSummary(summary,chosen){clear('changesSummary');const root=
  for(const metric of chosen){const top=summary['top_'+metric],m=top&&changeMeasure(top,metric),shown=window.analysisSummary.displayedChange(m?.delta,metric,fmt),card=UI.el('div',null,'kpi');card.append(UI.el('span','Наибольшее абсолютное изменение ('+titles[metric]+')'),UI.el('strong',shown.value,changeColor(shown.direction)));if(top)card.append(UI.el('small',entryLabel(top,workLabel(top.name))+' · '+top.org+' · '+periodLabel(top.baseStart,value('changesType'))+' / '+periodLabel(top.currentStart,value('changesType'))));root.append(card);}
 }
 async function changes(index=0,paging=false){
+ if($('changesPercent').validity?.valid===false)return;
+ if(emptyDatabase('changes'))return;
  changeLayout();const task=loading('changes',['changesResults','changesSummary','changesWarnings'],paging);$('changeDetails').hidden=true;
  try{
   const captured=changeContext(),chosen=captured.options.metrics;
@@ -197,7 +200,7 @@ async function changes(index=0,paging=false){
    $('changesWarnings').append(UI.el('p','Сопоставимых строк по текущим фильтрам: '+total+'. '+problems.join(' ')+' Пропуски не считаются нулём.','warn small'));
   }
   for(const pair of result.missing_examples||[])$('changesWarnings').append(UI.el('p',pair.org+': нет отчётов за '+[pair.missing_base?pair.base_start:null,pair.missing_current?pair.current_start:null].filter(Boolean).map(date=>periodLabel(date,captured.scope.displayType)).join(', '),'warn small'));
-  if(first>=end)clear('changesResults','Нет сопоставимых записей по выбранным условиям. Измените фильтры или проверьте наличие соседних отчётов.',false);
+  if(first>=end&&!window.referenceDetail?.setEmpty?.('changes',diagnostic?.missing_pairs&&diagnostic.rows===0?'range':'filtered',diagnostic?.missing_pairs&&diagnostic.rows===0?undefined:'Измените диапазон или условия отбора соседних периодов.'))clear('changesResults','Нет сопоставимых записей по выбранным условиям. Измените фильтры или проверьте наличие соседних отчётов.',false);
   const rows=[],raw=[];
   for(let position=first;position<end;position++){
    const row=result.rows[Math.floor(position/chosen.length)],metric=chosen[position%chosen.length];
@@ -210,6 +213,9 @@ async function changes(index=0,paging=false){
  }catch(error){task.error(error);}finally{task.done();}
 }
 function referencePanel(id){return window.referenceDetail?.active===id;}
+function emptyDatabase(panel){
+ return UI.snapshot?.reports===0&&window.referenceDetail?.setEmpty?.(panel,'database');
+}
 function sharedRanges(){
  return {before:{...scope,from:scope.baseFrom,to:scope.baseTo},after:{...scope}};
 }
@@ -264,6 +270,7 @@ function addBoundedPager(root,state,rows,run,total){
 }
 const contributionFields=['contributionResults','contributionCheck'];
 async function comparison(index=0,paging=false){
+ if(emptyDatabase('comparison'))return;
  if(window.referenceDetail?.active&&!referencePanel('comparison'))return;
  comparisonLayout();if(!scope)return;
  const mode=value('comparisonMode'),state=slot('comparison');
@@ -276,7 +283,7 @@ async function comparison(index=0,paging=false){
  const contributionTask=loading('contribution',contributionFields);
  window.sqlRowScroll?.reset($('contributionResults'));
  let contributionInput=null;
- try{if(!selected())throw Error('Отметьте работы или группы для сравнения.');
+ try{if(!selected()){if(window.referenceDetail?.setEmpty?.('comparison','selection','Отметьте работы или группы в общих фильтрах.'))return;throw Error('Отметьте работы или группы для сравнения.');}
   if(mode==='organizations'){await departmentComparison(task,index);return;}
   const {before,after}=comparisonRanges(),s=scopeFor(after);
   const sample=referencePanel('comparison')?await sampleFor(s,[before,after]):null;
@@ -309,8 +316,18 @@ async function comparison(index=0,paging=false){
   }
   contributionInput={before,after};
   if(!beforeObserved&&!afterObserved){
+   if(window.referenceDetail?.setEmpty?.('comparison','range'))return;
    clear('comparisonTable','Нет доступных значений для сравнения: оба интервала неполны. Проверьте наличие отчётов или выберите другие периоды. Пропуск не означает ноль.');
    return;
+  }
+  if(referencePanel('comparison')){
+   const headers=['Показатель',caption(before)+' · база',caption(after)+' · текущий','Изменение'];
+   const rows=['amount','count','average'].map(metric=>{
+    const now=afterValues?.[metric],old=beforeValues?.[metric];
+    const [d,p]=metric==='average'&&summary.average?[summary.average.delta,summary.average.percent]:rawDifference(now,old);
+    return [titles[metric],fmt(old,metric),fmt(now,metric),Number.isFinite(d)?delta(d,metric)+(Number.isFinite(p)?' · '+percent(p):''):'—'];
+   });
+   window.referenceDetail.periodTotals?.(headers,rows,warnings[0]||'');
   }
   const onlyOne=beforeObserved!==afterObserved;
   const periods=[before,after].map(range=>({
@@ -505,6 +522,12 @@ async function contributions(index=0,paging=false){
   $('contributionCheck').append(UI.el('p',s.allNames?'Область расчёта: все работы.':'Область расчёта: отмеченные работы и группы.','muted small'));
   const partial=result.filter(page=>page&&(!page.baseComplete||!page.currentComplete));
   if(partial.length)$('contributionCheck').append(UI.el('p','Показаны доступные значения. Изменение и вклад рассчитаны по работам, для которых показатель доступен в обоих интервалах.','warn small'));
+  if(referencePanel('comparison')&&index===0&&chosen.length){
+   const page=result[0], metric=chosen[0];
+   const rows=(page?.rows||[]).filter(row=>Number.isFinite(row.delta)).slice(0,3)
+    .map(row=>[entryLabel(row,workLabel(row.name)),delta(row.delta,metric),changeColor(window.analysisSummary.displayedChange(row.delta,metric,fmt).direction)]);
+   window.referenceDetail.contributionPreview?.(rows,metric,Boolean(page&&(!page.baseComplete||!page.currentComplete)));
+  }
   result.forEach((page,i)=>{const metric=chosen[i];if(!page)return;metricTotals[metric]=page.total_rows;
    if(page.check){
     const check=page.check;$('contributionCheck').append(UI.el('p',titles[metric]+': сумма вкладов '+fmt(check.sum,metric)+'; общее изменение '+fmt(check.delta,metric)+' — '+(check.reconciled?'совпадает':'расхождение '+fmt(check.residual,metric)),check.reconciled?'positive small':'negative small'));
@@ -526,15 +549,16 @@ async function contributions(index=0,paging=false){
  }catch(error){task.error(error);}finally{task.done();}
 }
 async function structure(){
+ if(emptyDatabase('structurePanel'))return;
  const task=loading('structure',['structureResults']);
- try{if(!scope)throw Error('Выберите период.');if(value('structureScope')!=='all'&&!selected())throw Error('Отметьте работы или выберите все выполненные работы.');
+ try{if(!scope)throw Error('Выберите период.');if(value('structureScope')!=='all'&&!selected()){if(window.referenceDetail?.setEmpty?.('structurePanel','selection'))return;throw Error('Отметьте работы или выберите все выполненные работы.');}
   const useShared=referencePanel('structurePanel'),shared=useShared?sharedRanges():null;
   const before=shared?.before.from?shared.before:fieldsRange('structureBase');
   const after=shared?shared.after:fieldsRange('structureCurrent');
   const metric=value('structureMetric'),s=scopeFor(after,value('structureScope')==='all'?{selectedNames:[],allNames:true}:{});
   const page=await api.nativeCompositionPage(compositionRequest(s,{percent:0,min_count:0,min_amount:0}),{from:before.from,to:before.to},'structure',metric,null,Number(value('structureLimit')));
   if(!task.valid())return;clear('structureResults');const root=$('structureResults');
-  if(!page.currentComplete&&!page.currentAvailable){clear('structureResults','Нет доступных значений за анализируемый период.');return;}
+  if(!page.currentComplete&&!page.currentAvailable){if(window.referenceDetail?.setEmpty?.('structurePanel','range'))return;clear('structureResults','Нет доступных значений за анализируемый период.');return;}
   root.append(UI.el('p',(page.currentComplete?'Итог: ':'Частичный итог: ')+fmt(page.total,metric),'small'));
   const warnings=[];
   const baselineAvailable=page.baseAvailable||page.baseComplete;
@@ -575,8 +599,9 @@ async function structure(){
  }catch(error){task.error(error);}finally{task.done();}
 }
 async function patterns(mode,index=0,paging=false){
+ if(emptyDatabase(mode+'Panel'))return;
  const name=mode==='usual'?'usual':'regularity',task=loading(name,[name+'Results',name+'Coverage'],paging);
- try{if(!scope||!selected())throw Error('Отметьте услуги или группы в списке работ.');const normal=referencePanel(mode==='usual'?'usualPanel':'regularityPanel'),range=mode==='usual'&&!normal?fieldsRange('usualPeriod'):scope,s=scopeFor(range),windowSize=Number(value(mode==='usual'?'usualWindow':'regularityGap'));
+ try{if(!scope||!selected()){if(scope&&window.referenceDetail?.setEmpty?.(name+'Panel','selection','Отметьте работы или группы в общих фильтрах.'))return;throw Error('Отметьте услуги или группы в списке работ.');}const normal=referencePanel(mode==='usual'?'usualPanel':'regularityPanel'),range=mode==='usual'&&!normal?fieldsRange('usualPeriod'):scope,s=scopeFor(range),windowSize=Number(value(mode==='usual'?'usualWindow':'regularityGap'));
   const opts={search:mode==='usual'?'':value('regularitySearch'),status:mode==='usual'?'all':value('regularityStatus')};
   if(!Number.isInteger(windowSize)||windowSize<1||windowSize>120)throw Error('Введите целое число периодов от 1 до 120.');
   if(normal){
@@ -601,7 +626,9 @@ async function patterns(mode,index=0,paging=false){
   }else if(normal){
    $(name+'Coverage').append(UI.el('p','Для частоты учитываются календарные периоды, в которых есть отчёты выбранных подразделений в пределах соответствующего диапазона.','muted small'));
   }
-  const root=$(name+'Results');if(!page.rows.length)root.append(UI.el('p','Нет услуг по выбранным фильтрам.','muted small'));
+  const root=$(name+'Results');
+  if(!page.rows.length&&window.referenceDetail?.setEmpty?.(name+'Panel',page.used?'filtered':'range',page.used?'Попробуйте изменить условия отбора или выбор работ.':undefined)){pager(name,page,index);return;}
+  if(!page.rows.length)root.append(UI.el('p','Нет услуг по выбранным фильтрам.','muted small'));
   const historyScope={...s,from:page.baseline_from<s.from?page.baseline_from:s.from,
    to:opts.baseline?.to>s.to?opts.baseline.to:s.to};
   if(mode==='usual')for(const metric of usualMetrics){const headers=['Услуга / группа','Среднее раньше','Сейчас','Отклонение','Отклонение, %','Оценка'];const rows=page.rows.map(row=>{const m=row[metric];return [row.key?itemButton(row,historyScope):row.name,fmt(m.base,metric),fmt(m.current,metric),delta(m.delta,metric),percent(m.percent),UI.el('span',usualLabels[m.status]||m.status,m.status==='high'?'numeric-rise':m.status==='low'?'numeric-fall':'')];});const dates='Среднее: '+baselineCaption+'. Анализ: '+caption(s);UI.table(root,metric,dates,headers,rows,{
@@ -733,7 +760,11 @@ function init(){if(initialized)return;initialized=true;explainSensitivity();desc
  checkboxList('usualMetrics',metricOptions,usualMetrics,()=>{updateMetricCount();patterns('usual');});
  updateMetricCount();
  bind(['changesMethod','changesFrom','changesTo','changesMode','changesDirection','changesSort'],'change',()=>{invalidate('changes');changes();});
- bind(['changesPercent','changesCountMin','changesAmountMin','changesSearch'],'input',()=>{explainSensitivity();describeActiveFilters();schedule('changes',changes);});
+ bind(['changesPercent','changesCountMin','changesAmountMin','changesSearch'],'input',()=>{
+  if($('changesPercent').validity?.valid===false)return;
+  explainSensitivity();describeActiveFilters();schedule('changes',changes);
+ });
+ $('changesPercent').addEventListener('change',event=>event.target.reportValidity());
  $('changesType').addEventListener('change',()=>{changesKind=value('changesType');for(const id of ['changesFrom','changesTo'])setDate(id,changesKind,scope?.to||new Date().toISOString().slice(0,10),true);invalidate('changes');changes();});
  for(const name of ['changes','contribution','usual','regularity']){const run=name==='changes'?changes:name==='contribution'?contributions:index=>patterns(name,index);$(name+'Prev').addEventListener('click',()=>{const state=slot(name);if(state.index>0)return run(state.index-1);});$(name+'Next').addEventListener('click',()=>{const state=slot(name);if((state.index+1)*RESULTS_PAGE_SIZE<(state.page?.total_rows||0))return run(state.index+1);});}
  // Apply the history source before the regularity field's calculation listener.

@@ -363,7 +363,11 @@ def wait_for_text(page, selector, text, timeout_ms=30_000):
 
 def ready(page, count, *, shared=False):
     wait_for_app_state(page,'Boolean(window.appReady)', 'Unified SQLite startup',90_000)
-    assert page.evaluate('window.appReady') is True
+    assert page.evaluate('window.appReady') is True, page.locator('#startupMessage').text_content()
+    expect(page.locator('#startupStatus')).to_be_hidden()
+    shell = page.locator('#refRoot')
+    expect(shell).to_be_visible()
+    assert shell.evaluate("el => getComputedStyle(el).getPropertyValue('--desktop-shell-styles').trim()") == 'ready'
     assert page.evaluate('''() => {
       return ['/','/index.html'].includes(location.pathname)
         && document.querySelector('meta[name="analiz-unified-sql"]')?.content==='true'
@@ -790,7 +794,7 @@ def check_report_views(page):
     leap=page.locator('#calendarDetails .calendar-day[aria-label^="2024-02-29:"]')
     assert page.locator('#calendarDetails .calendar-day').count()==29
     assert leap.count()==1
-    assert 'Дней: 29 · Пропусков: 0' in month.inner_text()
+    assert 'Дней: 29 · Пропусков: 0' in page.locator('#calendarDetails').inner_text()
     leap.click()
     detail=page.locator('#calendarDetails .calendar-day-details')
     assert detail.get_by_role('heading',name='2024-02-29',exact=True).is_visible()
@@ -819,6 +823,7 @@ def check_report_views(page):
 
 def check_metrics(page, temporary):
     navigate(page,'upload')
+    page.locator('#uploadSourceFolder').click()
     page.locator('#additionalMetrics > summary').click()
     page.locator('#metricKindSelect option').first.wait_for(state='attached')
     assert page.locator('#metricKindSelect option').count()==2
@@ -1495,12 +1500,19 @@ def check_extended(page):
     expect(page.locator('#changesSummary .kpi-action')).to_have_count(4,timeout=90_000)
     expect(page.locator('#changesSummary')).to_have_attribute('aria-busy','false')
     assert page.locator('#changesResults tbody tr').count()<=50
-    slider=page.locator('#changesPercent')
-    slider.focus();slider.press('End')
-    expect(page.locator('#changesSensitivityValue')).to_have_text('200%')
+    threshold=page.get_by_role('spinbutton',name='Порог изменения, %')
+    expect(threshold).to_have_value('30')
+    for invalid in ('', '201', '33'):
+        threshold.fill(invalid)
+        assert not threshold.evaluate('node => node.validity.valid')
+    threshold.fill('200')
+    assert threshold.evaluate('node => node.validity.valid')
+    guide=page.locator('#changesMoreOptions > .quick-help')
+    if not guide.evaluate('node => node.open'):
+        guide.locator(':scope > summary').click()
     expect(page.locator('#changesSensitivityExample')).to_contain_text('200')
-    slider.press('Home')
-    expect(page.locator('#changesSensitivityValue')).to_have_text('0%')
+    threshold.fill('0')
+    expect(page.locator('#changesSensitivityExample')).to_contain_text('изменение на 0')
     page.locator('#changesSummary .kpi-action').first.click()
     expect(page.locator('#changesActiveFilter')).to_contain_text('значительный рост')
     expect(page.locator('#changesDirection')).to_have_value('significant-up')
@@ -1594,6 +1606,7 @@ def check_groups(page, confirmations):
     expect(group_button).to_be_focused()
     group_button.click()
     picker.locator('#groupPickerChoices').get_by_role('button',name='Без группы',exact=True).click()
+    picker.get_by_role('button',name='Перенести',exact=True).click()
     wait_for_text(page,'#flash','Работа перенесена.',90_000)
     expect(page.locator('#groupSearch')).to_be_focused(timeout=90_000)
     dismiss_notice=page.locator('#flash').get_by_role('button',name='Закрыть уведомление',exact=True)
@@ -1690,22 +1703,31 @@ def check_delete_without_backup(page, temporary, confirmations):
         report.get_by_role('checkbox').check()
     selected=page.locator('#unifiedDeleteSelectedReports')
     selected.click()
-    prompt='Удалить 2 отчёта из личной базы?'
-    dialog,owner=confirmations.find_dialog(prompt)
-    confirmations.answer(dialog,owner,prompt,2)
+    delete_dialog=page.get_by_role('dialog',name='Удалить отчёты из личной базы?')
+    cancel=delete_dialog.get_by_role('button',name='Отмена',exact=True)
+    expect(cancel).to_be_focused()
+    page.keyboard.press('Escape')
+    expect(delete_dialog).to_have_count(0)
     expect(selected).to_be_focused()
     expect(selected).to_be_enabled()
     assert backup_contents(database)==remaining
     selected.press('Enter')
-    dialog,owner=confirmations.find_dialog(prompt)
-    confirmations.answer(dialog,owner,prompt,1)
+    delete_dialog.get_by_role('button',name='Удалить 2 отчёта',exact=True).click()
+    completed=page.get_by_role('dialog',name='Отчёты удалены')
+    expect(completed).to_contain_text('Из личной базы удалено 2 отчёта.',timeout=90_000)
+    completed.get_by_role('button',name='Готово',exact=True).click()
     wait_for_app_state(page,'window.unifiedUI.snapshot?.reports==='+str(before['reports']+3),
         'Confirmed selected report deletion',90_000)
     after_selection=backup_contents(database)
     assert after_selection[0]==[row for row in stored[0] if row[0] not in {r['id'] for r in rows[:3]}]
     assert after_selection[1:]==stored[1:]
 
-    period=page.locator('#unifiedDeletePeriodReports')
+    period=page.locator('#unifiedChooseDeletionPeriod')
+    delete_period=page.locator('#unifiedDeletePeriodReports')
+    expect(loaded.locator('#unifiedDeleteSelectedReports')).to_be_visible()
+    expect(page.locator('#uploadedReports + .report-delete-period').get_by_role(
+        'button',name='Удалить отчёты за период…',exact=True)).to_be_visible()
+    expect(delete_period).to_be_disabled()
     period.click()
     calendar=page.get_by_role('dialog',name='Период удаления отчётов')
     calendar.get_by_role('button',name='Отмена',exact=True).click()
@@ -1720,9 +1742,15 @@ def check_delete_without_backup(page, temporary, confirmations):
     calendar.get_by_role('button',name='Месяцы',exact=True).click()
     calendar.locator('[data-stamp="2030-01-01"]').click()
     calendar.get_by_role('button',name='Подтвердить',exact=True).click()
-    prompt='Удалить 3 отчёта за период 01.01.2030 — 31.01.2030 из личной базы?'
-    dialog,owner=confirmations.find_dialog(prompt)
-    confirmations.answer(dialog,owner,prompt,1)
+    expect(calendar).to_have_count(0)
+    expect(period).to_have_text('Выбрать другой период')
+    expect(delete_period).to_be_enabled()
+    assert backup_contents(database)==after_selection
+    delete_period.click()
+    expect(delete_dialog).to_contain_text('1–31 января 2030 · 3 отчёта')
+    delete_dialog.get_by_role('button',name='Удалить 3 отчёта',exact=True).click()
+    expect(completed).to_contain_text('Из личной базы удалено 3 отчёта.',timeout=90_000)
+    completed.get_by_role('button',name='Готово',exact=True).click()
     expect(calendar).to_have_count(0)
     wait_for_app_state(page,'window.unifiedUI.snapshot?.reports==='+str(before['reports']),
         'Confirmed calendar-period report deletion',90_000)

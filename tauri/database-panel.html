@@ -1,7 +1,5 @@
 <section id="databases" class="view" aria-label="Базы данных">
   <div class="database-location">
-    <h2>Где хранятся отчёты</h2>
-    <p class="muted">Выбранная база используется для импорта и аналитики. При переключении отчёты между базами не копируются.</p>
     <div class="database-sources">
       <section class="database-source" id="personalDatabaseCard">
         <h3>Личная база</h3>
@@ -13,8 +11,8 @@
       <section class="database-source" id="sharedDatabaseCard">
         <h3>Общая база</h3>
         <p id="sharedDatabaseSelection" class="database-selection"></p>
-        <p>На рабочих компьютерах выберите одну сетевую папку. Сохранённые отчёты появятся у коллег после синхронизации. Пустая общая папка начнёт работу без отчётов.</p>
         <p id="sharedWorkspaceStatus" role="status" aria-live="polite">Проверка подключения…</p>
+        <p class="database-connect-help">Выберите одну сетевую папку на рабочих компьютерах. Отчёты появятся у коллег после синхронизации.</p>
         <div class="actions">
           <button type="button" class="button secondary" id="sharedWorkspaceConnect">Подключить общую папку</button>
           <button type="button" class="button secondary" id="sharedWorkspaceRetry" hidden>Повторить подключение</button>
@@ -26,15 +24,12 @@
         <p id="sharedWorkspaceMessage" role="status" hidden></p>
       </section>
     </div>
-    <details class="database-help"><summary>Кто может добавлять отчёты и когда их увидят коллеги?</summary>
-      <p>Доступ к общей папке назначает администратор файлового сервера. Для сохранения нужны права записи. Отдельных ролей сотрудников в приложении нет.</p>
-      <p>При включённом автоимпорте новые проверенные отчёты сохраняются в выбранную базу. Замены и файлы с замечаниями требуют ручной проверки.</p>
-    </details>
+    <p class="database-switch-note muted">При переключении базы отчёты остаются в исходной базе.</p>
   </div>
   <section class="panel database-report-shortcut" aria-label="Сводка активной базы">
     <div>
       <p id="databaseReportSummary" role="status">Загрузка сводки…</p>
-      <p id="databaseReportCoverage" hidden><span aria-hidden="true">⚠</span> Полнота периодов не подтверждена</p>
+      <p id="databaseReportCoverage" hidden><img src="assets/figma/database-warning.png" alt="" width="16" height="16"> Полнота периодов не подтверждена</p>
     </div>
     <button type="button" id="databaseReportList" class="button secondary">Открыть список отчётов →</button>
   </section>
@@ -66,19 +61,48 @@
     <div class="actions"><button id="exportBackup" type="button" class="button secondary">Сохранить копию активной базы</button>
       <button id="openBackupFolder" type="button" class="button secondary" hidden>Открыть папку с копией</button></div>
     <p id="databaseBackupStatus" role="status" hidden></p>
-    <label id="scheduledBackupControl" hidden><input id="scheduledBackupEnabled" type="checkbox"> Ежедневная копия выбранной базы</label>
-    <p id="scheduledBackupStatus" role="status" hidden></p>
   </section>
   <section class="panel"><h2>Восстановление личной базы</h2>
-    <p class="muted">Проверьте файл .sqlite3 и сравните число отчётов. Личная база заменится только после подтверждения и следующего запуска приложения. Перед заменой приложение создаст страховочную копию.</p>
+    <p class="muted">Проверьте файл .sqlite3 и число отчётов. После подтверждения база заменится при следующем запуске. Приложение создаст страховочную копию.</p>
     <div class="actions"><button id="importBackup" type="button" class="button secondary">Проверить файл копии…</button>
-      <button id="scheduleDatabaseRestore" type="button" class="button primary" hidden>Восстановить при следующем запуске</button>
+      <button id="databaseRestoreReviewed" type="button" class="button secondary" hidden>Открыть проверенную копию…</button>
       <button id="cancelDatabaseRestore" type="button" class="button secondary" hidden>Отменить запланированное восстановление</button></div>
     <p id="databaseRestoreStatus" role="status"></p>
   </section>
   </div>
-  <section class="panel danger"><h2>Очистка отчётов</h2>
-    <p class="muted">Удалить все импортированные отчёты из активной базы. Группы и файлы Excel сохранятся.</p>
+  <section class="panel danger"><h2>Массовое удаление отчётов</h2>
+    <p id="databaseDeleteScope" role="status">Загрузка сводки…</p>
+    <p class="muted">Группы, справочник, настройки и исходные файлы Excel сохранятся. Сначала будет показано подтверждение.</p>
     <button id="clearReports" type="button" class="button danger-button">Удалить все отчёты…</button>
   </section>
+  <section class="database-secondary" aria-label="Параметры базы">
+    <label id="scheduledBackupControl" hidden><input id="scheduledBackupEnabled" type="checkbox"> Ежедневная копия выбранной базы</label>
+    <p id="scheduledBackupStatus" role="status" hidden></p>
+    <details class="database-help"><summary>Кто может добавлять отчёты и когда их увидят коллеги?</summary>
+      <p>Пустая общая папка начнёт работу без отчётов. Доступ к общей папке назначает администратор файлового сервера. Для сохранения нужны права записи. Отдельных ролей сотрудников в приложении нет.</p>
+      <p>При включённом автоимпорте новые проверенные отчёты сохраняются в выбранную базу. Замены и файлы с замечаниями требуют ручной проверки.</p>
+    </details>
+  </section>
+  <dialog id="databaseRestoreDialog" aria-labelledby="databaseRestoreHeading" aria-describedby="databaseRestoreIntro">
+    <h2 id="databaseRestoreHeading"></h2>
+    <p id="databaseRestoreIntro" class="muted"></p>
+    <div id="databaseRestorePreview" hidden>
+      <p class="database-file-label">Файл</p>
+      <p id="databaseRestoreFile"></p>
+      <p id="databaseRestoreCounts"></p>
+      <p class="muted">Группы, справочник и настройки будут взяты из копии.</p>
+    </div>
+    <div id="databaseRestoreConfirm" hidden>
+      <p id="databaseRestoreDifference"></p>
+      <p class="muted">Текущие данные будут сохранены в страховочной копии.</p>
+    </div>
+    <p id="databaseRestoreComplete" hidden>Закройте приложение и запустите его снова.</p>
+    <p id="databaseRestoreError" role="alert" hidden></p>
+    <div class="actions database-dialog-actions">
+      <button id="databaseRestoreDismiss" type="button" class="button secondary">Отмена</button>
+      <button id="databaseRestoreNext" type="button" class="button primary">К подтверждению</button>
+      <button id="scheduleDatabaseRestore" type="button" class="button danger-button" hidden>Запланировать</button>
+      <button id="databaseRestoreDone" type="button" class="button primary" hidden>Готово</button>
+    </div>
+  </dialog>
 </section>

@@ -15,7 +15,7 @@ from reference_control_layout import check_control_layout
 from reference_shell_layout import check_filter_placement, check_shell_layout, check_sticky_table_header
 from reference_table_help import check_table_help
 from reference_data_smoke import choose_calendar_date, select_filter_period
-from shared_period_controls import common_period
+from shared_period_controls import common_filters, common_period
 
 
 TIMEOUT = 90_000
@@ -158,11 +158,10 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         else:
             expect(back).to_be_visible()
 
-    def close_panel(trigger):
+    def close_panel(trigger, return_panel=None):
         page.locator('#backBtn').click()
-        if page.locator('#s1').is_visible():
-            expect(page.locator('#toolsPage')).to_be_visible(timeout=TIMEOUT)
-            expect(page.locator('#backBtn')).to_be_hidden()
+        if return_panel:
+            panel(return_panel)
         else:
             expect(page.locator('#toolsPage')).not_to_be_visible(timeout=TIMEOUT)
         focused(trigger)
@@ -231,11 +230,14 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         status = page.locator('#qualitySummary')
         # Successful empty and populated queries both explain the coverage limit.
         expect(page.locator('#qualityCoverage')).to_contain_text('Отсутствие замечаний само по себе не подтверждает полноту', timeout=TIMEOUT)
-        has_issues = 'Найдено:' in status.inner_text()
+        has_issues = status.inner_text().startswith('Найдено')
         export_available('#qualityExportCsv', has_issues, '04-quality-csv-availability')
         inventory.append({'step': '04-quality-advice-availability', 'available': has_issues,
                           'reason': None if has_issues else 'The current result has no issue advice.'})
         if has_issues:
+            overview = page.get_by_role('button',name='Открыть отчёт с замечаниями',exact=True)
+            if overview.is_visible():
+                overview.click()
             expect(page.locator('#qualityTable tbody tr').first).to_be_visible()
             advice = page.locator('#qualityTable .quality-advice').first
             summary = advice.locator(':scope > summary')
@@ -323,10 +325,9 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
 
     try:
         expect(page.locator('#sharedHeader')).to_be_visible(timeout=TIMEOUT)
-        expect(page.locator('#reportShell')).to_be_visible(timeout=TIMEOUT)
         expect(page.locator('#s1')).to_be_visible(timeout=TIMEOUT)
         expect(page.locator('#s2')).not_to_be_visible()
-        panel('chartPanel')
+        expect(page.locator('#toolsPage')).not_to_be_visible()
         top_fold = page.locator('#reportShell .filter-fold')
         if not screenshot_scope:
             expect(top_fold).to_have_js_property('open', False)
@@ -343,7 +344,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             start = date.fromisoformat(page.evaluate('window.referenceFilters.scope.displayFrom'))
             common_period(page, 'Неделя', (start - timedelta(days=7)).isoformat())
         else:
-            top_fold.locator(':scope > summary').click()
+            common_filters(page)
             expect(top_fold.locator('[data-period-status]')).to_have_text('Нет дневных отчётов.')
             expect(top_fold.locator('[data-apply-filters]')).to_be_disabled()
             top_fold.locator(':scope > summary').click()
@@ -469,31 +470,29 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
 
         # Tabs must switch actual native sections, not another application route.
         analytics = page.locator('#refAnalytics')
-        if has_reports:
-            for activate in ('click', 'Enter'):
-                # Close the native disclosure while its detail tab stays selected.
-                page.locator('#advancedAnalytics').evaluate('node => node.open = false')
-                for state in ('closed', 'open'):
-                    if activate == 'click':
-                        analytics.click()
-                    else:
-                        analytics.focus()
-                        analytics.press(activate)
-                    expect(page.locator('#advancedAnalytics')).to_have_js_property('open', True)
-                    expect(page.locator('#chartPanel')).to_be_visible()
-                    expect(page.locator('#toolsTitle')).to_be_focused()
-                    page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
-                    assert page.locator('#toolsTitle').evaluate('''el => {
-                      const top = Math.max(...['#sharedHeader','#reportShell > .report-filter'].map(selector =>
-                        document.querySelector(selector).getBoundingClientRect().bottom));
-                      const r = el.getBoundingClientRect();
-                      return r.top >= top - 1 && r.bottom <= innerHeight;
-                    }'''), (state, activate)
-
-        else:
-            expect(analytics).to_be_hidden()
-            expect(page.locator('#toolsPage')).to_be_visible()
-            page.locator('#toolsPage .tool-tabs [data-section="chartPanel"]').click()
+        if not analytics.is_visible():
+            page.locator('#summaryLayout').click()
+        for activate in ('click', 'Enter'):
+            if activate == 'click':
+                analytics.click()
+            else:
+                analytics.focus()
+                analytics.press(activate)
+            expect(page.locator('#advancedAnalytics')).to_have_js_property('open', True)
+            expect(page.locator('#s1')).to_be_hidden()
+            expect(page.locator('#chartPanel')).to_be_visible()
+            expect(page.locator('#toolsTitle')).to_be_focused()
+            page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+            assert page.locator('#toolsTitle').evaluate('''el => {
+              const top = Math.max(...['#sharedHeader','#reportShell > .report-filter'].map(selector =>
+                document.querySelector(selector).getBoundingClientRect().bottom));
+              const r = el.getBoundingClientRect();
+              return r.top >= top - 1 && r.bottom <= innerHeight;
+            }'''), activate
+            if activate == 'click':
+                page.keyboard.press('Escape')
+                expect(page.locator('#toolsPage')).to_be_hidden()
+                focused(analytics)
         panel('chartPanel')
         sections = [('Состав работ', 'structurePanel'), ('Сравнение', 'comparison'),
                     ('Отклонения', 'usualPanel'), ('Частота', 'regularityPanel'),
@@ -505,6 +504,25 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             panel(target)
             check_position()
             expect(page.locator('#' + target + ' .detail-date-scope')).to_have_count(1)
+            if not has_reports:
+                empty = page.locator(f'[data-detail-empty="{target}"]')
+                expect(empty).to_be_visible()
+                expect(empty.locator('h3')).to_have_text(re.compile(r'.+'))
+                expect(empty.locator('button').first).to_be_enabled()
+                if target == 'chartPanel':
+                    expect(page.locator('#chartsContainer')).not_to_be_visible()
+                    checkbox = page.locator('#hideEmptyPeriods').bounding_box()
+                    assert checkbox and checkbox['width'] == checkbox['height'] == 20, checkbox
+                    empty.locator('[data-example-trigger]').click()
+                    chart_example = page.locator('#chartPanel .detail-example')
+                    for mode in ('line', 'bar', 'table'):
+                        page.locator('#chartPanel .detail-demo-modes [data-mode=' + mode + ']').click()
+                        expect(chart_example).to_contain_text('Демонстрационные данные')
+                    expect(chart_example.locator('tbody tr')).to_have_count(7)
+                    expect(chart_example.locator('tbody tr').nth(2)).to_contain_text('Нет отчёта')
+                    expect(chart_example.locator('tbody tr').nth(4)).to_contain_text('Подтверждённый ноль')
+                    chart_example.get_by_role('button', name='К рабочему экрану →').click()
+                    expect(empty.locator('[data-example-trigger]')).to_be_focused()
             local_calendars = page.locator('#' + target).locator('.ref-calendar-field:visible:enabled, [data-compare-date]:visible:enabled')
             for index in range(local_calendars.count()):
                 calendar(local_calendars.nth(index), f'08-{target}-calendar-{index}')
@@ -580,7 +598,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                     hints = page.locator('#usualResults .metric-table:visible').first.locator('thead .table-help-button')
                     expect(hints.nth(0)).to_have_attribute('aria-label', 'Пояснение: Среднее раньше')
                     expect(hints.nth(1)).to_have_attribute('aria-label', 'Пояснение: Оценка')
-            if target == 'comparison':
+            if target == 'comparison' and has_reports:
                 contribution = page.locator('#contributions')
                 expect(contribution.locator(':scope > h3')).to_be_visible(timeout=TIMEOUT)
                 expect(contribution).to_have_js_property('tagName', 'SECTION')
@@ -657,15 +675,13 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             # Closing/reopening a result disclosure reruns SQL and replaces its
             # table. Check heading controls before exercising that lifecycle.
             check_disclosures(page.locator('#toolsPage'), '08-analytics-disclosures')
-        if has_reports:
-            analytics.click()
-            focused(page.locator('#toolsTitle'))
-        else:
-            chart_tab = page.locator('#toolsPage .tool-tabs [data-section="chartPanel"]')
-            chart_tab.focus()
-            focused(chart_tab)
+        chart_tab = page.locator('#toolsPage .tool-tabs [data-section="chartPanel"]')
+        chart_tab.focus()
+        focused(chart_tab)
         panel('chartPanel')
         page.keyboard.press('Escape')
+        expect(page.locator('#toolsPage')).to_be_hidden()
+        analytics.click()
         panel('chartPanel')
 
         settings = page.locator('#refSettings')
@@ -698,7 +714,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         record('09-settings-large', page.locator('#storage'))
         page.locator(f'input[name="appearanceSizeChoice"][value="{initial_size}"]').check()
         page.locator(f'input[name="appearanceThemeChoice"][value="{initial_theme}"]').check()
-        close_panel(settings)
+        close_panel(settings, return_panel='chartPanel')
         settings.click()
         panel('storage')
         page.locator('input[name="appearanceThemeChoice"]:checked').focus()
@@ -739,13 +755,15 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         settings.click()
         panel('storage')
         settings.click()
-        panel('chartPanel')
+        if has_reports:
+            expect(page.locator('#s1')).to_be_visible()
+            expect(page.locator('#toolsPage')).to_be_hidden()
+        else:
+            panel('chartPanel')
         focused(settings)
 
         # Shared date/unit and picker dialogs are tested from the actual toolbar.
-        fold = page.locator('#reportShell .filter-fold')
-        if not fold.evaluate('(node) => node.open'):
-            fold.locator(':scope > summary').click()
+        fold = common_filters(page)
         select_filter_period(fold, 'День', 'range')
         calendar(page.locator('#reportShell [data-date="start"]'), '10-shared-day', 'days', commit=True)
         for name, mode in [('Неделя', 'days'), ('Месяц', 'months'), ('Год', 'years')]:
@@ -832,7 +850,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             fold = page.locator('#reportShell .filter-fold')
             initially_open = fold.evaluate('el=>el.open')
             if not initially_open:
-                fold.locator(':scope > summary').click()
+                common_filters(page)
             try:
                 for theme in ('light','dark'):
                     page.locator('#appearanceTheme').select_option(theme, force=True)
@@ -859,7 +877,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                         fold.locator(':scope > summary').click()
                         page.screenshot(animations='disabled')
                         check_shell_layout(page, folded=True)
-                        fold.locator(':scope > summary').click()
+                        common_filters(page)
             finally:
                 page.locator('#appearanceTheme').select_option(initial_theme,force=True)
                 if not initially_open and fold.evaluate('el=>el.open'):

@@ -613,6 +613,7 @@ def check_reference_file_dialogs(page, nativeConfirmations, output):
              'Выберите справочник XLSX')
 
     section('Отчёты')
+    page.locator('#uploadSourceFolder').click()
     metrics = page.locator('#additionalMetrics')
     if not metrics.evaluate('n=>n.open'):
         metrics.locator(':scope > summary').click()
@@ -691,9 +692,14 @@ def check_reference_data_file_dialogs(page, nativeConfirmations, output):
         opened = walk.dialogs.open_file_for_preview(
             hwnd, owner, title, backup, walk.output / 'native-file-verified-backup-open.png')
         walk.settled()
-        status = page.locator('#databaseRestoreStatus').filter(
-            has_text=f'Сейчас отчётов в личной базе: {reports}. После восстановления: {reports}.')
-        expect(status).to_be_visible(timeout=TIMEOUT)
+        preview = page.get_by_role('dialog', name='Копия проверена')
+        expect(preview).to_be_visible(timeout=TIMEOUT)
+        expect(preview.locator('#databaseRestoreFile')).to_contain_text(backup.name)
+        counts = preview.locator('#databaseRestoreCounts')
+        expect(counts).to_contain_text(f'Сейчас в базе: {reports} ')
+        expect(counts).to_contain_text(f'В проверенной копии: {reports}.')
+        preview.get_by_role('button', name='К подтверждению').click()
+        expect(page.get_by_role('dialog', name='Заменить личную базу?')).to_be_visible()
         assert nativeConfirmations.revision() == revision
         assert hashlib.sha256(backup.read_bytes()).hexdigest() == original
         walk.evidence['backupPreview'] = dict(
@@ -706,6 +712,9 @@ def check_reference_data_file_dialogs(page, nativeConfirmations, output):
         prompt = (f'Заменить личную базу при следующем запуске? Сейчас отчётов: {reports}. '
                   f'В проверенной копии: {reports}. Группы, справочник и настройки также будут взяты из копии.')
         nativeConfirmations.cancel_then_accept(schedule, prompt)
+        done = page.get_by_role('dialog', name='Восстановление запланировано')
+        expect(done).to_be_visible()
+        done.get_by_role('button', name='Готово').click()
         expect(page.locator('#cancelDatabaseRestore')).to_be_visible()
         assert page.evaluate('() => window.desktopAPI.nativeRestorePending()') is True
         page.locator('#cancelDatabaseRestore').click()

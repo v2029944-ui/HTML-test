@@ -1779,7 +1779,7 @@ h1,h2,h3,.brand strong,#structurePanel>summary{font-family:var(--font-heading)}
     <section id="storage" class="view">
       <section class="panel" aria-labelledby="appearanceHeading">
         <h2 id="appearanceHeading">Оформление</h2>
-        <p class="muted small">Оформление применяется сразу и сохраняется на этом устройстве.</p>
+        <p class="muted small">Оформление сохраняется автоматически на этом устройстве.</p>
         <div class="appearance-categories">
           <fieldset class="appearance-category"><legend>Дизайн интерфейса</legend><p class="muted small">Готовое сочетание меняет палитру и дизайн, сохраняя тему.</p><div class="appearance-grid">
             <label>Готовое сочетание<select id="appearancePreset"><option value="custom" disabled>Своё сочетание</option><option value="minimal">Минимализм</option><option value="neon">Неон</option><option value="glass">Мягкое стекло</option><option value="corporate">Корпоративный</option><option value="paper">Редакционный</option><option value="industrial">Индустриальный</option></select></label>
@@ -1799,7 +1799,7 @@ h1,h2,h3,.brand strong,#structurePanel>summary{font-family:var(--font-heading)}
           <p id="appearanceDescription" class="muted small" role="status" aria-live="polite"></p></div>
       </section>
       <div class="panel">
-        <h2>Настройки подразделений</h2><p class="muted">При импорте строки итогов Excel определяют границы подразделений. Укажите четыре разных названия, совпадающих с названиями в этих строках.</p>
+        <h2>Названия подразделений</h2><p class="muted">Укажите четыре разных названия, совпадающих со строками итогов в Excel.</p>
         <div id="organizationFields" class="org-grid"></div><button class="button primary" id="saveOrganizations" disabled>Сохранить названия</button> <span id="organizationSaveStatus" class="small" role="status"></span>
       </div>
       <div class="panel"><h2>Резервная копия</h2><p class="muted">Резервная копия сохраняет отчёты, группы и названия подразделений. Она нужна для переноса на другое устройство и защиты от очистки данных браузера.</p>
@@ -2364,6 +2364,8 @@ function number(value) {
   return Number.isFinite(result) ? result : null;
 }
 function round(value, decimals) { const p = 10 ** decimals; return Math.round((value + Number.EPSILON) * p) / p; }
+// A missing source amount invalidates the complete monetary total, not the quantity.
+function addAmount(total,value){return total===null||value===null?null:total+value;}
 function fmtNumber(value, metric) {
   if (!Number.isFinite(value)) return '—';
   return new Intl.NumberFormat('ru-RU', { maximumFractionDigits: metric === 'count' ? 3 : 2, minimumFractionDigits: ['amount','average'].includes(metric) ? 2 : 0 }).format(value);
@@ -2527,12 +2529,12 @@ function parseSheet(sheet,manualMappings=null,options={}) {
     function addWork(work,q,a) {
       rows.push({organization:active.name,work,count:q,amount:a});
       organizations.add(active.name);
-      active.actual.count+=q;active.actual.amount+=a;
+      active.actual.count+=q;active.actual.amount=addAmount(active.actual.amount,a);
     }
     function checkBlock() {
       if(!active||active.expectedCount===null||active.expectedAmount===null) return;
       const actual=active.actual;
-      if(Math.abs(actual.count-active.expectedCount)>0.001 || Math.abs(actual.amount-active.expectedAmount)>0.03) {
+      if(Math.abs(actual.count-active.expectedCount)>0.001 || actual.amount!==null&&Math.abs(actual.amount-active.expectedAmount)>0.03) {
         hasMismatch=true;
         warnings.push('Не сошлись контрольные значения '+active.name+': количество '+fmtNumber(actual.count,'count')+' / '+fmtNumber(active.expectedCount,'count')+', сумма '+fmtNumber(actual.amount,'amount')+' / '+fmtNumber(active.expectedAmount,'amount'));
         issue('mismatch',warnings.at(-1),active.sourceRow,active.name,null,{expected:{count:active.expectedCount,amount:active.expectedAmount},actual:{...actual}});
@@ -2584,15 +2586,20 @@ function parseSheet(sheet,manualMappings=null,options={}) {
         continue;
       }
       if(options.dailyWide&&blankPair)continue;
-      if(q===null||a===null){skipped++;const reason='Пропущена строка '+(ri+1)+' (нет количества или суммы): '+work.slice(0,65);if(skipped<=6)warnings.push(reason);issue('invalid',reason,ri+1,active?.name||null,raw,{skipped:true,cells:numberCells(ri+1,q,a)});continue;}
+      const missingAmount=a===null&&dailyBlank(raw[2]);
+      if(q===null||(a===null&&!missingAmount)){skipped++;const reason='Пропущена строка '+(ri+1)+' (нет количества или суммы): '+work.slice(0,65);if(skipped<=6)warnings.push(reason);issue('invalid',reason,ri+1,active?.name||null,raw,{skipped:true,cells:numberCells(ri+1,q,a)});continue;}
       if(!active){skipped++;const reason='Строка '+(ri+1)+' без распознанного подразделения: '+work.slice(0,65);if(skipped<=6)warnings.push(reason);issue('skipped',reason,ri+1,null,raw,{skipped:true,cells:cellsAt(ri+1,[0])});continue;}
       addWork(work,q,a);
+      if(missingAmount){
+        const reason='Сумма не указана в строке '+(ri+1)+': '+work.slice(0,65);
+        warnings.push(reason);issue('warning',reason,ri+1,active.name,raw,{cells:cellsAt(ri+1,[2])});
+      }
     }
     if(active && !totals.some(t=>t.type==='all'))checkBlock();
     if(skipped>6)warnings.push('Всего пропущено строк: '+skipped);
-    const byCount=rows.reduce((x,r)=>x+r.count,0),byAmount=rows.reduce((x,r)=>x+r.amount,0);
+    const byCount=rows.reduce((x,r)=>x+r.count,0),byAmount=rows.reduce((x,r)=>addAmount(x,r.amount),0);
     const total=totals.find(x=>x.type==='all');
-    if(total && Number.isFinite(total.count) && Number.isFinite(total.amount) && (Math.abs(byCount-total.count)>0.001||Math.abs(byAmount-total.amount)>0.03)) {
+    if(total && Number.isFinite(total.count) && Number.isFinite(total.amount) && (Math.abs(byCount-total.count)>0.001||byAmount!==null&&Math.abs(byAmount-total.amount)>0.03)) {
       hasMismatch=true;
       warnings.push('Общий итог не совпадает с детализацией (сверьте строки)');
       issue('mismatch',warnings.at(-1),overallRow,null,null,{expected:{count:total.count,amount:total.amount},actual:{count:byCount,amount:byAmount}});
@@ -2600,7 +2607,7 @@ function parseSheet(sheet,manualMappings=null,options={}) {
     const explicitZero=!!options.dailyWide&&!rows.length&&totals.some(t=>t.type==='org')&&totals.every(t=>t.count===0&&t.amount===0);
     if(!rows.length&&!explicitZero)warnings.push('Нет распознанных работ');
     return {index:index+1,col:triple.col,countCol:sourceColumn(1),amountCol:sourceColumn(2),headerRow:triple.headerRow,rows,warnings,issues,hasMismatch,totals,...(explicitZero?{explicitZero:true}:{}),
-      count:round(byCount,6),amount:round(byAmount,2),organizations:[...organizations]};
+      count:round(byCount,6),amount:byAmount===null?null:round(byAmount,2),organizations:[...organizations]};
   });
 }
 
@@ -3409,7 +3416,11 @@ function renderMultiFilter(id,items,selected,onChange) {
   const root=$(id),wasOpen=!!root.querySelector('details[open]');root.replaceChildren();
   const dropdown=elem('details',null,'multi-dropdown');dropdown.open=wasOpen;
   const heading=elem('summary'),selectedLabel=elem('span',null,'multi-selected-label'),menu=elem('div',null,'multi-menu');heading.append(selectedLabel);
-  const update=()=>{selectedLabel.textContent=items.filter(([key])=>selected.has(key)).map(([,label])=>label).join(', ');heading.title=selectedLabel.textContent;};
+  const update=()=>{
+    const labels=items.filter(([key])=>selected.has(key)).map(([,label])=>label);
+    selectedLabel.textContent=id==='changesOrganizations'&&labels.length===items.length?'Все подразделения':labels.join(', ');
+    heading.title=labels.join(', ');
+  };
   items.forEach(([key,label])=>{
     const row=elem('label',null,'filter-choice'),box=elem('input');box.type='checkbox';box.value=key;box.checked=selected.has(key);
     box.addEventListener('change',()=>{
@@ -3437,9 +3448,9 @@ function summary(report,orgs) {
   if(!report)return {by,count,amount,rows};
   for(const item of report.rows){
     if(!orgs.has(item.organization))continue;
-    rows++;count+=item.count;amount+=item.amount;
+    rows++;count+=item.count;amount=addAmount(amount,item.amount);
     const key=categoryOf(item.work),old=by.get(key)||{count:0,amount:0};
-    old.count+=item.count;old.amount+=item.amount;by.set(key,old);
+    old.count+=item.count;old.amount=addAmount(old.amount,item.amount);by.set(key,old);
   }
   return {by,count,amount,rows};
 }
@@ -3482,7 +3493,7 @@ function reportHasOrganizations(report,orgs) {
 }
 function selectedSummary(report,orgs) {
   const result=summary(report,orgs);let count=0,amount=0;
-  result.by.forEach((value,key)=>{if(state.selectedCategories.has(key)){count+=value.count;amount+=value.amount;}});
+  result.by.forEach((value,key)=>{if(state.selectedCategories.has(key)){count+=value.count;amount=addAmount(amount,value.amount);}});
   return {...result,count,amount};
 }
 const chartRenders=new WeakMap();
@@ -3742,10 +3753,10 @@ function renderTable(orgs,metrics) {
   const data=periods.map(r=>reportHasOrganizations(r,orgs)?selectedSummary(r,orgs):null);
   metrics.forEach(metric=>{
     const rows=[['Итого по выбранным работам',...data.map(x=>x?fmtNumber(x[metric],metric):'—')]];
-    state.selectedCategories.forEach(name=>rows.push([name,...data.map(x=>x?fmtNumber((x.by.get(name)||{})[metric]||0,metric):'—')]));
+    state.selectedCategories.forEach(name=>rows.push([name,...data.map(x=>x?fmtNumber(x.by.has(name)?x.by.get(name)[metric]:0,metric):'—')]));
     makeTable(root,metric,[...orgs].join(', ')+'. Прочерк — нет отчёта хотя бы одного выбранного подразделения.',
       ['Работа / группа',...periods.map(displayPeriod)],rows,{csvRows:[['Итого по выбранным работам',...data.map(x=>x?x[metric]:null)],
-        ...[...state.selectedCategories].map(name=>[name,...data.map(x=>x?(x.by.get(name)||{})[metric]||0:null)])]});
+        ...[...state.selectedCategories].map(name=>[name,...data.map(x=>x?(x.by.has(name)?x.by.get(name)[metric]:0):null)])]});
   });
 }
 function renderKpis(now,base,orgs,metrics) {
@@ -3878,7 +3889,7 @@ function renderContributions(index,orgs,metrics){
   const {before,after}=periodComparisonRanges(index,orgs);
   const result=analyzeContributions(before,after);
   if(!result.complete){empty(root,'Нет полного набора отчётов выбранных подразделений для обоих интервалов. Причины общего изменения не рассчитываются.');updatePager('contribution',0,0);return;}
-  const changed=result.rows.filter(row=>metrics.some(metric=>row[metric].delta!==0)).sort((a,b)=>Math.abs(b[rankMetric()].delta)-Math.abs(a[rankMetric()].delta));
+  const changed=result.rows.filter(row=>metrics.some(metric=>Number.isFinite(row[metric].delta)&&row[metric].delta!==0)).sort((a,b)=>Math.abs(b[rankMetric()].delta)-Math.abs(a[rankMetric()].delta));
   extendedState.contributionPage=updatePager('contribution',extendedState.contributionPage,changed.length);
   for(const metric of metrics){
     const check=result[metric];$('contributionCheck').append(elem('p','Сумма вкладов · '+metricTitle(metric).toLowerCase()+': '+formatMetric(check.sum,metric)+
@@ -4344,7 +4355,7 @@ function renderOverview(index){
   }
   if(drivers?.complete){
     const metric=state.selectedMetrics.has('amount')?'amount':'count';
-    const sorted=drivers.rows.filter(x=>x[metric].delta!==0).sort((a,b)=>Math.abs(b[metric].delta)-Math.abs(a[metric].delta));
+    const sorted=drivers.rows.filter(x=>Number.isFinite(x[metric].delta)&&x[metric].delta!==0).sort((a,b)=>Math.abs(b[metric].delta)-Math.abs(a[metric].delta));
     for(const entry of sorted.slice(0,2)){
       const line=elem('div',null,'overview-line');
       const delta=entry[metric].delta;
@@ -4726,11 +4737,11 @@ function calendarDailyData(reports,organizations){
     const day=days.get(report.start);day.reports.push(report);
     const orgs=calendarOrganizations(report);orgs.forEach(org=>day.organizations.add(org));
     day.issues.push(...calendarNotices(report,organizations));
-    const valid=report.end===report.start&&Array.isArray(report.rows)&&report.rows.every(row=>Number.isFinite(row.count)&&Number.isFinite(row.amount));
+    const valid=report.end===report.start&&Array.isArray(report.rows)&&report.rows.every(row=>Number.isFinite(row.count)&&(row.amount===null||Number.isFinite(row.amount)));
     if(!valid)day.issues.push({type:'invalid',reason:'Некорректная дата или значения дневного отчёта.'});
     if(conflicts.has(report)){day.conflict=true;continue;}
     if(!valid)continue;
-    day.available++;for(const row of report.rows){day.count+=row.count;day.amount+=row.amount;}
+    day.available++;for(const row of report.rows){day.count+=row.count;day.amount=addAmount(day.amount,row.amount);}
   }
   for(const day of days.values()){
     day.missingOrganizations=organizations.filter(org=>!day.organizations.has(org));
@@ -4761,7 +4772,7 @@ function calendarMonthModel(reports,year,month,organizations,today=reportToday()
   const expected=date=>date<=today&&spans.some(span=>span.start<=date&&span.end>=date);
   let missing=0,loaded=0,count=0,amount=0,available=0,allComplete=true;
   for(let date=start;date<=end;date=addDays(date,1)){
-    const day=daily.get(date);if(day){loaded++;count+=day.count;amount+=day.amount;available+=day.available;}
+    const day=daily.get(date);if(day){loaded++;count+=day.count;amount=addAmount(amount,day.amount);available+=day.available;}
     else if(expected(date))missing++;
     if(!day?.complete)allComplete=false;
   }
@@ -4791,7 +4802,7 @@ function calendarSourceDetails(report){
   block.append(elem('strong',periodTitle(report.type)+' · '+displayPeriod(report)),
     elem('p','Excel: '+(report.fileName||report.sourceFile||'источник не сохранён')+' · Лист: '+(report.sheetName||'не указан')),
     elem('p','Подразделения ('+calendarOrganizations(report).length+'): '+calendarOrganizations(report).join(', ')),
-    elem('p','Количество: '+fmtNumber(report.count??(report.rows||[]).reduce((n,row)=>n+row.count,0),'count')+' · Сумма: '+fmtNumber(report.amount??(report.rows||[]).reduce((n,row)=>n+row.amount,0),'amount')));
+    elem('p','Количество: '+fmtNumber(report.count??(report.rows||[]).reduce((n,row)=>n+row.count,0),'count')+' · Сумма: '+fmtNumber(report.amount??(report.rows||[]).reduce((n,row)=>addAmount(n,row.amount),0),'amount')));
   const issues=calendarNotices(report,state.settings.orgNames);
   block.append(elem('p',issues.length?'Замечания: '+issues.map(issue=>issue.reason).join('; '):'Замечаний не обнаружено.'));
   block.append(calendarQualityAction(report));
@@ -5052,7 +5063,7 @@ async function importBackupFile(file) {
   const data=await readJsonFile(file);if(!data)return;
   if(data.format!=='work-reports-backup'||data.version!==1||!Array.isArray(data.reports)||!data.settings||!Array.isArray(data.settings.orgNames)||data.settings.orgNames.length!==4)throw Error('Неверный формат резервной копии');
   const groups=checkedGroups(data.settings.groups||[]);
-  if(!data.reports.every(r=>r&&typeof r.id==='string'&&REPORT_TYPES.includes(r.type)&&/^\d{4}-\d{2}-\d{2}$/.test(r.start)&&Array.isArray(r.rows)&&r.rows.every(x=>typeof x.work==='string'&&typeof x.organization==='string'&&Number.isFinite(x.count)&&Number.isFinite(x.amount))))throw Error('В резервной копии обнаружены некорректные записи');
+  if(!data.reports.every(r=>r&&typeof r.id==='string'&&REPORT_TYPES.includes(r.type)&&/^\d{4}-\d{2}-\d{2}$/.test(r.start)&&Array.isArray(r.rows)&&r.rows.every(x=>typeof x.work==='string'&&typeof x.organization==='string'&&Number.isFinite(x.count)&&(x.amount===null||Number.isFinite(x.amount)))))throw Error('В резервной копии обнаружены некорректные записи');
   if(!await confirm('Восстановить резервную копию? Все текущие отчёты и настройки будут заменены.'))return;
   const catalog=Array.isArray(data.settings.catalog)?data.settings.catalog.filter(x=>x && typeof x.organization==='string' && typeof x.work==='string'):[];
   const nextSettings={orgNames:data.settings.orgNames,groups,catalog};
@@ -5061,6 +5072,7 @@ async function importBackupFile(file) {
 }
 // One calculation path for both change-analysis views; no stored-data mutations.
 function changeMeasure(base,current,minimum,percentThreshold) {
+  if(base===null||current===null)return {base,current,delta:null,percent:null,negative:false,smallBase:false,notable:false,significant:false};
   const delta=current-base;
   const percent=base===0?null:delta/Math.abs(base)*100;
   return {base,current,delta,percent,negative:base<0||current<0,
@@ -5086,7 +5098,7 @@ function buildReportIndex(reports,groups,{type,organizations}) {
     if(!validReportDate(report.start)||!validReportDate(report.end)||report.end!==periodEnd(report.start,type)||(type==='month'&&report.start.slice(8)!=='01')){
       add('invalid','Пропущен отчёт с некорректными границами периода: '+(report.start||'без даты'),report);continue;
     }
-    if(!Array.isArray(report.rows)||!report.rows.every(x=>x&&typeof x.work==='string'&&Number.isFinite(x.count)&&Number.isFinite(x.amount))){
+    if(!Array.isArray(report.rows)||!report.rows.every(x=>x&&typeof x.work==='string'&&Number.isFinite(x.count)&&(x.amount===null||Number.isFinite(x.amount)))){
       add('invalid','Некорректные строки отчёта за '+displayPeriod(report)+': отчёт исключён.',report);continue;
     }
     const present=new Set([...(report.organizations||[]),...report.rows.map(x=>x.organization)]);let relevant=false;
@@ -5110,7 +5122,7 @@ function buildReportIndex(reports,groups,{type,organizations}) {
         if(item.organization!==org)continue;
         const descriptor=membership.get(item.work)||{key:'work:'+item.work,name:item.work,kind:'work'};
         if(!values.has(descriptor.key))values.set(descriptor.key,{...descriptor,count:0,amount:0,active:false});
-        const value=values.get(descriptor.key);value.count+=item.count;value.amount+=item.amount;value.active ||= item.count!==0||item.amount!==0;
+        const value=values.get(descriptor.key);value.count+=item.count;value.amount=addAmount(value.amount,item.amount);value.active ||= item.count!==0||(item.amount!==null&&item.amount!==0);
       }
       byPeriod.set(report.start,{report,values});
     }
@@ -5128,12 +5140,12 @@ function mergeWorkValues(target,values,names=null) {
   for(const [key,value] of values){
     if(names&&!names.has(value.name))continue;
     if(!target.has(key))target.set(key,{key,name:value.name,kind:value.kind,count:0,amount:0});
-    const total=target.get(key);total.count+=value.count;total.amount+=value.amount;total.active ||= value.active===true;
+    const total=target.get(key);total.count+=value.count;total.amount=addAmount(total.amount,value.amount);total.active ||= value.active===true;
   }
 }
 function valueTotals(values) {
-  let count=0,amount=0;for(const value of values.values()){count+=value.count;amount+=value.amount;}
-  return {count,amount,average:count>0?amount/count:null};
+  let count=0,amount=0;for(const value of values.values()){count+=value.count;amount=addAmount(amount,value.amount);}
+  return {count,amount,average:count>0&&amount!==null?amount/count:null};
 }
 function aggregateReportRange(index,{from,to,organizations,names=null}) {
   const periods=rangePeriods(index.type,from,to),by=new Map(),orgs=new Map(),issues=[];
@@ -5156,7 +5168,7 @@ function rangeMetric(range,organization,key,metric) {
   if(!scope?.complete)return null;
   if(key===null)return scope[metric];
   const value=scope.by.get(key)||{count:0,amount:0};
-  return metric==='average'?(value.count>0?value.amount/value.count:null):value[metric];
+  return metric==='average'?(value.count>0&&value.amount!==null?value.amount/value.count:null):value[metric];
 }
 function shiftPeriod(type,start,steps){return type==='month'?addMonths(start,steps):addDays(start,steps*(type==='day'?1:7));}
 function periodSamples(index,periods,organizations,names=null){
@@ -5185,7 +5197,8 @@ function analyzeUsual(index,{period,window:windowSize,organizations,names=null,p
     const row={...entry};
     for(const metric of ['count','amount','average']){
       const aggregate=entry.key===null?means:(total.get(entry.key)||{count:0,amount:0});
-      const base=!valid.length?null:metric==='average'?(aggregate.count>0?aggregate.amount/aggregate.count:null):aggregate[metric]/valid.length;
+      const base=!valid.length?null:metric==='average'?(aggregate.count>0&&aggregate.amount!==null?aggregate.amount/aggregate.count:null):
+        aggregate[metric]===null?null:aggregate[metric]/valid.length;
       const now=rangeMetric(current,null,entry.key,metric),delta=base===null||now===null?null:now-base;
       const change=delta===null?null:changeMeasure(base,now,0,percent);
       let status='normal';
@@ -5273,9 +5286,12 @@ function analyzeContributions(before,after) {
   for(const key of new Set([...before.by.keys(),...after.by.keys()])){
     const a=before.by.get(key),b=after.by.get(key),descriptor=a||b;
     result.rows.push({key,name:descriptor.name,kind:descriptor.kind,
-      count:changeMeasure(a?.count||0,b?.count||0,0,0),amount:changeMeasure(a?.amount||0,b?.amount||0,0,0)});
+      count:changeMeasure(a?.count||0,b?.count||0,0,0),amount:changeMeasure(a?a.amount:0,b?b.amount:0,0,0)});
   }
   for(const metric of ['count','amount']){
+    if(before.total[metric]===null||after.total[metric]===null){
+      result[metric]={delta:null,sum:null,residual:null,reconciled:false};continue;
+    }
     const delta=after.total[metric]-before.total[metric],sum=result.rows.reduce((n,row)=>n+row[metric].delta,0),residual=delta-sum;
     const tolerance=Math.max(metric==='amount'?0.01:1e-6,Number.EPSILON*(Math.abs(before.total[metric])+Math.abs(after.total[metric]))*16);
     result[metric]={delta,sum,residual,reconciled:Math.abs(residual)<=tolerance};
@@ -5288,10 +5304,10 @@ function analyzeStructure(before,after,metric,limit) {
   const sharesValid=safe(after),baseSharesValid=safe(before);
   const all=[...new Set([...after.by.keys(),...before.by.keys()])].map(key=>{
     const a=before.by.get(key),b=after.by.get(key),descriptor=b||a;
-    return {key,name:descriptor.name,kind:descriptor.kind,current:b?.[metric]||0,base:before.complete?(a?.[metric]||0):null};
+    return {key,name:descriptor.name,kind:descriptor.kind,current:b?b[metric]:0,base:before.complete?(a?a[metric]:0):null};
   }).sort((a,b)=>(sharesValid?b.current-a.current:Math.abs(b.current)-Math.abs(a.current))||a.name.localeCompare(b.name,'ru'));
   const rows=all.slice(0,limit),rest=all.slice(limit);
-  if(rest.length)rows.push({key:null,name:'Остальные услуги ('+rest.length+')',other:true,current:rest.reduce((n,x)=>n+x.current,0),base:before.complete?rest.reduce((n,x)=>n+x.base,0):null});
+  if(rest.length)rows.push({key:null,name:'Остальные услуги ('+rest.length+')',other:true,current:rest.reduce((n,x)=>addAmount(n,x.current),0),base:before.complete?rest.reduce((n,x)=>addAmount(n,x.base),0):null});
   let cumulative=0;
   for(const row of rows){
     cumulative+=row.current;row.share=sharesValid?row.current/after.total[metric]*100:null;
@@ -5303,7 +5319,7 @@ function analyzeStructure(before,after,metric,limit) {
 }
 
 const QUALITY_TYPES={mismatch:'Расхождение с итогами',invalid:'Некорректные значения',
-  'empty-name':'Пустое название',skipped:'Пропущенные строки',missing:'Нет периода',duplicate:'Повторный период',overlap:'Пересечение периодов',import:'Замечание импорта'};
+  warning:'Предупреждение','empty-name':'Пустое название',skipped:'Пропущенные строки',missing:'Нет периода',duplicate:'Повторный период',overlap:'Пересечение периодов',import:'Замечание импорта'};
 function collectQualityIssues(reports,organizations) {
   const result=[];
   for(const report of reports){
@@ -5330,12 +5346,12 @@ function collectQualityIssues(reports,organizations) {
         [!Number.isFinite(control.count)?excelCellRef(report.sourceCountCol??report.sourceCol+1,control.row):null,
           !Number.isFinite(control.amount)?excelCellRef(report.sourceAmountCol??report.sourceCol+2,control.row):null].filter(Boolean):[];
       const rows=(report.rows||[]).filter(x=>!org||x.organization===org);
-      const actual={count:rows.reduce((n,x)=>n+x.count,0),amount:rows.reduce((n,x)=>n+x.amount,0)};
+      const actual={count:rows.reduce((n,x)=>n+x.count,0),amount:rows.reduce((n,x)=>addAmount(n,x.amount),0)};
       if(!Number.isFinite(control.count)||!Number.isFinite(control.amount)){
         if(!local.some(x=>x.type==='invalid'&&x.organization===org))
           local.push(reportIssue('invalid','Контрольная строка не содержит корректных количества и суммы.',report,org,
             Number.isInteger(control.row)?control.row:null,{cells:invalidControlCells}));
-      }else if(Math.abs(actual.count-control.count)>.001||Math.abs(actual.amount-control.amount)>.03){
+      }else if(Math.abs(actual.count-control.count)>.001||actual.amount!==null&&Math.abs(actual.amount-control.amount)>.03){
         let issue=local.find(x=>x.type==='mismatch'&&x.organization===org);
         if(!issue){issue=reportIssue('mismatch','Детализация не совпадает с контрольным итогом Excel.',report,org,
           Number.isInteger(control.row)?control.row:null,{cells:controlCells});local.push(issue);}
@@ -5396,9 +5412,9 @@ function analyzeWorkChanges(reports,groups,options) {
       for(const key of keys){
         const a=base.values.get(key),b=current.values.get(key),descriptor=a||b;
         const before=a||{count:0,amount:0},after=b||{count:0,amount:0};
-        const active=x=>x.count!==0||x.amount!==0;
+        const active=x=>x.count!==0||(x.amount!==null&&x.amount!==0);
         const status=!active(before)&&active(after)?'new':active(before)&&!active(after)?'gone':'existing';
-        const oldAverage=before.count>0?before.amount/before.count:null,newAverage=after.count>0?after.amount/after.count:null;
+        const oldAverage=before.count>0&&before.amount!==null?before.amount/before.count:null,newAverage=after.count>0&&after.amount!==null?after.amount/after.count:null;
         const average=oldAverage===null||newAverage===null?{base:oldAverage,current:newAverage,delta:null,percent:null}:
           changeMeasure(oldAverage,newAverage,0,percent);
         result.rows.push({key,name:descriptor.name,kind:descriptor.kind,org,basePeriod,currentPeriod,status,
@@ -5438,6 +5454,7 @@ function changeRowClass(row,metrics) {
 }
 function changeDirection(row,metric) {
   const value=row[metric];
+  if(value.delta===null)return 'Нет сопоставимой суммы';
   if(value.negative)return (value.delta>0?'↑ ':value.delta<0?'↓ ':'')+'Изменение с отрицательными значениями';
   if(row.status==='new')return 'Новая';
   if(row.status==='gone')return 'Нет выполнений';
@@ -5465,7 +5482,7 @@ function renderChangeSummary(rows,metrics) {
     const card=elem('div',null,'kpi');card.append(elem('span',label),elem('strong',value,value>0?style:''));root.append(card);
   }
   for(const metric of metrics){
-    const candidates=rows.filter(x=>x[metric].delta!==0);
+    const candidates=rows.filter(x=>Number.isFinite(x[metric].delta)&&x[metric].delta!==0);
     const top=candidates.reduce((best,x)=>!best||Math.abs(x[metric].delta)>Math.abs(best[metric].delta)?x:best,null);
     const card=elem('div',null,'kpi');card.append(elem('span','Наибольшее абсолютное изменение · '+(metric==='count'?'количество':'сумма')),
       elem('strong',top?(top[metric].delta>0?'+':'')+fmtNumber(top[metric].delta,metric):'—',

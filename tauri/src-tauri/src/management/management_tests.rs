@@ -733,6 +733,26 @@ fn management_concurrent_writer_and_mid_parse_cancel_never_publish_old_settings(
     assert_eq!(s.management_cleanup_sessions().unwrap(), (0, 0));
 }
 #[test]
+fn report_rows_window_keeps_sql_null_and_zero_distinct() {
+    let dir = tempdir().unwrap();
+    let storage = Storage::new(dir.path().into()).unwrap();
+    let mut data = management_data();
+    data["reports"][0]["rows"] = json!([
+        {"organization":"A","work":"First","count":2,"amount":null},
+        {"organization":"A","work":"Second","count":1,"amount":0}
+    ]);
+    let revision = management_setup(&storage, &data);
+    let first = storage.management_report_rows_window(revision,"keep",0,1).unwrap();
+    let second = storage.management_report_rows_window(revision,"keep",1,1).unwrap();
+    assert_eq!(first.total_rows,2);
+    assert_eq!(first.rows[0].count,2.0);
+    assert_eq!(first.rows[0].amount,None);
+    assert_eq!(second.rows[0].amount,Some(0.0));
+    assert!(storage.management_report_rows_window(revision,"missing",0,1).is_err());
+    assert!(storage.management_report_rows_window(revision+1,"keep",0,1).is_err());
+}
+
+#[test]
 fn management_report_metadata_requires_complete_raw_index_without_implicit_backfill() {
     let dir = tempdir().unwrap();
     let s = Storage::new(dir.path().into()).unwrap();

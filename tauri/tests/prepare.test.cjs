@@ -10,6 +10,9 @@ test('generated frontend keeps canonical markup, retires inline bootstrap and re
  const source=fs.readFileSync(path.resolve(__dirname,'../../index.html'),'utf8'),out=prepareHtml(source);
  assert.ok(out.indexOf('tauri-bridge.js')<out.indexOf('tauri-unified-original.js'));
  assert.doesNotMatch(out,/window\.appReady=main\(\);|tauri-folder-importer/);
+ assert.match(out,/<div id="refRoot" hidden>/);
+ assert.match(out,/id="startupStatus"/);
+ assert.doesNotMatch(out,/reference-shell-template|Исходный шаблон интерфейса/);
  assert.throws(()=>prepareHtml(out),/уже присутствуют/);
 });
 

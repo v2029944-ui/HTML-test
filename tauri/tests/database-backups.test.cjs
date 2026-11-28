@@ -6,7 +6,9 @@ const markup = fs.readFileSync(path.join(__dirname, '../database-panel.html'), '
 function mount(mode = 'personal', nativeScheduledBackup) {
   const nodes = new Map(), calls = [], messages = [];
   for (const [, id] of markup.matchAll(/id="([^"]+)"/g)) nodes.set(id, {
-    textContent: '', addEventListener(event, fn) { this[event] = fn; }
+    textContent: '', open:false, focus(){}, getClientRects(){return [1];},
+    showModal(){this.open=true;},close(){this.open=false;this.onclose?.();},
+    addEventListener(event, fn) { if(event==='close')this.onclose=fn;else this[event]=fn; }
   });
   const state = {mode, available: true, pending: false, workspace_token: 'first'};
   const inputs = {source: '/test/seed.sqlite3', destination: '/test/out.sqlite3', accept: false, scheduled: false};
@@ -56,12 +58,24 @@ test('verified preview compares counts, retains a cancelled choice, confirms sch
   assert.equal(f.node('scheduleDatabaseRestore').hidden, true);
   await f.click('importBackup'); const summary = f.node('databaseRestoreStatus').textContent;
   assert.match(summary, /базе: 3.*восстановления: 17/);
+  assert.equal(f.node('databaseRestoreDialog').open,true);
+  assert.equal(f.node('databaseRestoreFile').textContent,'/test/seed.sqlite3');
+  await f.click('databaseRestoreNext');
+  assert.equal(f.node('databaseRestoreConfirm').hidden,false);
+  await f.click('databaseRestoreDismiss');
+  assert.equal(f.node('databaseRestorePreview').hidden,false);
+  await f.click('databaseRestoreDismiss');
+  assert.equal(f.node('databaseRestoreDialog').open,false);
   f.inputs.source = null; await f.click('importBackup');
   assert.equal(f.node('databaseRestoreStatus').textContent, summary);
+  await f.click('databaseRestoreReviewed');
+  await f.click('databaseRestoreNext');
   await f.click('scheduleDatabaseRestore');
   assert.equal(f.calls.filter(c=>c[0]==='schedule').length, 0);
   f.inputs.accept = true; await f.click('scheduleDatabaseRestore');
   assert.deepEqual(f.calls.at(-1), ['schedule','/test/seed.sqlite3',f.hash,2]);
+  assert.equal(f.node('databaseRestoreComplete').hidden,false);
+  await f.click('databaseRestoreDone');
   assert.equal(f.node('cancelDatabaseRestore').hidden, false);
   await f.refresh(); assert.equal(f.node('cancelDatabaseRestore').hidden, false);
   await f.click('cancelDatabaseRestore'); assert.match(f.node('databaseRestoreStatus').textContent, /отменено/);
@@ -74,12 +88,28 @@ test('invalid verification, changed revision and an equal-revision workspace swi
   assert.equal(f.messages.at(-1)[1],true);
   f.api.nativeRestorePreview=preview; await f.click('importBackup');
   f.ui.revision++; await f.refresh(); assert.equal(f.node('scheduleDatabaseRestore').hidden,true);
+  assert.equal(f.node('databaseRestoreDialog').open,false);
   let release; f.api.nativeRestorePreview=()=>new Promise(resolve=>release=resolve);
   const waiting=f.click('importBackup'); await new Promise(resolve=>setImmediate(resolve));
   f.state.mode='shared'; f.state.workspace_token='second'; await f.refresh();
   release({verification:f.hash,reportCount:17}); await waiting;
   await f.click('scheduleDatabaseRestore'); assert.equal(f.calls.filter(c=>c[0]==='schedule').length,0);
   assert.equal(f.node('importBackup').disabled,true);
+});
+test('scheduling failure stays visible in the confirmation and permits a checked retry', async () => {
+  const f=mount();await f.refresh();await f.click('importBackup');await f.click('databaseRestoreNext');
+  f.inputs.accept=true;
+  const schedule=f.api.nativeRestoreSchedule;
+  f.api.nativeRestoreSchedule=async()=>{throw Error('Копия недоступна');};
+  await f.click('scheduleDatabaseRestore');
+  assert.equal(f.node('databaseRestoreDialog').open,true);
+  assert.equal(f.node('databaseRestoreError').hidden,false);
+  assert.match(f.node('databaseRestoreError').textContent,/недоступна/);
+  assert.equal(f.node('databaseRestoreComplete').hidden,true);
+  f.api.nativeRestoreSchedule=schedule;
+  await f.click('scheduleDatabaseRestore');
+  assert.equal(f.node('databaseRestoreComplete').hidden,false);
+  assert.equal(f.node('databaseRestoreError').hidden,true);
 });
 test('failed backup or a changed workspace inside the chooser cannot expose a new path', async () => {
   const f=mount(); await f.refresh();

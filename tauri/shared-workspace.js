@@ -44,9 +44,9 @@
         (Number.isSafeInteger(state.generation) ? ' · версия ' + state.generation : '');
     } else label = state ? 'Общая папка не подключена.' : 'Не удалось определить активную базу.';
     const mode = node('sharedWorkspaceMode');
-    const summary = state?.mode === 'personal' ? 'Личная база' :
+    const summary = state?.mode === 'personal' ? 'в личную базу' :
       state?.pending ? 'Общая база · сохранение ожидает отправки' :
-      state?.mode === 'shared' ? (state.available ? 'Общая база подключена' : 'Общая база недоступна') : 'База не определена';
+      state?.mode === 'shared' ? (state.available ? 'в общую базу' : 'Общая база недоступна') : 'База не определена';
     mode.textContent = summary;
     const shared = state?.mode === 'shared', local = state?.mode === 'personal';
     node('personalDatabaseCard').dataset.selected = String(local);
