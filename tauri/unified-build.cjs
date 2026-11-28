@@ -333,10 +333,11 @@ function buildUnified(source){
  const filterSetting='<label class="placement-setting"><span id="filterPlacementLabel">Закреплять фильтр слева</span>'+
   '<input type="checkbox" role="switch" id="appearanceFilterPlacement" aria-labelledby="filterPlacementLabel" aria-describedby="filterPlacementHint">'+
   '<small class="muted" id="filterPlacementHint">Включено: фильтр слева, если хватает места. Выключено: фильтр всегда сверху.</small></label>';
- const designLabel=/<label>Дизайн<select id="appearanceDesign">[\s\S]*?<\/select><\/label>/;
- if(!designLabel.test(html))throw Error('Missing desktop appearance settings');
- html=html.replace(designLabel,label=>label+filterSetting);
+ const appearanceScale='<fieldset class="appearance-category appearance-size">';
+ if(!html.includes(appearanceScale))throw Error('Missing desktop appearance settings');
+ html=html.replace(appearanceScale,()=>filterSetting+appearanceScale);
  const storageView='<section id="storage" class="view">';
+ html=html.replace('<div id="groupAuditResults"></div>','<div id="groupAuditResults"></div><div class="audit-load-error" id="groupAuditError" hidden><p>Не удалось загрузить результаты проверки.</p><button type="button" class="button secondary" id="groupAuditRetry">Повторить загрузку</button></div>');
  const uploadView='<section id="upload" class="view">';
  if(!html.includes(storageView)||!html.includes(uploadView))throw Error('Missing desktop management view');
  const backupStart=html.indexOf('<div class="panel"><h2>Резервная копия</h2>');

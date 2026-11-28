@@ -18,24 +18,39 @@ function init(){
  let uploadMode='import',sourceWasChecked=false;
  const uploadPanels={import:$('excelFile').closest?.('.panel'),calendar:$('reportPeriods'),quality:$('qualityHeading').closest?.('.panel')};
  const listPanel=el('section',undefined,'panel');listPanel.id='unifiedSavedReports';
- const databaseLabel=el('p',undefined,'muted');databaseLabel.id='unifiedReportDatabase';databaseLabel.hidden=true;
- databaseLabel.setAttribute('role','status');listPanel.append(databaseLabel);
  const uploaded=$('uploadedReports');if(uploaded){uploaded.open=true;listPanel.append(uploaded);$('upload').append(listPanel);}uploadPanels.list=listPanel;
- const databases=$('databases');
- const reportsInDatabases=()=>Boolean(databases&&listPanel.parentElement===databases);
- const reportListActive=()=>reportsInDatabases()?$('refNative')?.dataset.panel==='databases':uploadMode==='list';
+ const reportBaseLabel=el('small',undefined,'report-base-label');
+ const reportCaption=$('reportCount').parentElement;
+ reportCaption.append(reportBaseLabel);
+ const databaseSummary=$('databaseReportSummary'),databaseCoverage=$('databaseReportCoverage');
+ const reportListActive=()=>uploadMode==='list'&&!$('toolsPage')?.hidden&&($('refNative')?.dataset.panel??'upload')==='upload';
  const uploadNav=el('div',undefined,'actions');uploadNav.id='unifiedUploadNav';uploadNav.setAttribute('role','group');uploadNav.setAttribute('aria-label','Разделы отчётов');
- for(const [mode,title]of [['import','Загрузка'],['calendar','Календарь отчётов'],['list','Список отчётов'],['quality','Контроль качества']]){const b=button(title,()=>openUploadView(mode));b.id='unifiedUpload'+mode[0].toUpperCase()+mode.slice(1);b.dataset.uploadMode=mode;uploadNav.append(b);}
+ const reportViews=[
+  ['import','Загрузка','Загрузка отчётов'],['calendar','Календарь отчётов','Календарь отчётов'],
+  ['list','Список отчётов','Загруженные отчёты'],['quality','Контроль качества','Контроль качества данных']
+ ];
+ for(const [mode,title]of reportViews){const b=button(title,()=>openUploadView(mode));b.id='unifiedUpload'+mode[0].toUpperCase()+mode.slice(1);b.dataset.uploadMode=mode;uploadNav.append(b);}
  if(uploadPanels.import&&$('additionalMetrics'))uploadPanels.import.append($('additionalMetrics'));
  const workspacePanel=$('sharedWorkspacePanel');
- if(workspacePanel)workspacePanel.after(uploadNav);else $('upload').prepend(uploadNav);
- function openUploadView(mode){if(!Object.hasOwn(uploadPanels,mode))return;setReportsHost($('upload'));uploadMode=mode;if(mode==='list'&&uploaded)uploaded.open=true;for(const [key,panel]of Object.entries(uploadPanels))if(panel)panel.hidden=key!==mode;for(const b of uploadNav.children)b.setAttribute('aria-pressed',String(b.dataset.uploadMode===mode));return refreshUpload();}
+ $('upload').prepend(uploadNav);
+ function openUploadView(mode){
+  if(!Object.hasOwn(uploadPanels,mode))return;
+  uploadMode=mode;
+  if(mode==='list'&&uploaded)uploaded.open=true;
+  for(const [key,panel]of Object.entries(uploadPanels))if(panel)panel.hidden=key!==mode;
+  for(const b of uploadNav.children)b.setAttribute('aria-pressed',String(b.dataset.uploadMode===mode));
+  const title=$('toolsTitle');
+  if(title&&$('refNative')?.dataset.panel==='upload')title.textContent=reportViews.find(([key])=>key===mode)[2];
+  if(workspacePanel)workspacePanel.hidden=mode!=='import';
+  return refreshUpload();
+ }
  if(uploadPanels.import){const intro=uploadPanels.import.querySelector('p');if(intro)intro.textContent='Выберите книгу → проверьте распознавание → просмотрите результат и сохраните отчёты.';for(const p of uploadPanels.import.querySelectorAll('p'))if(p.id==='ordinaryImportHint')p.textContent='Укажите дату первого периода. Даты отдельных наборов можно изменить после проверки файла.';}
  $('excelFileStatus').textContent='Выбрать файл Excel…';
  const yearDetails=el('details');yearDetails.id='unifiedYearDetails';yearDetails.append(el('summary','Уточнить год в заголовках'),$('dailyYear').parentElement);$('dailyWideOptions').prepend(yearDetails);
  const wideManual=el('details');wideManual.id='unifiedWideManual';wideManual.append(el('summary','Указать столбцы вручную'));
 
  const plural=new Intl.PluralRules('ru'),reportNoun=count=>({one:'отчёт',few:'отчёта',many:'отчётов',other:'отчёта'}[plural.select(count)]);
+ const rowNoun=count=>({one:'строка',few:'строки',many:'строк',other:'строки'}[plural.select(count)]);
  const show=v=>v===null||v===undefined?'—':String(v);
  const live=(rev,ticket,current)=>UI.revision===rev&&ticket===current;
  function status(id,text){$(id).textContent=text;}
@@ -81,27 +96,33 @@ function init(){
   selectionStatus.textContent='Выбрано: '+selectedReportIds.size;
   updatePageSelection?.();
  }
- function setReportsHost(host){
-  if(listPanel.parentElement===host)return;
-  if(host===databases&&host.firstElementChild)host.firstElementChild.after(listPanel);
-  else host.append(listPanel);
-  ++reportTicket;reportIndex=0;reportSummary=null;selectedReportIds.clear();syncDeletionActions();
- }
- function openDatabaseReports(){
-  if(!databases||!uploaded)return;
-  setReportsHost(databases);
-  uploaded.open=true;listPanel.hidden=false;databaseLabel.hidden=false;
-  return loadReports();
- }
  function databaseScope(){
   const selected=workspaceState();
   return selected?.mode==='shared'
    ?{label:'Общая база · '+selected.folder,target:'общей базы «'+selected.folder+'»'}
    :{label:workspaceReady()?'Личная база':'База не определена',target:'личной базы'};
  }
+ let databaseSummaryTicket=0;
+ async function loadDatabaseSummary(){
+  const rev=UI.revision,token=workspaceState()?.workspace_token,ticket=++databaseSummaryTicket;
+  const label=databaseScope().label;
+  const current=()=>live(rev,ticket,databaseSummaryTicket)&&workspaceState()?.workspace_token===token;
+  databaseCoverage.hidden=true;
+  if(!workspaceReady()){databaseSummary.textContent=label+' · База временно недоступна';return;}
+  databaseSummary.textContent=label+' · Загрузка сводки…';
+  if(!Number.isSafeInteger(rev))return;
+  try{
+   const {reports,rows}=await api.managementReportSummary(rev,reportFilter());
+   if(!current())return;
+   databaseSummary.textContent=label+' · '+reports.toLocaleString('ru-RU')+' '+reportNoun(reports)+' · '+rows.toLocaleString('ru-RU')+' '+rowNoun(rows);
+   databaseCoverage.hidden=reports===0;
+  }catch(error){
+   if(current())databaseSummary.textContent=label+' · Не удалось загрузить сводку: '+String(error.message||error);
+  }
+ }
  function deletionContext(){
-  const rev=UI.revision,currentGeneration=generation,token=workspaceState()?.workspace_token,host=listPanel.parentElement;
-  return {rev,current:()=>UI.revision===rev&&generation===currentGeneration&&host===listPanel.parentElement&&reportListActive()&&workspaceReady()&&workspaceState()?.workspace_token===token};
+  const rev=UI.revision,currentGeneration=generation,token=workspaceState()?.workspace_token;
+  return {rev,current:()=>UI.revision===rev&&generation===currentGeneration&&reportListActive()&&workspaceReady()&&workspaceState()?.workspace_token===token};
  }
  function chooseDeletionPeriod(){
   if(deleteReportsBusy)return;
@@ -162,36 +183,31 @@ function init(){
  }
  let qualityReportId=null;
  function qualityAction(report,title='Контроль качества'){
-  const action=button(title,async()=>{
-   if(reportsInDatabases()){
-    window.referenceDesktop?.openPanel('upload',action);
-    // activate() queues the default upload view before we select quality.
-    await Promise.resolve();
-   }
+  const action=button(title,()=>{
    $('qualitySource').value='saved';syncQualityPeriods();
    $('qualityPeriod').value='all';setQualityDates(report.start,report.start);
    $('qualitySearch').value='';$('qualityOrg').value='all';$('qualityType').value='all';
    $('qualityReportSource').value=report.source_name||'';qualityReportId=report.id;
    clearReportFilter.textContent='Снять фильтр отчёта «'+periodText(report.start,report.end)+'»';
-   qualityOffset=0;void openUploadView('quality');$('qualityHeading').scrollIntoView?.({block:'start',behavior:'smooth'});
+   qualityOffset=0;void openUploadView('quality');uploadNav.scrollIntoView({block:'start',behavior:'smooth'});
   });
   return action;
  }
- function reportCard(r,rev,{inTable=false,showOrganizations=false,pageChecks}={}){
-  const token=workspaceState()?.workspace_token,fromDatabases=inTable&&reportsInDatabases();
+ function reportCard(r,rev,{position,showOrganizations=false,pageChecks}={}){
+  const inTable=Number.isInteger(position);
+  const token=workspaceState()?.workspace_token;
   const current=()=>UI.revision===rev&&workspaceReady()&&workspaceState()?.workspace_token===token&&
-   (!fromDatabases||(reportsInDatabases()&&reportListActive()));
-  const card=inTable?el('tr'):el('section',undefined,'calendar-source');
+   (!inTable||reportListActive());
+  const card=inTable?el('tr',undefined,'report-record'):el('section',undefined,'calendar-source');
   const period=(kinds[r.report_type]||r.report_type)+' · '+(inTable?periodText(r.start,r.end):r.start+' — '+r.end);
   if(inTable){card.dataset.start=r.start;card.dataset.end=r.end;}
-  const metadata=inTable?el('details'):card;
+  const metadata=inTable?el('div',undefined,'report-metadata'):card;
   const periodTitle=el('strong',period);
-  if(inTable){const summary=el('summary');summary.append(periodTitle);metadata.append(summary);}
-  else metadata.append(periodTitle);
+  if(!inTable)metadata.append(periodTitle);
   metadata.append(el('p','Excel: '+(r.source_name||'источник не сохранён')));
   if(!inTable)metadata.append(el('p','Строк: '+show(r.rows)+' · Сумма: '+UI.fmt(r.amount,'amount')+' · Замечаний: '+show(r.warnings)));
   const actions=el('div',undefined,'report-card-actions');
-  if(!fromDatabases)actions.append(qualityAction(r));
+  actions.append(qualityAction(r));
   if(inTable&&hasBulkDeletion){
    const selectCell=el('td'),check=el('input');check.type='checkbox';
    check.checked=selectedReportIds.has(r.id);check.setAttribute('aria-label','Выбрать отчёт '+r.start+' — '+r.end+(r.source_name?' · '+r.source_name:''));
@@ -215,20 +231,20 @@ function init(){
   if(!inTable)card.append(actions);
   if(api.nativeDeleteReport){let deleting=false;const action=button('Удалить отчёт',async()=>{
    if(deleting||!current())return;deleting=true;action.disabled=true;
-   const destination=fromDatabases?' из '+databaseScope().target:'';
+   const destination=inTable?' из '+databaseScope().target:'';
    try{if(await window.confirm('Удалить отчёт '+r.start+' — '+r.end+destination+'?')!==true)return;
     if(!current())throw Error('Данные изменились. Обновите список отчётов.');
-    const pageBefore=reportIndex,rowBefore=card.sectionRowIndex,host=listPanel.parentElement;
+    const pageBefore=reportIndex;
     await api.nativeDeleteReport(rev,r.id);
     try{
      await UI.refresh();
-     if(inTable&&Number.isInteger(rowBefore)&&listPanel.parentElement===host&&reportListActive()&&workspaceState()?.workspace_token===token){
+     if(inTable&&reportListActive()&&workspaceState()?.workspace_token===token){
       const count=UI.snapshot?.reports;
       if(Number.isSafeInteger(count)){
        await loadReports(Math.min(pageBefore,Math.max(0,Math.ceil(count/LIMIT)-1)));
-       if(listPanel.parentElement===host&&reportListActive()&&workspaceState()?.workspace_token===token){
-        const rows=$('reports').querySelectorAll('tbody tr');
-        const next=rows[Math.min(rowBefore,rows.length-1)]?.querySelector('summary')||uploaded.querySelector('summary');
+       if(reportListActive()&&workspaceState()?.workspace_token===token){
+        const rows=$('reports').querySelectorAll('.report-record');
+        const next=rows[Math.min(position,rows.length-1)]?.querySelector('summary')||uploaded.querySelector('summary');
         next?.focus({preventScroll:true});next?.scrollIntoView({block:'nearest'});
        }
       }
@@ -239,8 +255,14 @@ function init(){
 
   if(r.shared_source_artifact)metadata.append(el('p','В контроле качества доступны общие замечания по исходному файлу.','muted small'));
   if(inTable){
-   const periodCell=el('td'),remarks=el('td',show(r.warnings)),menuCell=el('td');
-   periodCell.append(metadata);
+   const periodCell=el('td'),remarks=el('td',r.warnings===0?'Нет':show(r.warnings)),menuCell=el('td',undefined,'report-actions-cell');
+   const disclosure=el('details',undefined,'report-period'),trigger=el('summary');
+   const detailRow=el('tr',undefined,'report-details-row'),detailCell=el('td');
+   detailCell.colSpan=hasBulkDeletion?6:5;
+   metadata.id='reportDetails'+position;
+   trigger.setAttribute('aria-controls',metadata.id);
+   trigger.append(periodTitle);disclosure.append(trigger);periodCell.append(disclosure);
+   detailCell.append(metadata);detailRow.append(detailCell);
    if(r.warnings>0){
     const word={one:'замечание',few:'замечания',many:'замечаний',other:'замечания'}[plural.select(r.warnings)];
     const link=qualityAction(r,'⚠ '+r.warnings+' '+word);link.className='report-warning-link';remarks.replaceChildren(link);
@@ -251,6 +273,7 @@ function init(){
    }
    remarks.className='report-number';
    card.append(periodCell,el('td',show(r.rows),'report-number'),el('td',UI.fmt(r.amount,'amount'),'report-number'),remarks,menuCell);
+   return [card,detailRow];
   }
   return card;
  }
@@ -258,8 +281,7 @@ function init(){
   const rev=UI.revision,ticket=++reportTicket,root=$('reports'),token=workspaceState()?.workspace_token;
   updatePageSelection=null;
   const current=()=>live(rev,ticket,reportTicket)&&workspaceReady()&&workspaceState()?.workspace_token===token;
-  databaseLabel.hidden=!reportsInDatabases();
-  databaseLabel.textContent=databaseScope().label;
+  reportBaseLabel.textContent=databaseScope().label;
   if(!workspaceReady()){
    reportSummary=null;selectedReportIds.clear();syncDeletionActions();window.sqlRowScroll.reset(root);
    root.replaceChildren();status('reportCount','Активная база временно недоступна.');reportPageStatus.textContent='';return;
@@ -271,7 +293,7 @@ function init(){
    if(!current())return;
    if(!Array.isArray(rows)||rows.length>LIMIT)throw Error('Некорректная страница отчётов');
    reportSummary=summary;syncDeletionActions();
-   $('reportCount').textContent=summary.reports+' периодов · '+summary.rows+' строк · Итого: '+UI.fmt(summary.amount,'amount');
+   $('reportCount').textContent=summary.reports+' '+reportNoun(summary.reports)+' · '+summary.rows+' '+rowNoun(summary.rows)+' · Сумма: '+UI.fmt(summary.amount,'amount');
    root.replaceChildren();
    const table=el('table',undefined,'saved-reports-table'),head=el('thead'),header=el('tr'),body=el('tbody');
    const pageChecks=new Map();
@@ -305,12 +327,13 @@ function init(){
    for(const title of ['Период','Строки','Сумма','Замечания','Действия']){
     const th=el('th',title);th.scope='col';
     if(['Строки','Сумма','Замечания'].includes(title))th.className='report-number';
+    if(title==='Действия')th.className='report-actions-cell';
     if(title==='Сумма')th.title='Валюта в данных отчётов не указана.';
     header.append(th);
    }
    head.append(header);table.append(head,body);
    if(rows.length)root.append(table);
-   for(const r of rows){body.append(reportCard(r,rev,{inTable:true,pageChecks}));if(kinds[r.report_type]&&validDate(r.start))savedQualityPeriods.add(r.report_type+':'+r.start);}
+   for(const [position,r] of rows.entries()){body.append(...reportCard(r,rev,{position,pageChecks}));if(kinds[r.report_type]&&validDate(r.start))savedQualityPeriods.add(r.report_type+':'+r.start);}
    updatePageSelection?.();
    if($('qualitySource').value!=='pending')syncQualityPeriods();
    if(!rows.length)root.append(el('p','Отчёты не найдены.'));
@@ -367,11 +390,13 @@ function init(){
     const hasError=days.some(day=>day.invalid_reports>0||calendarDayError(day,dayPoints.get(day.date)));
     const hasWarnings=warnings>0||days.some(day=>day.warned);
     const kind=!hasSources?'missing':hasError?'error':complete&&!hasWarnings?'complete':'warn';
-    const label={missing:'Нет загруженных данных',error:'Есть ошибки в отчётах',warn:complete?'Есть замечания':'Полнота не подтверждена',complete:'Полнота подтверждена'}[kind];
+    const label={missing:'Нет отчётов',error:'Есть ошибки в отчётах',warn:complete?'Есть замечания':'Полнота не подтверждена',complete:'Полнота подтверждена'}[kind];
     const b=button('',()=>void openMonth(n,b,label));b.className='calendar-period calendar-'+kind;b.dataset.month=start.slice(0,7);b.setAttribute('aria-expanded','false');b.setAttribute('aria-controls','calendarDetails');
     const sources=['day','week','month'].filter(t=>days.some(d=>d[t+'_reports']>0)).map(t=>kinds[t]);
-    b.append(el('strong',monthName(n)),el('small',label),el('small','Дней: '+loaded+' · Пропусков: '+show(p?.missing)),el('small',hasWarnings&&!warnings?'Есть замечания по источникам':'Замечаний: '+warnings),el('small','Источники: '+(sources.join(', ')||'нет')));
+    b.append(el('strong',monthName(n)),el('small',label));
+    if(hasSources)b.append(el('small','Дней: '+loaded+' · Пропусков: '+show(p?.missing)),el('small',hasWarnings&&!warnings?'Есть замечания по источникам':'Замечаний: '+warnings),el('small','Источники: '+(sources.join(', ')||'нет')));
     if(p?.available_reports)b.append(el('small',(complete?'Дневные итоги: ':'Дневные, доступная часть: ')+UI.fmt((complete?p.total:p.available_total)?.count,'count')+' · '+UI.fmt((complete?p.total:p.available_total)?.amount,'amount')));
+    if(hasSources){const action=el('span','Открыть месяц →','calendar-month-action');action.setAttribute('aria-hidden','true');b.append(action);}
     $('reportCalendar').append(b);
    }
   }catch(error){if(live(rev,ticket,calendarTicket)){calendarStatus(year+' год · Не удалось прочитать календарь: '+String(error.message||error));$('reportCalendar').replaceChildren();clearDetails();}}
@@ -440,6 +465,15 @@ function init(){
  let previewRead=Promise.resolve();
  const savedQualityPeriods=new Set();
  const qualityActions=el('div',undefined,'actions');$('qualitySummary').after(qualityActions);
+ const qualityStats=el('div',undefined,'quality-stats'),qualityCategories=el('p',undefined,'muted small');
+ qualityCategories.id='qualityCategories';qualityCategories.hidden=true;
+ const qualityDataCard=el('div',undefined,'quality-data-card');qualityDataCard.hidden=true;
+ const qualityFilterSource=el('p',undefined,'muted small quality-filter-source');
+ const qualityCoverage=el('div',undefined,'quality-coverage');
+ qualityCoverage.id='qualityCoverage';
+ qualityCoverage.append(el('strong','Полнота периода не подтверждена'),el('p','Отсутствие замечаний само по себе не подтверждает полноту.','muted small'),
+  button('Открыть календарь →',()=>{void openUploadView('calendar');$('unifiedUploadCalendar').focus();}));
+ $('qualityTable').parentElement.append(qualityCoverage);
  function pendingPeriods(){
   const periods=new Set();
   if(review?.qualityPeriodMonths){
@@ -471,9 +505,23 @@ function init(){
   $('qualityPeriodHint').textContent=pending&&review&&(review.qualityPeriodsPartial===true||(!review.qualityPeriodMonths&&review.reportCount>(review.sampleReports?.length||0)))?'Календарь показывает часть подтверждённых периодов Excel. Другие даты задайте в полях «С» и «По».':'';
  }
  const periodHint=el('small',undefined,'muted');periodHint.id='qualityPeriodHint';$('qualityPeriod').after(periodHint);
- for(const [id,label] of [['qualitySearch','Поиск замечаний'],['qualityReportSource','Файл источника']]){const field=el('label',label),input=el('input');input.id=id;input.type='search';input.maxLength=1024;field.append(input);$('qualityType').parentElement.parentElement.append(field);}
+ const qualityFilters=$('qualityType').parentElement.parentElement,qualityDetails=el('details',undefined,'quality-extra-filters'),qualityExtraFields=el('div',undefined,'extended-filters');
+ qualityDetails.append(el('summary','Дополнительные фильтры'),qualityExtraFields);
+ for(const [id,label] of [['qualitySearch','Поиск замечаний'],['qualityReportSource','Файл источника']]){const field=el('label',label),input=el('input');input.id=id;input.type='search';input.maxLength=1024;field.append(input);qualityExtraFields.append(field);}
  $('qualityType').replaceChildren();for(const [value,label] of [['all','Все проблемы'],...Object.entries(types)]){const o=el('option',label);o.value=value;$('qualityType').append(o);}
- for(const [id,title]of [['qualityFrom','С'],['qualityTo','По']]){const field=el('label',title),input=el('input');input.id=id;input.type='date';field.append(input);$('qualityType').parentElement.parentElement.append(field);input.addEventListener('change',()=>{qualityReportId=null;$('qualityPeriod').value='all';syncQualityCalendar();qualityOffset=0;void loadQuality();});}
+ for(const [id,title]of [['qualityFrom','С'],['qualityTo','По']]){const field=el('label',title),input=el('input');input.id=id;input.type='date';field.append(input);qualityExtraFields.append(field);input.addEventListener('change',()=>{qualityReportId=null;$('qualityPeriod').value='all';syncQualityCalendar();qualityOffset=0;void loadQuality();});}
+ qualityFilters.append(qualityDetails);
+ if(uploadPanels.quality){
+  const sourceLabel=$('qualitySource').parentElement,description=uploadPanels.quality.querySelector('p');
+  qualityExtraFields.prepend(sourceLabel);
+  if(description)qualityDetails.append(description);
+  qualityFilters.append(qualityFilterSource);
+  qualityFilters.before(qualityStats);
+  qualityStats.append($('qualitySummary'),qualityCategories);
+  $('qualitySummary').setAttribute('aria-describedby',qualityCategories.id);
+  $('qualityTable').before(qualityDataCard);
+  qualityDataCard.append($('qualityTable'),$('qualityPage').parentElement);
+ }
  function qualityFilter(){
   const period=$('qualityPeriod').value,exact=period==='all'?null:period.split(':');
   return {...(qualityReportId?{report_id:qualityReportId}:{}),from:exact?exact[1]:$('qualityFrom').value||null,to:exact?exact[1]:$('qualityTo').value||null,report_type:exact?exact[0]:null,
@@ -540,6 +588,9 @@ function init(){
  async function loadQuality(){
   clearReportFilter.hidden=!qualityReportId;
   const rev=UI.revision,ticket=++qualityTicket,pending=$('qualitySource').value==='pending',checked=review;
+  qualityCoverage.hidden=pending;
+  qualityDataCard.hidden=true;qualityCategories.hidden=true;qualityCategories.textContent='';
+  qualityFilterSource.textContent=pending?'Источник: предпросмотр импорта':'Источник: сохранённые отчёты';
   qualityActions.replaceChildren();$('qualityTable').replaceChildren();
   status('qualityPage','');status('qualitySummary','Загрузка замечаний…');
   if(pending&&!checked){window.sqlRowScroll?.reset($('qualityTable'));status('qualitySummary','Сначала проверьте Excel.');return;}
@@ -561,7 +612,9 @@ function init(){
    if(result.issues.length)renderQualityIssues(result.issues);
    const categories=Object.entries(result.counts).map(([key,n])=>(Object.hasOwn(types,key)?types[key]:'Другие замечания')+': '+n).join(' · ');
    const found=(pending?'Предпросмотр · ':'')+(result.total?'Найдено: '+result.total:'Замечаний по выбранным условиям нет');
-   status('qualitySummary',[found,categories,'Отсутствие замечаний само по себе не подтверждает полноту'].filter(Boolean).join('. ')+'.');
+   status('qualitySummary',result.total?found:found+'.');
+   qualityCategories.textContent=categories;qualityCategories.hidden=!categories;
+   qualityDataCard.hidden=!result.total&&!result.issues.length;
    if(result.total){
     const save=button('Скачать CSV',async()=>{
      if(!current()||save.disabled)return;save.disabled=true;
@@ -608,15 +661,20 @@ function init(){
  }
  const inspectHint=el('p',undefined,'muted small');inspectHint.id='inspectFileHint';
  const layoutCards=el('div',undefined,'upload-layout-cards');
- layoutCards.setAttribute('role','group');layoutCards.setAttribute('aria-label','Примеры структуры Excel');
- for(const [value,title,rows] of [
+ layoutCards.setAttribute('role','group');layoutCards.setAttribute('aria-label','Выбор структуры Excel');
+ const layoutExamples=[
   ['daily-wide','Названия слева, периоды в столбцах',[['Работа','Период 1','Период 2'],['А','Кол. / Σ','Кол. / Σ']]],
   ['legacy','Названия повторяются для каждого периода',[['Период 1','Период 2'],['А · Кол. / Σ','Б · Кол. / Σ']]]
- ]){
+ ];
+ function layoutDiagram(rows){
+  const diagram=el('span',undefined,'upload-layout-diagram');
+  for(const cells of rows){const row=el('span');for(const cell of cells)row.append(el('span',cell));diagram.append(row);}
+  return diagram;
+ }
+ for(const [value,title,rows] of layoutExamples){
   const card=button(title,()=>{$('importFormat').value=value;formatChanged();});
   card.dataset.layout=value;
-  const diagram=el('span',undefined,'upload-layout-diagram');diagram.setAttribute('aria-hidden','true');
-  for(const cells of rows){const row=el('span');for(const cell of cells)row.append(el('span',cell));diagram.append(row);}
+  const diagram=layoutDiagram(rows);diagram.setAttribute('aria-hidden','true');
   card.append(diagram);layoutCards.append(card);
  }
  function updateImportStep(){
@@ -626,6 +684,9 @@ function init(){
    step.setAttribute('aria-current',index===activeStep?'step':'false');
    step.dataset.complete=String(index<activeStep);
   });
+  const parameters=$('uploadParameterCard'),examples=$('uploadStructureExamples');
+  if(parameters)parameters.hidden=!sourcePath;
+  if(examples)examples.hidden=Boolean(sourcePath||$('uploadFilePicker').hidden);
   inspectHint.textContent=!sourcePath?'Сначала выберите файл.':!layout?'Сначала выберите структуру Excel.':'';
   $('inspectFile').className='button '+(sourcePath&&layout&&!review?'primary':'secondary');
   const save=$('saveImport');
@@ -775,8 +836,8 @@ function init(){
   event?.preventDefault();event?.stopImmediatePropagation?.();if(importBusy)return;
   let ticket=sourceTicket,retargeting=false;importBusy=true;importLock();
   try{const path=requestedPath||await api.chooseWideXlsx();if(ticket!==sourceTicket)return;if(!path){status('unifiedImportStatus','Выбор файла отменён.');return;}
-   ticket=++sourceTicket;retargeting=true;sourceWasChecked=false;sourceFolderContext=null;resetReview();const previousPath=sourcePath;
-   sourcePath=null;sheets=[];
+   ticket=++sourceTicket;retargeting=true;sourceWasChecked=false;sourceFolderContext=null;const previousPath=sourcePath;
+   sourcePath=null;sheets=[];resetReview('');updateSelectedBook();
    const context=await api.nativeImportFolderContext(path);if(ticket!==sourceTicket)return;
    const rule=context?.rule;
    if(rule||(previousPath&&previousPath!==path))clearSourceOverrides();
@@ -952,13 +1013,15 @@ function init(){
   if(!panel)return;
   const heading=panel.querySelector('h2'),intro=panel.querySelector('p');
   heading.textContent='Загрузка отчётов';
+  heading.id='uploadHeading';
   intro.textContent='Выберите книгу Excel, проверьте периоды и сохраните отчёты в активную базу.';
-  const layout=el('div',undefined,'upload-layout'),source=el('section'),parameters=el('section'),result=el('section');
+  const layout=el('div',undefined,'upload-layout'),source=el('section'),parameters=el('section'),result=el('section'),examples=el('section');
   source.id='uploadEntryCard';parameters.id='uploadParameterCard';result.id='uploadReviewCard';
+  examples.id='uploadStructureExamples';
   source.append(el('h3','Файл Excel'));parameters.append(el('h3','Структура и лист'));result.append(el('h3','Результат проверки'));
   const fileField=$('excelFile').closest('.import-file-field'),fileGrid=fileField.parentElement;
   const folder=$('desktopSource'),hint=el('p',undefined,'muted small');
-  const filePicker=el('div',undefined,'import-grid upload-file-picker');filePicker.append(fileField);
+  const filePicker=el('div',undefined,'import-grid upload-file-picker');filePicker.id='uploadFilePicker';filePicker.append(fileField);
   const modes=el('div',undefined,'actions upload-sources');
   modes.setAttribute('role','group');modes.setAttribute('aria-label','Источник Excel');
   const one=button('Один файл',()=>showSource(false)),many=button('Из папки',()=>showSource(true));
@@ -968,34 +1031,44 @@ function init(){
    if(folder)folder.hidden=!fromFolder;
    one.setAttribute('aria-pressed',String(!fromFolder));many.setAttribute('aria-pressed',String(fromFolder));
    hint.textContent=fromFolder?'Выберите папку и откройте нужную книгу для проверки. Для регулярных загрузок можно настроить правило файла.':'Выберите одну книгу .xlsx с компьютера.';
+   examples.hidden=Boolean(sourcePath||fromFolder);
   }
   if(folder)source.append(modes);
   source.append(hint,filePicker);
   if(folder)source.append(folder);
   showSource(false);
-  const book=el('p',undefined,'upload-selected-book');book.id='uploadSelectedBook';book.hidden=true;source.append(book);
+  const book=el('p',undefined,'upload-selected-book');book.id='uploadSelectedBook';book.hidden=true;source.append(book,importStatus);
+  const exampleGrid=el('div',undefined,'upload-layout-cards');
+  for(const [,title,rows] of layoutExamples){
+   const card=el('div',undefined,'upload-structure-example');card.append(el('strong',title),layoutDiagram(rows));exampleGrid.append(card);
+  }
+  examples.append(el('h3','Примеры структуры Excel'),exampleGrid);
   const inspect=$('inspectFile'),save=$('saveImport'),actions=inspect.parentElement;
   inspect.setAttribute('aria-describedby','inspectFileHint');
-  parameters.append(fileGrid,layoutCards,$('importDateEvidence'),$('dailyWideOptions'),$('ordinaryImportHint'),$('importAdvanced'),inspectHint,inspect,importStatus);
+  parameters.append(fileGrid,layoutCards,$('importDateEvidence'),$('dailyWideOptions'),$('ordinaryImportHint'),$('importAdvanced'),inspectHint,inspect);
   result.append($('importPreview'),$('replaceExisting').parentElement,acknowledgements,save);
-  actions.remove();layout.append(stepLabel,source,parameters,result);intro.after(layout);
+  actions.remove();layout.append(stepLabel,source,examples,parameters,result);intro.after(layout);updateImportStep();
  }
  function folderControls(){
   if(!api.list||!api.chooseFolder)return;
-  const panel=el('section');panel.id='desktopSource';panel.setAttribute('aria-label','Папка Excel');
+  const panel=el('section');panel.id='desktopSource';panel.setAttribute('aria-labelledby','sourceFolderHeading');
+  const heading=el('h4','Загрузка отчётов из папки');heading.id='sourceFolderHeading';
+  const toolbar=el('div',undefined,'folder-source-toolbar');toolbar.append(heading);panel.append(toolbar);
   window.unifiedReports.openSource=async path=>{await openUploadView('import');await chooseSource(null,path);if(sourcePath===path){const next=$('inspectFile').disabled?$('importFormat'):$('inspectFile');next.focus?.();}};
   function text(tag,id,value){const node=el(tag,value);node.id=id;panel.append(node);return node;}
-  const label=el('label',undefined,'checkline'),toggle=el('input');toggle.id='sourceAutoImport';toggle.type='checkbox';label.append(toggle,el('span','Автоматически добавлять новые проверенные отчёты в этом сеансе'));panel.append(label);
+  const label=el('label',undefined,'checkline'),toggle=el('input');toggle.id='sourceAutoImport';toggle.type='checkbox';label.append(toggle,el('span','Автоматически добавлять новые проверенные отчёты в этом сеансе'));
   const autoStatus=text('p','sourceAutoStatus','Автоимпорт включается на текущий сеанс. Для файла нужно сохранённое правило. Замены, пересечения периодов и замечания требуют ручной проверки.');
   const lastSync=text('p','sourceFolderLastSync','');lastSync.hidden=true;
-  const actions=el('div',undefined,'actions');for(const [id,title] of [['sourceFolderChoose','Выбрать папку Excel'],['sourceFolderRefresh','Обновить список']]){const b=button(title,()=>{});b.id=id;actions.append(b);}panel.append(actions);
+  const actions=el('div',undefined,'actions');for(const [id,title] of [['sourceFolderChoose','Выбрать папку Excel'],['sourceFolderRefresh','Обновить список']]){const b=button(title,()=>{});b.id=id;actions.append(b);}toolbar.append(actions);
   for(const [id,value] of [['sourceFolderLocation','Папка не выбрана.'],['sourceFolderCount',''],['sourceFolderStatus','']])text('p',id,value);
   const editor=el('details');editor.id='sourceRuleEditor';editor.append(el('summary','Правило выбранного файла'));const selectedFile=el('p','Выберите файл для настройки правила.');selectedFile.id='sourceRuleFile';editor.append(selectedFile);const fields=el('div',undefined,'import-grid');
   for(const [id,title,options] of [['sourceRuleType','Период отчёта',[['day','День'],['week','Неделя'],['month','Месяц']]],['sourceRuleFormat','Показатели в Excel',[['legacy','Свои для каждого периода'],['auto','Определить по заголовкам'],['period-pairs','Единый список показателей']]]]){const label=el('label',title),s=el('select');s.id=id;for(const [v,t]of options){const o=el('option',t);o.value=v;s.append(o);}label.append(s);fields.append(label);}
   for(const [id,title,type] of [['sourceRuleStart','Первая дата','date'],['sourceRuleSheet','Лист Excel','text'],['sourceRuleYear','Год в заголовках','number']]){const label=el('label',title),input=el('input');input.id=id;input.type=type;label.append(input);fields.append(label);}editor.append(fields);
   const save=button('Сохранить правило',()=>{});save.id='sourceRuleSave';const ruleStatus=el('p');ruleStatus.id='sourceRuleStatus';editor.append(save,ruleStatus);
   const wrap=el('div',undefined,'table-scroll'),table=el('table'),head=el('thead'),tr=el('tr');for(const title of ['Файл','Размер','Состояние импорта','Действие'])tr.append(el('th',title));head.append(tr);table.append(head);const rows=el('tbody');rows.id='sourceFolderRows';table.append(rows);wrap.append(table);panel.append(wrap);
-  panel.append(label,autoStatus,lastSync,editor);
+  const automatic=el('div',undefined,'folder-auto-import');
+  automatic.append(label,autoStatus,lastSync);
+  panel.append(automatic,editor);
   const importFields=$('excelFile').closest?.('.import-grid');
   if(importFields)importFields.after(panel);else (uploadPanels.import||$('upload')).append(panel);
   // Reuse the audited session/lease and checked-rule controllers after their
@@ -1005,7 +1078,8 @@ function init(){
  window.nativeWorkspaceRefresh=async()=>{await UI.refresh();return true;};
  UI.onSnapshot(snapshot=>{
   selectedReportIds.clear();reportSummary=null;syncDeletionActions();
-  databaseLabel.textContent=databaseScope().label;
+  const databaseVisible=databaseSummary&&$('refNative')?.dataset.panel==='databases';
+  if(databaseVisible)void loadDatabaseSummary();
   const folder=activeWorkspace();
   if(folder!==workspaceFolder){
    workspaceFolder=folder;sourceWasChecked=false;++sourceTicket;sourcePath=null;sourceFolderContext=null;sheets=[];wideSheetRows=[];
@@ -1013,11 +1087,11 @@ function init(){
   }
   ++generation;++reportTicket;++calendarTicket;++qualityTicket;++detailTicket;qualityReportId=null;savedQualityPeriods.clear();syncQualityPeriods();if(!snapshot){window.sqlRowScroll?.reset($('reports'));window.sqlRowScroll?.reset($('qualityTable'));qualityActions.replaceChildren();reportPageStatus.textContent='Данные обновляются';resetReview();status('unifiedImportStatus',sourceWasChecked?'Обновление данных. Проверьте Excel заново.':'');$('reports').replaceChildren();$('reportCalendar').replaceChildren();$('calendarDetails').replaceChildren();$('qualityTable').replaceChildren();$('qualityPrev').disabled=$('qualityNext').disabled=true;return;}reportIndex=0;qualityOffset=0;resetReview();status('unifiedImportStatus',sourceWasChecked?'Данные обновлены. Перед импортом выполните новую проверку.':'');
   const selected=$('qualityOrg').value;$('qualityOrg').replaceChildren();for(const [value,label]of [['all','Все подразделения'],...(snapshot.org_names||[]).map(v=>[v,v])]){const o=el('option',label);o.value=value;$('qualityOrg').append(o);}$('qualityOrg').value=(snapshot.org_names||[]).includes(selected)?selected:'all';
-  void refreshUpload();
+  if(!databaseVisible)void refreshUpload();
  });
- async function refreshUpload(){if(reportsInDatabases())return reportListActive()?loadReports():undefined;if(uploadMode==='calendar')return loadCalendar();if(uploadMode==='list')return loadReports();if(uploadMode==='quality')return loadQuality();}
+ async function refreshUpload(){if(uploadMode==='calendar')return loadCalendar();if(uploadMode==='list'&&reportListActive())return loadReports();if(uploadMode==='quality')return loadQuality();}
  UI.onView('upload',()=>openUploadView('import'));
- if(databases)UI.onView('databases',openDatabaseReports);
+ if(databaseSummary)UI.onView('databases',loadDatabaseSummary);
  importLock();formatChanged();folderControls();buildUploadLayout();status('unifiedImportStatus','');void openUploadView('import');
  window.unifiedReports.refresh=refreshUpload;window.unifiedReports.openView=openUploadView;
 }

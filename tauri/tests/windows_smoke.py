@@ -16,7 +16,7 @@ from reference_smoke import check_reference
 from reference_catalog import check_reference_catalog
 from reference_import_flow import check_reference_import_flow
 from reference_window_size import set_client_width
-from reference_data_smoke import check_reference_data, choose_calendar_date, select_filter_period
+from reference_data_smoke import apply_filter_edits, check_reference_data, choose_calendar_date, select_filter_period
 from reference_gallery import write_reference_gallery
 from reference_print_probe import probe_reference_print
 from reference_print_changes import check_print_all_changes
@@ -458,8 +458,6 @@ def check_runtime(page):
     expect(analytics).to_be_focused()
     navigate(page,'dashboard')
     fold=common_filters(page)
-    if not fold.locator('.filter-more').evaluate('el=>el.open'):
-        fold.locator('.filter-more > summary').click()
     select=fold.locator('#referenceSource')
     select.focus();select.press('Enter');select.press('Escape')
     assert select.evaluate('el => document.activeElement===el')
@@ -731,7 +729,7 @@ def check_cancelled_management_confirmations(page, confirmations):
     start,end=card.get_attribute('data-start'),card.get_attribute('data-end')
     card.locator('summary[aria-label]').click()
     confirmations.cancel_only(card.get_by_role('button',name='Удалить отчёт',exact=True),
-        'Удалить отчёт '+start+' — '+end+'?')
+        'Удалить отчёт '+start+' — '+end+' из личной базы?')
     assert confirmations.revision()==revision
     after=api(page,'nativeSettingsBootstrap')
     assert after==before,('Cancelled management confirmations changed SQLite snapshot',before,after)
@@ -740,7 +738,7 @@ def check_cancelled_management_confirmations(page, confirmations):
 def check_report_views(page):
     page.locator('#unifiedUploadList').click()
     wait_for_text(page,'[data-sql-pager="reports"] [data-page-range]','1–50 из 366')
-    rows=page.locator('#reports tbody tr')
+    rows=page.locator('#reports tbody .report-record')
     assert rows.count()==50
     first=rows.first.locator('strong').inner_text()
     assert '31 декабря 2024' in first
@@ -891,6 +889,7 @@ def open_daily_overview(page, stamp):
         filters.locator(':scope > summary').click()
     select_filter_period(filters, 'День', 'single')
     choose_calendar_date(page,filters.locator('[data-date="start"]'),stamp)
+    apply_filter_edits(page)
     wait_for_app_state(page,'window.referenceFilters.scope?.displayFrom==='+json.dumps(stamp),'Shared day selected')
     navigate(page,'dashboard')
     wait_for_app_state(page,'window.unifiedUI.scope?.displayType==="day" && window.unifiedUI.scope?.from==='+json.dumps(stamp),'Daily SQLite overview')
@@ -986,6 +985,7 @@ def check_filtered_zero_chart(page, temporary, output):
     select_filter_period(filters, 'День', 'range')
     choose_calendar_date(page,filters.locator('[data-date="start"]'),'2019-01-01')
     choose_calendar_date(page,filters.locator('[data-date="end"]'),'2019-01-04')
+    apply_filter_edits(page)
     navigate(page,'chartPanel')
     page.locator('#chartBreakdown').select_option('works')
     page.locator('[data-reference-line]').click()
@@ -1119,10 +1119,9 @@ def check_partial_amount_charts(page, temporary, output):
     select_filter_period(filters,'День','range')
     choose_calendar_date(page,filters.locator('[data-date="start"]'),'2018-01-01')
     choose_calendar_date(page,filters.locator('[data-date="end"]'),'2018-01-03')
-    if not filters.locator('.filter-more').evaluate('el=>el.open'):
-        filters.locator('.filter-more > summary').click()
     filters.locator('[data-measure]').select_option('amount')
     filters.locator('#sum-base').select_option('prev')
+    apply_filter_edits(page)
     wait_for_app_state(page,
         'window.unifiedUI.scope?.baseFrom==="2017-12-29" && window.unifiedUI.scope?.baseTo==="2017-12-31"',
         'Partial analytics baseline matches the missing three-day interval')
@@ -1662,7 +1661,10 @@ def check_delete_without_backup(page, temporary, confirmations):
     files={p.name for p in database.parent.glob('*.sqlite3')}
     stored=backup_contents(database)
     navigate(page,'databases')
-    expect(page.locator('#databases #unifiedReportDatabase')).to_have_text('Личная база')
+    expect(page.locator('#databaseReportSummary')).to_contain_text('Личная база · ')
+    expect(page.locator('#databases #unifiedSavedReports')).to_have_count(0)
+    page.locator('#databaseReportList').click()
+    expect(page.locator('#unifiedUploadList')).to_have_attribute('aria-pressed','true')
     loaded=page.locator('#uploadedReports')
     if not loaded.evaluate('node=>node.open'):
         loaded.locator(':scope > summary').click()
@@ -1726,6 +1728,7 @@ def check_delete_without_backup(page, temporary, confirmations):
 
     clear_snapshot=api(page,'nativeSettingsBootstrap')
     clear_revision=clear_snapshot['revision']
+    navigate(page,'databases')
     clear_report_confirmation(page,confirmations,clear_snapshot['reports'],accept=True)
     wait_for_app_state(page,
         "typeof window.unifiedUI.snapshot?.reports==='number' && window.unifiedUI.snapshot.reports===0",
@@ -2158,7 +2161,7 @@ def run():
                 report['checks'].append('Opt-in scheduled SQLite backup is available for verified restore and disabling it retains the last successful copy')
                 navigate(page,'upload')
                 page.locator('#unifiedUploadQuality').click()
-                wait_for_text(page,'#qualitySummary','Отсутствие замечаний само по себе не подтверждает полноту',90_000)
+                wait_for_text(page,'#qualityCoverage','Отсутствие замечаний само по себе не подтверждает полноту',90_000)
                 assert page.locator('#qualityTable tbody tr').count()<=50
                 expect(page.locator('#qualitySummary')).to_be_visible()
                 expect(page.locator('#uploadedReports > summary')).to_be_hidden()

@@ -4,6 +4,7 @@ Called by windows_smoke.py on an isolated installed WebView2, both before and
 after real synthetic XLSX import. Never replace native APIs or write storage.
 """
 import json
+from datetime import date, timedelta
 from math import isfinite
 from pathlib import Path
 
@@ -228,7 +229,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         page.locator('#unifiedUploadQuality').click()
         status = page.locator('#qualitySummary')
         # Successful empty and populated queries both explain the coverage limit.
-        expect(status).to_contain_text('Отсутствие замечаний само по себе не подтверждает полноту', timeout=TIMEOUT)
+        expect(page.locator('#qualityCoverage')).to_contain_text('Отсутствие замечаний само по себе не подтверждает полноту', timeout=TIMEOUT)
         has_issues = 'Найдено:' in status.inner_text()
         export_available('#qualityExportCsv', has_issues, '04-quality-csv-availability')
         inventory.append({'step': '04-quality-advice-availability', 'available': has_issues,
@@ -328,7 +329,6 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         top_fold = page.locator('#reportShell .filter-fold')
         if not screenshot_scope:
             expect(top_fold).to_have_js_property('open', False)
-            expect(top_fold.locator('.filter-more')).to_have_js_property('open', False)
             expect(page.locator('#s1 .metrics-grid' if has_reports else '#summaryEmpty')).to_be_in_viewport()
             assert page.locator('#s1 h1').evaluate('el => parseFloat(getComputedStyle(el).fontSize) <= 28')
         assert page.evaluate('window.unifiedUI.snapshot.reports > 0') is bool(has_reports)
@@ -339,16 +339,12 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             # The last report may fall in a partial calendar week (31 December
             # 2024 is a Tuesday). Use the preceding complete week for real row
             # drilldowns; partial and empty intervals have separate data checks.
-            initial_fold = page.locator('#reportShell .filter-fold')
-            if not initial_fold.evaluate('(node) => node.open'):
-                initial_fold.locator(':scope > summary').click()
-            complete_week = page.locator('#reportShell .quick-actions').get_by_role('button', name='Прошлая неделя', exact=True)
-            expect(complete_week).to_be_enabled(timeout=TIMEOUT)
-            complete_week.click()
+            start = date.fromisoformat(page.evaluate('window.referenceFilters.scope.displayFrom'))
+            common_period(page, 'Неделя', (start - timedelta(days=7)).isoformat())
         else:
             top_fold.locator(':scope > summary').click()
-            expect(top_fold.locator('[data-presets-reason]')).to_have_text('Нет дневных отчётов.')
-            expect(top_fold.locator('.quick-actions button').first).to_be_disabled()
+            expect(top_fold.locator('[data-period-status]')).to_have_text('Нет дневных отчётов.')
+            expect(top_fold.locator('[data-apply-filters]')).to_be_disabled()
             top_fold.locator(':scope > summary').click()
         # Preserve the initial overview, including the header, before any panel scroll.
         page.evaluate('window.scrollTo(0, 0)')
@@ -424,35 +420,42 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         expect(page.locator('#inspectFile')).to_be_disabled()
         expect(page.locator('#saveImport')).to_be_disabled()
         expect(page.locator('#excelFile')).to_be_attached()
-        layout = page.locator('#importFormat')
-        if not layout.input_value():
-            expect(page.locator('#importAdvanced')).to_be_hidden()
-        layout.select_option('legacy')
-        expect(page.locator('#importAdvanced')).to_be_visible()
-        mapping = page.locator('#importMappingMode')
-        mapping_summary = page.locator('#upload').get_by_text('Столбцы и даты каждого набора', exact=True)
-        if not mapping_summary.evaluate('(node) => node.parentElement.open'):
-            mapping_summary.click()
-        expect(mapping).to_be_visible()
-        mapping.select_option('manual')
-        expect(page.locator('#importManualWrap')).to_be_visible()
-        page.locator('#addImportMapping').click()
-        expect(page.locator('#importColumnMappings').get_by_role('button', name='Удалить набор', exact=True)).to_have_count(2)
-        page.locator('#importColumnMappings').get_by_role('button', name='Удалить набор', exact=True).last.click()
-        expect(page.locator('#importColumnMappings').get_by_role('button', name='Удалить набор', exact=True)).to_have_count(1)
-        mapping.select_option('auto')
-        expect(page.locator('#importManualWrap')).not_to_be_visible()
-        page.locator('#importFormat').select_option('daily-wide')
-        expect(page.locator('#dailyWideOptions')).to_be_visible()
-        page.locator('#unifiedYearDetails > summary').click()
-        year_trigger = page.locator('#dailyYear + .ref-calendar-field')
-        calendar(year_trigger, '05-wide-year', 'years')
-        layout.select_option('legacy')
-        for kind in ('week', 'month', 'day'):
-            page.locator('#importType').select_option(kind)
-            expect(layout.locator('option[value="legacy"]')).to_have_text('Свои для каждого периода')
-        date_trigger = page.locator('#importWeek + .ref-calendar-field')
-        calendar(date_trigger, '06-import-day', 'days')
+        if page.locator('#uploadParameterCard').is_visible():
+            layout = page.locator('#importFormat')
+            if page.locator('#editImportLayout').is_visible():
+                page.locator('#editImportLayout').click()
+            if not layout.input_value():
+                expect(page.locator('#importAdvanced')).to_be_hidden()
+            layout.select_option('legacy')
+            expect(page.locator('#importAdvanced')).to_be_visible()
+            mapping = page.locator('#importMappingMode')
+            mapping_summary = page.locator('#importAdvanced > summary')
+            if not mapping_summary.evaluate('(node) => node.parentElement.open'):
+                mapping_summary.click()
+            expect(mapping).to_be_visible()
+            mapping.select_option('manual')
+            expect(page.locator('#importManualWrap')).to_be_visible()
+            page.locator('#addImportMapping').click()
+            expect(page.locator('#importColumnMappings').get_by_role('button', name='Удалить набор', exact=True)).to_have_count(2)
+            page.locator('#importColumnMappings').get_by_role('button', name='Удалить набор', exact=True).last.click()
+            expect(page.locator('#importColumnMappings').get_by_role('button', name='Удалить набор', exact=True)).to_have_count(1)
+            mapping.select_option('auto')
+            expect(page.locator('#importManualWrap')).not_to_be_visible()
+            page.locator('#importFormat').select_option('daily-wide')
+            expect(page.locator('#dailyWideOptions')).to_be_visible()
+            page.locator('#unifiedYearDetails > summary').click()
+            year_trigger = page.locator('#dailyYear + .ref-calendar-field')
+            calendar(year_trigger, '05-wide-year', 'years')
+            layout.select_option('legacy')
+            for kind in ('week', 'month', 'day'):
+                page.locator('#importType').select_option(kind)
+                expect(layout.locator('option[value="legacy"]')).to_have_text('Свои для каждого периода')
+            date_trigger = page.locator('#importWeek + .ref-calendar-field')
+            calendar(date_trigger, '06-import-day', 'days')
+        else:
+            expect(page.locator('#uploadStructureExamples')).to_be_visible()
+            expect(page.locator('#uploadParameterCard')).to_be_hidden()
+            expect(page.locator('#inspectFile')).to_be_hidden()
         record('07-import', page.locator('#toolsPage'))
         check_calendar_position = switch_in_place(page.locator('#unifiedUploadCalendar'), keyboard=True)
         report_year = page.locator('#referenceReportYear')
@@ -765,9 +768,6 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         expect(baseline).to_have_value(baseline_before)
         focused(baseline)
 
-        more = fold.locator('.filter-more')
-        if not more.evaluate('el=>el.open'):
-            more.locator('summary').press('Enter')
         for kind in ['orgs', 'works']:
             picker = page.locator(f'#reportShell [data-pick="{kind}"]')
             before = picker.inner_text()
@@ -791,9 +791,6 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             focused(picker)
             expect(picker).to_have_text(before)
 
-        page.keyboard.press('Escape')
-        expect(more).to_have_js_property('open', False)
-        expect(more.locator(':scope > summary')).to_be_focused()
         page.keyboard.press('Escape')
         assert not fold.evaluate('(node) => node.open')
         focused(fold.locator(':scope > summary'))
@@ -870,8 +867,6 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             check_filter_placement(page, record)
             page.evaluate('window.referenceFilters.openFilters()')
             works = page.locator('#reportShell [data-pick="works"]')
-            if not works.is_visible():
-                page.locator('#reportShell .filter-more > summary').click()
             works.click()
             search = page.get_by_role('searchbox', name='Найти работу')
             expect(search).to_be_focused()

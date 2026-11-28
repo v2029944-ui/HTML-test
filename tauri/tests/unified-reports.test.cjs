@@ -14,7 +14,7 @@ function mount(overrides={}){
   querySelectorAll(s){const all=this.children.flatMap(x=>x&&typeof x==='object'?[x,...x.querySelectorAll('*')]:[]);if(s==='*')return all;if(s==='button')return all.filter(x=>x.tag==='button');if(s==='input,select,textarea,button')return all.filter(x=>['input','select','textarea','button'].includes(x.tag));if(s==='[data-mapping]')return all.filter(x=>x.dataset.mapping);if(s==='input[data-ordinal]')return all.filter(x=>x.tag==='input'&&x.dataset.ordinal!==undefined);return [];}
   querySelector(s){return this.querySelectorAll('*').find(x=>s==='[data-field="'+x.dataset.field+'"]')||null;}
  }
- const ids=['reports','reportCount','upload','databases','refNative','calendarDetails','reportCalendar','calendarRange','calendarPrev','calendarNext','qualitySource','qualityPeriod','qualityOrg','qualityType','qualityTable','qualitySummary','qualityPage','qualityPrev','qualityNext','qualityHeading','reportPeriods','uploadedReports','importAdvanced','replaceExisting','importPreview','excelFile','importFormat','importType','importWeek','importMonth','sheetSelect','dailyYear','importMappingMode','inspectFile','saveImport','dailyWideOptions','weekStartLabel','monthStartLabel','importDateCaption','importManualWrap','importColumnMappings','addImportMapping','excelFileStatus','dailySheetChoices','importPeriodDates','saveDailyFolderRule'];
+ const ids=['reports','reportCount','upload','databases','databaseReportSummary','databaseReportCoverage','refNative','calendarDetails','reportCalendar','calendarRange','calendarPrev','calendarNext','qualitySource','qualityPeriod','qualityOrg','qualityType','qualityTable','qualitySummary','qualityPage','qualityPrev','qualityNext','qualityHeading','reportPeriods','uploadedReports','importAdvanced','replaceExisting','importPreview','excelFile','importFormat','importType','importWeek','importMonth','sheetSelect','dailyYear','importMappingMode','inspectFile','saveImport','dailyWideOptions','weekStartLabel','monthStartLabel','importDateCaption','importManualWrap','importColumnMappings','addImportMapping','excelFileStatus','dailySheetChoices','importPeriodDates','saveDailyFolderRule'];
  const root=new E();for(const id of ids){const e=new E(id.includes('File')?'input':'div');e.id=id;const p=new E();root.append(p);p.append(e);}
  const filterRoot=new E(),qualityLabel=new E();filterRoot.append(qualityLabel);qualityLabel.append(nodes.qualityType);
  Object.assign(nodes.importFormat,{value:'legacy'});nodes.importType.value='day';nodes.importWeek.value='2024-01-01';nodes.importMappingMode.value='auto';nodes.qualitySource.value='saved';for(const id of ['qualityPeriod','qualityOrg','qualityType'])nodes[id].value='all';
@@ -200,7 +200,8 @@ test('quality date fields, individual saved periods and all-period reset match t
  await ui.refresh();
  const {qualityPeriod:period,qualityFrom:from,qualityTo:to}=ui.nodes;
  await ui.nodes.reports.querySelectorAll('button').find(b=>b.textContent==='Контроль качества').click();await flush();
- assert.equal(ui.nodes.qualitySummary.textContent,'Замечаний по выбранным условиям нет. Отсутствие замечаний само по себе не подтверждает полноту.');
+ assert.equal(ui.nodes.qualitySummary.textContent,'Замечаний по выбранным условиям нет.');
+ assert.match(text(ui.nodes.qualityCoverage),/Отсутствие замечаний само по себе не подтверждает полноту/);
  assert.deepEqual([from.value,to.value,calls.at(-1).from,calls.at(-1).to],Array(4).fill('2024-02-26'));
  from.value='2024-02-01';await from.fire('change');await flush();
  assert.equal(calls.at(-1).from,'2024-02-01');assert.equal(period.children[0].textContent,'Диапазон по датам');
@@ -313,7 +314,7 @@ test('confirmed import is invalidated by changed revision or background snapshot
 });
 async function deletableReport(){
  const calls={prompts:0,pickers:0,deletes:0},answer=deferred(),notices=[];
- const ui=mount({managementReportWindow:async()=>({rows:[{id:'r',start:'2024-01-01',end:'2024-01-01',report_type:'day',rows:1,amount:2,warnings:0,organizations:1}],total_rows:1}),managementReportSummary:async()=>({reports:1,rows:1,amount:2,latest:'2024-01-01'}),chooseSqliteBackupPath:async()=>{calls.pickers++;return '/tmp/backup.sqlite3';},nativeDeleteReport:async()=>{calls.deletes++;}});ui.UI.notice=(message)=>notices.push(message);ui.window.confirm=()=>{calls.prompts++;return answer.promise;};await ui.refresh();const action=ui.nodes.reports.querySelectorAll('button').find(b=>b.textContent==='Удалить отчёт');return {ui,calls,answer,notices,action};
+ const ui=mount({managementReportWindow:async()=>({rows:[{id:'r',start:'2024-01-01',end:'2024-01-01',report_type:'day',rows:1,amount:2,warnings:0,organizations:1}],total_rows:1}),managementReportSummary:async()=>({reports:1,rows:1,amount:2,latest:'2024-01-01'}),chooseSqliteBackupPath:async()=>{calls.pickers++;return '/tmp/backup.sqlite3';},nativeDeleteReport:async()=>{calls.deletes++;}});ui.UI.notice=(message)=>notices.push(message);ui.window.confirm=()=>{calls.prompts++;return answer.promise;};await ui.window.unifiedReports.openView('list');const action=ui.nodes.reports.querySelectorAll('button').find(b=>b.textContent==='Удалить отчёт');return {ui,calls,answer,notices,action};
 }
 test('native delete confirmation awaits deny/accept and prevents duplicate prompts',async()=>{
  for(const accepted of [false,true]){const {calls,answer,action}=await deletableReport();const pending=action.click();await flush();await action.click();assert.equal(calls.prompts,1);assert.equal(calls.pickers,0);assert.equal(calls.deletes,0);answer.resolve(accepted);await pending;assert.equal(calls.pickers,0);assert.equal(calls.deletes,accepted?1:0);}
@@ -356,10 +357,11 @@ test('bulk report selection survives scrolling and passes only confirmed report 
  assert.equal(ui.nodes.unifiedDeleteSelectedReports.disabled,true);
 });
 
-test('databases lists active reports and authorizes deletion only for the inspected workspace',async()=>{
+test('databases shows a summary and report-list deletion stays tied to the inspected workspace',async()=>{
+ let pageReads=0;
  const commands=[],row={id:'a',start:'2024-01-01',end:'2024-01-01',report_type:'day',rows:1,amount:5,warnings:0,organizations:1};
  const ui=mount({
-  managementReportWindow:async()=>({rows:[row],total_rows:1}),
+  managementReportWindow:async()=>{pageReads++;return {rows:[row],total_rows:1};},
   managementReportSummary:async()=>({reports:1,rows:1,latest:row.start}),
   unifiedReportDeletionCount:async()=>1,
   unifiedDeleteReports:async(...args)=>{commands.push(args);return {deleted:1};},
@@ -367,8 +369,13 @@ test('databases lists active reports and authorizes deletion only for the inspec
  });
  ui.window.sharedWorkspace={state:{mode:'shared',workspace_token:'team-1',folder:'C:/Team',available:true,pending:false}};
  await ui.view('databases');
- assert.equal(ui.nodes.unifiedSavedReports.parentElement.id,'databases');
- assert.match(text(ui.nodes.databases),/Общая база.*C:\/Team/);
+ assert.equal(ui.nodes.unifiedSavedReports.parentElement.id,'upload');
+ assert.equal(ui.nodes.unifiedSavedReports.hidden,true);
+ assert.equal(pageReads,0);
+ assert.equal(ui.nodes.databaseReportSummary.textContent,'Общая база · C:/Team · 1 отчёт · 1 строка');
+ assert.equal(ui.nodes.databaseReportCoverage.hidden,false);
+ await ui.view('upload');
+ await ui.window.unifiedReports.openView('list');
  const selected=ui.nodes.unifiedDeleteSelectedReports;
  const select=async()=>{
   const checkbox=ui.nodes.reports.querySelectorAll('*').find(node=>node.type==='checkbox');
@@ -384,19 +391,16 @@ test('databases lists active reports and authorizes deletion only for the inspec
  ui.window.sharedWorkspace.state={mode:'personal',workspace_token:'local-1',available:true,pending:false};
  ui.snapshot();confirm.resolve(true);await pending;await flush();
  assert.equal(commands.length,0);
- assert.match(text(ui.nodes.databases),/Личная база/);
  assert.equal(selected.disabled,true);
  await select();
  ui.window.confirm=message=>{assert.match(message,/1 отчёт.*личной базы/);return true;};
  await selected.click();
  assert.deepEqual(JSON.parse(JSON.stringify(commands)),[[1,{kind:'selected',ids:['a']},1]]);
- await ui.view('upload');
- await ui.window.unifiedReports.openView('list');
- assert.equal(ui.nodes.unifiedSavedReports.parentElement.id,'upload');
- assert.doesNotMatch(text(ui.nodes.databases),/Личная база/);
+ await ui.view('databases');
+ assert.equal(ui.nodes.databaseReportSummary.textContent,'Личная база · 1 отчёт · 1 строка');
 });
 
-test('database manager refuses unavailable shared workspace writes and preserves data on access denial',async()=>{
+test('report list refuses unavailable shared workspace writes and preserves data on access denial',async()=>{
  const commands=[],notices=[],row={id:'a',start:'2024-01-01',end:'2024-01-01',report_type:'day',rows:1,amount:5,warnings:0,organizations:1};
  const ui=mount({
   managementReportWindow:async()=>({rows:[row],total_rows:1}),
@@ -406,13 +410,13 @@ test('database manager refuses unavailable shared workspace writes and preserves
  });
  ui.UI.notice=message=>notices.push(message);
  ui.window.sharedWorkspace={state:{mode:'shared',workspace_token:'team',folder:'C:/Team',available:false,pending:false}};
- await ui.view('databases');
+ await ui.window.unifiedReports.openView('list');
  const clear=ui.nodes.unifiedDeleteSelectedReports;
  assert.equal(clear.disabled,true);
  await clear.click();
  assert.deepEqual(commands,[]);
  ui.window.sharedWorkspace.state={...ui.window.sharedWorkspace.state,available:true};
- await ui.view('databases');
+ await ui.window.unifiedReports.openView('list');
  const check=ui.nodes.reports.querySelectorAll('*').find(node=>node.type==='checkbox');
  check.checked=true;await check.fire('change');
  ui.window.confirm=message=>{assert.match(message,/1 отчёт.*общей базы/s);return true;};
@@ -421,6 +425,23 @@ test('database manager refuses unavailable shared workspace writes and preserves
  assert.match(notices.at(-1),/Нет прав записи/);
  assert.match(text(ui.nodes.reports),/1 января 2024/);
  assert.equal(ui.UI.revision,1);
+});
+
+test('database summary ignores a delayed reply from a previous workspace and renders empty and failed reads',async()=>{
+ const previous=deferred();
+ const ui=mount({managementReportSummary:()=>previous.promise});
+ ui.window.sharedWorkspace={state:{mode:'shared',workspace_token:'team',folder:'C:/Team',available:true,pending:false}};
+ const pending=ui.view('databases');
+ ui.window.sharedWorkspace.state={mode:'personal',workspace_token:'local',available:true,pending:false};
+ ui.UI.api.managementReportSummary=async()=>({reports:0,rows:0});
+ await ui.view('databases');
+ previous.resolve({reports:6,rows:23});await pending;
+ assert.equal(ui.nodes.databaseReportSummary.textContent,'Личная база · 0 отчётов · 0 строк');
+ assert.equal(ui.nodes.databaseReportCoverage.hidden,true);
+ ui.UI.api.managementReportSummary=async()=>{throw Error('Нет доступа к данным');};
+ await ui.view('databases');
+ assert.match(ui.nodes.databaseReportSummary.textContent,/Не удалось загрузить сводку: Нет доступа к данным/);
+ assert.equal(ui.nodes.databaseReportCoverage.hidden,true);
 });
 
 test('bulk deletion keeps its actions unavailable until a partially published refresh settles',async()=>{
@@ -1012,19 +1033,23 @@ test('upload advances from source to review, labels the reviewed destination and
  }
 });
 
-test('database rows format date boundaries and open warnings for only the selected report',async()=>{
+test('report list formats date boundaries and opens warnings for only the selected report',async()=>{
  const dates=[['2026-10-19','2026-10-25'],['2026-10-26','2026-11-01'],['2026-12-28','2027-01-03']];
  const queries=[],ui=mount({
   managementReportWindow:async()=>({rows:dates.map(([start,end],i)=>({id:'r'+i,start,end,report_type:'week',warnings:i?0:4,source_name:'book.xlsx'})),total_rows:3}),
   unifiedQualityPage:async(_rev,query)=>{queries.push(query);return {issues:[],total:0,counts:{}};}
  });
- await ui.view('databases');
- const table=ui.nodes.reports.children[0],rows=table.children.at(-1).children;
+ await ui.window.unifiedReports.openView('list');
+ const table=ui.nodes.reports.children[0],body=table.children.at(-1),rows=body.children.filter(row=>row.className==='report-record');
  assert.deepEqual(rows.map(row=>row.querySelectorAll('*').find(n=>n.tag==='strong').textContent),[
   'Неделя · 19–25 октября 2026','Неделя · 26 октября – 1 ноября 2026','Неделя · 28 декабря 2026 – 3 января 2027']);
  const link=rows[0].querySelectorAll('button').find(n=>n.textContent==='⚠ 4 замечания');
- assert.ok(link);assert.equal(rows[1].querySelectorAll('button').length,0);
- ui.window.referenceDesktop={openPanel:()=>{Promise.resolve().then(()=>ui.window.unifiedReports.openView('import'));}};
+ assert.ok(link);
+ const expanded=body.children[1];
+ assert.equal(expanded.className,'report-details-row');
+ assert.equal(rows[0].querySelectorAll('*').find(node=>node.attrs['aria-controls']).attrs['aria-controls'],expanded.children[0].children[0].id);
+ assert.match(text(expanded),/Excel: book\.xlsx/);
+ assert.deepEqual(rows[1].querySelectorAll('button').map(n=>n.textContent),['Контроль качества']);
  await link.click();await flush();
  assert.equal(queries.at(-1).report_id,'r0');assert.equal(queries.at(-1).source,'book.xlsx');
  assert.equal(ui.nodes.unifiedUploadQuality.attrs['aria-pressed'],'true');

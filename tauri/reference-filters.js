@@ -59,18 +59,6 @@ function dates(start,end=start){
  if(!C.valid(lo)||!C.valid(hi)||lo>hi)return false;
  from=lo;to=hi;return true;
 }
-function quick(index){
- if(!latestDay)return null;
- const unit=index<3?'week':index===3?'month':'year';
- const start=C.day(latestDay,index===1?-7:index===2?-21:0);
- return {kind:unit,mode:index===2?'range':'single',from:C.period(start,unit)[0],to:C.period(index===1?start:latestDay,unit)[1]};
-}
-function applyQuick(index){
- if(!snapshot||boundsPending||boundsFailed)return;
- const p=quick(index);if(!p)return;
- kind=p.kind;mode=p.mode;source='daily';userDates=true;dates(p.from,p.to);if(custom)custom=filterPeriod(custom)[0];
- return publish();
-}
 function shift(direction){
  if(!snapshot||boundsPending||boundsFailed)return;
  let lo,hi;
@@ -79,23 +67,23 @@ function shift(direction){
   const delta=direction*((b.getUTCFullYear()-a.getUTCFullYear())*12+b.getUTCMonth()-a.getUTCMonth()+1);
   lo=C.dateAt(a.getUTCFullYear(),a.getUTCMonth()+delta);hi=C.dateAt(b.getUTCFullYear(),b.getUTCMonth()+delta);
  }else{const delta=direction*size(from,to);lo=C.day(from,delta);hi=C.day(to,delta);}
- if(C.valid(lo)&&C.valid(hi)&&dates(lo,hi)){userDates=true;publish();}
+ if(C.valid(lo)&&C.valid(hi)&&dates(lo,hi)){userDates=true;stage();}
 }
 function chooseDate(target,anchor){
  if(!snapshot||boundsPending||boundsFailed)return;
- const opened=snapshot,openedKind=kind,openedSource=source,weekly=source==='imported'&&kind==='week';
+ const opened=snapshot,openedDraft=draftStart,openedKind=kind,openedSource=source,weekly=source==='imported'&&kind==='week';
  const weeksForDay=weekly?C.savedWeeksForDay(UI.api,opened.revision,()=>snapshot===opened&&source===openedSource&&kind===openedKind):undefined;
  const current=target==='base'?baseRange()[0]:target==='baseEnd'?baseRange()[1]:target==='end'?to:from;
  C.open({anchor,title:target==='base'?'Начало базового периода':target==='baseEnd'?'Конец базового периода':mode==='single'?'Период':target==='start'?'Начало диапазона':'Конец диапазона',unit:kind,initial:current,spanFor:(target==='base'||target==='baseEnd')&&weekly?(v,k)=>C.period(v,k,C.dateOf(baseRange()[0]).getUTCDay()):filterPeriod,weeksForDay,apply(value,unit,weekStart){
-  if(snapshot!==opened||kind!==openedKind||source!==openedSource||boundsPending||boundsFailed){UI.notice('Периоды изменились. Откройте календарь повторно.',true);return;}
+  if(snapshot!==opened||draftStart!==openedDraft||kind!==openedKind||source!==openedSource||boundsPending||boundsFailed){UI.notice('Периоды изменились. Откройте календарь повторно.',true);return;}
   if(weekly){
-   if(target==='base'){rule='custom';custom=weekStart||C.period(value,'week',C.dateOf(current).getUTCDay())[0];customEnd=null;publish();return;}
+   if(target==='base'){rule='custom';custom=weekStart||C.period(value,'week',C.dateOf(current).getUTCDay())[0];customEnd=null;stage();return;}
    if(target==='baseEnd'){
     const first=baseRange()[0],lastWeek=weekStart||C.period(value,'week',C.dateOf(first).getUTCDay())[0];
     if(lastWeek<first||C.dateOf(lastWeek).getUTCDay()!==C.dateOf(first).getUTCDay()){
      UI.notice('Конечная неделя должна начинаться в тот же день недели и не раньше начальной.',true);return;
     }
-    rule='custom';custom=first;customEnd=C.day(lastWeek,6);publish();return;
+    rule='custom';custom=first;customEnd=C.day(lastWeek,6);stage();return;
    }
    if(weekStart){
     const weekday=C.dateOf(weekStart).getUTCDay();
@@ -111,7 +99,7 @@ function chooseDate(target,anchor){
    if(end<start){UI.notice('Конец базы не может быть раньше начала.',true);return;}
    rule='custom';custom=start;customEnd=end;
   }else {userDates=true;if(target==='end')dates(value<from?value:from,value);else dates(value,value>to?value:to);}
-  publish();
+  stage();
  }});
 }
 function paint(lo,hi){
@@ -140,7 +128,8 @@ function paint(lo,hi){
  one('[data-measure]').value=metric;one('#referenceSource').value=source;one('#referenceSource option[value=imported]').disabled=kind==='year';
  one('[data-pick=orgs]').textContent=orgs.size===1?[...orgs][0]:allOrgs&&orgs.size?'Все ('+orgs.size+')':'Выбрано '+orgs.size+' из '+orgNames.length;
  const workFilter=one('[data-pick=works]');
- workFilter.textContent=workCountNotice||(workCounts
+ const stagedWorks=draftStart&&nameRows!==draftStart.nameRows;
+ workFilter.textContent=stagedWorks?(allNames?'Все работы и группы':'Выбрано позиций: '+nameRows.size):workCountNotice||(workCounts
   ? window.analysisSummary.workSelectionText({selected:allNames?workCounts.total:workCounts.selected,total:workCounts.total})
   : allNames?'Все работы и группы':'Выбрано '+nameRows.size+' из '+nameCount);
  const summary=[caption,'база '+interval(lo,hi)];
@@ -150,7 +139,6 @@ function paint(lo,hi){
  if(!allNames)summary.push('в аналитике: '+(nameRows.size===1?[...nameRows.values()][0].name:'выбрано позиций '+nameRows.size));
  one('.filter-summary').textContent=summary.join(', ');
  const note=one('.period-length-note');note.hidden=size(lo,hi)===size(from,to);note.textContent=note.hidden?'':'Интервалы разной длительности. Сравниваются итоги за каждый интервал.';
- many('.quick-actions button').forEach((b,i)=>{const p=quick(i);b.disabled=!p||!snapshot||boundsPending||boundsFailed;b.setAttribute('aria-pressed',String(Boolean(p&&source==='daily'&&p.kind===kind&&p.from===from&&p.to===to)));if(p)b.title=interval(p.from,p.to);else b.removeAttribute('title');});
 }
 let appliedDetailScope;
 function syncDetails(){
@@ -160,6 +148,40 @@ function syncDetails(){
  if(current===appliedDetailScope)return;
  appliedDetailScope=current;
  return window.unifiedAnalytics.applyReferenceScope(current);
+}
+let draftStart=null,draftReset=false;
+function filterState(){
+ return {kind,source,mode,rule,custom,customEnd,from,to,userDates,importedWeekday,metric,orgs,allOrgs,allNames,nameRows};
+}
+function stage(){
+ if(!draftStart)return publish();
+ const [lo,hi]=baseRange(),apply=one('[data-apply-filters]');
+ if(![from,to,lo,hi].every(C.valid)||lo>hi){
+  apply.disabled=true;
+  UI.notice('Период за пределами поддерживаемого календаря.',true);
+  return;
+ }
+ paint(lo,hi);
+ const current=filterState();
+ apply.disabled=boundsPending||!snapshot||boundsFailed&&source===draftStart.source||
+  !draftReset&&Object.keys(draftStart).every(key=>draftStart[key]===current[key]);
+}
+function discardDraft(){
+ if(!draftStart)return;
+ ({kind,source,mode,rule,custom,customEnd,from,to,userDates,importedWeekday,metric,orgs,allOrgs,allNames,nameRows}=draftStart);
+ draftStart=null;draftReset=false;
+ one('[data-apply-filters]').disabled=true;
+}
+function applyDraft(){
+ if(!draftStart||one('[data-apply-filters]').disabled)return;
+ const reload=source!==draftStart.source||source==='imported'&&kind!==draftStart.kind;
+ if(draftReset)window.referenceResults.resetSelection?.();
+ const worksChanged=nameRows!==draftStart.nameRows;
+ draftStart=null;draftReset=false;
+ if(!reload&&worksChanged)refreshWorkCount();
+ one('[data-apply-filters]').disabled=true;
+ if(!atSide())closeFilters();
+ return reload&&snapshot?readBounds(snapshot):publish();
 }
 function publish(appliedInOverview=false){
  if(boundsPending)return;
@@ -173,6 +195,7 @@ function publish(appliedInOverview=false){
   from,to:source==='daily'?to:importedBound(to),baseFrom:source==='daily'||kind==='week'?baseFrom:importedBound(baseFrom),baseTo:source==='daily'?baseTo:kind==='week'?C.day(baseTo,-6):importedBound(baseTo),
   displayFrom:from,displayTo:to,displayBaseFrom:baseFrom,displayBaseTo:baseTo,organizations:[...orgs],metric,
   allNames,nameRows:[...nameRows.values()],selectedNames:allNames?[]:[...nameRows.values()].map(row=>row.name),selectedKeys:allNames?[]:[...nameRows.keys()]};
+ if(one('.filter-fold').open)draftStart=filterState();
  const result=window.referenceResults.refresh(scope);
  // The overview can publish its own work selection without replaying every shared control.
  if(appliedInOverview===true&&window.referenceDetail?.active==='overviewPanel')appliedDetailScope=scope;
@@ -182,6 +205,7 @@ function publish(appliedInOverview=false){
 function setMetric(value){if(value!=='amount'&&value!=='count')return;metric=value;return publish();}
 function openImportedPeriod(range){
  if(!range||!['day','week','month'].includes(range.kind)||!C.valid(range.from)||!C.valid(range.to)||range.from>range.to)return false;
+ discardDraft();
  kind=range.kind;source=kind==='day'?'daily':'imported';mode='range';rule='prev';custom=null;userDates=true;
  from=range.from;to=range.to;
  if(kind==='week'){
@@ -196,7 +220,7 @@ function openImportedPeriod(range){
  return boundsPending&&snapshot?readBounds(snapshot):publish();
 }
 function refreshWorkCount(){
- const mine=++workCountTicket,opened=snapshot;
+ const mine=++workCountTicket,opened=snapshot,selection=nameRows;
  workCountNotice='';
  if(!workCounts||allNames||!nameRows.size){
   if(workCounts)workCounts={...workCounts,selected:allNames?workCounts.total:0};
@@ -209,14 +233,25 @@ function refreshWorkCount(){
   if(!page.work_counts)throw Error('Не удалось подсчитать работы');
   workCounts=page.work_counts;
   workCountNotice='';
-  label.textContent=window.analysisSummary.workSelectionText(workCounts);
- }).catch(()=>{if(mine===workCountTicket&&opened===snapshot)label.textContent=workCountNotice='Не удалось подсчитать работы';});
+  if(nameRows===selection)label.textContent=window.analysisSummary.workSelectionText(workCounts);
+ }).catch(()=>{
+  if(mine!==workCountTicket||opened!==snapshot)return;
+  workCountNotice='Не удалось подсчитать работы';
+  if(nameRows===selection)label.textContent=workCountNotice;
+ });
 }
-function setWorks(everything,selection,appliedInOverview=false){
- allNames=everything;nameRows=new Map(selection);refreshWorkCount();
+function setWorks(everything,selection,appliedInOverview=false,fromDialog=false){
+ if(!fromDialog)discardDraft();
+ allNames=everything;nameRows=new Map(selection);
+ if(fromDialog&&draftStart)return stage();
+ refreshWorkCount();
  return publish(appliedInOverview);
 }
-function setOrganizations(values){orgs=new Set(values.filter(x=>orgNames.includes(x)));allOrgs=orgs.size===orgNames.length;return publish();}
+function setOrganizations(values,fromDialog=false){
+ if(!fromDialog)discardDraft();
+ orgs=new Set(values.filter(x=>orgNames.includes(x)));allOrgs=orgs.size===orgNames.length;
+ return fromDialog?stage():publish();
+}
 function close(box){box.closest('dialog')?.close();}
 function listShell(title,anchor,described){
  const content=window.referenceDesktop.dialog(title,anchor);
@@ -246,7 +281,7 @@ function chooseOrgs(anchor){
   if(!items.length)list.append(make('p',orgNames.length?'Совпадений нет.':'Список пуст.'));
   all.textContent=query.value.trim()?'Выбрать найденные':'Выбрать все';all.disabled=none.disabled=!items.length;update();
  }
- query.oninput=draw;const apply=button('Применить',()=>{if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}close(box);setOrganizations([...selected]);});window.referenceDesktop.setDialogApply(apply);draw();if(!query.hidden)query.focus();
+ query.oninput=draw;const apply=button('Применить',()=>{if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}close(box);setOrganizations([...selected],true);});window.referenceDesktop.setDialogApply(apply);draw();if(!query.hidden)query.focus();
 }
 function chooseWorks(anchor){
  const {box,query,actions,list,count,pages}=listShell('Работы в подробной аналитике',anchor,'Выбор применяется к подробной аналитике. В сводке учитываются все работы.');
@@ -272,7 +307,7 @@ function chooseWorks(anchor){
  });
  const clear=button('Снять выбор',()=>{if(query.value.trim()&&!everything){for(const row of rows)selected.delete(row.key);}else{everything=false;selected.clear();}draw();});
  actions.append(all,clear,count);
- const apply=button('Применить',()=>{if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}close(box);setWorks(everything,selected);});window.referenceDesktop.setDialogApply(apply);
+ const apply=button('Применить',()=>{if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}close(box);setWorks(everything,selected,false,true);});window.referenceDesktop.setDialogApply(apply);
  function draw(){
   list.replaceChildren();update();
   const search=Boolean(query.value.trim());all.textContent=search?(matchingTotal>limit?'Выбрать показанные':'Выбрать найденные'):'Выбрать все';
@@ -363,17 +398,20 @@ async function readBounds(snap){
 function setBoundsPending(busy){
  boundsPending=busy;
  const blocked=busy||boundsFailed||!snapshot;
- for(const b of [...many('[data-date]'),...many('[data-shift]'),one('[data-period-selection]'),one('[data-base-start]'),one('[data-base-end]'),one('[data-compare]')])b.disabled=blocked;
- const reason=one('[data-presets-reason]');
+ for(const b of [...many('[data-date]'),...many('[data-shift]'),one('[data-period-selection]'),one('[data-base-start]'),one('[data-base-end]'),one('[data-compare]'),one('[data-measure]'),one('[data-pick=orgs]'),one('[data-pick=works]')])b.disabled=blocked;
+ one('#referenceSource').disabled=busy||!snapshot;
+ one('.filter-reset').disabled=busy||!snapshot;
+ const reason=one('[data-period-status]');
  reason.textContent=boundsFailed?'Не удалось загрузить периоды.':busy||!snapshot?'Загрузка периодов…':!latestDay?'Нет дневных отчётов.':'';
  reason.hidden=!reason.textContent;
- if(blocked)for(const b of many('.quick-actions button'))b.disabled=true;
+ one('[data-apply-filters]').disabled=true;
  const retry=one('[data-retry-periods]');retry.hidden=!boundsFailed;retry.disabled=busy;
  for(const id of [...detailPanels,'analyticsDetails','changeDetails']){
   const node=document.getElementById(id);if(node)node.inert=busy;
  }
 }
 function configure(snap){
+ discardDraft();
  ++lastTicket;++workCountTicket;nameMetadata=null;workCounts=null;workCountNotice='';boundsFailed=false;
  if(!snap){snapshot=null;revision=null;scope=null;setBoundsPending(false);window.referenceResults.refresh(null);return;}
  // A new shared generation can keep the same catalog. A different database can
@@ -387,10 +425,10 @@ function configure(snap){
  return readBounds(snap);
 }
 function reset(){
- window.referenceResults.resetSelection?.();
+ if(draftStart)draftReset=true;else window.referenceResults.resetSelection?.();
  source='daily';kind='week';mode='range';rule='prev';metric='amount';custom=null;customEnd=null;userDates=false;
- allNames=true;nameRows.clear();refreshWorkCount();orgs=new Set(orgNames);allOrgs=true;
- dates(latestDay||today());return boundsPending&&snapshot?readBounds(snapshot):publish();
+ allNames=true;nameRows=new Map();if(!draftStart)refreshWorkCount();orgs=new Set(orgNames);allOrgs=true;
+ dates(latestDay||today());return boundsPending&&snapshot&&!draftStart?readBounds(snapshot):stage();
 }
 function setPeriodSelection(value){
  const [unit,selectionMode]=value.split(':');
@@ -405,15 +443,14 @@ function setPeriodSelection(value){
   customEnd=null;
  }
  dates(from,to);
- if(unitChanged&&snapshot&&source==='imported')return readBounds(snapshot);
- return publish();
+ return unitChanged&&snapshot&&source==='imported'&&!draftStart?readBounds(snapshot):stage();
 }
 function sourceChanged(){
  source=one('#referenceSource').value;
  if(!allowRule(rule))rule='prev';
  customEnd=null;
- userDates=false;latestType=null;
- if(snapshot)void readBounds(snapshot);else publish();
+ userDates=false;
+ return snapshot&&!draftStart?readBounds(snapshot):stage();
 }
 // A single disclosure owns the controls in both layouts. When it is pinned
 // above a scrolled report, keep its existing space in the document while it
@@ -433,9 +470,11 @@ function openFilters(){
  const fold=one('.filter-fold');
  keepFilterSpace();
  fold.open=true;
+ draftStart??=filterState();
  fold.querySelector('summary').focus({preventScroll:true});
 }
 function closeFilters(){
+ if(draftStart){discardDraft();paint(...baseRange());}
  const fold=one('.filter-fold');
  if(fold.open)keepFilterSpace();
  fold.open=false;
@@ -485,7 +524,11 @@ function initPlacement(){
   try{window.localStorage.setItem(layoutKey,layout);}
   catch{UI.notice('Расположение фильтра изменено на этот сеанс. Сохранить настройку на устройстве не удалось.');}
  };
- summary.addEventListener('click',keepFilterSpace);
+ summary.addEventListener('click',()=>{keepFilterSpace();if(!fold.open)draftStart??=filterState();});
+ fold.addEventListener('toggle',()=>{
+  if(fold.open){draftStart??=filterState();return;}
+  if(draftStart){discardDraft();paint(...baseRange());}
+ });
  window.addEventListener('scroll',()=>{
   if(window.scrollY===0)releaseSpace();
   if(atSide())fitSidebar();
@@ -507,24 +550,25 @@ function init(){
  if(initialized)return;
  initialized=true;dates(today());
  one('#referenceSource').onchange=sourceChanged;
+ one('[data-apply-filters]').onclick=applyDraft;
  const compare=one('[data-compare]');compare.replaceChildren();
  for(const [value,text] of baselines){const option=make('option',text);option.value=value;compare.append(option);}
- compare.onchange=()=>{if(compare.value==='custom'){compare.value=rule;chooseDate('base',compare);}else{rule=compare.value;customEnd=null;publish();}};
+ compare.onchange=()=>{if(compare.value==='custom'){compare.value=rule;chooseDate('base',compare);}else{rule=compare.value;customEnd=null;stage();}};
  initPlacement();
  const period=one('[data-period-selection]');period.onchange=()=>setPeriodSelection(period.value);
  many('[data-date]').forEach(b=>b.onclick=()=>chooseDate(b.dataset.date,b));
  many('[data-shift]').forEach(b=>b.onclick=()=>shift(Number(b.dataset.shift)));
  const start=one('[data-base-start]'),end=one('[data-base-end]');
  start.onclick=()=>chooseDate('base',start);end.onclick=()=>chooseDate('baseEnd',end);
- const measure=one('[data-measure]');measure.onchange=()=>setMetric(measure.value);
+ const measure=one('[data-measure]');measure.onchange=()=>{metric=measure.value;stage();};
  const org=one('[data-pick=orgs]'),work=one('[data-pick=works]');
  org.onclick=()=>chooseOrgs(org);work.onclick=()=>chooseWorks(work);
- many('.quick-actions button').forEach((b,i)=>b.onclick=()=>applyQuick(i));one('.filter-reset').onclick=reset;
  const native=document.getElementById('refNative');if(native)syncFields=C.enhance(native);
+ one('.filter-reset').onclick=reset;
  one('[data-retry-periods]').onclick=()=>snapshot&&readBounds(snapshot);
  UI.onSnapshot(configure);paint(...baseRange());setBoundsPending(false);
  if(UI.snapshot)void configure(UI.snapshot);
 }
-function refresh(){syncFields?.();return publish();}
+function refresh(){syncFields?.();return draftStart?stage():publish();}
 window.referenceFilters=Object.freeze({init,refresh,openFilters,closeFilters,atSide,setMetric,setOrganizations,setWorks,openImportedPeriod,syncDetails,get scope(){return scope;}});
 })();

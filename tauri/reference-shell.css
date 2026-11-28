@@ -134,7 +134,7 @@
 .report-filter .filter-dates button.filter-shift{font-size:21px!important}
 .filter-dates .period-duration{grid-column:2/-2}
 .report-filter :is(.filter-base-note,.period-duration){margin:0;font-size:11px;color:#adbbca;font-variant-numeric:tabular-nums;line-height:1.35;font-weight:450}
-.filter-shortcuts,.quick-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.filter-shortcuts{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .filter-shortcuts{padding-top:10px;border-top:1px solid #34404d;color:#afbdcb;font-size:12px;gap:6px 12px}
 :is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .chip,:is(#s1,#s2,#sharedHeader,#reportShell) .filter-threshold{min-height:29px;padding:4px 10px;border-radius:6px;border:1px solid #394659;background:#232c37;font:inherit;color:#d1dce8;cursor:pointer}
 :is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .chip:hover,:is(#s1,#s2,#sharedHeader,#reportShell) .filter-threshold:hover{background:#303c4a}
@@ -183,7 +183,6 @@
  .filter-shortcuts{gap:6px}
  :is(#s1,#s2,#sharedHeader,#reportShell) .report-filter :is(.sel,.filter-picker,.filter-date .btn,.filter-shift){min-height:42px;height:42px}
  :is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .seg button{min-height:34px}
- .quick-actions{width:100%}
  :is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .filter-reset{margin-left:0}
 }
 @media(max-width:460px){.filter-periods>.lbl{grid-column:1/-1}}
@@ -228,6 +227,7 @@
 :is(#s1,#sharedHeader,#reportShell) .summary-actions .analytics-trigger {color:#ffdc79;background:#2d291e;border-color:#71613c}
 .summary-actions {justify-content:flex-end;gap:8px}
 :is(#s1,#s2,#sharedHeader,#reportShell) .card,:is(#s1,#s2,#sharedHeader,#reportShell) .kpi {background:var(--ui-surface);border:1px solid #323c48;border-radius:12px;min-width:0}
+.screen :is(.metrics-grid,.kind-grid,.result-grid) {display:grid}
 .screen .metrics-grid,.screen .kind-grid,.screen .result-grid,.screen .leaders {min-width:0;gap:12px!important}
 .screen .metric-card {position:relative;display:flex;flex-flow:column;justify-content:center;padding:17px 19px!important;min-height:116px;overflow:hidden}
 .metric-card .metric-name,.screen .leader-name {font-size:13px!important;line-height:1.35;font-weight:550!important;color:#b9c5d2!important}
@@ -421,7 +421,7 @@
 :is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .filter-options>.lbl,
 :is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .filter-periods>.lbl {grid-column:auto}
 :is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .seg button {flex:1 1 0;display:flex;align-items:center;justify-content:center;text-align:center}
-:is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .filter-periods :is(.sel,.seg),
+:is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .filter-periods :is(.sel,.seg,.filter-picker),
 :is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .filter-options :is(.sel,.filter-picker) {height:32px;min-height:32px;box-sizing:border-box}
 .report-dates {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;gap:8px;max-width:740px;width:100%}
 .report-dates .report-date-card {min-width:0;display:flex;flex-flow:column;gap:5px;margin:0;padding:8px 10px;background:#222b36;border:1px solid #354150;border-radius:10px}
@@ -466,7 +466,7 @@
 }
 
 @media (max-width:680px) {
-  :is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .filter-periods :is(.sel,.seg),
+  :is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .filter-periods :is(.sel,.seg,.filter-picker),
   :is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .filter-options :is(.sel,.filter-picker) {height:36px;min-height:36px}
 }
 
@@ -482,9 +482,8 @@
   }
   .report-filter .filter-periods {grid-area:periods}
   .report-filter .report-dates {grid-area:dates}
-  .report-filter .filter-more {grid-area:options;min-width:0}
+  .report-filter .filter-options {grid-area:options;min-width:0}
   .report-filter .filter-shortcuts {grid-area:shortcuts;display:flex;align-content:flex-start;align-items:center;justify-content:flex-start;gap:6px 10px;padding-top:8px}
-  .report-filter .filter-shortcuts .quick-actions {width:100%;gap:5px}
   .report-filter .filter-shortcuts .filter-reset {margin-left:0}
 }
 @media (min-width:701px) {
@@ -615,7 +614,7 @@
   line-height:1.2;
   padding-inline:4px!important;
 }
-.screen .quick-actions button,#toolsPage .tool-tabs button,#sheet .quality-switch button {
+#toolsPage .tool-tabs button,#sheet .quality-switch button {
   display:inline-flex;align-items:center;justify-content:center;text-align:center;line-height:1.25
 }
 :is(#s1,#s2,#sharedHeader,#reportShell) .date-shifts button,:is(#s2,#sheet) .page-picker button {
@@ -717,7 +716,6 @@
     min-height:var(--action-height);
     padding-block:4px;
   }
-  :is(#s1,#sharedHeader,#reportShell) .summary-bottom-actions {justify-content:flex-start}
   :is(#s1,#s2,#sharedHeader,#reportShell) .report-filter .seg {
     padding:0;
     border:0;
@@ -898,17 +896,7 @@
 #reportShell .filter-summary {display:inline;font-size:12px;line-height:1.3}
 #reportShell .report-filter :is(.filter-periods,.filter-options) {align-items:stretch}
 #reportShell :is(.filter-periods,.filter-options) > .lbl > :is(select,button) {margin-block-start:auto}
-#reportShell .filter-shortcuts {border:0;padding:0;min-width:0;gap:5px}
-#reportShell .preset-fields {min-width:0;display:grid;gap:3px;align-content:start}
-#reportShell .preset-title {font:550 var(--date-label-font)/16px var(--date-family,system-ui,sans-serif);color:var(--ui-muted)}
-#reportShell .quick-actions {display:flex;flex-wrap:wrap;gap:5px}
-#reportShell .filter-shortcuts .quick-actions .chip {
-  height:var(--date-height);min-height:var(--date-height);margin:0;padding:0 10px;
-  font:500 var(--date-font)/1.2 var(--date-family,system-ui,sans-serif);
-  color:#e4eaf1;border:1px solid #435263;border-radius:6px;background:#151b22;
-}
-#reportShell .filter-shortcuts .quick-actions .chip:hover {border-color:#718195;background:#202936}
-#reportShell .filter-shortcuts .quick-actions .chip[aria-pressed=true] {background:#332d1c;color:#ffdc79;border-color:#998145}
+#reportShell .filter-shortcuts {border:0;padding:0;min-width:0;gap:var(--figma-gap-xs);justify-content:flex-end;align-items:center}
 #reportShell .filter-reset {justify-self:end;align-self:center}
 #reportShell .filter-shortcuts .filter-reset {margin:0;border:1px solid var(--field-border);border-radius:7px;padding:4px 10px;min-height:30px}
 #reportShell [data-compare] {border-color:#79704f;background-color:#201f1b;color:#ffe39a}
@@ -916,12 +904,10 @@
 #s2 .filter-sensitivity {border:0;padding:0}
 #s1 {--detail-spacing:16px}
 #s1 main {padding-bottom:var(--detail-spacing)!important}
-#s1 .summary-bottom-actions {margin:0}
 #s1 .summary-empty {padding:clamp(16px,3vw,28px)}
 #s1 .summary-empty p {color:var(--muted)}
 #s1:has(.summary-empty:not([hidden])) :is(.metrics-grid,.quality-notice,.result-grid,.summary-actions) {display:none!important}
 
-#s1 main:has(.summary-bottom-actions) {row-gap:var(--detail-spacing)!important}
 #toolsPage {scroll-margin-top:calc(var(--app-header-viewport-height,60px) + var(--sticky-filter-height,48px) + 8px)}
 .screen .changes-card h2 {scroll-margin-top:calc(var(--sticky-filter-height,48px) + 8px)}
 #sharedHeader .main-nav button[aria-current=page]{border-bottom-color:transparent}
@@ -929,12 +915,7 @@
  #reportShell .filter-content {grid-template-rows:repeat(5,auto);row-gap:5px}
  #reportShell .report-filter :is(.filter-periods,.filter-options) {align-self:stretch}
  #reportShell .report-dates {grid-row:2 / span 4;grid-template-rows:subgrid}
- #reportShell .filter-shortcuts {display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:subgrid;grid-row:2 / span 3;align-self:stretch;row-gap:5px}
- #reportShell .preset-fields {grid-row:2;align-self:start}
- #reportShell .filter-shortcuts .filter-reset {grid-row:3}
-}
-@media(max-width:1049px) {
- #reportShell .filter-shortcuts {display:flex;justify-content:space-between;align-items:end}
+ #reportShell .filter-shortcuts {grid-row:2 / span 4;align-self:end}
 }
 @media(max-width:680px) {
  #s1 {--detail-spacing:12px}
@@ -945,7 +926,6 @@
 }
 @media print {#reportShell,#sharedHeader {display:none!important}}
 #reportShell .filter-periods .sel[data-compare] {background-color:#26251d;color:#ffe39a;border-color:#806e40}
-#reportShell .preset-title {line-height:1.3}
 #reportShell .period-length-note {grid-column:1/-1;margin:2px 0 0;color:#e9d392;font-size:12px;line-height:1.35}
 .screen .report-range .edit-dates-link {white-space:nowrap;color:#e2c779;font-size:12px;text-underline-offset:3px}
 @media print {.report-range .edit-dates-link {display:none}}
@@ -1012,12 +992,11 @@ body:has(#refRoot)>footer {display:none}
  #refRoot[data-filter-sidebar] #reportShell .filter-shortcuts {
   display:flex;flex-direction:column;align-items:stretch;gap:10px;
  }
- #refRoot[data-filter-sidebar] #reportShell .filter-reset {align-self:start}
+
 }
 
-#reportShell .filter-more > summary {color:var(--text);font-weight:600}
-#reportShell [data-presets-reason] {display:block;color:var(--muted)}
-#reportShell [data-presets-reason][hidden] {display:none}
+#reportShell [data-period-status] {display:block;color:var(--muted)}
+#reportShell [data-period-status][hidden] {display:none}
 @media print {
   body[data-reference-print] > #refRoot {display:block!important}
   body[data-reference-print] > #printReport,
@@ -1027,11 +1006,6 @@ body:has(#refRoot)>footer {display:none}
 }
 
 /* Shared desktop appearance, including controls which borrow native color tokens. */
-:root[data-theme="dark"][data-palette="minimal"] {
-  --bg:#10151b;--surface:#1a212a;--field-bg:#151b22;--subtle:#202833;
-  --text:#eaf0f6;--muted:#a8b5c4;--border:#35404d;--field-border:#536172;
-  --accent:#f5c542;--accent-fill:#f5c542;--accent-hover:#ffd766;--on-accent:#201b10;--focus:#f5c542;
-}
 #refRoot {color-scheme:dark}
 #refRoot[data-theme="light"] {color-scheme:light;--ui-bg:var(--bg);--ui-surface:var(--surface);--ui-text:var(--text);--ui-muted:var(--muted);--ui-line:var(--border);--ui-accent:var(--accent-fill);--ui-accent-ink:var(--on-accent)}
 #refRoot:not([data-palette="minimal"]) {--ui-accent:var(--accent-fill);--ui-accent-ink:var(--on-accent)}
@@ -1089,12 +1063,10 @@ body:has(#refRoot)>footer {display:none}
   &[data-theme="dark"] :is(#s1,#s2) .table-viewport th {
    background:var(--subtle);color:var(--muted);border-color:var(--border)
   }
-  &[data-theme="dark"] #reportShell .report-filter :is(.sel,.filter-picker,.filter-shift),
-  &[data-theme="dark"] #reportShell .filter-shortcuts .quick-actions .chip {
+  &[data-theme="dark"] #reportShell .report-filter :is(.sel,.filter-picker,.filter-shift) {
    background:var(--field-bg);color:var(--text);border-color:var(--field-border)
   }
-  &[data-theme="dark"] #reportShell .report-filter :is(.sel,.filter-picker,.filter-shift):not(:disabled):hover,
-  &[data-theme="dark"] #reportShell .filter-shortcuts .quick-actions .chip:hover {
+  &[data-theme="dark"] #reportShell .report-filter :is(.sel,.filter-picker,.filter-shift):not(:disabled):hover {
    background:var(--hover)
   }
   &[data-theme="dark"] #reportShell .report-filter .sel[data-compare],
@@ -1448,7 +1420,7 @@ body:has(#refRoot)>footer {display:none}
  display:inline-flex;flex:0 1 auto;justify-content:start;min-width:0;margin:0;
 }
 #sharedHeader .source-state span {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media (max-width:1100px) {
+@media (max-width:900px) {
  #refRoot #sharedHeader .app-header {grid-template-columns:minmax(0,1fr) minmax(0,auto)}
  #sharedHeader .app-header nav {grid-column:1/-1;grid-row:2}
  #sharedHeader .app-header .brand {min-width:0;overflow:hidden}
@@ -1487,3 +1459,334 @@ body:has(#refRoot)>footer {display:none}
 #groupAuditPanel .audit-tools .audit-zero {color:var(--muted);border-color:var(--border)}
 #refNative :is([data-page-range],#unifiedReportsPager),
 #refNative :is(#groupWorkspace,#storage,#databases,#upload) .muted.small {color:var(--text)}
+
+/* Shared desktop measurements from the approved Figma screens. Palette and
+   design preferences still own the colors, fonts and corner radii. */
+#refRoot {
+ --figma-page-inset:32px;
+ --figma-header-end:15px;
+ --figma-gap-xs:8px;
+ --figma-gap-sm:12px;
+ --figma-gap:16px;
+ --figma-section-gap:24px;
+ --figma-panel-inset:24px;
+ --figma-filter-inset:20px;
+ --figma-header-height:46px;
+ --figma-filter-height:60px;
+ --figma-control-height:36px;
+ --figma-primary-height:40px;
+ --figma-step-size:28px;
+ --figma-mark-size:32px;
+ --figma-icon-size:18px;
+ --figma-rule:2px;
+ --figma-title-size:28px;
+ --figma-heading-size:20px;
+ --figma-value-size:32px;
+ --figma-label-size:14px;
+ --figma-small-size:13px;
+ --figma-brand-size:17px;
+ --figma-metric-height:164px;
+ --figma-calendar-height:108px;
+ --ui-bg:var(--bg);
+ --ui-surface:var(--surface);
+ --ui-text:var(--text);
+ --ui-muted:var(--muted);
+ --ui-line:var(--border);
+ --ui-accent:var(--accent-fill);
+ --ui-accent-ink:var(--on-accent);
+ --gutter:clamp(var(--figma-gap-sm),3vw,var(--figma-page-inset));
+ --desktop-panel-border:var(--figma-panel-border,var(--border));
+ --desktop-action-border:var(--figma-header-button-border,var(--field-border));
+ --desktop-rise:var(--figma-rise,var(--positive));
+ --desktop-fall:var(--figma-fall,var(--negative));
+}
+
+:root[data-palette="neon"][data-theme="dark"] {
+ --figma-panel-border:#46586f;
+ --figma-header-button-border:#3e4d62;
+ --figma-rise:#7cc4ff;
+ --figma-fall:#ffa86b;
+ --warning:#ffdc79;
+ --warning-bg:#2a2b27;
+ --warning-border:#9a864f;
+ --negative:#ffaeb9;
+ --negative-bg:#241f2b;
+ --negative-border:#795261;
+}
+:root[data-palette="neon"][data-theme="light"] {
+ --figma-panel-border:#748d92;
+ --figma-header-button-border:#748d92;
+ --figma-rise:#075d87;
+ --figma-fall:#9c421e;
+}
+@media screen {
+#refRoot :is(.screen,#sheet,.period-calendar) {
+ font-family:var(--font-body);
+}
+#refRoot #sharedHeader .app-header {
+ --window-caption-background:var(--header-bg);
+ min-height:var(--figma-header-height);
+ border-color:var(--border);
+ padding-inline-start:max(var(--gutter),calc((100% - var(--max)) / 2 + var(--gutter)))!important;
+ padding-inline-end:max(var(--figma-header-end),calc((100% - var(--max)) / 2 + var(--figma-header-end)))!important;
+}
+#refRoot #sharedHeader .brand {
+ color:var(--header-text);
+ font-size:var(--figma-brand-size);
+ letter-spacing:normal;
+}
+#refRoot .brand-mark {
+ inline-size:var(--figma-mark-size);
+ block-size:var(--figma-mark-size);
+ color:var(--on-accent);
+ border-radius:var(--radius-control);
+}
+#refRoot #sharedHeader .main-nav {
+ gap:var(--figma-gap);
+ align-items:stretch;
+}
+#refRoot #sharedHeader .app-header .main-nav button {
+ color:var(--header-muted);
+ height:auto;
+ min-height:var(--figma-control-height);
+ background:transparent;
+}
+#refRoot #sharedHeader .app-header .main-nav button:is(:hover,[aria-current="page"]) {
+ color:var(--accent);
+}
+#refRoot #sharedHeader .head-tools {
+ gap:var(--figma-gap-sm);
+}
+#refRoot #sharedHeader .head-tools .source-state {
+ color:var(--header-muted);
+ background:transparent;
+ padding-inline:0;
+}
+#refRoot #sharedHeader .source-state::before {content:none}
+#refRoot #sharedHeader .head-tools .btn {
+ width:auto;
+ height:var(--figma-control-height);
+ min-height:var(--figma-control-height);
+ gap:var(--figma-gap-xs);
+ padding-inline:var(--figma-gap-sm);
+ color:var(--text);
+ background:var(--field-bg);
+ border-color:var(--desktop-action-border);
+ border-radius:var(--radius-control);
+ font-weight:500;
+}
+#refRoot #sharedHeader .head-tools .btn:is(:hover,[aria-expanded="true"]) {
+ background:var(--selected);
+}
+#refRoot #sharedHeader .head-tools .btn svg {
+ inline-size:var(--figma-icon-size);
+ block-size:var(--figma-icon-size);
+ flex:none;
+}
+#refRoot #sharedHeader .head-tools > .btn:focus-visible,
+#refRoot #sharedHeader .main-nav button:focus-visible {
+ outline-color:var(--focus);
+ outline-offset:calc(-1 * var(--figma-rule));
+}
+
+#refRoot :is(#s1,#s2,#reportShell) :is(.card,.kpi) {
+ background:var(--surface);
+ border-color:var(--desktop-panel-border);
+ border-radius:var(--radius-panel);
+}
+#refRoot :is(#s1,#s2) main {
+ row-gap:var(--figma-section-gap)!important;
+}
+#refRoot :is(#s1,#s2) .title-row h1 {
+ font-family:var(--font-heading);
+ font-size:var(--figma-title-size)!important;
+ letter-spacing:normal;
+}
+#refRoot :is(#s1,#s2) .report-range {
+ font-size:var(--figma-label-size);
+}
+#refRoot :is(#s1,#s2) .report-range a[href="#reportShell"] {
+ color:var(--accent);
+ text-underline-offset:.2em;
+}
+#refRoot #s1 :is(#refAnalytics,#summaryImport) {
+ background:var(--accent-fill);
+ color:var(--on-accent);
+ border-color:var(--accent-fill);
+ border-radius:var(--radius-control);
+ min-height:var(--figma-primary-height);
+ white-space:normal;
+}
+#refRoot #s1 :is(#refAnalytics,#summaryImport):hover {background:var(--accent-hover)}
+#refRoot :is(#s1,#s2) :is(.insight-card header button,.changes-header-actions button) {
+ background:transparent;
+ color:var(--accent);
+ border-color:transparent;
+ min-height:var(--figma-control-height);
+}
+#refRoot :is(#s1,#s2) :is(.insight-card header button,.changes-header-actions button):hover {
+ background:var(--hover);
+ text-decoration:underline;
+}
+#refRoot :is(#s1,#s2) :is(.metrics-grid,.kind-grid,.result-grid) {
+ gap:var(--figma-gap)!important;
+}
+#refRoot #s1 .metrics-grid {grid-template-columns:repeat(3,minmax(0,1fr))}
+#refRoot #s1 .result-grid {grid-template-columns:minmax(0,2fr) minmax(0,1fr)!important}
+#refRoot #s2 .kind-grid {grid-template-columns:repeat(4,minmax(0,1fr))}
+#refRoot #s1 .metric-card {
+ justify-content:flex-start;
+ min-height:var(--figma-metric-height);
+ padding:var(--figma-gap) var(--figma-filter-inset)!important;
+}
+#refRoot #s1 .metric-card .metric-name {
+ color:var(--muted)!important;
+ font-size:var(--figma-label-size)!important;
+ min-height:0;
+}
+#refRoot #s1 .metric-card .metric-value {
+ font-size:var(--figma-value-size)!important;
+ white-space:normal;
+ overflow-wrap:anywhere;
+}
+#refRoot #s1 .metric-card .metric-delta {
+ font-size:var(--figma-small-size)!important;
+}
+#refRoot #s1 .insight-row {
+ display:grid;
+ justify-content:stretch;
+ gap:var(--figma-gap-xs);
+ padding-block:var(--figma-gap-sm);
+ border-block-end:0;
+}
+#refRoot #s1 .insight-row strong {
+ font-size:var(--figma-heading-size);
+ overflow-wrap:anywhere;
+}
+#refRoot :is(#s1,#s2) :is(.up,.numeric-rise) {color:var(--desktop-rise)}
+#refRoot :is(#s1,#s2) :is(.down,.numeric-fall) {color:var(--desktop-fall)}
+#refRoot :is(#s1,#s2) .table-viewport th {
+ background:var(--surface)!important;
+ color:var(--muted);
+ border-block-color:var(--border);
+}
+#refRoot :is(#s1,#s2) .table-viewport td {border-color:var(--border)}
+#refRoot #s1 .data-card tfoot {background:var(--subtle)}
+#refRoot #s1 .leader-directions .btn {
+ min-height:var(--figma-control-height);
+ padding-inline:var(--figma-gap-xs);
+ border-color:transparent;
+ border-radius:var(--radius-control);
+ background:transparent;
+ color:var(--muted);
+}
+#refRoot #s1 .leader-directions .btn[aria-pressed="true"] {
+ background:var(--selected);
+ color:var(--accent);
+}
+
+#refRoot #reportShell > .report-filter {
+ border-color:var(--desktop-panel-border);
+}
+#refRoot #reportShell .filter-fold > summary {
+ min-height:var(--figma-filter-height);
+ padding-inline:var(--figma-filter-inset);
+ color:var(--text);
+}
+#refRoot #reportShell .filter-content {
+ padding-inline:var(--figma-filter-inset);
+}
+#refRoot #reportShell .report-date-card {
+ background:transparent;
+ border:0;
+ padding-inline:0;
+}
+#refRoot #reportShell :is(.report-filter .sel,.filter-picker,.date-field-trigger,.filter-reset) {
+ background:var(--field-bg);
+ border-color:var(--field-border);
+ border-radius:var(--radius-control);
+ color:var(--text);
+}
+#refRoot #reportShell .filter-shift {
+ background:var(--selected);
+ border-color:var(--selected-border);
+ color:var(--text);
+}
+#refRoot #reportShell .filter-shift {border-radius:var(--radius-pill)}
+#refRoot #reportShell :is(.report-filter .sel,.filter-picker,.date-field-trigger,.filter-reset):enabled:hover {
+ background:var(--hover);
+ border-color:var(--accent);
+}
+#refRoot #reportShell .filter-summary {color:var(--muted)}
+#refRoot #reportShell .filter-edit-label {
+ margin-inline-start:auto;
+ color:var(--accent);
+ font-size:var(--figma-label-size);
+ white-space:nowrap;
+}
+#refRoot #reportShell .filter-fold[open] .filter-edit-label {display:none}
+#refRoot #reportShell .filter-fold:not([open]) > summary::after {display:none}
+#refRoot #reportShell .filter-fold:not([open]) > summary:hover .filter-edit-label {
+ text-decoration:underline;
+ text-underline-offset:.2em;
+}
+#refRoot[data-filter-sidebar] #reportShell .filter-fold > summary {
+ min-height:var(--figma-control-height);
+ padding-inline:var(--figma-gap-sm);
+}
+#refRoot[data-filter-sidebar] #reportShell .filter-content {padding:var(--figma-gap-sm)}
+
+@media screen and (max-width:920px) {
+ #refRoot #s1 .result-grid {grid-template-columns:minmax(0,1fr)!important}
+ #refRoot #s1 .metrics-grid {grid-template-columns:minmax(0,1fr)!important;gap:0!important}
+ #refRoot #s1 .metric-card {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;
+  gap:var(--figma-gap-xs) var(--figma-gap);
+  min-height:0;
+  padding:var(--figma-gap) var(--figma-filter-inset)!important;
+  border-radius:0;
+ }
+ #refRoot #s1 .metric-card:first-child {
+  border-start-start-radius:var(--radius-panel);
+  border-start-end-radius:var(--radius-panel);
+ }
+ #refRoot #s1 .metric-card:last-child {
+  border-end-start-radius:var(--radius-panel);
+  border-end-end-radius:var(--radius-panel);
+ }
+ #refRoot #s1 .metric-card + .metric-card {border-block-start:0}
+ #refRoot #s1 .metric-card .metric-value {font-size:var(--figma-heading-size)!important;margin:0!important}
+ #refRoot #s1 .metric-card .metric-delta {grid-column:1/-1;justify-content:flex-end}
+}
+@media screen and (max-width:900px) {
+ #refRoot:is([data-ui-size="125"],[data-ui-size="150"]) #sharedHeader .main-nav {
+  grid-column:2;
+  grid-row:1;
+  justify-content:flex-end;
+ }
+ #refRoot:is([data-ui-size="125"],[data-ui-size="150"]) #sharedHeader .head-tools {
+  grid-column:1/-1;
+  grid-row:2;
+  flex-wrap:wrap;
+ }
+}
+@media screen and (max-width:680px) {
+ #refRoot #reportShell .filter-fold > summary {flex-wrap:wrap}
+ #refRoot #reportShell .filter-summary {order:1;flex-basis:100%}
+ #refRoot #s2 .kind-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+ #refRoot #sharedHeader .head-tools {gap:var(--figma-gap-xs);min-width:0}
+ #refRoot #sharedHeader .head-tools .btn {
+  padding-inline:var(--figma-gap-xs);
+  font-size:var(--figma-small-size);
+ }
+}
+@media screen and (max-width:520px) {
+ #refRoot #sharedHeader .app-header {grid-template-columns:minmax(0,1fr)}
+ #refRoot #reportShell .filter-edit-label {font-size:var(--figma-small-size)}
+ #refRoot #sharedHeader .app-header .head-tools {grid-row:2;grid-column:1;justify-content:flex-start;flex-wrap:wrap}
+ #refRoot #sharedHeader .app-header .main-nav {grid-row:3;grid-column:1;justify-content:flex-start}
+ #refRoot #sharedHeader .head-tools .source-state {display:none}
+}
+}

@@ -37,8 +37,9 @@ function init(){
  async function mutate(expected,run,message){if(!valid(expected))throw Error('База изменилась. Обновите данные.');const result=await run();resetEditor(false);revision=null;for(const p of pages)clear(p);try{await U.refresh();}catch(e){U.notice(message+' Не удалось обновить рабочую область. '+(e?.message||String(e)),true);return result;}U.notice(message+((result?.cleanup_warning||result?.cleanup_error)?' Не удалось удалить временные данные редактора.':''));return result;}
  function pager(root,prefix){const bar=el('div',null,'change-pagination'),prev=button('← Предыдущая',()=>load(p,p.offset-LIMIT)),label=el('span','','muted small'),next=button('Следующая →',()=>load(p,p.offset+LIMIT));bar.append(prev,label,next);window.sqlRowScroll?.retire(prev,next);root.append(bar);const p={prefix,root:null,prev,next,label,offset:0,total:0,ticket:0,loading:false,query:()=>'',kind:'works',group:()=>null,render:()=>{}};pages.add(p);return p;}
  function existingPager(prefix,root){const p={prefix,root,prev:$(prefix+'Prev'),next:$(prefix+'Next'),label:$(prefix+'Page'),offset:0,total:0,ticket:0,loading:false,query:()=>'',kind:'works',group:()=>null,render:()=>{}};window.sqlRowScroll?.retire(p.prev,p.next);p.prev.addEventListener('click',()=>load(p,p.offset-LIMIT));p.next.addEventListener('click',()=>load(p,p.offset+LIMIT));pages.add(p);return p;}
- function clear(p){p.actions?.replaceChildren();window.sqlRowScroll?.reset(p.root);++p.ticket;p.loading=false;p.total=0;p.root?.replaceChildren();p.label.textContent='';lock();}
- async function load(p,offset=0){if(p.ready&&!p.ready()){clear(p);$('groupAuditCoverage').textContent=auditEmptyPeriod;return;}const expected=revision;if(!valid(expected))return;const ticket=++p.ticket;p.actions?.replaceChildren();p.loading=true;p.offset=Math.max(0,offset);p.root.replaceChildren();p.label.textContent='Загрузка…';if(p.prefix==='catalog')$('catalogStatus').textContent='Загрузка справочника…';lock();try{
+ const auditError=$('groupAuditError');
+ function clear(p){if(p.prefix==='groupAudit'&&auditError)auditError.hidden=true;p.actions?.replaceChildren();window.sqlRowScroll?.reset(p.root);++p.ticket;p.loading=false;p.total=0;p.root?.replaceChildren();p.label.textContent='';lock();}
+ async function load(p,offset=0){if(p.ready&&!p.ready()){clear(p);$('groupAuditCoverage').textContent=auditEmptyPeriod;return;}const expected=revision;if(!valid(expected))return;const ticket=++p.ticket;p.actions?.replaceChildren();p.loading=true;if(p.prefix==='groupAudit'&&auditError)auditError.hidden=true;p.offset=Math.max(0,offset);p.root.replaceChildren();p.label.textContent='Загрузка…';if(p.prefix==='catalog')$('catalogStatus').textContent='Загрузка справочника…';lock();try{
   const result=p.fetch?await p.fetch(expected,p.offset):await api.unifiedManagementPage(expected,p.kind,p.query(),p.group(),p.offset,LIMIT);
   if(ticket!==p.ticket||!valid(expected))return;
   if(!result||!Array.isArray(result.rows)||result.rows.length>LIMIT||!Number.isSafeInteger(result.total)||result.total<0)throw Error('Получена некорректная страница.');
@@ -50,7 +51,7 @@ function init(){
    if(ticket!==p.ticket||!valid(expected)||busy)return false;
    return load(p,i*LIMIT);
   }});
- }catch(e){if(ticket===p.ticket&&valid(expected)){window.sqlRowScroll?.reset(p.root);p.root.replaceChildren();p.total=0;p.label.textContent='Не удалось загрузить данные.';if(p.prefix==='catalog')$('catalogStatus').textContent='Справочник недоступен.';fail(e);}}finally{if(ticket===p.ticket){p.loading=false;lock();}}}
+ }catch(e){if(ticket===p.ticket&&valid(expected)){window.sqlRowScroll?.reset(p.root);p.root.replaceChildren();p.total=0;p.label.textContent='Не удалось загрузить данные.';if(p.prefix==='catalog')$('catalogStatus').textContent='Справочник недоступен.';if(p.prefix==='groupAudit'&&auditError)auditError.hidden=false;fail(e);}}finally{if(ticket===p.ticket){p.loading=false;lock();}}}
  const groupPagination=el('div');$('groupList').parentNode.insertBefore(groupPagination,$('groupList').nextSibling);
  const groups=pager(groupPagination,'unifiedGroup');groups.root=$('groupList');groups.kind='groups';groups.query=()=>$('groupSearch').value;
  groups.fetch=(expected,offset,query=groups.query())=>api.unifiedManagementPage(expected,U.snapshot?.work_group_hierarchy?'group_tree':'groups',query,null,offset,LIMIT);
@@ -58,6 +59,7 @@ function init(){
  const markedGroups=new Set(),maxGroupSelection=10000;
  let selectingGroups=false;
  const removalBar=el('div',null,'actions group-removal');
+ const removalHeading=el('h3','Удаление групп');
  const selectionStatus=el('span','','muted small');
  selectionStatus.setAttribute('role','status');
  const selectionMode=button('Выбрать группы для удаления',()=>{
@@ -86,8 +88,8 @@ function init(){
  const removeSelected=button('Удалить выбранные',guard(expected=>removeGroups(expected,[...markedGroups])));
  const clearGroups=button('Удалить все группы…',guard(expected=>removeGroups(expected,null)));
  removeSelected.className=clearGroups.className='button danger-button';
- removalBar.append(selectionMode,selectVisible,selectFound,unmark,removeSelected,clearGroups,selectionStatus);
- groups.root.parentNode.insertBefore(removalBar,groups.root);
+ removalBar.append(removalHeading,selectionMode,selectVisible,selectFound,unmark,removeSelected,clearGroups,selectionStatus);
+ groups.root.parentNode.append(removalBar);
  function addMarkedGroups(handles){
   const next=new Set([...markedGroups,...handles]);
   if(next.size>maxGroupSelection){fail(Error('Выберите не более 10 000 групп.'));return;}
@@ -159,7 +161,7 @@ function init(){
  auditSearchLabel.remove();
  const found=$('groupSearchCount'),coverage=$('groupCoverage'),counts=el('div',null,'group-result-counts');
  found.parentNode.insertBefore(counts,found);
- coverage.className=found.className='muted small';counts.append(found);groups.root.parentNode.insertBefore(coverage,removalBar);
+ coverage.className=found.className='muted small';counts.append(found);groups.root.parentNode.insertBefore(coverage,groups.root);
  works.query=()=>workSearch.value;
  function count(){return el('p','Выбрано работ: '+selected.size,'muted small');}
  function showWorkTotals(result){if(Number.isSafeInteger(result?.grouped)&&Number.isSafeInteger(result.total))coverage.textContent='В группах: '+result.grouped+' из '+result.total+' уникальных названий работ';}
@@ -673,6 +675,11 @@ function init(){
  clearReports.title='Удалить загруженные отчёты после подтверждения';
  const auditEmptyPeriod='Выберите корректный период в аналитике.';
  const audit=existingPager('groupAudit',works.root);audit.ready=()=>Boolean(U.scope);audit.query=works.query;
+ bind('groupAuditRetry',async()=>{
+  if(audit.loading||!valid(revision))return;
+  await load(audit,audit.offset);
+  if(auditError?.hidden&&$('groupAuditPanel')?.open)$('groupAuditPanel').querySelector('summary')?.focus();
+ });
  audit.actions=el('div',null,'actions');$('groupAuditPanel').append(audit.actions);
  const auditSelected=new Set(),activityNames={any:'Все состояния',active:'Есть выполнения',inactive:'Нет выполнений',unknown:'Недостаточно данных'};
  let activity='any';
