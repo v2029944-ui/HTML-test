@@ -580,6 +580,7 @@ def check_reference_data(page, output):
         current = select_period('Месяц', '2024-02-01', baseline='prevMonth')
         assert (current['to'], current['baseFrom'], current['baseTo']) == ('2024-02-29', '2024-01-01', '2024-01-31'), current
         summary(580, 58)
+        fold()
         expect(page.locator('#reportShell .period-length-note')).to_be_visible()
         navigate('Анализ изменений')
         expect(page.locator('#s2 .table-empty')).to_contain_text('Значимых изменений нет')

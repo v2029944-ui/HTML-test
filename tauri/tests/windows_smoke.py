@@ -1022,6 +1022,7 @@ def check_filtered_zero_chart(page, temporary, output):
     if not filters.evaluate('node => node.open'):
         filters.locator(':scope > summary').click()
     select_filter_period(filters, 'День', 'single')
+    apply_filter_edits(page)
     page.wait_for_function("() => window.referenceFilters.scope?.overviewMode === 'single'", timeout=90_000)
     line=page.locator('#chartPanel [data-reference-line]')
     expect(line).to_be_hidden(timeout=90_000)
@@ -1088,7 +1089,10 @@ def check_filtered_zero_chart(page, temporary, output):
             root.dataset.theme=previous.rootTheme;
             root.dataset.uiSize=previous.rootSize;
         }''',initial)
+    if not filters.evaluate('node => node.open'):
+        filters.locator(':scope > summary').click()
     select_filter_period(filters, 'День', 'range')
+    apply_filter_edits(page)
     page.wait_for_function("() => window.referenceFilters.scope?.overviewMode === 'range'", timeout=90_000)
     expect(line).to_be_visible(timeout=90_000)
     expect(line).to_have_attribute('aria-pressed', 'true')
