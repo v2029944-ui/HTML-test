@@ -4,6 +4,7 @@ Called by windows_smoke.py on an isolated installed WebView2, both before and
 after real synthetic XLSX import. Never replace native APIs or write storage.
 """
 import json
+import re
 from datetime import date, timedelta
 from math import isfinite
 from pathlib import Path
@@ -384,8 +385,9 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                     page.locator('#groupAuditPanel > summary').click()
                 if page.evaluate('Boolean(window.unifiedUI.scope)'):
                     coverage = page.locator('#groupAuditCoverage')
-                    expect(coverage).to_contain_text('Найдено:', timeout=TIMEOUT)
-                    audit_total = int(coverage.inner_text().split('Найдено:', 1)[1].split('·', 1)[0].strip())
+                    count = coverage.get_by_text(re.compile(r'^Найдено:\s*\d+$'))
+                    expect(count).to_be_visible(timeout=TIMEOUT)
+                    audit_total = int(count.inner_text().split(':', 1)[1])
                     pager = page.locator('[data-sql-pager="groupAuditResults"] [data-page-range]')
                     if audit_total:
                         expect(pager).to_be_visible(timeout=TIMEOUT)
