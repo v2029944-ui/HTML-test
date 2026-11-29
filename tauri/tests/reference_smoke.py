@@ -238,6 +238,11 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             overview = page.get_by_role('button',name='Открыть отчёт с замечаниями',exact=True)
             if overview.is_visible():
                 overview.click()
+            groups = page.locator('#qualityTable .quality-report-group')
+            if groups.count():
+                expect(groups.first).to_have_js_property('open', False)
+                groups.first.locator(':scope > summary').click()
+                expect(groups.first).to_have_js_property('open', True)
             expect(page.locator('#qualityTable tbody tr').first).to_be_visible()
             advice = page.locator('#qualityTable .quality-advice').first
             summary = advice.locator(':scope > summary')
@@ -253,7 +258,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             expect(status).to_contain_text('Замечаний по выбранным условиям нет')
             expect(page.locator('#qualityTable table')).to_have_count(0)
         record('04-quality', page.locator('#qualityTable') if has_issues else status)
-        table_help('#qualityTable > section', '04-quality-table-help', 2)
+        table_help('#qualityTable section', '04-quality-table-help', 2)
 
     def calendar(trigger, name, mode=None, commit=False):
         """A calendar selection stays a draft until the explicit confirm button."""

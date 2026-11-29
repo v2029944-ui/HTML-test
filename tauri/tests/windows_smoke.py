@@ -1037,7 +1037,11 @@ def check_filtered_zero_chart(page, temporary, output):
     apply_filter_edits(page)
     page.wait_for_function("() => window.referenceFilters.scope?.overviewMode === 'single'", timeout=90_000)
     line=page.locator('#chartPanel [data-reference-line]')
-    expect(line).to_be_hidden(timeout=90_000)
+    expect(line).to_be_visible(timeout=90_000)
+    expect(line).to_be_disabled()
+    expect(page.locator('#chartSinglePeriodHint')).to_have_text('Нужно выбрать несколько периодов')
+    expect(page.locator('#chartOrientation')).to_be_disabled()
+    expect(page.locator('#chartOrientationHint')).to_be_visible()
     expect(page.locator('#chartPanel [data-chart="bar"]')).to_have_attribute('aria-pressed', 'true')
     assert page.evaluate("window.unifiedUI.state.chart === 'bar'")
 
@@ -1074,11 +1078,13 @@ def check_filtered_zero_chart(page, temporary, output):
                         return {query,width:node.clientWidth,scroll:node.scrollWidth,
                           right:node.getBoundingClientRect().right};
                       }).filter(Boolean);
+                      const line=root.querySelector('[data-reference-line]');
+                      const note=root.querySelector('#chartSinglePeriodHint');
                       return {page:document.documentElement.scrollWidth,
-                        viewport:document.documentElement.clientWidth,
-                        overflow,hiddenLine:!visible(root.querySelector('[data-reference-line]'))};
+                        viewport:document.documentElement.clientWidth, overflow,
+                        unavailableLine:visible(line) && line.disabled && visible(note)};
                     }''')
-                    assert geometry['hiddenLine'] and geometry['page']<=geometry['viewport']+2, (width,size,theme,geometry)
+                    assert geometry['unavailableLine'] and geometry['page']<=geometry['viewport']+2, (width,size,theme,geometry)
                     for item in geometry['overflow']:
                         if item['query'] in ('.chart-view-controls','.chart-mode-line','.chart-mode-controls','.chart-legend'):
                             assert item['scroll']<=item['width']+2,(width,size,theme,item)
@@ -1159,11 +1165,15 @@ def check_partial_amount_charts(page, temporary, output):
     expect(page.locator('#chartHelp')).to_contain_text('Частичные значения')
     chart.screenshot(path=str(output/'windows-sql-partial-amount-chart.png'))
     page.locator('#chartPanel [data-chart="table"]').click()
-    rows=page.locator('#dataTable table tbody tr')
+    table=page.locator('#dataTable .chart-departments-by-period')
+    expect(table.locator('thead th').nth(1)).to_have_text('Период')
+    expect(table.get_by_role('columnheader',name='Сумма',exact=True)).to_be_visible()
     for name,amount in [(first,20),(second,30)]:
-        row=rows.filter(has_text=name).filter(has_text='Сумма').first
-        expect(row).to_contain_text(fmt(amount))
-        expect(row).to_contain_text('—')
+        rows=table.locator('tbody tr').filter(has=page.get_by_role('cell',name=name,exact=True))
+        observed=rows.filter(has_text='01.01.2018')
+        missing=rows.filter(has_text='03.01.2018')
+        expect(observed.get_by_role('cell',name=fmt(amount),exact=True)).to_be_visible()
+        expect(missing.get_by_role('cell',name='—',exact=True).first).to_be_visible()
 
     navigate(page,'comparison')
     wait_for_text(page,'#comparisonCoverage','базового и анализируемого периодов',90_000)
