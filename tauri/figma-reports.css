@@ -293,7 +293,7 @@
 #refNative[data-panel="upload"] #uploadReviewCard:not(:has(#uploadConfirmation:not([hidden])))>h3 {display:none}
 #refNative[data-panel="upload"] #importPreview .table-scroll {overflow-x:auto}
 #refNative[data-panel="upload"] #importPreview table {width:100%;border-collapse:collapse}
-#refNative[data-panel="upload"] #importPreview table :is(th,td){text-align:start;padding:10px;border-bottom:1px solid var(--border)}
+#refNative[data-panel="upload"] #importPreview table :is(th,td){padding:10px;border-bottom:1px solid var(--border)}
 #refNative[data-panel="upload"] #importPreview table th {background:var(--field-bg);color:var(--muted)}
 #refNative[data-panel="upload"] .quality-issue-link {
   color:var(--warning);background:transparent;border:0;font:inherit;padding:3px 0;text-align:start;cursor:pointer;
