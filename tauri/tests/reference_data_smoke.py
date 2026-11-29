@@ -23,7 +23,7 @@ TIMEOUT = 90_000
 
 
 def _number(text):
-    text = text.rstrip().removesuffix(' п. п.')
+    text = re.sub(r'\s+п\.\s*п\.$', '', text.rstrip())
     raw = re.sub(r'[^0-9,.\-]', '', text.replace('−', '-'))
     return float(raw.replace(',', '.')) if raw else None
 
@@ -300,7 +300,7 @@ def check_partial_comparison_details(page, organizations):
         expect(structure).to_contain_text('Доли рассчитаны от доступного итога каждого периода', timeout=TIMEOUT)
         cells = structure.locator('table tbody tr').first.locator('td')
         expect(cells).to_have_count(7, timeout=TIMEOUT)
-        assert [_number(v.removesuffix(' п. п.')) for v in cells.all_text_contents()[1:]] == [20, 20, 100, 100, 100, 0]
+        assert [_number(v) for v in cells.all_text_contents()[1:]] == [20, 20, 100, 100, 100, 0]
     finally:
         page.locator('#toolsPage .tool-tabs [data-section="chartPanel"]').click()
 
