@@ -9,12 +9,12 @@ SHELL_METRICS = """() => {
       .map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
     return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];
   };
-  const ratio = el => {
+  const ratio = (el, pseudo) => {
     let node=el;
     while(node){
       const background=getComputedStyle(node).backgroundColor;
       if(background!=='transparent' && background!=='rgba(0, 0, 0, 0)'){
-        const a=luminance(background),b=luminance(getComputedStyle(el).color);
+        const a=luminance(background),b=luminance(getComputedStyle(el,pseudo).color);
         return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
       }node=node.parentElement;
     }
@@ -29,11 +29,17 @@ SHELL_METRICS = """() => {
   });
   const headings=[...document.querySelectorAll('#reportShell .filter-fold > summary strong,#reportShell .date-group-title')].filter(visible)
     .map(el=>({title:el.textContent.trim(),ratio:ratio(el)}));
-  const filterVisible=visible(document.querySelector('#reportShell .filter-current-period'));
-  const captionSelector=filterVisible?'#reportShell :is(.filter-current-period,.filter-summary)':
+  const currentCaption=document.querySelector('#reportShell .filter-current-period');
+  const comparisonCaption=document.querySelector('#reportShell .filter-summary');
+  const captionSelector=visible(comparisonCaption)?'#reportShell :is(.filter-current-period,.filter-summary)':
     '#s1 :is(.compact-report-range,#summaryFilters)';
   const captions=[...document.querySelectorAll(captionSelector)].filter(visible)
     .map(el=>({text:el.textContent.trim(),ratio:ratio(el)}));
+  if(visible(comparisonCaption) && !visible(currentCaption)){
+    const current=getComputedStyle(comparisonCaption,'::before').content;
+    if(current && current!=='none' && current!=='normal' && current!=='""')
+      captions.unshift({text:current,ratio:ratio(comparisonCaption,'::before')});
+  }
   const filterText=[...document.querySelectorAll('#reportShell .lbl, #reportShell .filter-shortcuts :is(.chip,.filter-reset):enabled')].filter(visible)
     .map(el=>({text:el.textContent.trim(),ratio:ratio(el)}));
   const actions=document.querySelector('#s1 .summary-bottom-actions'),main=actions?.parentElement;
@@ -96,7 +102,8 @@ def check_filter_placement(page, record):
         if mode is not None:
             placement.set_checked(mode == "side")
         back.click()
-        expect(fold).to_be_visible()
+        expect(settings).to_be_hidden()
+        expect(page.locator('#s1')).to_be_visible()
         page.evaluate(settle)
 
     try:
@@ -158,7 +165,12 @@ def check_filter_placement(page, record):
             assert abs(header.bounding_box()['y']) <= 2
             sidebar_box = fold.bounding_box()
             report_box = page.locator('#s1 .title-row').bounding_box()
-            assert abs(sidebar_box['y']-expected_top) <= 2, (scale,origin,scrolled_y,expected_top,sidebar_box)
+            assert abs(sidebar.bounding_box()['y']-expected_top) <= 2, (scale,origin,scrolled_y,expected_top)
+            inset = fold.evaluate('''el => {
+              const panel = el.closest('.report-filter');
+              return parseFloat(getComputedStyle(panel).insetBlockStart) * panel.currentCSSZoom;
+            }''')
+            assert abs(sidebar_box['y']-expected_top-inset) <= 2, (scale,expected_top,inset,sidebar_box)
             assert sidebar_box['x'] + sidebar_box['width'] <= report_box['x'] + 2, (scale,sidebar_box,report_box)
             assert scrolled_y > origin + 2, ('Analytics should scroll past the header', scale,origin,scrolled_y)
             if scale == 'standard':
@@ -200,7 +212,7 @@ def check_filter_placement(page, record):
         appearance(mode=previous_placement, scale=previous_size)
         page.evaluate('window.scrollTo(0,0)')
         if fold.evaluate('el => el.open') != previous_open:
-            trigger.click()
+            (trigger if trigger.is_visible() else page.locator('#summaryFilters')).click()
         if settings_already_open:
             settings_button.click()
 
