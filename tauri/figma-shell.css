@@ -23,7 +23,6 @@
   --figma-compact-value: 22px;
   --figma-compact-summary-action-width: 194px;
   --figma-side-summary-action-width: 204px;
-  --figma-side-summary-width: 1480px;
   --figma-side-summary-top: 29px;
   --figma-side-summary-gap: 25px;
   --figma-side-results-height: 389px;
@@ -309,7 +308,6 @@
   #refRoot #s1 :is(#summaryFilters,#summaryLayout),
   #refRoot #s1 :is(.compact-report-range,.summary-title-compact) { display: none }
   #refRoot[data-filter-sidebar] #s1:not([data-full-summary]) {
-    --max: var(--figma-side-summary-width);
     --figma-content-top: var(--figma-side-summary-top);
     --figma-screen-gap: var(--figma-side-summary-gap);
     --ui-bg: var(--figma-compact-background, var(--bg));
