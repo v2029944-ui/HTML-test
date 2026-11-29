@@ -147,9 +147,9 @@ function paint(lo,hi){
  const sameYear=lo.slice(0,4)===hi.slice(0,4)&&lo.slice(0,4)===from.slice(0,4)&&lo.slice(0,4)===to.slice(0,4);
  const summary=[allOrgs?'Все подразделения':'Подразделений '+orgs.size+' из '+orgNames.length];
  if(allNames)summary.push('Все работы');
- if(source!=='daily')summary.push('отчёты выбранного типа');
+ if(source!=='daily')summary.push({day:'Дневные отчёты',week:'Недельные отчёты',month:'Месячные отчёты'}[kind]);
  if(metric==='count')summary.push('количество');
- if(!allNames)summary.push('в аналитике: '+(nameRows.size===1?[...nameRows.values()][0].name:'выбрано позиций '+nameRows.size));
+ if(!allNames)summary.push('в аналитике: '+(nameRows.size===1?window.analysisSummary.workLabel([...nameRows.values()][0].name):'выбрано позиций '+nameRows.size));
  one('.filter-summary').dataset.current=currentCaption+'\u00a0· ';
  one('.filter-summary').textContent='Сравнение: '+rangeCaption(lo,hi,!sameYear)+'\u00a0·\u00a0'+summary.join(', ');
  const note=one('.period-length-note');note.hidden=size(lo,hi)===size(from,to);note.textContent=note.hidden?'':'Интервалы разной длительности. Сравниваются итоги за каждый интервал.';
@@ -349,7 +349,7 @@ function chooseWorks(anchor){
   };
   for(const row of rows){
    const group=row.kind==='group';
-   const input=checkbox(list,row.name+(group?' (группа)':''),everything||selected.has(row.key),field=>{
+   const input=checkbox(list,window.analysisSummary.itemLabel(row),everything||selected.has(row.key),field=>{
     if(everything){
      if(explicitOnly){field.checked=true;UI.notice('Для индивидуального выбора нажмите «Снять выбор».',true);return;}
      everything=false;for(const item of rows)selected.set(item.key,item);

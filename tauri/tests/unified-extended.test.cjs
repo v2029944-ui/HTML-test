@@ -507,7 +507,7 @@ test('partial contributions retain all selected departments and display calculat
  const notice=f.nodes.get('contributionCheck').children.filter(n=>n.className.includes('warn'));
  assert.equal(notice.length,1);assert.match(notice[0].textContent,/Показаны доступные значения/);
  const table=f.tables.find(t=>t.root==='contributionResults'&&t.metric==='amount');
- assert.deepEqual(Array.from(table.rows[0].slice(1)),['20','0','−20','-100%','100%']);
+ assert.deepEqual(Array.from(table.rows[0].slice(1)),['20','0','−20','-100,0%','100,0%']);
  assert.deepEqual(Array.from(table.options.csvRows[0]),['Work',20,0,-20,-100,100]);
  await table.options.csvContext.export();
  assert.deepEqual(Array.from(exports[0].request.organizations),['A','B']);
@@ -631,7 +631,7 @@ test('detailed comparison displays rounded changes neutrally while CSV retains t
  f.UI.fmt=(n,m)=>Number.isFinite(n)?n.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2}):'—';
  f.publish();await f.window.unifiedExtended.openComparison();
  const table=f.tables.find(t=>t.root==='comparisonTable'&&t.metric==='amount');
- assert.equal(table.rows[1][3],'0,00');assert.equal(table.rows[1][4],'≈ 0%');
+ assert.equal(table.rows[1][3],'0,00');assert.equal(table.rows[1][4],'≈ 0,0%');
  assert.equal(table.options.csvRows[1][3],delta);assert.equal(table.options.csvRows[1][4],-0.02);
 });
 

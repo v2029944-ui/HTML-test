@@ -139,6 +139,15 @@
   #refRoot[data-filter-sidebar] #reportShell .date-label-pair > .date-section-label {left:5px;font-size:12px}
   #refRoot[data-filter-sidebar] #reportShell .single-date .date-label-pair > .date-field-trigger {padding-inline-start:48px}
 }
+@media screen and (min-width:551px) {
+  #refRoot:not([data-filter-sidebar]) #reportShell .filter-options > [data-period-status] {
+    grid-area:2 / 1;
+    margin-block-start:calc(-1 * var(--figma-gap-xs));
+  }
+  #refRoot:not([data-filter-sidebar]) #reportShell .filter-content:has([data-period-status]:not([hidden])) .filter-periods {
+    align-content:start;
+  }
+}
 @media screen and (max-width:1150px) {
   #refRoot:not([data-filter-sidebar]) #reportShell .filter-content {
     grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"periods options" "dates dates" "shifts actions" "hint hint";

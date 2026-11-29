@@ -75,7 +75,10 @@
 }
 #refNative[data-panel=chartPanel] #chartPanel .detail-settings .sectionbar > :first-child {display:none}
 #refNative[data-panel=chartPanel] #chartPanel .chart-presentation {display:contents}
-#refNative[data-panel=chartPanel] #chartPanel .chart-view-controls {grid-column:2;grid-row:1;align-content:start;align-items:start;gap:12px}
+#refNative[data-panel=chartPanel] #chartPanel .chart-view-controls {grid-column:2;grid-row:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13.5rem),1fr));align-items:start;gap:12px}
+#refNative[data-panel=chartPanel] #chartPanel .chart-view-controls > :is(label,fieldset) {min-width:0}
+#refNative[data-panel=chartPanel] #chartPanel :is(.chart-mode-line,.chart-view-controls) label {font-size:var(--figma-label-size);font-weight:600}
+#refNative[data-panel=chartPanel] #chartPanel :is(#chartNotes > summary,.detail-example-link) {color:var(--accent);font-size:var(--figma-label-size);font-weight:600;text-decoration:underline;text-underline-offset:.15em;cursor:pointer}
 #refNative[data-panel=chartPanel] #chartPanel .chart-mode-line {grid-column:1;grid-row:1;align-items:end;display:flex;flex-wrap:wrap;gap:10px}
 #refNative[data-panel=chartPanel] #chartPanel :is(.checkline,#hideEmptyExplanation) {grid-column:1/-1;margin:0}
 #refNative[data-panel=chartPanel] #chartPanel #hideEmptyExplanation {color:var(--muted)}
@@ -93,7 +96,7 @@
 #refNative .detail-workspace :is(.change-pagination,.quick-help,.detail-footnote) {min-width:0}
 @media(max-width:740px) {
   #refNative[data-panel=chartPanel] #chartPanel .detail-settings > .sectionbar {grid-template-columns:minmax(0,1fr)}
-  #refNative[data-panel=chartPanel] #chartPanel .chart-view-controls {grid-column:1;grid-row:2}
+  #refNative[data-panel=chartPanel] #chartPanel .chart-view-controls {grid-column:1;grid-row:2;grid-template-columns:minmax(0,1fr)}
   #refNative[data-panel] #regularityPanel label:has(#regularitySearch) {grid-row:auto;grid-column:auto}
   #refNative .detail-empty-actions .detail-example-link {margin-inline-start:0}
 }
@@ -313,3 +316,19 @@
 #refNative .detail-example-scroll th {background:var(--subtle);font-weight:500}
 #refNative #chartPanel .detail-example-scroll :is(td,th):nth-child(n+2):nth-child(-n+4),
 #refNative #changes .detail-example-scroll :is(td,th):nth-child(n+3) {text-align:right}
+
+#refNative :is(#dataTable,#structureResults) .table :is(th,td) {text-align:end}
+#refNative :is(#dataTable,#structureResults) .table :is(th,td):first-child,
+#refNative .chart-departments-by-period :is(th,td):nth-child(2) {text-align:start}
+#refNative #dataTable:has(.chart-work-table),
+#refNative #dataTable .table-scroll:has(.chart-work-table) {max-block-size:none}
+#refNative :is(#dataTable,#structureResults) :is(.service-link,.chart-group-toggle) {color:var(--text)}
+#refNative :is(#dataTable,#structureResults) :is(.service-link,.chart-group-toggle):is(:hover,:focus-visible) {color:var(--accent);text-decoration:underline}
+#refNative #chartPanel .chart-legend {max-height:none;overflow:visible}
+#refNative #chartPanel .chart-legend span {max-width:min(100%,30ch);white-space:normal;overflow-wrap:anywhere}
+#refNative .chart-ranking-row {grid-template-columns:minmax(0,min(24%,16rem)) minmax(0,1fr) max-content}
+#refNative .structure-table-help {margin-block:var(--figma-gap-sm);color:var(--muted)}
+#refNative .structure-table-help > summary {cursor:pointer}
+@media (max-width:740px) {
+ #refNative .chart-ranking-row {grid-template-columns:minmax(0,1fr) max-content}
+}

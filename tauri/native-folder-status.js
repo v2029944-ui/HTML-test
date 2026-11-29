@@ -18,7 +18,7 @@ if(!choose||!refresh||!location||!status||!rows||!count||
 const maxVisible=50;
 let pageIndex=0,listedFiles=[],listedRules={},pagerView=null;
 const visibleStatusCells=new Map();
-const pager=document.createElement('div');pager.id='sourceFolderPager';rows.parentElement?.after(pager);
+const pager=document.createElement('div');pager.id='sourceFolderPager';rows.parentElement?.parentElement?.after(pager);
 const autoEnabled=()=>window.nativeFolderAutoImport?.isEnabled()===true;
 const ruleEffect=()=>autoEnabled()
   ?'Автоимпорт включён. После сохранения правила новые отчёты без замечаний и пересечений могут быть добавлены автоматически.'
@@ -189,7 +189,7 @@ async function load(){
     listedFiles=files;listedRules=result.rules&&typeof result.rules==='object'?result.rules:{};
     pageIndex=sameFolder?Math.min(pageIndex,Math.max(0,Math.ceil(files.length/maxVisible)-1)):0;renderFiles();
     void window.nativeFolderAutoImport?.updateSnapshot(result);
-    report(folder?'Папка проверена. Состояние автоимпорта указано рядом с переключателем.':
+    report(folder?'Папка проверена. Найдено XLSX: '+files.length.toLocaleString('ru-RU'):
       'Выберите папку Excel. Импорт отчётов выполняется отдельно с проверкой.');
   }catch(error){
     void window.nativeFolderAutoImport?.updateSnapshot(null);

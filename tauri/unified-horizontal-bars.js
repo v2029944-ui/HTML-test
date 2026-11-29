@@ -41,20 +41,21 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
  const px=v=>left+(v-min)/(max-min)*plotWidth;
  const svg=make('svg',{viewBox:'0 0 '+width+' '+height,role:'img','aria-label':'Горизонтальные столбцы по отчётным периодам'});
  svg.style.minWidth=width+'px';
- for(const v of scale.ticks){
-  const x=px(v);
-  svg.append(make('line',{x1:x,y1:top-14,x2:x,y2:height-bottom+6,stroke:'var(--grid)'}));
-  svg.append(make('text',{x,y:16,'text-anchor':'middle',fill:'var(--plot-label)','font-size':11},presentation.chartTickLabel(v,scale.step)));
+ const ticks=scale.ticks.map(v=>[px(v),presentation.chartTickLabel(v,scale.step)]);
+ for(const [x,label] of ticks){
+  svg.append(make('text',{x,y:16,'text-anchor':'middle',fill:'var(--plot-label)','font-size':11},label));
  }
- const zero=px(0);svg.append(make('line',{x1:zero,y1:top-14,x2:zero,y2:height-bottom+6,stroke:'var(--axis)'}));
+ const zero=px(0);
  const numbered=new Set();
  let hasCompleteValue=false;
  visible.forEach((period,index)=>{
   const originalIndex=start+index,y=top+index*groupHeight,point=data[originalIndex];
   const caption=presentation.displayPeriod(period);
-  const heading=make('text',{x:8,y:y+14,fill:'var(--plot-label)','font-size':12},
-    caption.length>23?caption.slice(0,22)+'…':caption);
+  const heading=make('text',{x:8,y:y+14,fill:'var(--plot-label)','font-size':12},caption);
   heading.append(make('title',{},caption));svg.append(heading);
+  const gridTop=y+18,gridBottom=gridTop+shown.length*rowHeight;
+  for(const [x] of ticks)svg.append(make('line',{x1:x,y1:gridTop,x2:x,y2:gridBottom,stroke:'var(--grid)'}));
+  svg.append(make('line',{x1:zero,y1:gridTop,x2:zero,y2:gridBottom,stroke:'var(--axis)'}));
   if(!point){
    svg.append(make('text',{x:left+8,y:y+32,fill:'var(--warning)','font-size':11},
     typeof options.pointNotice==='function'&&options.pointNotice(originalIndex,shown)||'Нет полного отчёта'));

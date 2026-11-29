@@ -225,10 +225,10 @@ impl Analytics<'_> {
         metric: &str,
         category: &str,
     ) -> Result<RankingSummary, String> {
-        if !matches!(metric, "amount" | "count") {
+        if !(matches!(metric, "amount" | "count") || (metric == "average" && category == "chart")) {
             return Err("Unknown ranking metric".into());
         }
-        if !matches!(category, "all" | "work" | "group" | "selectable") {
+        if !matches!(category, "all" | "work" | "group" | "selectable" | "chart") {
             return Err("Unknown ranking category".into());
         }
         let mut c = self.database.connect()?;
@@ -238,9 +238,9 @@ impl Analytics<'_> {
         fill_range(&tx, s, q, 1)?;
         let complete = complete(&tx, 1, org)?;
         // The manual work filter accepts unique names of at most 512 UTF-8 bytes.
-        // Apply its catalog before the ranking limit, preserving the unrestricted ranking.
-        let names_filter = if category == "selectable" {
-            create_name_catalog(&tx, false)?;
+        // Apply the appropriate catalog before limiting the manual filter or the chart’s top-level series.
+        let names_filter = if matches!(category, "selectable" | "chart") {
+            create_name_catalog(&tx, category == "chart")?;
             "AND key IN (SELECT key FROM unified_names)"
         } else {
             ""
@@ -250,13 +250,25 @@ impl Analytics<'_> {
         } else {
             ("temp.an_combined", "?3 IS NULL")
         };
+        let value = "CASE ?2
+            WHEN 'count' THEN count
+            WHEN 'average' THEN CASE
+                WHEN amount IS NOT NULL AND count>0 THEN amount/count
+                WHEN amount IS NULL AND source_work IS NOT NULL AND paired_count>0 THEN known_amount/paired_count
+            END
+            ELSE coalesce(amount,known_amount) END";
+        let (rank, limit, nonzero) = if category == "chart" {
+            (value.to_string(), 10, format!("AND ({value}) <> 0"))
+        } else {
+            (format!("ABS({value})"), 12, String::new())
+        };
         let sql = format!(
             "SELECT key,name,kind,count,amount,active,known_amount,
                     CASE WHEN source_work IS NOT NULL THEN paired_count END
              FROM {table}
-             WHERE slot=1 AND {division} AND (?1 IN ('all','selectable') OR kind=?1) {names_filter}
-               AND (?2='count' OR coalesce(amount,known_amount) IS NOT NULL)
-             ORDER BY ABS(CASE WHEN ?2='count' THEN count ELSE coalesce(amount,known_amount) END) DESC, key ASC LIMIT 12"
+             WHERE slot=1 AND {division} AND (?1 IN ('all','selectable','chart') OR kind=?1) {names_filter}
+               AND (?2='count' OR coalesce(amount,known_amount) IS NOT NULL) {nonzero}
+             ORDER BY {rank} DESC, key ASC LIMIT {limit}"
         );
         let mut stmt = tx.prepare(&sql).map_err(err)?;
         let mut cursor = stmt.query(params![category, metric, org]).map_err(err)?;

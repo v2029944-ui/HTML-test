@@ -48,6 +48,8 @@ pub struct DivisionPeriodChange {
 pub struct WorkLeader {
     pub name: String,
     pub delta: f64,
+    pub percent: Option<f64>,
+    pub is_new: bool,
 }
 #[derive(Debug, Default, Serialize)]
 pub struct WorkLeaders {
@@ -80,26 +82,34 @@ fn dashboard_work_leaders(c: &Connection) -> Result<(WorkLeaders, WorkLeaders), 
                 MAX(amount) FILTER (WHERE slot=1) ba,MAX(amount) FILTER (WHERE slot=2) aa
             FROM observed GROUP BY org,work
         ), comparable AS (
-            SELECT work,coalesce(aq,0)-coalesce(bq,0) quantity,
+            SELECT work,bq,coalesce(bq,0) base_quantity,coalesce(aq,0)-coalesce(bq,0) quantity,
+                (CASE WHEN bq IS NULL THEN 0 ELSE ba END) base_amount,
                 (CASE WHEN aq IS NULL THEN 0 ELSE aa END) -
                 (CASE WHEN bq IS NULL THEN 0 ELSE ba END) amount
             FROM pairs w
             WHERE (bq IS NOT NULL OR NOT EXISTS (SELECT 1 FROM an_missing m WHERE m.slot=1 AND m.org=w.org))
               AND (aq IS NOT NULL OR NOT EXISTS (SELECT 1 FROM an_missing m WHERE m.slot=2 AND m.org=w.org))
         )
-        SELECT work,SUM(quantity) quantity,SUM(amount) amount FROM comparable GROUP BY work").map_err(err)?;
+        SELECT work,SUM(quantity) quantity,SUM(amount) amount,
+            SUM(base_quantity) base_quantity,
+            SUM(base_amount) FILTER (WHERE amount IS NOT NULL) base_amount,
+            COUNT(bq)=0 is_new FROM comparable GROUP BY work").map_err(err)?;
     let rank = |metric: &str| -> Result<WorkLeaders, String> {
         let mut leaders = WorkLeaders::default();
         for (condition, order, destination) in [
             (">", "DESC", &mut leaders.up), ("<", "ASC", &mut leaders.down),
         ] {
-            let sql = format!("SELECT work,{metric} FROM an_work_deltas WHERE {metric} {condition} 0
+            let sql = format!("SELECT work,{metric},base_{metric},is_new FROM an_work_deltas WHERE {metric} {condition} 0
                 ORDER BY {metric} {order},work LIMIT 5");
             let mut stmt = c.prepare(&sql).map_err(err)?;
             let mut rows = stmt.query([]).map_err(err)?;
             while let Some(row) = rows.next().map_err(err)? {
+                let delta = finite(row.get(1).map_err(err)?)?;
+                let base = row.get::<_, Option<f64>>(2).map_err(err)?;
+                let percent = base.filter(|value| value.is_finite() && *value != 0.)
+                    .map(|value| delta / value.abs() * 100.).filter(|value| value.is_finite());
                 destination.push(WorkLeader {
-                    name: row.get(0).map_err(err)?, delta: finite(row.get(1).map_err(err)?)?,
+                    name: row.get(0).map_err(err)?, delta, percent, is_new: row.get(3).map_err(err)?,
                 });
             }
         }

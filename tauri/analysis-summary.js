@@ -24,7 +24,8 @@
    const signed=(delta>0?'+':'−')+value;
    return {value:signed,label:(delta>0?'▲ ':'▼ ')+signed,direction:delta>0?'up':'down'};
   }
-  function itemLabel(row) { return row.name + (row.kind === 'group' ? ' (группа)' : ''); }
+  function workLabel(name) { const text = String(name).trimEnd(); return text.replace(/,$/, '').trimEnd() || text; }
+  function itemLabel(row) { return workLabel(row.name) + (row.kind === 'group' ? ' (группа)' : ''); }
   function topLevelWorkRows(rows) {
     const keys = new Set(rows.map(row => row.key));
     return rows.filter(row => !row.ancestor_keys?.some(key => keys.has(key)));
@@ -64,5 +65,5 @@
     }
     return '';
   }
-  window.analysisSummary = Object.freeze({titles,read,timelinePeriods,displayedChange,itemLabel,topLevelWorkRows,workSelectionText,observed,incomplete,averageNote});
+  window.analysisSummary = Object.freeze({titles,read,timelinePeriods,displayedChange,workLabel,itemLabel,topLevelWorkRows,workSelectionText,observed,incomplete,averageNote});
 })();

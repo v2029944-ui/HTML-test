@@ -68,7 +68,9 @@
  font-size:14px;
  font-weight:400;
 }
-#refNative #storage .appearance-grid select {display:flex;align-items:center}
+@supports (appearance:base-select) {
+ #refNative #storage .appearance-grid select {display:inline-flex;align-items:center;padding-block:0}
+}
 #refNative #storage .appearance-choices {
  gap:4px;
  align-items:center;

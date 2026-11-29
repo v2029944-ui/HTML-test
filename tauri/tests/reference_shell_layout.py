@@ -193,14 +193,15 @@ def check_filter_placement(page, record):
             )
             assert abs(page.evaluate('scrollY')-scrolled_y) <= 2, (scale,scrolled_y,page.evaluate('scrollY'))
             assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
-        # At the same window width, increasing the interface scale can use
-        # up the free left margin. The saved preference still applies again
-        # when there is room.
-        page.set_viewport_size({'width':1920,'height':650})
+        # The sidebar needs more physical space at higher scale, while the
+        # application keeps the same screen-pixel margin.
+        page.set_viewport_size({'width':2160,'height':650})
         appearance(scale='standard')
         expect(sidebar).to_have_css('--filter-at-side','1')
+        standard_inset = page.locator('#sharedHeader .brand').bounding_box()['x']
         appearance(scale='125')
         page.evaluate(settle)
+        assert abs(page.locator('#sharedHeader .brand').bounding_box()['x'] - standard_inset) <= 2
         assert not page.evaluate('window.referenceFilters.atSide()')
         appearance(scale='standard')
         expect(sidebar).to_have_css('--filter-at-side','1')

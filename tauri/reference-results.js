@@ -2,7 +2,7 @@
 (function(){
 'use strict';
 const api=window.desktopAPI,$=selector=>document.querySelector(selector),all=selector=>[...document.querySelectorAll(selector)];
-const {titles,observed,incomplete}=window.analysisSummary,categories={up:'Рост',down:'Снижение',new:'Новые работы',gone:'Только в базовом периоде'};
+const {titles,observed,incomplete,workLabel}=window.analysisSummary,categories={up:'Рост',down:'Снижение',new:'Новые работы',gone:'Только в периоде сравнения'};
 let initialized=false,scope=null,screen='s1',generation=0,changesTicket=0,modalTicket=0,searchTimer=null,summaryData=null,changeData=null,changeRequest=null;
 let modalHeading=null,shownSummaryRevision=null,shownChangesRevision=null,scopeBlocked=false;
 const CHANGES_PAGE_SIZE=50;
@@ -12,6 +12,7 @@ const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefine
 const button=(text,run,cls='btn')=>{const n=el('button',text,cls);n.type='button';n.addEventListener('click',run);return n;};
 const fmt=(n,metric='amount')=>Number.isFinite(n)?new Intl.NumberFormat('ru-RU',{minimumFractionDigits:metric==='count'?3:2,maximumFractionDigits:metric==='count'?3:2}).format(n===0?0:n):'—';
 const quantityDisplay=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:3});
+const thresholdsFormat=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:20});
 const overviewValue=(value,metric)=>metric==='count'&&Number.isFinite(value)?quantityDisplay.format(value===0?0:value):fmt(value,metric);
 const displayedChange=(delta,metric)=>window.analysisSummary.displayedChange(delta,metric,fmt);
 function pct(n,summary=false){
@@ -57,7 +58,12 @@ function captions(s,roots=['#s1','#s2']){
    const selection=$('#reportShell [data-pick="orgs"]')?.textContent?.trim();
    const organizations=selection?.startsWith('Все (')?'Все подразделения':selection;
    if(compact)compact.textContent=s?compactRange(s)+(organizations?' · '+organizations:''):'';
-  }else if(s)caption.replaceChildren(el('span',visibleRange(s)),' · ',el('span','Сравнение с '+baseRange(s)));
+  }else if(s){
+   const [from,to,baseFrom,baseTo]=[s.displayFrom||s.from,s.displayTo||s.to,s.displayBaseFrom||s.baseFrom,s.displayBaseTo||s.baseTo];
+   const sameYear=[from,baseFrom,baseTo].every(value=>value?.slice(0,4)===to?.slice(0,4));
+   caption.replaceChildren(el('span',range(from,to,sameYear?compactRangeFormat:datedCompactRangeFormat).replace(/ г\.$/,'')),' · ',
+    el('span','Сравнение с '+range(baseFrom,baseTo,datedCompactRangeFormat).replace(/ г\.$/,'')));
+  }
   else caption.textContent='Выберите периоды и подразделения';
  }
 }
@@ -66,7 +72,7 @@ const canCompare=summary=>hasReports(summary?.before)&&hasReports(summary?.after
 const partialComparison=summary=>canCompare(summary)&&!(summary.before.complete&&summary.after.complete);
 function averageDisplay(values){
  if(Number.isFinite(values?.average))return fmt(values.average,'average');
- if(!Number.isFinite(values?.count))return 'Нет данных';
+ if(!Number.isFinite(values?.count))return '—';
  if(values.count<=0)return 'Количество ≤ 0';
  return 'Нет сопоставимых строк';
 }
@@ -154,10 +160,11 @@ function notice(root,s,comparable,summary){
  },'quality-info');
  info.setAttribute('aria-expanded','false');info.setAttribute('aria-controls',details.id);info.setAttribute('aria-label','Подробности о полноте и замечаниях отчётов');
  const counters=el('span',null,'quality-counters');
- counters.append(el('span',coverage+' · полные подразделения: '+comparable.length+' из '+s.organizations.length),
+ counters.append(el('span',coverage.replace(/\.$/,'')+' · полные подразделения: '+comparable.length+' из '+s.organizations.length),
   el('span','Пропусков: '+missing));
  const issues=[warnings?'Есть замечания':'',missingAmount?'Есть строки без суммы':''].filter(Boolean);
- if(issues.length)counters.append(el('span',issues.join(' · ')));
+ n.classList.toggle('coverage-confirmed',!partial&&!absent&&current?.complete===true&&baseline?.complete===true);
+ if(issues.length)counters.append(el('span',issues.join(' · '),'coverage-issues'));
  counters.append(info);span.replaceChildren(counters,details);
 }
 function appendTableRow(body,values){
@@ -182,7 +189,8 @@ function summaryLeaders(result,metric){
  const rows=result?.[metric+'_leaders']?.[leaderDirection]||[];
  for(const row of rows){
   const line=el('div',null,'insight-row'),change=displayedChange(row.delta,metric);
-  line.append(el('span',row.name),el('strong',change.label,change.direction));body.append(line);
+  const comparison=Number.isFinite(row.percent)?pct(row.percent,true):row.is_new?'Новая':'';
+  line.append(el('span',workLabel(row.name)),el('strong',change.label+(comparison?' · '+comparison:''),change.direction));body.append(line);
  }
  if(!rows.length)body.append(el('p','Нет сопоставимых работ с '+(leaderDirection==='up'?'ростом.':'снижением.'),'mut'));
 }
@@ -210,7 +218,7 @@ function drawDivisions(data,restoreFocus=false){
    const value=org.observed;
    const label=el('span',org.org);
    if(incomplete(org))label.append(' ',el('small',Number.isFinite(value?.count)?'частичные данные':'Нет данных','coverage-label'));
-   if(!comparable.includes(org.org)){const warning=button('',e=>openSample(e.target.closest?e.target.closest('button'):e.target),'org-warning');warning.setAttribute('aria-label',org.org+' · неполные отчёты. Показать состав сравнения');warning.title='В базовом или анализируемом интервале есть пропуски отчётов';const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('width','17');icon.setAttribute('height','17');icon.setAttribute('fill','none');icon.setAttribute('stroke-width','1.7');icon.setAttribute('aria-hidden','true');const path=document.createElementNS('http://www.w3.org/2000/svg','path');path.setAttribute('d','M12 3 2 21h20L12 3zM12 10v5M12 18v.5');icon.append(path);warning.append(icon);label.append(warning);}
+   if(!comparable.includes(org.org)&&Number.isFinite(value?.count)){const warning=button('',e=>openSample(e.target.closest?e.target.closest('button'):e.target),'org-warning');warning.setAttribute('aria-label',org.org+' · неполные отчёты. Показать состав сравнения');warning.title='В базовом или анализируемом интервале есть пропуски отчётов';const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('width','17');icon.setAttribute('height','17');icon.setAttribute('fill','none');icon.setAttribute('stroke-width','1.7');icon.setAttribute('aria-hidden','true');const path=document.createElementNS('http://www.w3.org/2000/svg','path');path.setAttribute('d','M12 3 2 21h20L12 3zM12 10v5M12 18v.5');icon.append(path);warning.append(icon);label.append(warning);}
    const share=org.share,shareCell=el('span',Number.isFinite(share)?new Intl.NumberFormat('ru-RU',{maximumFractionDigits:1,minimumFractionDigits:1}).format(share)+'%':'—');
    if(Number.isFinite(share)&&share>=0){const bar=el('div',null,'bar'),fill=el('i');fill.style.width=Math.min(100,share)+'%';bar.append(fill);shareCell.append(bar);}
    const change=displayedChange(org.delta,metric);
@@ -257,15 +265,15 @@ function renderCounts(counts){
  for(const [i,key] of ['up','down','new','gone'].entries()){
   const card=all('#s2 .kpi')[i];if(!card)continue;
   const count=counts?.[key],known=Number.isSafeInteger(count)&&count>=0;
-  card.querySelector('[data-count]').textContent=known?(key==='up'?'▲ ':key==='down'?'▼ ':'')+count:'—';
-  if(key==='up'||key==='down'){const forms={one:'позиция',few:'позиции',many:'позиций',other:'позиции'};card.children[2].textContent=known?forms[new Intl.PluralRules('ru').select(count)]+' по порогу':'Количество по порогу';}
+  card.querySelector('[data-count]').textContent=known?(key==='up'?'▲ ':key==='down'?'▼ ':'')+count.toLocaleString('ru-RU'):'—';
+  if(key==='up'||key==='down')card.children[2].textContent='Работы, прошедшие порог';
   card.setAttribute('aria-pressed',String(kind===key));
   card.setAttribute('aria-label',categories[key]+', '+(known?count:'нет данных')+'. Фильтр таблицы');
  }
  for(const control of all('#s2 [data-change-direction]')){
   const key=control.dataset.changeDirection, aggregate=key==='significant';
   const count=aggregate&&counts?counts.up+counts.down:counts?.[key];
-  control.textContent=(aggregate?'Все':categories[key])+(Number.isFinite(count)?' · '+count:'');
+  control.textContent=(aggregate?'Все':categories[key])+(Number.isFinite(count)?' · '+count.toLocaleString('ru-RU'):'');
   control.setAttribute('aria-pressed',String(kind===key));
  }
 }
@@ -288,7 +296,7 @@ function renderChangeLeader(leader,metric,empty='Нет сопоставимых
   card.querySelector('.leader-name').textContent=label+' · '+titles[metric]+': ';
   card.querySelector('.leader-value').textContent=change.label;
   card.querySelector('.leader-value').className='leader-value num '+change.direction;
-  card.children[2].textContent=leader?leader.name+' · '+leader.org:empty;
+  card.children[2].textContent=leader?workLabel(leader.name)+' · '+leader.org:empty;
  });
 }
 function pageControls(total,captured,count){
@@ -322,10 +330,11 @@ async function loadChanges(s,captured,current,focusAnchor){
   captions(s,['#s2']);shownChangesRevision=s.revision;changeData=result;changeRequest=captured;renderCounts(result.comparable.length || result.leader || Object.values(result.counts).some(n=>n>0) ? result.counts : null);renderChangeLeader(result.leader,s.metric);notice('#s2',s,result.comparable,summaryData?.result.summary);
   changeLabels(s);
   const changes=result.rows.map(row=>displayedChange(row.delta,s.metric));
-  const rows=result.rows.map((row,i)=>[row.name,row.org,fmt(row.before,s.metric),fmt(row.after,s.metric),changes[i].value,pct(row.percent)]);writeTable($('#s2 .changes-table'),['Работа','Подразделение','Было','Стало','Изменение','Изменение, %'],rows);for(const [i,tr]of all('#s2 .changes-table tbody tr').entries()){const row=result.rows[i],direction=changes[i].direction;tr.children[4].className='num '+direction;tr.children[5].className='num '+direction;const mobile=el('td',null,'mobile-position'),heading=el('div',null,'position-heading'),metric=el('div',null,'position-metric');mobile.setAttribute('colspan','6');heading.append(el('strong',row.name),el('span',row.org));metric.append(el('span',titles[s.metric]),el('strong',changes[i].value+' · '+pct(row.percent),direction),el('span','Было '+fmt(row.before,s.metric)+' → стало '+fmt(row.after,s.metric),'position-history'));mobile.append(heading,metric);tr.append(mobile);}
+  const rows=result.rows.map((row,i)=>[workLabel(row.name),row.org,fmt(row.before,s.metric),fmt(row.after,s.metric),changes[i].value,pct(row.percent)]);writeTable($('#s2 .changes-table'),['Работа','Подразделение','Было','Стало','Изменение','Изменение, %'],rows);for(const [i,tr]of all('#s2 .changes-table tbody tr').entries()){const row=result.rows[i],direction=changes[i].direction;tr.children[4].className='num '+direction;tr.children[5].className='num '+direction;const mobile=el('td',null,'mobile-position'),heading=el('div',null,'position-heading'),metric=el('div',null,'position-metric');mobile.setAttribute('colspan','6');heading.append(el('strong',workLabel(row.name)),el('span',row.org));metric.append(el('span',titles[s.metric]),el('strong',changes[i].value+' · '+pct(row.percent),direction),el('span','Было '+fmt(row.before,s.metric)+' → стало '+fmt(row.after,s.metric),'position-history'));mobile.append(heading,metric);tr.append(mobile);}
   const empty=$('#s2 .table-empty');empty.hidden=Boolean(rows.length);empty.replaceChildren();if(!rows.length){const filtered=captured.search||!['significant','all'].includes(kind),noPositions=!filtered&&!result.comparable.length&&!result.searched;empty.append(el('strong',noPositions?'Нет сопоставимых позиций':filtered?'Совпадений нет':kind==='significant'?'Значимых изменений нет':'Нет выполненных работ'),el('p',noPositions?'Проверьте отчёты за оба периода и выбранные подразделения. Пропуски не считаются нулём.':'Измените запрос, категорию или чувствительность.'));if(filtered)empty.append(button('Сбросить поиск и категорию',()=>{$('#s2 input[placeholder]').value='';kind='significant';page=0;return refreshChanges();}));}
   const note=$('#s2 .match-note');note.hidden=false;
-  let caption=kind==='all'?'Все позиции · '+result.searched:kind==='significant'?'Значимые позиции · '+result.significant:'Фильтр · '+categories[kind];
+  let caption=kind==='all'?'Все позиции · '+result.searched.toLocaleString('ru-RU'):kind==='significant'?'Значимые позиции · '+result.significant.toLocaleString('ru-RU'):
+   kind==='up'||kind==='down'?categories[kind]+': '+result.total.toLocaleString('ru-RU')+' из '+result.significant.toLocaleString('ru-RU')+' позиций со значимыми изменениями':'Фильтр · '+categories[kind];
   if(kind==='significant'&&result.partial_fallback){
    const available='Доступные значения · '+(result.total-result.significant);
    caption=result.significant?caption+' · '+available:available+' · Изменение недоступно';
@@ -367,9 +376,9 @@ function sensitivity(anchor){
   document.getElementById('sheet')?.close();sensitivityCaption();page=0;return refreshChanges();
  }));
 }
-function sensitivityCaption(){const n=$('#s2 .filter-threshold');if(n)n.textContent='Чувствительность: '+percent+'% ▾';
+function sensitivityCaption(){const n=$('#s2 .filter-threshold');if(n)n.textContent='Порог: '+thresholdsFormat.format(percent)+'%';
  const minima=$('#s2 .filter-sensitivity span');
- if(minima)minima.textContent='Минимальное изменение: количество — '+String(minCount).replace('.',',')+', сумма — '+String(minAmount).replace('.',',')+'.';}
+ if(minima)minima.textContent='· Минимум: сумма '+thresholdsFormat.format(minAmount)+', количество '+thresholdsFormat.format(minCount);}
 async function exportChanges(anchor){const captured=changeRequest,s=scope,mine=generation;if(!captured||!changeData?.total)return;anchor.disabled=true;try{const destination=await api.chooseCsvPath('izmeneniya-'+s.from+'-'+s.to+'.csv');if(!destination)return;if(scope!==s||mine!==generation||captured!==changeRequest)throw Error('Параметры изменились. Рассчитайте изменения заново.');await api.referenceChangesCsv(captured,destination);}catch(error){notify(textError(error));}finally{anchor.disabled=!changeData?.total;}}
 async function exportSummary(){const data=summaryData,s=scope,mine=generation,anchor=$('#s1 .data-card button');if(!data||data.scope!==s)return;anchor.disabled=true;try{const destination=await api.chooseCsvPath('svodka-'+s.from+'-'+s.to+'.csv');if(!destination)return;if(scope!==s||mine!==generation||summaryData!==data)throw Error('Параметры изменились. Рассчитайте сводку заново.');await api.referenceSummaryCsv(summaryRequest(s),destination);}catch(error){notify(textError(error));}finally{anchor.disabled=!summaryData;}}
 function changeTitle(value=kind){return value==='significant'?'Значимые изменения':value==='all'?'Все изменения':categories[value]||'Изменения';}
@@ -429,7 +438,7 @@ async function printScreen(event){
     if(!current())return;
     if(!Array.isArray(batch)||batch.length===0||batch.length>128||rowCount+batch.length>data.total)throw Error('Не удалось подтвердить полноту строк печати. Повторите расчёт.');
     for(const row of batch){
-     appendTableRow(body,[row.name,row.org,fmt(row.before,s.metric),fmt(row.after,s.metric),displayedChange(row.delta,s.metric).value,pct(row.percent)]);
+     appendTableRow(body,[workLabel(row.name),row.org,fmt(row.before,s.metric),fmt(row.after,s.metric),displayedChange(row.delta,s.metric).value,pct(row.percent)]);
     }
     rowCount+=batch.length;
    },printAbort.signal);

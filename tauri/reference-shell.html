@@ -42,7 +42,7 @@
 <label class="lbl">Подразделения<button aria-haspopup="dialog" class="filter-picker" data-pick="orgs" type="button">Все подразделения</button></label>
 </div>
 <div class="filter-options">
-<label class="lbl">Источник отчётов<select id="referenceSource" class="sel"><option value="daily">Дневные отчёты</option><option value="imported">Отчёты выбранного типа</option></select></label>
+<label class="lbl">Источник отчётов<select id="referenceSource" class="sel" aria-describedby="referencePeriodStatus"><option value="daily">Дневные отчёты</option><option value="imported">Импортированные отчёты</option></select></label><small id="referencePeriodStatus" data-period-status role="status" hidden></small>
 <label class="lbl" title="Применяется к сводке и анализу изменений. Подробные графики имеют собственный выбор показателей.">Показатель<select class="sel" data-measure="" aria-description="Подробные графики имеют собственный выбор показателей"><option value="amount">Сумма</option><option value="count">Количество</option></select></label>
 <label class="lbl">Работы<button aria-haspopup="dialog" class="filter-picker" data-pick="works" type="button">Все работы</button></label>
 </div>
@@ -75,7 +75,7 @@
   </div>
 </div>
 <small class="filter-shift-note"></small>
-<div class="filter-shortcuts"><small data-period-status role="status" hidden></small><button class="chip" data-retry-periods type="button" hidden>Повторить загрузку периодов</button><button class="filter-reset" type="button">Сбросить</button><button class="filter-confirm" type="button" data-apply-filters disabled>Применить</button></div>
+<div class="filter-shortcuts"><button class="chip" data-retry-periods type="button" hidden>Повторить загрузку периодов</button><button class="filter-reset" type="button">Сбросить</button><button class="filter-confirm" type="button" data-apply-filters disabled>Применить</button></div>
 <p class="period-length-note" hidden></p>
 </div>
 </details>
@@ -145,8 +145,8 @@
 </div><section aria-label="Сводка изменений" class="kind-grid">
 <button class="kpi"><div class="mut" style="font-size:13px;font-weight:600">Значительный рост</div><div class="num up" data-count="" style="font-size:36px;font-weight:700;margin:8px 0 4px">—</div><div class="mut" style="font-size:12px">работа × подразделение</div></button>
 <button class="kpi"><div class="mut" style="font-size:13px;font-weight:600">Значительное снижение</div><div class="num down" data-count="" style="font-size:36px;font-weight:700;margin:8px 0 4px">—</div><div class="mut" style="font-size:12px">работа × подразделение</div></button>
-<button class="kpi"><div class="mut" style="font-size:13px;font-weight:600">Новые работы</div><div class="num" data-count="" style="font-size:36px;font-weight:700;margin:8px 0 4px">—</div><div class="mut" style="font-size:12px">появились в этом периоде</div></button>
-<button class="kpi"><div class="mut" style="font-size:13px;font-weight:600">Только в базовом периоде</div><div class="num" data-count="" style="font-size:36px;font-weight:700;margin:8px 0 4px">—</div><div class="mut" style="font-size:12px">по доступным отчётам</div></button>
+<button class="kpi"><div class="mut" style="font-size:13px;font-weight:600">Новые работы</div><div class="num" data-count="" style="font-size:36px;font-weight:700;margin:8px 0 4px">—</div><div class="mut" style="font-size:12px">Появились в текущем периоде</div></button>
+<button class="kpi"><div class="mut" style="font-size:13px;font-weight:600">Только в периоде сравнения</div><div class="num" data-count="" style="font-size:36px;font-weight:700;margin:8px 0 4px">—</div><div class="mut" style="font-size:12px">по доступным отчётам</div></button>
 </section><div class="quality-notice" role="status" style="display:flex;align-items:center;gap:14px;padding:12px 16px;border-radius:12px;background:#33281a;border:1px solid #6b5326" hidden="">
 <svg aria-hidden="true" fill="none" height="20" stroke="#f5c542" stroke-width="2" viewBox="0 0 24 24" width="20"><path d="M12 3 2 21h20L12 3zM12 10v5M12 18v.5"></path></svg>
 <span style="flex:1;font-size:14px"></span>
