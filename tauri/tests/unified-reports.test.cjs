@@ -13,8 +13,17 @@ function mount(overrides={}){
   click(){return this.fire('click');}focus(){this.focused=true;}scrollIntoView(){}setAttribute(k,v){this.attrs[k]=v;}
   showModal(){this.open=true;this.returnValue='';}
   close(value=''){this.open=false;this.returnValue=value;return this.fire('close');}
-  querySelectorAll(s){const all=this.children.flatMap(x=>x&&typeof x==='object'?[x,...x.querySelectorAll('*')]:[]);if(s==='*')return all;if(s==='button')return all.filter(x=>x.tag==='button');if(s==='input,select,textarea,button')return all.filter(x=>['input','select','textarea','button'].includes(x.tag));if(s==='[data-mapping]')return all.filter(x=>x.dataset.mapping);if(s==='input[data-ordinal]')return all.filter(x=>x.tag==='input'&&x.dataset.ordinal!==undefined);return [];}
-  querySelector(s){return this.querySelectorAll('*').find(x=>s==='[data-field="'+x.dataset.field+'"]')||null;}
+  querySelectorAll(s){
+   const all=this.children.flatMap(x=>x&&typeof x==='object'?[x,...x.querySelectorAll('*')]:[]);
+   if(s==='*')return all;
+   if(s==='button'||s==='summary')return all.filter(x=>x.tag===s);
+   if(s==='.report-record')return all.filter(x=>x.className==='report-record');
+   if(s==='input,select,textarea,button')return all.filter(x=>['input','select','textarea','button'].includes(x.tag));
+   if(s==='[data-mapping]')return all.filter(x=>x.dataset.mapping);
+   if(s==='input[data-ordinal]')return all.filter(x=>x.tag==='input'&&x.dataset.ordinal!==undefined);
+   return [];
+  }
+  querySelector(s){return this.querySelectorAll(s)[0]||this.querySelectorAll('*').find(x=>s==='[data-field="'+x.dataset.field+'"]')||null;}
  }
  const ids=['reports','reportCount','upload','databases','databaseReportSummary','databaseReportCoverage','refNative','calendarDetails','reportCalendar','calendarRange','calendarPrev','calendarNext','qualitySource','qualityPeriod','qualityOrg','qualityType','qualityTable','qualitySummary','qualityPage','qualityPrev','qualityNext','qualityHeading','reportPeriods','uploadedReports','importAdvanced','replaceExisting','importPreview','excelFile','importFormat','importType','importWeek','importMonth','sheetSelect','dailyYear','importMappingMode','inspectFile','saveImport','dailyWideOptions','weekStartLabel','monthStartLabel','importDateCaption','importManualWrap','importColumnMappings','addImportMapping','excelFileStatus','dailySheetChoices','importPeriodDates','saveDailyFolderRule'];
  const root=new E();for(const id of ids){const e=new E(id.includes('File')?'input':'div');e.id=id;const p=new E();root.append(p);p.append(e);}
@@ -23,7 +32,7 @@ function mount(overrides={}){
  Object.assign(nodes.importFormat,{value:'legacy'});nodes.importType.value='day';nodes.importWeek.value='2024-01-01';nodes.importMappingMode.value='auto';nodes.qualitySource.value='saved';for(const id of ['qualityPeriod','qualityOrg','qualityType'])nodes[id].value='all';
  const api={managementReportWindow:async()=>({rows:[],total_rows:0}),managementReportSummary:async()=>({reports:0,rows:0,amount:0,latest:'2024-01-01'}),managementReportOrgWindow:async()=>({rows:[],total_rows:0}),unifiedCalendar:async(revision,year)=>({revision,year,days:[]}),nativeDailyRollup:async()=>({points:[],next_cursor:null}),unifiedQualityPage:async()=>({issues:[],next_offset:null,total:0,counts:{}}),chooseWideXlsx:async()=>null,nativeImportFolderContext:async()=>null,nativeImportSheets:async()=>[{name:'Дни',component:'xl/worksheets/sheet1.xml'}],nativeLegacyImportSheets:async()=>['xl/worksheets/sheet1.xml'],nativeLegacyImportPreview:async()=>({reviewToken:'a'.repeat(64),reportCount:1,rowCount:2,conflicts:{},quality:{},sampleReports:[]}),nativeLegacyImportApply:async()=>({reports:1,rows:2,revision:2}),chooseSqliteBackupPath:async()=>null,...overrides};
  let snapshotHook;const viewHooks=new Map();const UI={api,$:id=>nodes[id],el:(tag,text,cls)=>{const e=new E(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;},tableHelp:(section,_table,headers,help)=>{section.headerHints=headers.filter((_,i)=>help[i]);},revision:1,snapshot:{org_names:['A','B','C','D']},fmt:v=>v??'—',onSnapshot:fn=>snapshotHook=fn,onView:(name,fn)=>viewHooks.set(name,fn),refresh:async()=>{UI.revision++;snapshotHook(UI.snapshot);}};
- const window={sqlRowScroll:require('./scroll-window-fixture.cjs'),unifiedUI:UI,confirm:()=>true};const document={createElement:t=>new E(t),getElementById:id=>nodes[id],head:new E('head')};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../unified-reports.js'),'utf8'),{window,document,console});window.unifiedReports.init();return {nodes,UI,window,startFolder:async()=>{
+ const window={sqlRowScroll:require('./scroll-window-fixture.cjs'),unifiedUI:UI,confirm:()=>true};const document={createElement:t=>new E(t),getElementById:id=>nodes[id],head:new E('head')};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../unified-reports.js'),'utf8'),{window,document,console});window.unifiedReports.init();return {nodes,UI,window,document,startFolder:async()=>{
   window.desktopAPI=api;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../native-folder-status.js'),'utf8'),{window,document});
   await window.nativeFolderReady;
@@ -347,6 +356,31 @@ test('confirmed import rejects parameter edits and revision changes during backu
  {const {ui,calls,answer}=await reviewedReplacement(),backup=deferred();ui.UI.api.chooseSqliteBackupPath=()=>{calls.pickers++;return backup.promise;};const pending=ui.nodes.saveImport.click();answer.resolve(true);await flush();assert.equal(calls.pickers,1);assert.equal(calls.applies,0);ui.UI.revision=2;backup.resolve('/tmp/backup.sqlite3');await pending;assert.equal(calls.applies,0);}
 });
 test('confirmed report delete uses only its revision and id even when no backup picker is available',async()=>{const {ui,calls,answer,action}=await deletableReport();delete ui.UI.api.chooseSqliteBackupPath;const args=[];ui.UI.api.nativeDeleteReport=async(...values)=>args.push(values);const pending=action.click();answer.resolve(true);await pending;assert.equal(calls.pickers,0);assert.deepEqual(JSON.parse(JSON.stringify(args)),[[1,'r']]);});
+
+test('a delayed refresh after deleting one report preserves focus on a newer action',async()=>{
+ const row={id:'r1',start:'2024-01-01',end:'2024-01-01',report_type:'day',rows:1,amount:2,warnings:0,organizations:1};
+ const reading=deferred(),response=deferred();
+ const ui=mount({
+  managementReportWindow:async revision=>{
+   if(revision===1)return {rows:[row,{...row,id:'r2'}],total_rows:2};
+   reading.resolve();return response.promise;
+  },
+  managementReportSummary:async()=>({reports:2,rows:2,amount:4,latest:row.start}),
+  nativeDeleteReport:async()=>{},
+ });
+ ui.UI.refresh=async()=>{ui.UI.revision=2;ui.UI.snapshot.reports=1;};
+ await ui.window.unifiedReports.openView('list');
+ const action=ui.nodes.reports.querySelectorAll('button').find(node=>node.textContent==='Удалить отчёт');
+ const deletion=action.click();
+ await reading.promise;
+ const nextAction=ui.nodes.unifiedUploadList;
+ ui.document.activeElement=nextAction;
+ response.resolve({rows:[{...row,id:'r2'}],total_rows:1});
+ await deletion;
+ const remaining=ui.nodes.reports.querySelector('.report-record');
+ assert.ok(remaining);
+ assert.equal(remaining.querySelector('summary').focused,undefined);
+});
 
 test('bulk report selection survives scrolling and passes only confirmed report IDs',async()=>{
  const calls=[],reports=Array.from({length:51},(_,i)=>({id:String(i),start:'2024-01-01',end:'2024-01-01',report_type:'day',rows:1,amount:2,warnings:0,organizations:1}));
