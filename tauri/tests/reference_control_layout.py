@@ -29,6 +29,10 @@ def check_control_layout(page):
             if (table.closest('#s1 .data-card')) expected = cell.cellIndex === 0 ? 'left' : 'right';
             else if (table.matches('#s2 .changes-table')) expected = cell.cellIndex < 2 ? 'left' : 'right';
             else if (table.closest('#qualityTable')) expected = cell.cellIndex === 4 ? 'end' : 'start';
+            else if (table.closest('#dataTable,#structureResults')) {
+              const period = cell.cellIndex === 1 && cell.closest('table').matches('.chart-departments-by-period');
+              expected = cell.cellIndex === 0 || period ? 'start' : 'end';
+            }
             if (visible(cell) && getComputedStyle(cell).textAlign !== expected)
               errors.push([table.caption?.innerText || table.className,cell.textContent.slice(0,60),'expected alignment: '+expected]);
           }

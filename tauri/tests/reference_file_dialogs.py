@@ -606,10 +606,8 @@ def check_reference_file_dialogs(page, nativeConfirmations, output):
     exercise('groups-import', page.locator('#importGroups').locator('xpath=ancestor::label[1]'),
              'Импорт групп')
     exercise('groups-export', page.locator('#exportGroups'), 'Сохранить группы')
-    catalog = page.locator('#groupCatalog')
-    if not catalog.evaluate('n=>n.open'):
-        catalog.locator(':scope > summary').click()
-    exercise('catalog-xlsx', page.locator('#catalogFile').locator('xpath=ancestor::label[1]'),
+    expect(exchange).to_have_js_property('open', True)
+    exercise('catalog-xlsx', exchange.locator('#catalogFile').locator('xpath=ancestor::label[1]'),
              'Выберите справочник XLSX')
 
     section('Отчёты')

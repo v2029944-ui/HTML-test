@@ -161,12 +161,13 @@ def _check_detail_table_csv_parity(page, scratch, scope, evidence):
             menu.locator(f'input[value="{metric}"]').check()
         menu.locator('summary').click()
 
-    def ui_row(root, title, label, metric=None):
-        section = page.locator(root + ' .metric-table').filter(
+    def table_section(root, title):
+        return page.locator(root + ' .metric-table').filter(
             has=page.get_by_role('heading', name=title, exact=True))
-        rows = section.locator('tbody tr').filter(has=page.get_by_role('cell', name=label, exact=True))
-        if metric:
-            rows = rows.filter(has=page.get_by_role('cell', name=metric, exact=True))
+
+    def ui_row(root, title, label):
+        rows = table_section(root, title).locator('tbody tr').filter(
+            has=page.get_by_role('cell', name=label, exact=True))
         expect(rows).to_have_count(1, timeout=TIMEOUT)
         return rows.locator('td').all_text_contents()
 
@@ -195,11 +196,16 @@ def _check_detail_table_csv_parity(page, scratch, scope, evidence):
         records = csv_rows('trend-parity', {'table': 'organizations', 'metrics': list(metrics),
                                              'hideEmpty': False, 'matchChart': True}, trend=True)
         assert records[0] == ['Подразделение', 'Показатель', '2024-02-02'], records
+        title = 'Все выбранные показатели по подразделениям'
+        columns = table_section('#dataTable', title).locator('thead th')
+        expect(columns).to_have_count(4, timeout=TIMEOUT)
+        headers = columns.all_text_contents()
+        assert headers[0] == 'Подразделение' and set(headers[1:]) == set(metrics.values()), headers
         for org in orgs:
+            data = ui_row('#dataTable', title, org)
             for metric, expected in zip(metrics.values(), [5, .5, 10]):
-                data = ui_row('#dataTable', 'Все выбранные показатели по подразделениям', org, metric)
                 exported = next(row for row in records[1:] if row[:2] == [org, metric])
-                compare(f'Динамика / {org} / {metric}', data[2:], exported[2:], [expected])
+                compare(f'Динамика / {org} / {metric}', [data[headers.index(metric)]], exported[2:], [expected])
 
         tab('comparison')
         page.locator('#refComparisonModes [data-value="organizations"]').click()
