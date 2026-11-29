@@ -25,9 +25,10 @@ def check_control_layout(page):
         for (const table of tables) {
           if (!visible(table)) continue;
           for (const cell of table.querySelectorAll('thead tr:first-child > :is(th,td),tbody tr:first-child > :is(td,th)')) {
-            const numeric = cell.matches('#s1 .data-card table :is(th,td):nth-child(n+2),#s2 .changes-table :is(th,td):nth-child(n+3)');
-            const qualityColumn = cell.matches('#qualityTable :is(th,td)');
-            const expected = qualityColumn ? (cell.cellIndex === 4 ? 'end' : 'start') : numeric ? 'right' : 'center';
+            let expected = 'center';
+            if (table.closest('#s1 .data-card')) expected = cell.cellIndex === 0 ? 'left' : 'right';
+            else if (table.matches('#s2 .changes-table')) expected = cell.cellIndex < 2 ? 'left' : 'right';
+            else if (table.closest('#qualityTable')) expected = cell.cellIndex === 4 ? 'end' : 'start';
             if (visible(cell) && getComputedStyle(cell).textAlign !== expected)
               errors.push([table.caption?.innerText || table.className,cell.textContent.slice(0,60),'expected alignment: '+expected]);
           }
