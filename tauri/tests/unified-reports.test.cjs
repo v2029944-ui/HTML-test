@@ -330,7 +330,14 @@ async function deletableReport(){
  const ui=mount({managementReportWindow:async()=>({rows:[{id:'r',start:'2024-01-01',end:'2024-01-01',report_type:'day',rows:1,amount:2,warnings:0,organizations:1}],total_rows:1}),managementReportSummary:async()=>({reports:1,rows:1,amount:2,latest:'2024-01-01'}),chooseSqliteBackupPath:async()=>{calls.pickers++;return '/tmp/backup.sqlite3';},nativeDeleteReport:async()=>{calls.deletes++;}});ui.UI.notice=(message)=>notices.push(message);ui.window.confirm=()=>{calls.prompts++;return answer.promise;};await ui.window.unifiedReports.openView('list');const action=ui.nodes.reports.querySelectorAll('button').find(b=>b.textContent==='Удалить отчёт');return {ui,calls,answer,notices,action};
 }
 test('native delete confirmation awaits deny/accept and prevents duplicate prompts',async()=>{
- for(const accepted of [false,true]){const {calls,answer,action}=await deletableReport();const pending=action.click();await flush();await action.click();assert.equal(calls.prompts,1);assert.equal(calls.pickers,0);assert.equal(calls.deletes,0);answer.resolve(accepted);await pending;assert.equal(calls.pickers,0);assert.equal(calls.deletes,accepted?1:0);}
+ for(const accepted of [false,true]){
+  const {calls,answer,action}=await deletableReport();
+  const pending=action.click();await flush();await action.click();
+  assert.equal(calls.prompts,1);assert.equal(calls.pickers,0);assert.equal(calls.deletes,0);
+  answer.resolve(accepted);await pending;
+  assert.equal(calls.pickers,0);assert.equal(calls.deletes,accepted?1:0);
+  if(!accepted)assert.equal(action.focused,true);
+ }
 });
 test('native delete confirmation rejects safely and rechecks revision before deletion',async()=>{
  for(const stale of [false,true]){const {ui,calls,answer,notices,action}=await deletableReport();const pending=action.click();await flush();if(stale){ui.UI.revision=2;answer.resolve(true);}else answer.reject(Error('dialog unavailable'));await pending;assert.equal(calls.pickers,0);assert.equal(calls.deletes,0);assert.equal(action.disabled,false);assert.match(notices.at(-1),stale?/изменились/:/dialog unavailable/);}

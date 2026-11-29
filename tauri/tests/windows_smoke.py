@@ -698,6 +698,14 @@ def check_saved_organization_name(page, confirmations, tmp, output):
     assert api(page,'nativeSettingsBootstrap')['org_names'] == [name, *before['org_names'][1:]]
 
 
+def report_delete_action(page, row):
+    disclosure = row.locator('summary[aria-controls]')
+    details = page.locator('#' + disclosure.get_attribute('aria-controls'))
+    disclosure.click()
+    expect(details).to_be_visible()
+    return details.get_by_role('button', name='Удалить отчёт', exact=True)
+
+
 def check_cancelled_management_confirmations(page, confirmations):
     """Exercise only cancellation on the runner's populated synthetic database."""
     before=api(page,'nativeSettingsBootstrap')
@@ -731,8 +739,7 @@ def check_cancelled_management_confirmations(page, confirmations):
     card=page.locator('#reports tbody tr').first
     expect(card).to_be_visible(timeout=90_000)
     start,end=card.get_attribute('data-start'),card.get_attribute('data-end')
-    card.locator('summary[aria-label]').click()
-    confirmations.cancel_only(card.get_by_role('button',name='Удалить отчёт',exact=True),
+    confirmations.cancel_only(report_delete_action(page,card),
         'Удалить отчёт '+start+' — '+end+' из личной базы?')
     assert confirmations.revision()==revision
     after=api(page,'nativeSettingsBootstrap')
@@ -1448,7 +1455,10 @@ def check_extended(page):
     # Both missing intervals show a reason, with no meaningless pager/CSV.
     common_period(page,'Месяц','2023-12-01',base='prevMonth')
     wait_for_text(page,'#comparisonCoverage','базового и анализируемого периодов',90_000)
-    expect(page.locator('#comparisonTable')).to_contain_text('Нет доступных значений для сравнения')
+    empty=page.locator('[data-detail-empty="comparison"]')
+    expect(empty.get_by_role('heading',name='Нет данных для сравнения')).to_be_visible()
+    expect(empty).to_contain_text('Оба интервала неполны')
+    expect(empty).to_contain_text('Пропуск не означает ноль')
     expect(page.locator('#comparisonTable table')).to_have_count(0)
     expect(page.locator('#comparisonTable .change-pagination')).to_have_count(0)
     expect(page.locator('#comparisonTable button')).to_have_count(0)
@@ -1687,8 +1697,7 @@ def check_delete_without_backup(page, temporary, confirmations):
         loaded.locator(':scope > summary').click()
     card=page.locator('#reports tbody tr').first
     expect(card.locator('strong')).to_contain_text('6 января 2030',timeout=90_000)
-    card.locator('summary[aria-label]').click()
-    confirmations.cancel_then_accept(card.get_by_role('button',name='Удалить отчёт',exact=True),
+    confirmations.cancel_then_accept(report_delete_action(page,card),
         'Удалить отчёт 2030-01-06 — 2030-01-06 из личной базы?')
     wait_for_app_state(page,
         "typeof window.unifiedUI.snapshot?.reports==='number' && window.unifiedUI.snapshot.reports==="+
