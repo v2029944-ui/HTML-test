@@ -646,7 +646,8 @@ def check_reference_file_dialogs(page, nativeConfirmations, output):
     metric_date('metricKindTo', clear=True)
 
     page.locator('#backBtn').click()
-    expect(page.locator('#refNative')).to_have_attribute('data-panel','chartPanel')
+    expect(page.locator('#toolsPage')).to_be_hidden()
+    expect(page.locator('#s1')).to_be_visible()
     page.locator('#sharedHeader .main-nav').get_by_role('button', name='Сводка', exact=True).click()
     assert nativeConfirmations.revision() == revision
     assert page.evaluate('window.unifiedUI.snapshot.reports') == 0

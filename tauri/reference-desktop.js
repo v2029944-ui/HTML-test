@@ -277,7 +277,7 @@
         else disclosure.open = false;
         disclosure.querySelector(':scope > summary')?.focus({preventScroll:true});
         event.preventDefault();
-      } else if (panel && tools.contains(event.target)) {
+      } else if (panel && !analyticsTabs.includes(panel) && tools.contains(event.target)) {
         closePanel();
         event.preventDefault();
       }
