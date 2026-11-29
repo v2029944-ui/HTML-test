@@ -945,12 +945,14 @@ function init(){
  }
  const outcome=el('section',undefined,'upload-outcome');
  outcome.hidden=true;
- function showOutcome(kind,title,message,actions){
+ function showOutcome(kind,title,message,actions,moveFocus=true){
   outcome.dataset.kind=kind;outcome.hidden=false;
   const heading=el('h3',title),commands=el('div',undefined,'actions');
   heading.tabIndex=-1;commands.append(...actions);outcome.replaceChildren(heading,el('p',message),commands);
-  heading.focus?.({preventScroll:true});
-  heading.scrollIntoView?.({block:'nearest'});
+  if(moveFocus){
+   heading.focus?.({preventScroll:true});
+   heading.scrollIntoView?.({block:'nearest'});
+  }
  }
  function goToControl(control){
   control?.focus?.({preventScroll:true});control?.scrollIntoView?.({block:'center'});
@@ -1287,10 +1289,12 @@ function init(){
   if((c.replacements>0&&!replace)||(c.cross_type_overlaps>0&&!overlap)||((q.issues>0||q.mismatch_reports>0||q.relevant_source_issues>0)&&!quality)){status('unifiedImportStatus','Подтвердите найденные замены, пересечения и замечания.');return;}
   const checked={workspace:workspaceState()?.workspace_token,revision:UI.revision,generation,sourceTicket,parameterTicket,source:sourcePath,options,review,wide:$('importFormat').value==='daily-wide'};
   const current=()=>workspaceReady()&&workspaceState()?.workspace_token===checked.workspace&&Number.isSafeInteger(checked.revision)&&UI.revision===checked.revision&&generation===checked.generation&&sourceTicket===checked.sourceTicket&&parameterTicket===checked.parameterTicket&&sourcePath===checked.source&&options===checked.options&&review===checked.review;
+  let cancelled=false;
   importBusy=true;importLock();
   try{if(await window.confirm('Повторно проверить Excel и атомарно сохранить '+checked.review.reportCount+' '+reportNoun(checked.review.reportCount)+(checked.review.catalogEntries>0?' и новые названия из справочника Excel':'')+(workspaceState()?.mode==='shared'?' в общую базу':' в личную базу')+'?')!==true){status('unifiedImportStatus','Сохранение отменено.');
+    cancelled=current();
     showOutcome('cancel','Сохранение отменено','Отчёты не записаны. Можно вернуться к результатам проверки.',
-     [button('К результатам проверки',()=>{outcome.hidden=true;goToControl($('saveImport'));}),selectAnother()]);return;}
+     [button('К результатам проверки',()=>{outcome.hidden=true;goToControl($('saveImport'));}),selectAnother()],false);return;}
    if(!current())throw Error('Данные, файл или параметры изменились. Проверьте Excel заново.');
    let backupDestination=null;if(c.replacements>0){backupDestination=await api.chooseSqliteBackupPath('analiz-before-import-'+new Date().toISOString().slice(0,10)+'.sqlite3');if(!backupDestination){status('unifiedImportStatus','Сохранение отменено: для замены требуется резервная копия SQLite.');return;}}
    if(!current())throw Error('Данные, файл или параметры изменились. Проверьте Excel заново.');
@@ -1308,7 +1312,10 @@ function init(){
     }
     const range=checked.review.periodRange;if(range&&validDate(range.from)&&validDate(range.to))$('importPreview').append(button('Открыть загруженный период',()=>{window.referenceFilters.openImportedPeriod(range);window.referenceDesktop.navigate('s1');}));
   }catch(error){resetReview();status('unifiedImportStatus','Не сохранено: '+String(error.message||error)+'. Проверьте Excel заново.');}
-  finally{importBusy=false;importLock();}
+  finally{
+   importBusy=false;importLock();
+   if(cancelled&&!$('saveImport').disabled)$('saveImport').focus({preventScroll:true});
+  }
  });
  $('saveDailyFolderRule').addEventListener('click',async()=>{
   if(importBusy||!review||!options||!sourcePath)return;importBusy=true;importLock();

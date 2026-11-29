@@ -382,6 +382,9 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 record('04-group-editor', page.locator('#groups'))
                 page.locator('#resetGroup').click()
                 expect(page.locator('#groupName')).to_have_value('')
+                page.locator('#groupEditor').get_by_role('button', name='Отмена', exact=True).click()
+                expect(page.locator('#groupEditor')).to_be_hidden()
+                focused(page.locator('#createGroup'))
                 if not page.locator('#groupAuditPanel').evaluate('(node) => node.open'):
                     page.locator('#groupAuditPanel > summary').click()
                 if page.evaluate('Boolean(window.unifiedUI.scope)'):
