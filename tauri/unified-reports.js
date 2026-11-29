@@ -227,7 +227,7 @@ function init(){
     }
    }});
  }
- function reportDeletionDialog(opener,{title,intro,summary,detail,action,confirm=false}){
+ function reportDeletionDialog({title,intro,summary,detail,action,confirm=false}){
   const dialog=el('dialog',undefined,'report-deletion-dialog');
   dialog.id='reportDeletionDialog';
   dialog.dataset.kind=confirm?'confirm':'result';
@@ -246,8 +246,6 @@ function init(){
   return new Promise((resolve,reject)=>{
    dialog.addEventListener('close',()=>{
     dialog.remove();
-    if(opener.isConnected&&!opener.disabled)opener.focus({preventScroll:true});
-    else if(reportListActive())$('toolsTitle')?.focus({preventScroll:true});
     resolve(dialog.returnValue==='accept');
    },{once:true});
    $('refNative').append(dialog);
@@ -257,13 +255,15 @@ function init(){
  async function deleteReports(scope,opener,{rev,current}=deletionContext()){
   if(deleteReportsBusy||!Number.isSafeInteger(rev)||!current())return;
   deleteReportsBusy=true;syncDeletionActions();
+  let openedDialog=false;
   try{
    const count=await api.unifiedReportDeletionCount(rev,scope);
    if(!current())return;
    if(!Number.isSafeInteger(count)||count<0)throw Error('Не удалось определить число отчётов.');
    if(!count){UI.notice?.('За выбранный период отчётов нет.');return;}
    const quantity=count+' '+reportNoun(count),{target}=databaseScope(),byPeriod=scope.kind==='period';
-   const confirmed=await reportDeletionDialog(opener,{
+   openedDialog=true;
+   const confirmed=await reportDeletionDialog({
     title:'Удалить отчёты из '+target+'?',
     intro:byPeriod?'Проверьте выбранный период и количество отчётов.':'Проверьте количество выбранных отчётов.',
     summary:byPeriod?periodText(scope.from,scope.to)+' · '+quantity:quantity,
@@ -278,11 +278,17 @@ function init(){
    catch(error){UI.notice?.('Отчёты удалены, но не удалось обновить список: '+String(error.message||error),true);return;}
    const summary='Из '+target+' удалено '+receipt.deleted+' '+reportNoun(receipt.deleted)+'.';
    if(reportListActive()){
-    try{await reportDeletionDialog(opener,{title:'Отчёты удалены',intro:'Группы и исходные файлы Excel сохранены.',summary,action:'Готово'});}
+    try{await reportDeletionDialog({title:'Отчёты удалены',intro:'Группы и исходные файлы Excel сохранены.',summary,action:'Готово'});}
     catch(error){UI.notice?.(summary+' '+String(error.message||error),true);}
    }else UI.notice?.(summary);
   }catch(error){UI.notice?.('Не удалось удалить отчёты: '+String(error.message||error),true);}
-  finally{deleteReportsBusy=false;syncDeletionActions();}
+  finally{
+   deleteReportsBusy=false;syncDeletionActions();
+   if(openedDialog&&reportListActive()){
+    const focus=opener.isConnected&&!opener.disabled?opener:$('toolsTitle');
+    focus?.focus({preventScroll:true});
+   }
+  }
  }
  syncDeletionActions();
  window.sqlRowScroll.retire($('qualityPrev'),$('qualityNext'));

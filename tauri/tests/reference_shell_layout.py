@@ -139,7 +139,8 @@ def check_filter_placement(page, record):
         scope = page.evaluate('JSON.stringify(window.referenceFilters.scope)')
         reset = fold.locator('.filter-reset')
         for scale in ('80','90','standard','110','125','150'):
-            page.set_viewport_size({'width':3200 if scale == '150' else 2600,'height':650})
+            # At 80%, the compact report needs a shorter window to exercise pinning.
+            page.set_viewport_size({'width':3200 if scale == '150' else 2600,'height':560 if scale == '80' else 650})
             appearance(mode='top', scale=scale)
             page.evaluate("scrollTo({top:0,behavior:'instant'})")
             report = page.locator('#s1 main')

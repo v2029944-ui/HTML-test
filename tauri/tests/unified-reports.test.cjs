@@ -366,9 +366,16 @@ test('bulk report selection survives scrolling and passes only confirmed report 
  second.checked=true;await second.fire('change');
  assert.equal(second.checked,true);
  assert.equal(second.indeterminate,false);
- const cancelling=ui.nodes.unifiedDeleteSelectedReports.click();
+ const selected=ui.nodes.unifiedDeleteSelectedReports;
+ const focus=selected.focus.bind(selected);
+ selected.focus=(...args)=>{
+  assert.equal(selected.attrs['aria-disabled'],'false');
+  focus(...args);
+ };
+ const cancelling=selected.click();
  await answerReportDeletion(ui,'Отмена',/2 отчёта/);
  await cancelling;
+ assert.equal(selected.focused,true);
  assert.equal(calls.length,1);
  const removing=ui.nodes.unifiedDeleteSelectedReports.click();
  await answerReportDeletion(ui,'Удалить 2 отчёта');
