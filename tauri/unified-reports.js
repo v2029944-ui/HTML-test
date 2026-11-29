@@ -410,7 +410,8 @@ function init(){
   if(api.nativeDeleteReport){let deleting=false;const action=button('Удалить отчёт',async()=>{
    if(deleting||!current())return;deleting=true;action.disabled=true;
    const destination=inTable?' из '+databaseScope().target:'';
-   try{if(await window.confirm('Удалить отчёт '+r.start+' — '+r.end+destination+'?')!==true)return;
+   let cancelled=false;
+   try{if(await window.confirm('Удалить отчёт '+r.start+' — '+r.end+destination+'?')!==true){cancelled=current();return;}
     if(!current())throw Error('Данные изменились. Обновите список отчётов.');
     const pageBefore=reportIndex;
     await api.nativeDeleteReport(rev,r.id);
@@ -428,7 +429,10 @@ function init(){
       }
      }
     }catch(error){UI.notice?.('Отчёт удалён из SQLite, но не удалось обновить отображение: '+String(error.message||error)+'. Обновите данные.',true);}
-   }catch(error){UI.notice?.('Не удалось удалить отчёт: '+String(error.message||error),true);}finally{deleting=false;action.disabled=false;}
+   }catch(error){UI.notice?.('Не удалось удалить отчёт: '+String(error.message||error),true);}finally{
+    deleting=false;action.disabled=false;
+    if(cancelled)action.focus({preventScroll:true});
+   }
   });action.className='button danger-button';actions.append(action);}
 
   if(r.shared_source_artifact)metadata.append(el('p','В контроле качества доступны общие замечания по исходному файлу.','muted small'));

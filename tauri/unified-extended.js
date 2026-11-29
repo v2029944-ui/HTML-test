@@ -270,9 +270,8 @@ function addBoundedPager(root,state,rows,run,total){
 }
 const contributionFields=['contributionResults','contributionCheck'];
 async function comparison(index=0,paging=false){
- if(emptyDatabase('comparison'))return;
  if(window.referenceDetail?.active&&!referencePanel('comparison'))return;
- comparisonLayout();if(!scope)return;
+ comparisonLayout();if(emptyDatabase('comparison')||!scope)return;
  const mode=value('comparisonMode'),state=slot('comparison');
  if(state.renderedMode!==mode){
   // Results for a different comparison type no longer match the active controls.
@@ -316,8 +315,9 @@ async function comparison(index=0,paging=false){
   }
   contributionInput={before,after};
   if(!beforeObserved&&!afterObserved){
-   if(window.referenceDetail?.setEmpty?.('comparison','range'))return;
-   clear('comparisonTable','Нет доступных значений для сравнения: оба интервала неполны. Проверьте наличие отчётов или выберите другие периоды. Пропуск не означает ноль.');
+   const advice='Проверьте наличие отчётов или выберите другие периоды. Пропуск не означает ноль.';
+   if(window.referenceDetail?.setEmpty?.('comparison','range','Оба интервала неполны. '+advice))return;
+   clear('comparisonTable','Нет доступных значений для сравнения: оба интервала неполны. '+advice);
    return;
   }
   if(referencePanel('comparison')){
