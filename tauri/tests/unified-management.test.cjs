@@ -31,6 +31,7 @@ function mount(){
  const sharedWorkspace={state:{mode:'personal',workspace_token:'personal',available:true,pending:false}};
  const window={sharedWorkspace,sqlRowScroll:require('./scroll-window-fixture.cjs'),unifiedUI:UI,confirm:text=>{questions.push(text);return confirm;},prompt:(...args)=>{questions.push(args[0]);return prompt;},crypto:{randomUUID:()=> 'new-id'}};
  function snapshot(revision,reports=12,work_group_hierarchy=false,groups){UI.revision=revision;UI.snapshot={revision,reports,work_group_hierarchy,groups};for(const fn of snapshots)fn(UI.snapshot);}
+ vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../analysis-summary.js'),'utf8'),{window});
  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../unified-management.js'),'utf8'),{window,document:{body}});window.unifiedManagement.init();window.unifiedManagement.init();
  return {nodes,body,backupPanel,UI,sharedWorkspace,api,reads,writes,messages,questions,pickers,snapshot,views,scopes,setConfirm:v=>confirm=v,setPrompt:v=>prompt=v,setBackup:v=>backup=v,setSource:v=>source=v,setHandler:fn=>handler=fn};
 }

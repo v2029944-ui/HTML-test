@@ -5,6 +5,7 @@ let initialized=false;
 function init(){
  if(initialized)return;initialized=true;
  const U=window.unifiedUI,{api,$,el}=U,LIMIT=50;
+ const {workLabel:displayWork}=window.analysisSummary;
  let revision=null,busy=false,active=false,editing=null,selected=new Set(),editTicket=0,workMode='edit';
  const controls=new Set(),pages=new Set();
  let organizationDirty=false;
@@ -234,11 +235,11 @@ function init(){
   const jump=button('Удалить группы…',()=>{exchange.open=false;clearGroups.focus();});
   const catalogImport=$('catalogFile').parentNode;
   const catalogSection=$('groupCatalog');
-  catalogSection.querySelector('.catalog-toolbar').append(catalogImport);
   catalogSection.querySelector('summary').append($('catalogStatus'));
   catalogSection.querySelector(':scope > p').textContent='Импорт справочника не меняет суммы и количество в отчётах.';
   auditPanel.querySelector(':scope > p').textContent='Названия из отчётов, справочника и групп. Параметры ниже относятся только к проверке выполнений.';
-  commands.append(importLabel,$('exportGroups'),jump);
+  commands.append(importLabel,$('exportGroups'),catalogImport,jump);
+  catalogSection.querySelector('.catalog-toolbar').remove();
   menu.append(el('h3','Ещё действия'),el('p','Группы и обмен файлами','muted small'),commands,exchange.querySelector('p'));
   exchange.append(menu);
   exchange.addEventListener('keydown',event=>{
@@ -264,7 +265,7 @@ function init(){
  works.query=()=>workSearch.value;
  function count(){return el('p','Выбрано работ: '+selected.size,'muted small');}
  function showWorkTotals(result){if(Number.isSafeInteger(result?.grouped)&&Number.isSafeInteger(result.total))coverage.textContent='В группах: '+result.grouped+' из '+result.total+' уникальных названий работ';}
- works.render=result=>{works.root.append(count());for(const row of result.rows){const label=el('label',null,'work-row'),check=el('input');check.type='checkbox';check.checked=selected.has(row.name);check.disabled=busy;controls.add(check);check.addEventListener('change',()=>{if(busy)return;if(check.checked)selected.add(row.name);else selected.delete(row.name);works.root.children[0].textContent='Выбрано работ: '+selected.size;});label.append(check,el('span',row.name));works.root.append(label);}if(!workSearch.value.trim())showWorkTotals(result);};
+ works.render=result=>{works.root.append(count());for(const row of result.rows){const label=el('label',null,'work-row'),check=el('input');check.type='checkbox';check.checked=selected.has(row.name);check.disabled=busy;controls.add(check);check.addEventListener('change',()=>{if(busy)return;if(check.checked)selected.add(row.name);else selected.delete(row.name);works.root.children[0].textContent='Выбрано работ: '+selected.size;});label.append(check,el('span',displayWork(row.name)));works.root.append(label);}if(!workSearch.value.trim())showWorkTotals(result);};
  function resetEditor(reload=true){editTicket++;editing=null;selected=new Set();$('groupName').value='';if(workMode==='edit')workSearch.value='';works.offset=0;if(reload&&active&&workMode==='edit')void load(works);}
  async function editGroup(group,expected,opener){if(busy||!valid(expected))return;const ticket=++editTicket;busy=true;lock();try{
   const chosen=new Set();let offset=0,total=1;
@@ -272,7 +273,7 @@ function init(){
   if(ticket!==editTicket||!valid(expected))return;editing=group;selected=chosen;restoreAudit=auditPanel.open;showWorkMode('edit');openEditor(opener);$('groupName').value=group.name;workSearch.value='';await load(works);$('groupName').focus();
  }catch(e){if(ticket===editTicket)fail(e);}finally{busy=false;lock();}}
  function requestGroupSelection(anchor,row,expected,current,movingGroup=false,assigning=false){
-  const dialog=el('dialog',null,'group-picker'),heading=el('h2',movingGroup?'Переместить группу':assigning?'Назначить группу':'Перенести работу'),work=el('p',row.name,'muted small');
+  const dialog=el('dialog',null,'group-picker'),heading=el('h2',movingGroup?'Переместить группу':assigning?'Назначить группу':'Перенести работу'),work=el('p',displayWork(row.name),'muted small');
   const label=el('label','Поиск по группам'),search=el('input'),status=el('p','','muted small');
   const choices=el('div',null,'group-picker-choices'),more=el('button','Показать ещё','button secondary');
   const cancel=el('button','Отмена','button secondary');
@@ -365,7 +366,7 @@ function init(){
   });
   pick.className='button secondary group-assign';pick.setAttribute('aria-haspopup','dialog');
   pick.setAttribute('aria-label','Перенести работу «'+row.name+'» в другую группу');
-  if(!compact){const name=el('span',row.name);allowWorkDrag(name,row,expected);box.append(name);}box.append(pick);return box;
+  if(!compact){const name=el('span',displayWork(row.name));allowWorkDrag(name,row,expected);box.append(name);}box.append(pick);return box;
  }
  function expandMembers(details,root,group,expected,openChildren){
   const pageTicket=groups.ticket,status=el('p','','muted small');
@@ -660,7 +661,8 @@ function init(){
  catalog.render=(result,expected)=>{
   const entries=[],services=new Map(),search=catalogSearch.value.trim();
   addCatalog.textContent=!result.total&&!search?'Добавить первую услугу':'Добавить услугу';
-  $('catalogStatus').textContent=(search?'Найдено услуг: ':'Услуг: ')+result.total;
+  const names={one:'название',few:'названия',many:'названий',other:'названия'};
+  $('catalogStatus').textContent=(search?'Найдено: ':'')+result.total.toLocaleString('ru-RU')+' '+names[new Intl.PluralRules('ru').select(result.total)];
   catalogFocusRow=(work,org)=>{
    const match=entries.find(entry=>entry.row.name===work&&(entry.row.organization||null)===org);
    if(match?.disclosure){match.disclosure.open=true;match.detailRow.hidden=false;}
@@ -676,7 +678,7 @@ function init(){
   head.append(titles);table.append(head,body);catalogRoot.append(table);
   for(const row of result.rows){
    const node=el('tr',null,'catalog-row'),scope=el('td',null,'catalog-organization'),cell=el('td');
-   node.append(el('td',row.name,'catalog-name'),scope,cell);body.append(node);
+   node.append(el('td',displayWork(row.name),'catalog-name'),scope,cell);body.append(node);
    const variants=row.variants||[],orgName=v=>v.organization||'Без подразделения';
    const departments=U.state.settings.orgNames;
    const badges=el('div',null,'catalog-badges');
@@ -862,14 +864,14 @@ function init(){
    const actions=el('td'),menu=el('details',null,'catalog-menu'),trigger=el('summary','⋯');
    trigger.setAttribute('aria-label','Действия · '+row.name);menu.append(trigger);
    if(unused){
-    name.textContent=row.name;menu.append(button('Открыть группу',()=>openAuditGroup(row,expected)));
+    name.textContent=displayWork(row.name);menu.append(button('Открыть группу',()=>openAuditGroup(row,expected)));
    }else{
     const label=el('label'),check=el('input');check.type='checkbox';check.checked=auditSelected.has(row.name);controls.add(check);
     check.addEventListener('change',()=>{
      if(check.checked&&auditSelected.size>=500&&!auditSelected.has(row.name)){check.checked=false;fail(Error('Можно выбрать не более 500 работ.'));return;}
      if(check.checked)auditSelected.add(row.name);else auditSelected.delete(row.name);updateSelection();
     });
-    const title=el('span',row.name);allowWorkDrag(title,row,expected);label.append(check,title);name.append(label);menu.append(moveControl(row,expected,undefined,true));
+    const title=el('span',displayWork(row.name));allowWorkDrag(title,row,expected);label.append(check,title);name.append(label);menu.append(moveControl(row,expected,undefined,true));
    }
    actions.append(menu);line.append(name,group,status,actions);body.append(line);
   }

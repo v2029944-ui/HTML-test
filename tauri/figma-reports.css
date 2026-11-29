@@ -55,6 +55,7 @@
 #refNative[data-panel="upload"] #uploadParameterCard #inspectFile {display:block;margin-inline-start:auto}
 #refNative[data-panel="upload"] #reportPeriods {display:flex;flex-direction:column;gap:20px}
 #refNative[data-panel="upload"] #reportPeriods .calendar-toolbar {order:-1;margin:0}
+#refNative[data-panel="upload"] #reportPeriods .calendar-year-status {margin:0}
 #refNative[data-panel="upload"] #reportPeriods .sectionbar {margin:0}
 #refNative[data-panel="upload"] #reportPeriods .sectionbar p {margin:0}
 #refNative[data-panel="upload"] #reportCalendar {grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
@@ -225,7 +226,7 @@
   #refNative[data-panel="upload"] #reportPeriods .calendar-toolbar {
     --figma-calendar-nav-width:216px;
     --figma-calendar-year-width:160px;
-    grid-template-columns:var(--figma-calendar-nav-width) var(--figma-calendar-year-width) var(--figma-calendar-nav-width);
+    grid-template-columns:var(--figma-calendar-nav-width) var(--figma-calendar-year-width) var(--figma-calendar-nav-width) minmax(0,1fr);
     gap:var(--figma-gap-sm);
   }
   #refNative[data-panel="upload"] #reportPeriods .calendar-toolbar :is(#calendarPrev,#calendarNext,#referenceReportYear) {
@@ -240,7 +241,7 @@
   }
   #refNative[data-panel="upload"] #reportPeriods .sectionbar {margin-block-start:10px}
   #refNative[data-panel="upload"] #reportCalendar {margin-block-start:var(--figma-gap-xs)}
-  #refNative[data-panel="upload"] #reportCalendar .calendar-period:has(.calendar-month-action) {min-height:150px}
+  #refNative[data-panel="upload"] #reportCalendar:has(.calendar-month-action) .calendar-period {min-height:150px}
 }
 #refNative[data-panel="upload"] :is(.quality-stats,.quality-coverage,.quality-data-card) {padding:20px 24px;margin-bottom:24px}
 #refNative[data-panel="upload"] .panel:has(> #qualityHeading) > .extended-filters {padding:16px 24px;margin-bottom:24px}
@@ -299,6 +300,8 @@
   color:var(--warning);background:transparent;border:0;font:inherit;padding:3px 0;text-align:start;cursor:pointer;
 }
 #refNative[data-panel="upload"] .quality-issue-link:hover {text-decoration:underline}
+#refNative .quality-report-group + .quality-report-group {margin-block-start:var(--figma-gap-sm)}
+#refNative .quality-report-group > summary {padding-block:var(--figma-gap-xs);font-weight:600;cursor:pointer}
 #refNative[data-panel="upload"] .report-issue-detail {
   background:var(--surface);border:1px solid var(--desktop-panel-border);border-radius:8px;padding:24px;
 }

@@ -69,14 +69,15 @@ function fixture() {
     chartGroup.children.find(button => 'referenceLine' in button.dataset), changedScope: () => onScope()};
 }
 
-test('single-period chart hides the line control without losing the user\'s preferred mode', () => {
+test('single-period chart explains the disabled line control without losing the user\'s preferred mode', () => {
   const f = fixture();
   f.detail.show('chartPanel');
   assert.equal(f.state.chart, 'line');
   assert.equal(f.getLine().hidden, false);
   f.detail.setChartPeriodCount(1);
-  assert.equal(f.getLine().hidden, true);
+  assert.equal(f.getLine().hidden, false);
   assert.equal(f.getLine().disabled, true);
+  assert.equal(f.getLine().title, 'Нужно выбрать несколько периодов');
   assert.equal(f.state.chart, 'bar');
   f.detail.setChartPeriodCount(2);
   assert.equal(f.getLine().hidden, false);
@@ -88,7 +89,7 @@ test('single day selection disables line before SQL data arrives', () => {
   const f = fixture();
   Object.assign(f.referenceFilters.scope, {overviewMode: 'single', source: 'daily', from: '2026-01-05', to: '2026-01-05'});
   f.detail.show('chartPanel');
-  assert.equal(f.getLine().hidden, true);
+  assert.equal(f.getLine().disabled, true);
   assert.equal(f.state.chart, 'bar');
   f.referenceFilters.scope.overviewMode = 'range';
   f.changedScope();
@@ -107,7 +108,7 @@ test('one selected year can show a line from multiple observations within the ye
   assert.equal(f.getLine().disabled, false);
   assert.equal(f.state.chart, 'line');
   f.detail.setChartPeriodCount(1);
-  assert.equal(f.getLine().hidden, true);
+  assert.equal(f.getLine().disabled, true);
   assert.equal(f.state.chart, 'bar');
 });
 

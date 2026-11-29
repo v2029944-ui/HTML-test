@@ -7,7 +7,7 @@
 
 #refRoot {
   --desktop-shell-styles: ready;
-  --max: 1440px;
+  --max: calc(1720px / var(--desktop-ui-scale, 1));
   --figma-line: 1.45;
   --figma-title-line: 1.2;
   --figma-body-size: 16px;
@@ -15,7 +15,6 @@
   --figma-kpi-height: 138px;
   --figma-content-top: 28px;
   --figma-screen-gap: 17px;
-  --figma-header-inset: 29px;
   --figma-inline-control: 32px;
   --figma-field-height: 44px;
   --figma-filter-corner: 6px;
@@ -61,7 +60,7 @@
 
   #refRoot #sharedHeader .app-header {
     gap: var(--figma-gap-sm) !important;
-    padding-inline-start: max(var(--figma-header-inset),calc((100% - var(--max)) / 2 + var(--figma-header-inset))) !important;
+    padding-inline: max(var(--gutter),calc((100% - var(--max)) / 2 + var(--gutter))) !important;
   }
   #refRoot #sharedHeader .head-tools > .btn {
     border-radius: var(--radius-control);
@@ -142,7 +141,7 @@
     gap: var(--figma-section-gap) !important;
     margin-top: calc(var(--figma-section-gap) - var(--figma-screen-gap));
   }
-  #refRoot #s1 :is(.data-card,.insight-card) { min-height: var(--figma-result-height) }
+  #refRoot #s1 .insight-card { min-height: var(--figma-result-height) }
   #refRoot #s1 .data-card { padding: var(--figma-gap) !important }
   #refRoot #s1 .data-card .card-heading { padding: 0 var(--figma-gap-xs) !important; margin: 0 0 var(--figma-gap-xs) }
   #refRoot #s1 .data-card .table-viewport { border: 0; border-radius: var(--radius-control); max-height: none }
@@ -177,7 +176,12 @@
   }
   #refRoot #s1 .leader-list { flex: 1; padding-top: var(--figma-gap-sm) }
   #refRoot #s1 .insight-row { gap: var(--figma-gap-xs); font-size: var(--figma-body-size) }
-  #refRoot #s1 .insight-row strong { font-size: var(--figma-panel-inset); font-weight: 600 }
+  #refRoot #s1 .insight-row strong { font-size: var(--figma-compact-value); font-weight: 600; white-space:normal; text-align:end }
+  #refRoot :is(#s1,#s2) .quality-notice.coverage-confirmed {background:var(--subtle)!important;border-color:var(--border)!important}
+  #refRoot .quality-notice.coverage-confirmed :is(span,button) {color:var(--text)}
+  #refRoot .quality-notice.coverage-confirmed > svg {display:none}
+  #refRoot .quality-notice.coverage-confirmed > span {grid-column:1/-1}
+  #refRoot .quality-notice.coverage-confirmed .coverage-issues {color:var(--warning)!important}
   #refRoot #s1 #referenceAllChanges,
   #refRoot #s1 #summaryFilters,
   #refRoot #s2 #referenceChangesHelp {
@@ -399,8 +403,7 @@
 
   @media (max-width:920px) {
     #refRoot {
-      --gutter: clamp(var(--figma-gap-sm), 2.5vw, var(--figma-compact-inset));
-      --figma-header-inset: var(--gutter);
+      --page-inset: clamp(var(--figma-gap-sm), 2.5vw, var(--figma-compact-inset));
     }
     #refRoot #s1 .result-grid { grid-template-columns: minmax(0,1fr) !important }
     #refRoot:not([data-tools-open]):has(#s1:not([hidden],[data-full-summary])) {

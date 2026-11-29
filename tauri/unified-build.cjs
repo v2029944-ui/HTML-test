@@ -254,13 +254,16 @@ function buildUnified(source){
  const chartViewControls=`<div class="chart-mode-line">
    <div><strong id="chartViewLabel">Отображение</strong><div class="segmented chart-mode-controls" role="group" aria-labelledby="chartViewLabel">
      <button type="button" data-chart="bar" class="active" title="Сравнить значения по периодам">Диаграмма</button>
-     <button type="button" data-chart="table" title="Показать точные значения">Таблица</button>
-   </div></div>
-   <label>Расположение столбцов<select id="chartOrientation"><option value="vertical">Вертикально</option><option value="horizontal">Горизонтально</option></select></label>
+     <button type="button" data-chart="table" title="Показать точные значения">Таблица значений</button>
+   </div><small id="chartSinglePeriodHint" hidden>Нужно выбрать несколько периодов</small></div>
+   <label>Расположение столбцов<select id="chartOrientation" aria-describedby="chartOrientationHint"><option value="vertical">Вертикально</option><option value="horizontal">Горизонтально</option></select><small id="chartOrientationHint" hidden>Рейтинг за один период показывается горизонтально</small></label>
  </div>
  <label class="checkline"><input id="hideEmptyPeriods" type="checkbox" aria-describedby="hideEmptyExplanation"> Скрыть пропуски и нулевые периоды</label>
  <small id="hideEmptyExplanation">Скрывает периоды без отчётов и периоды с подтверждёнными нулями по сумме и количеству выбранных рядов.</small>`;
- html=html.replace(originalChartModes,'');
+ html=html.replace(originalChartModes,'')
+  .replace('С периода<select id="groupAuditFrom">','Дата начала<select id="groupAuditFrom">')
+  .replace('До периода<select id="groupAuditTo">','Дата окончания<select id="groupAuditTo">')
+  .replace('Поиск по всем названиям<input id="groupAuditSearch"','Поиск по названиям<input id="groupAuditSearch"');
  html=html.replace('<div class="chart-view-controls">','<div class="chart-presentation">'+chartViewControls+'</div><div class="chart-view-controls">');
 
 

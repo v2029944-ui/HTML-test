@@ -130,7 +130,7 @@ class DesktopTablePager(unittest.TestCase):
         expect(nav.get_by_role('alert')).to_contain_text('SQL read failed')
         expect(choose).to_be_focused()
         choose.click();entry.fill('918262');entry.press('Enter')
-        expect(nav.locator('[data-page-range]')).to_have_text('Позиции 1836523–1836524 из 1999999')
+        expect(nav.locator('[data-page-range]')).to_have_text('Позиции 1 836 523–1 836 524 из 1 999 999')
         choose.click();nav.locator('[data-page-action="ranges"]').click()
         for _ in range(6):
             if nav.locator('[data-page-number="1000000"]').count():
@@ -140,7 +140,7 @@ class DesktopTablePager(unittest.TestCase):
         self.assertEqual(p.evaluate('calls'),[918261,918261])
         self.assertLessEqual(nav.locator('[data-page-number]').count(),200)
         nav.locator('[data-page-number="1000000"]').click()
-        expect(nav.locator('[data-page-range]')).to_have_text('Позиции 1999999–1999999 из 1999999')
+        expect(nav.locator('[data-page-range]')).to_have_text('Позиции 1 999 999–1 999 999 из 1 999 999')
         expect(nav.locator('[data-page-action=next]')).to_be_disabled()
         self.assertEqual(p.evaluate('calls'),[918261,918261,999999])
 

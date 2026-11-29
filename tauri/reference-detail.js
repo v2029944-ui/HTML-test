@@ -77,7 +77,8 @@
       const line = document.createElement('button');
       line.type = 'button';
       line.dataset.referenceLine = '';
-      line.textContent = 'График';
+      line.textContent = 'Линейный график';
+      line.setAttribute('aria-describedby','chartSinglePeriodHint');
       line.onclick = () => {
         state.chart = chartMode = 'line';
         $('workViewMode').dispatchEvent(new Event('change'));
@@ -93,13 +94,16 @@
     const oneObservation = scope?.overviewMode === 'single' && (scope.source !== 'daily' || scope.from === scope.to);
     const single = singlePeriodChart || oneObservation;
     const line = group.querySelector('[data-reference-line]');
-    line.hidden = single;
     line.disabled = single;
-    line.title = single ? 'Для линейного графика выберите несколько периодов' : '';
+    line.title = single ? 'Нужно выбрать несколько периодов' : '';
+    $('chartSinglePeriodHint').hidden = !single;
     const displayMode = single && chartMode === 'line' ? 'bar' : chartMode;
     state.chart = displayMode;
     const orientation = $('chartOrientation').closest('label');
     orientation.classList.toggle('ref-hide-orientation', displayMode !== 'bar');
+    const ranking = single && ($('chartBreakdown').value !== 'organizations' || $('chartSeriesLayout').value !== 'combined' || state.chartMetrics.size < 2);
+    $('chartOrientation').disabled = ranking;
+    $('chartOrientationHint').hidden = !ranking;
     for (const button of group.querySelectorAll('button')) {
       const selected = (button.dataset.chart || 'line') === displayMode;
       button.setAttribute('aria-pressed', String(selected));

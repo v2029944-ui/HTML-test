@@ -61,6 +61,8 @@
     <div class="actions"><button id="exportBackup" type="button" class="button secondary">Сохранить копию активной базы</button>
       <button id="openBackupFolder" type="button" class="button secondary" hidden>Открыть папку с копией</button></div>
     <p id="databaseBackupStatus" role="status" hidden></p>
+    <label id="scheduledBackupControl" class="checkline" hidden><input id="scheduledBackupEnabled" type="checkbox" role="switch" class="desktop-switch" aria-describedby="scheduledBackupStatus"> Ежедневная копия выбранной базы</label>
+    <p id="scheduledBackupStatus" role="status" hidden></p>
   </section>
   <section class="panel"><h2>Восстановление личной базы</h2>
     <p class="muted">Проверьте файл .sqlite3 и число отчётов. После подтверждения база заменится при следующем запуске. Приложение создаст страховочную копию.</p>
@@ -76,8 +78,6 @@
     <button id="clearReports" type="button" class="button danger-button">Удалить все отчёты…</button>
   </section>
   <section class="database-secondary" aria-label="Параметры базы">
-    <label id="scheduledBackupControl" hidden><input id="scheduledBackupEnabled" type="checkbox"> Ежедневная копия выбранной базы</label>
-    <p id="scheduledBackupStatus" role="status" hidden></p>
     <details class="database-help"><summary>Кто может добавлять отчёты и когда их увидят коллеги?</summary>
       <p>Пустая общая папка начнёт работу без отчётов. Доступ к общей папке назначает администратор файлового сервера. Для сохранения нужны права записи. Отдельных ролей сотрудников в приложении нет.</p>
       <p>При включённом автоимпорте новые проверенные отчёты сохраняются в выбранную базу. Замены и файлы с замечаниями требуют ручной проверки.</p>

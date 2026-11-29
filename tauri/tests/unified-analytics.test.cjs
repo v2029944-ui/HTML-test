@@ -362,7 +362,7 @@ test('department charts and CSV retain organizations after the first eight serie
  assert.equal(f.draws.at(-1)[4].data[0].get('Org 9')?.amount,-10.75);
  f.buttons.find(button=>button.dataset.chart==='table').dispatch('click');await settle();
  const table=f.tables.findLast(t=>t.root==='dataTable');
- assert.equal(table.options.csvRows.length,10);assert.deepEqual(Array.from(table.options.csvRows[9]),['Org 9','Сумма',-10.75]);
+ assert.equal(table.options.csvRows.length,10);assert.deepEqual(Array.from(table.options.csvRows[9]),['Org 9',-10.75]);
  assert.ok(queries.every(orgs=>orgs.length<=8));
 });
 test('horizontal combined department charts use the same scale as vertical bars while separate charts show original units',async()=>{

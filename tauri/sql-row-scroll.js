@@ -26,8 +26,8 @@ function paint(state){
  choose.setAttribute('aria-disabled',String(locked||pages<=1));
  choose.setAttribute('aria-label','Выбрать страницу, текущая '+page+' из '+pages);
  state.value.textContent=String(page);total.textContent='из '+pages;
- const shown=count?(index*size+1)+'–'+(index*size+count):'0';
- range.textContent=(options.axis==='x'?'Периоды ':'Позиции ')+shown+' из '+options.total;
+ const shown=count?(index*size+1).toLocaleString('ru-RU')+'–'+(index*size+count).toLocaleString('ru-RU'):'0';
+ range.textContent=(options.axis==='x'?'Периоды ':'Позиции ')+shown+' из '+options.total.toLocaleString('ru-RU');
  nav.setAttribute('aria-busy',String(locked));nav.dataset.sqlWindow=String(index);
 }
 function closeMenu(state,focus){

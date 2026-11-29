@@ -19,8 +19,8 @@ function metrics(){return [...(UI.state?.selectedMetrics||['count','amount'])].f
 function fmt(n,m='count'){return UI.fmt(n,m);}
 function percent(n){
  if(!Number.isFinite(n))return '—';
- if(n!==0&&Math.abs(n)<0.05)return '≈ 0%';
- return (n===0?0:n).toLocaleString('ru-RU',{maximumFractionDigits:1})+'%';
+ if(n!==0&&Math.abs(n)<0.05)return '≈ 0,0%';
+ return (n===0?0:n).toLocaleString('ru-RU',{minimumFractionDigits:1,maximumFractionDigits:1})+'%';
 }
 function delta(n,m){return window.analysisSummary.displayedChange(n,m,fmt).value;}
 function rawDifference(now,base){return [Number.isFinite(now)&&Number.isFinite(base)?now-base:null,Number.isFinite(now)&&Number.isFinite(base)&&base!==0?(now-base)/Math.abs(base)*100:null];}
@@ -94,7 +94,7 @@ function workScopeText(s){return s.allNames===true?'Область расчёт�
 function caption(range){const end=visibleEnd(range);return dateLabel(range.from)+(end!==range.from?' — '+dateLabel(end):'');}
 function sampleCaption(first,last,kind){const end=periodEnd(last,kind);return dateLabel(first)+(end===first?'':' — '+dateLabel(end));}
 function periodLabel(start,kind){return dateLabel(start)+(kind==='week'?' — '+dateLabel(periodEnd(start,'week')):'');}
-function workLabel(name){return String(name).trim().replace(/,\s*$/,'');}
+const {workLabel}=window.analysisSummary;
 function entryLabel(entry,name=entry.name){return name+(entry.kind==='group'?' (группа)':'');}
 function itemButton(entry,s,organization=null,target='analytics',label=entryLabel(entry,workLabel(entry.name))){const button=UI.el('button',label,'service-link text-button');button.type='button';button.dataset.historyEntry=JSON.stringify([entry.key,organization,s.from,s.to]);button.addEventListener('click',()=>history({...entry,name:label},s,organization,target,button));return button;}
 function plotTimeline(result,entry,s,root,chosenMetrics,seriesType){
@@ -576,20 +576,14 @@ async function structure(){
    [entryLabel(row),row.base,row.current,row.baseShare,row.share,row.cumulative,row.shareChange]:
    [entryLabel(row),row.current,row.share,row.cumulative]);
   const rows=visible.map(row=>baselineValid?
-   [label(row),fmt(row.base,metric),fmt(row.current,metric),percent(row.baseShare),percent(row.share),percent(row.cumulative),Number.isFinite(row.shareChange)?fmt(row.shareChange,'count')+' п. п.':'—']:
+   [label(row),fmt(row.base,metric),fmt(row.current,metric),percent(row.baseShare),percent(row.share),percent(row.cumulative),Number.isFinite(row.shareChange)?(row.shareChange>0?'+':'')+row.shareChange.toLocaleString('ru-RU',{minimumFractionDigits:1,maximumFractionDigits:1})+' п.п.':'—']:
    [label(row),fmt(row.current,metric),percent(row.share),percent(row.cumulative)]);
   const headers=baselineValid?['Услуга / группа','Значение раньше','Значение сейчас','Доля раньше','Доля сейчас','Накопленная доля','Изменение доли']:
    ['Услуга / группа','Значение сейчас','Доля сейчас','Накопленная доля'];
+  const help=UI.el('details',null,'structure-table-help');
+  help.append(UI.el('summary','ⓘ Как читать состав работ'),UI.el('p','Доля показывает вклад работы в итог своего периода. Накопленная доля складывается из долей до текущей строки включительно. Изменение доли выражается в процентных пунктах. Строка «Остальные услуги» объединяет работы за пределами выбранного топа.'));
+  root.append(help);
   UI.table(root,metric,caption(before)+' / '+caption(after),headers,rows,{totalRow:false,csvRows:raw,
-   headerHelp:headers.map(header=>({
-    'Услуга / группа':'Название работы или объединяющей её группы. Строка «Остальные услуги» суммирует работы за пределами выбранного топа.',
-    'Значение раньше':'Количество или сумма за базовый период по выбранным подразделениям.',
-    'Значение сейчас':'Количество или сумма за анализируемый период по выбранным подразделениям.',
-    'Доля раньше':'Значение работы за базовый период / общий итог работ в выбранном составе за этот же период × 100%.',
-    'Доля сейчас':'Значение работы за анализируемый период / общий итог работ в выбранном составе за этот же период × 100%.',
-    'Накопленная доля':'Сумма текущих долей от первой строки до этой включительно. Строка «Остальные услуги» учитывает оставшиеся работы.',
-    'Изменение доли':'Доля сейчас минус доля раньше, в процентных пунктах.'
-   })[header]),
    csvContext:fullExport(task,compositionRequest(s),'structure',metric,{before:{from:before.from,to:before.to},limit:selectedLimit})});
   const plot=UI.el('div',null,'metric-plot');root.append(plot);
   const key=row=>row.other?'others':row.key;

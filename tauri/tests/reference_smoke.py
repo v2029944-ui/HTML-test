@@ -552,7 +552,10 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 expect(chart.locator('[data-chart="bar"]')).to_have_attribute('aria-pressed', 'true')
                 expect(orientation).to_be_visible()
                 bar_height = mode_row.bounding_box()['height']
-                page.locator('#chartOrientation').select_option('horizontal')
+                if orientation.is_enabled():
+                    orientation.select_option('horizontal')
+                else:
+                    expect(chart.locator('#chartOrientationHint')).to_be_visible()
                 record('08-horizontal-chart', chart)
                 # The work chart has a scroll wrapper inside the plot. Check it
                 # directly, since the outer container can fit while this clips.
@@ -563,7 +566,8 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                     })''')
                     assert size['maxHeight'] == 'none' and size['overflow'] <= 1, size
                 chart_hover(chart)
-                page.locator('#chartOrientation').select_option('vertical')
+                if orientation.is_enabled():
+                    orientation.select_option('vertical')
                 chart.locator('[data-chart="table"]').click()
                 expect(chart.locator('[data-chart="table"]')).to_have_attribute('aria-pressed', 'true')
                 expect(orientation).to_have_count(0)
@@ -575,8 +579,9 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                     expect(orientation).to_have_count(0)
                 else:
                     # One selected period cannot show a time-series line.
-                    expect(line).to_be_hidden()
+                    expect(line).to_be_visible()
                     expect(line).to_be_disabled()
+                    expect(chart.locator('#chartSinglePeriodHint')).to_be_visible()
                     chart.locator('[data-chart="bar"]').click()
                     expect(chart.locator('[data-chart="bar"]')).to_have_attribute('aria-pressed', 'true')
                     expect(orientation).to_be_visible()
@@ -587,12 +592,16 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 history_close(work, 'analyticsDetails', 'analyticsDetailContent', 'closeAnalyticsDetails', '08-analytics-work-history')
                 expect(page.locator('#toolsPage')).to_be_visible()
             record('08-analytics-' + target, page.locator('#toolsPage'))
-            help_tables = {'structurePanel': '#structureResults .metric-table',
-                           'usualPanel': '#usualResults .metric-table',
+            help_tables = {'usualPanel': '#usualResults .metric-table',
                            'regularityPanel': '#regularityResults .metric-table'}
             if target == 'structurePanel':
                 expect(page.locator('#structurePanel')).to_have_js_property('tagName', 'SECTION')
                 expect(page.locator('#structurePanel > h2')).to_contain_text('Состав работ и доли')
+                guide = page.locator('#structureResults .structure-table-help').first
+                if guide.is_visible():
+                    guide.locator('summary').click()
+                    expect(guide.locator('p')).to_contain_text('процентных пунктах')
+                    guide.locator('summary').click()
             if target in help_tables:
                 table_help(help_tables[target], '08-' + target + '-table-help',
                            expected_count=2 if target == 'usualPanel' else None)
@@ -627,7 +636,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                         chart = page.locator('#chartPanel')
                         layout.select_option('combined')
                         modes = [('bar', 'vertical'), ('bar', 'horizontal')]
-                        if chart.locator('[data-reference-line]').is_visible():
+                        if chart.locator('[data-reference-line]').is_enabled():
                             modes.insert(0, ('line', None))
                         else:
                             expect(chart.locator('[data-reference-line]')).to_be_disabled()
@@ -666,7 +675,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                                 assert results['scroll'] <= 1 and results['legendScroll'] <= 1, results
                             inventory.append({'step': step + '-geometry', **results})
                         page.locator('#chartOrientation').select_option('vertical')
-                        if chart.locator('[data-reference-line]').is_visible():
+                        if chart.locator('[data-reference-line]').is_enabled():
                             chart.locator('[data-reference-line]').click()
                         else:
                             chart.locator('[data-chart="bar"]').click()
@@ -822,7 +831,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         page.locator('#sharedHeader').get_by_role('button', name='Анализ изменений', exact=True).click()
         expect(page.locator('#s2')).to_be_visible(timeout=TIMEOUT)
         expect(page.locator('#s1')).not_to_be_visible()
-        sensitivity = page.locator('#s2').get_by_role('button', name='Чувствительность:', exact=False)
+        sensitivity = page.locator('#s2').get_by_role('button', name='Порог:', exact=False)
         before = sensitivity.inner_text()
         sensitivity.click()
         sheet = page.locator('#sheet')

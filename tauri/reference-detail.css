@@ -145,7 +145,7 @@
   align-items:flex-start;
   gap:.55em;
 }
-#refNative #upload .checkline > input[type="checkbox"] {
+#refNative #upload .checkline > input[type="checkbox"]:not(.desktop-switch) {
   flex:0 0 auto;
   width:1rem;
   height:1rem;
@@ -237,9 +237,12 @@
 #refNative #qualityTable caption {padding-block:.5rem;color:var(--muted);font-weight:600}
 #refNative #qualityTable :is(th,td) {padding:.5em .65em;border-bottom:1px solid var(--border)}
 #refNative #qualityTable :is(th,td:first-child) {white-space:nowrap}
+#refNative #qualityTable .quality-issue-link {min-inline-size:15ch;overflow-wrap:normal;word-break:normal}
+#refNative #qualityTable td small {display:block;margin-block-start:.35em}
 #refNative #qualityTable :is(td:nth-child(4),td:nth-child(6),td:last-child) {overflow-wrap:anywhere}
 #refNative #qualityTable td:nth-child(4) {min-width:12ch}
 #refNative #qualityTable td:last-child {min-width:18ch}
+#refNative #sourceFolderPager:not(:empty) {padding-block:var(--figma-gap-xs)}
 
 #refNative .metric-table > button {margin-block-start:8px}
 #refNative .metric-table > button + button {margin-inline-start:8px}
@@ -253,7 +256,7 @@
 #refNative .saved-reports-table th {position:sticky;top:var(--app-header-viewport-height,0px);z-index:1;background:var(--surface)}
 #refNative .saved-reports-table summary {cursor:pointer}
 #refNative .saved-reports-table input {accent-color:var(--accent)}
-#refRoot[data-settings-page] #refNative .saved-reports-table th {top:calc(var(--app-header-viewport-height,0px) + var(--management-header-height,0px))}
+#refRoot[data-settings-page] #refNative .saved-reports-table th {top:calc(var(--app-header-height,0px) + var(--management-header-height,0px))}
 #refNative .report-warning-link {font:inherit;color:var(--text);background:transparent;border:0;text-decoration:underline;text-underline-offset:.2em;cursor:pointer}
 #refNative .database-backup-cards :is(.muted,[role=status]) {color:var(--muted)}
 #refNative #hideEmptyExplanation {color:var(--muted)}
@@ -476,10 +479,10 @@
  gap:var(--figma-gap-xs);
  border-bottom:1px solid var(--border);
  margin-block:0;
- scroll-margin-block-start:var(--app-header-viewport-height,0px);
+ scroll-margin-block-start:var(--app-header-height,0px);
 }
 #refRoot[data-settings-page] #unifiedUploadNav {
- scroll-margin-block-start:calc(var(--app-header-viewport-height,0px) + var(--management-header-height,0px));
+ scroll-margin-block-start:calc(var(--app-header-height,0px) + var(--management-header-height,0px));
 }
 #refRoot #refNative #unifiedUploadNav button {
  min-height:var(--figma-primary-height);
@@ -661,7 +664,8 @@
 
 #refNative #reportPeriods .calendar-toolbar {gap:var(--figma-gap)}
 @media (min-width:741px) {
- #refNative #reportPeriods .calendar-toolbar {grid-template-columns:auto minmax(0,max-content) auto;justify-content:start}
+ #refNative #reportPeriods .calendar-toolbar {grid-template-columns:auto max-content auto minmax(0,1fr);justify-content:start}
+ #refNative #reportPeriods .calendar-year-status {justify-self:end}
 }
 #refNative #reportPeriods :is(#calendarPrev,#calendarNext) {
  border-radius:var(--radius-pill);
@@ -677,6 +681,7 @@
  font-size:var(--figma-heading-size);
 }
 #refNative #reportPeriods .report-calendar {
+ grid-auto-rows:1fr;
  gap:var(--figma-gap);
 }
 #refNative #reportPeriods .calendar-period {
@@ -694,6 +699,11 @@
  color:var(--accent);
  margin-block-start:auto;
 }
+#refNative #reportPeriods .calendar-year-status:empty {display:none}
+@media (max-width:740px) {
+ #refNative #reportPeriods .calendar-year-status {grid-column:1/-1}
+}
+#refNative #reportPeriods #referenceReportYear {white-space:nowrap}
 #refNative #reportPeriods .calendar-period:hover .calendar-month-action {text-decoration:underline}
 #refNative .saved-reports-table :is(th,td) {
  padding-block:var(--figma-gap-sm);
@@ -914,7 +924,7 @@
 }
 
 #reportShell .filter-shortcuts .filter-reset {min-height:var(--figma-control-height)}
-#reportShell .filter-shortcuts [data-period-status] {margin-inline-end:auto}
+#reportShell [data-period-status] {color:var(--muted);line-height:1.35}
 
 /* Folder import, report transfer and manual column settings use the same controls. */
 #refNative #desktopSource {
