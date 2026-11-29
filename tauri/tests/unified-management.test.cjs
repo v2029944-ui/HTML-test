@@ -91,7 +91,8 @@ test('moving a member uses the Group picker and cannot assign from a stale dialo
  const opening=assignment.fire();await tick();
  const picker=m.body.querySelectorAll('dialog').find(n=>n.id==='groupPickerDialog');
  assert.equal(picker.open,true);
- await actionByText(picker,'Без группы').fire();await opening;
+ await actionByText(picker,'Без группы').fire();assert.equal(m.writes.length,0);
+ await actionByText(picker,'Перенести').fire();await opening;
  assert.deepEqual(m.writes[0],['assign',7,'Работа 0',null]);
  await assignment.fire();assert.equal(m.writes.length,1);
 });
@@ -106,7 +107,7 @@ test('group picker returns focus on Escape and selecting the current group does 
   assert.equal(picker.querySelectorAll('input')[0].focused,true);
   if(action==='cancel')await picker.fire('cancel');
   else if(action==='escape')await picker.fire('keydown',{key:'Escape'});
-  else await actionByText(picker,'Группа').fire();
+  else {await actionByText(picker,'Группа').fire();await actionByText(picker,'Перенести').fire();}
   await opening;
   assert.equal(assignment.focused,true);
   assert.equal(m.writes.length,0);
@@ -124,7 +125,8 @@ test('confirmed group move focuses the refreshed group or the group search if it
   };
   const opening=assignment.fire();await tick();
   const picker=m.body.querySelectorAll('dialog').find(n=>n.id==='groupPickerDialog');
-  await actionByText(picker,'Без группы').fire();await opening;
+  await actionByText(picker,'Без группы').fire();assert.equal(m.writes.length,0);
+  await actionByText(picker,'Перенести').fire();await opening;
   assert.equal(m.writes.length,1);
   if(survives)assert.equal(m.nodes.groupList.children[0].children[0].focused,true);
   else assert.equal(m.nodes.groupSearch.focused,true);
@@ -176,7 +178,8 @@ test('group picker searches across SQLite pages and applies only an explicit cho
  search.value='Север';await search.fire('input');
  assert.deepEqual(m.reads.at(-1),[7,'groups','Север',null,0,50]);
  assert.equal(m.writes.length,0);
- await actionByText(picker,'Север').fire();await opening;
+ await actionByText(picker,'Север').fire();assert.equal(m.writes.length,0);
+ await actionByText(picker,'Перенести').fire();await opening;
  assert.deepEqual(m.writes[0],['assign',7,'A','g51']);
 });
 test('editing and audit share one visible search and result list',async()=>{

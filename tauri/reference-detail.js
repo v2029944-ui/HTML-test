@@ -35,7 +35,7 @@
   function scopeLine(key) {
     if (!analyticPanels.includes(key) && !['overviewPanel','changes'].includes(key)) return;
     const panel = key === 'changes' ? $('changesHeading').parentElement : $(key);
-    let line = panel.querySelector(':scope > .detail-date-scope');
+    let line = panel.querySelector(':scope > .detail-date-scope') || (key==='comparison' && panel.querySelector('.detail-settings .detail-date-scope'));
     if (!line) {
       line = document.createElement('p');
       line.className = 'detail-date-scope';
@@ -52,11 +52,17 @@
     const showDate = value => value.split('-').reverse().join('.');
     const interval = (lo, hi) => lo === hi ? showDate(lo) : showDate(lo) + ' — ' + showDate(hi);
     const end = raw => scope.source === 'daily' ? raw : window.unifiedOriginal.periodEnd(raw, scope.displayType);
+    if(key==='comparison')panel.querySelector('.detail-settings .section-filter-row')?.after(line);
     const [period, base] = line.children;
     period.textContent = scope ? (separatePeriod ? 'Период раздела ' : 'Общий период ') + interval(scope.from, end(scope.to)) : 'Нет выбранного периода';
     base.hidden = !(scope?.baseFrom && scope.baseTo && ['structurePanel','comparison','regularityPanel','overviewPanel'].includes(key));
     const before = key === 'comparison' && $('comparisonMode').value === 'periods' ? comparisonBase(scope) : null;
     if (key === 'comparison' && !before) base.hidden = true;
+    if (key==='regularityPanel') {
+      const caption=$('regularityUseBaseline')?.nextSibling;
+      if(caption)caption.textContent=scope?.baseFrom && scope.baseTo
+        ? ' Сравнивать с периодом '+interval(scope.baseFrom,end(scope.baseTo)) : ' Сравнивать с базовым периодом';
+    }
     if (!base.hidden) {
       const from = before?.from || scope.baseFrom, to = before?.to || scope.baseTo;
       const separateBase = shared && (from !== shared.baseFrom || to !== shared.baseTo);
@@ -201,7 +207,7 @@
     };
     group.append(reset);editor.append(group);
     const lengths = document.createElement('p');lengths.dataset.lengths = '';lengths.className = 'muted small';
-    root.append(editor,lengths);$('periodComparisonFilters').before(root);
+    editor.append(lengths);root.append(editor);$('periodComparisonFilters').before(root);
     $('comparisonMode').addEventListener('change',() => {compareDates();scopeLine('comparison');});
   }
   function currentComparison() {
@@ -211,75 +217,312 @@
     return before ? {before,after:{from:scope.from,to:scope.to}} : null;
   }
 
+  function node(tag, text, className) {
+    const element = document.createElement(tag);
+    if (text) element.textContent = text;
+    if (className) element.className = className;
+    return element;
+  }
+
+  function action(label, run, className = 'button secondary') {
+    const button = node('button', label, className);
+    button.type = 'button';
+    button.addEventListener('click', () => run(button));
+    return button;
+  }
+
+  function valueTable(headers, rows) {
+    const wrapper = node('div', '', 'detail-example-scroll');
+    const table = node('table');
+    const head = table.createTHead().insertRow(), body = table.createTBody();
+    for (const title of headers) { const th = node('th', title); th.scope = 'col'; head.append(th); }
+    for (const row of rows) {
+      const tr = body.insertRow();
+      for (const value of row) tr.insertCell().textContent = value;
+    }
+    wrapper.append(table);
+    return wrapper;
+  }
+
+  const currentDemo = [90,114,null,112,0,136,126], baseDemo = [72,88,65,82,91,106,94];
+  function examplePlot(mode) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 1000 235');
+    svg.setAttribute('role','img');
+    svg.setAttribute('aria-label','Динамика суммы в тысячах по дням. Точные значения доступны в таблице.');
+    function shape(tag, attrs, text) {
+      const part = document.createElementNS(svg.namespaceURI, tag);
+      for (const [k,v] of Object.entries(attrs)) part.setAttribute(k, v);
+      if (text !== undefined) part.textContent = text;
+      svg.append(part);
+    }
+    const x = i => 108 + i*136, y = n => 196 - n*1.15;
+    for(const val of [0,50,100,150]) {
+      shape('line',{x1:55,x2:980,y1:y(val),y2:y(val),class:'demo-grid'});
+      shape('text',{x:44,y:y(val)+4,'text-anchor':'end'},val);
+    }
+    currentDemo.forEach((v,i)=>shape('text',{x:x(i),y:220,'text-anchor':'middle'},(23+i)+' ноя'));
+    for(const [values,series] of [[baseDemo,'base'],[currentDemo,'current']]) {
+      values.forEach((v,i)=>{
+        if(v===null||mode==='bar'&&v===0) {
+          if(mode==='bar')shape('text',{x:x(i)-12,y:y(0)-6,'text-anchor':'middle'},v===null?'—':'0');
+          return;
+        }
+        if(mode==='bar') {
+          shape('rect',{x:x(i)+(series==='base'?2:-23),y:y(v),width:21,height:Math.max(2,y(0)-y(v)),class:'demo-'+series});
+        } else {
+          if(i && values[i-1]!==null)shape('line',{x1:x(i-1),x2:x(i),y1:y(values[i-1]),y2:y(v),class:'demo-'+series});
+          shape('circle',{cx:x(i),cy:y(v),r:4,class:'demo-'+series});
+        }
+      });
+    }
+    return svg;
+  }
+
+  let closeExample=null;
   function addExample(panel, label, isHistory = false) {
     if (!panel) return;
-    const trigger = document.createElement('button');
-    trigger.type = 'button';
-    trigger.className = 'button secondary analytics-example';
-    trigger.textContent = label + ' →';
-    trigger.setAttribute('aria-haspopup', 'dialog');
-    trigger.addEventListener('click', () => {
-      const root = window.referenceDesktop.dialog(label, trigger);
-      const explanation = document.createElement('p');
-      explanation.textContent = isHistory
-        ? 'Учебный пример. Для одной работы соседние периоды сравниваются попарно. Изменение рассчитывается между соседними значениями.'
-        : 'Учебный пример. График показывает направление изменений, диаграмма сравнивает величины, а в таблице видны точные значения.';
-      root.append(explanation);
-      const table = document.createElement('table');
-      const headers = isHistory ? ['Соседние периоды', 'Было', 'Стало', 'Изменение'] : ['Период', 'Значение'];
-      const values = isHistory ? [['1 → 2', 10, 15, '+5'], ['2 → 3', 15, 12, '−3']] : [['1', 10], ['2', 15], ['3', 12]];
-      const heading = table.createTHead().insertRow(), body = table.createTBody();
-      for (const header of headers) {
-        const th = document.createElement('th');
-        th.scope = 'col';
-        th.textContent = header;
-        heading.append(th);
-      }
-      for (const row of values) {
-        const tr = body.insertRow();
-        for (const value of row) tr.insertCell().textContent = String(value);
-      }
-      if (!isHistory) {
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('viewBox', '0 0 240 70');
-        svg.setAttribute('aria-hidden', 'true');
-        svg.classList.add('analytics-example-plot');
-        const curve = document.createElementNS(svg.namespaceURI, 'polyline');
-        curve.setAttribute('points', values.map(([, value], i) => `${20 + 100 * i},${100 - 5 * value}`).join(' '));
-        curve.setAttribute('fill', 'none');
-        curve.setAttribute('stroke', 'currentColor');
-        curve.setAttribute('stroke-width', '3');
-        svg.append(curve);
-        const bars = svg.cloneNode(false);
-        for (const [i, [, value]] of values.entries()) {
-          const rect = document.createElementNS(svg.namespaceURI, 'rect');
-          rect.setAttribute('x', String(8 + i * 80));
-          rect.setAttribute('y', String(70 - 4 * value));
-          rect.setAttribute('width', '48');
-          rect.setAttribute('height', String(4 * value));
-          rect.setAttribute('fill', 'currentColor');
-          bars.append(rect);
+    const trigger = action(label+' →', () => {
+      const example = node('section','','detail-example');
+      panel.dataset.example = 'open';
+      const settings=panel.querySelector('.detail-settings');
+      let demoModes;
+      closeExample = () => {
+        demoModes?.remove();
+        settings.removeEventListener('change',closeExample);
+        example.remove();
+        delete panel.dataset.example;
+        closeExample=null;
+      };
+      settings.addEventListener('change',closeExample);
+      const back = action('К рабочему экрану →', () => { closeExample(); trigger.focus(); }, 'detail-example-link');
+      example.append(back,node('h3',isHistory?'Изменения между соседними неделями':'Динамика суммы по дням'),
+        node('p',isHistory?'Демонстрационные данные · сравниваются 16–22 и 23–29 ноября 2026':'Демонстрационные данные · 23–29 ноября 2026'));
+      if (isHistory) {
+        example.append(valueTable(['Работа','Подразделение','Было','Стало','Изменение','Изменение, %'],[
+          ['Плановое обслуживание','ТРАК','113 000,00','203 500,00','+90 500,00','+80,1%'],
+          ['Обслуживание электрооборудования','АВТО','69 000,00','113 600,00','+44 600,00','+64,6%'],
+          ['Проверка оборудования','ЦЕНТР','42 000,00','28 000,00','−14 000,00','−33,3%']
+        ]),node('p','Рост и снижение описывают направление изменения суммы.'));
+      } else {
+        const modes = demoModes = node('div','','segmented detail-demo-modes'), plot = node('div','','detail-example-plot');
+        const render = mode => {
+          for (const button of modes.children) button.setAttribute('aria-pressed',String(button.dataset.mode===mode));
+          if(mode==='table') {
+            plot.replaceChildren(valueTable(['Дата','Текущий период, тыс.','Сравнение, тыс.','Изменение, тыс.','Статус'],
+              currentDemo.map((v,i)=>[String(23+i)+' ноя',v??'—',baseDemo[i],v===null?'—':String(v-baseDemo[i]).replace(/^([1-9])/,'+$1'),v===null?'Нет отчёта':v===0?'Подтверждённый ноль':'Есть отчёт'])));
+          } else {
+            const legend = node('div','','detail-legend');
+            legend.append(node('span','Текущий период · 23–29 ноября'),node('span','Сравнение · 16–22 ноября'));
+            plot.replaceChildren(legend,node('p','Сумма, тыс.'),examplePlot(mode));
+          }
+        };
+        for (const [key,name] of [['line','График'],['bar','Диаграмма'],['table','Таблица']]) {
+          const tab = action(name,()=>render(key)); tab.dataset.mode=key; modes.append(tab);
         }
-        const lineTitle = document.createElement('h3'), barTitle = document.createElement('h3');
-        lineTitle.textContent = 'График';
-        barTitle.textContent = 'Диаграмма';
-        root.append(lineTitle, svg, barTitle, bars);
+        panel.querySelector('.chart-mode-controls').after(modes);
+        example.append(plot,node('p','25 ноября отчёт отсутствует. 27 ноября в отчёте подтверждено нулевое значение.'));
+        render(chartMode);
       }
-      root.append(table);
+      panel.querySelector('[data-detail-empty]').after(example);
+      back.focus();
+    }, 'detail-example-link');
+    trigger.dataset.exampleTrigger='';
+    const historyNote=isHistory&&panel.querySelector('.detail-history-note');
+    (historyNote||panel).append(trigger);
+  }
+
+  function periodTotals(headers, rows, warning) {
+    if(active!=='comparison')return;
+    const root=$('referenceComparisonTotals');
+    root.hidden=false;
+    root.replaceChildren(node('h3','Показатели сравнения'),valueTable(headers,rows));
+    if(warning)root.append(node('p',warning,'warn small'));
+  }
+  function contributionPreview(rows, metric, partial) {
+    if(active!=='comparison')return;
+    const root=$('referenceContributionPreview');
+    root.hidden=!rows.length;
+    const list=node('dl');
+    for(const [label,value,cls] of rows)list.append(node('dt',label),node('dd',value,cls));
+    root.replaceChildren(node('h3',metric==='amount'?'Вклад работ в изменение суммы':'Вклад работ в изменение количества'),list);
+    if(partial)root.append(node('p','Вклад рассчитан по доступным значениям в обоих интервалах.','warn small'));
+  }
+
+  const emptyCopy = {
+    chartPanel: ['Нет данных для выбранных работ','Измените выбор работ и групп или проверьте отчёты за выбранный период.','Изменить выбор работ'],
+    structurePanel: ['Нет данных по выбранным работам','Измените выбор работ и групп или проверьте отчёты за анализируемый период.','Изменить выбор работ'],
+    comparison: ['Нет данных для сравнения','Проверьте выбранные интервалы и наличие отчётов за каждый период.','Изменить период'],
+    usualPanel: ['Нет результатов по заданным условиям','Проверьте порог, выбранные работы и наличие отчётов за предыдущие периоды.','Изменить фильтры'],
+    regularityPanel: ['Недостаточно периодов с отчётами для расчёта','Проверьте наличие отчётов за выбранные периоды в календаре.','Проверить полноту отчётов'],
+    changes: ['Нет сопоставимых соседних периодов для выбранных работ','Расширьте диапазон или проверьте отчёты за соседние периоды.','Изменить диапазон']
+  };
+  function reports(anchor) {
+    window.referenceDesktop.openPanel('upload',anchor);
+    queueMicrotask(() => {
+      if(active==='upload')void window.unifiedReports.openView('calendar');
     });
-    panel.append(trigger);
+  }
+  function filters(key) {
+    if (key==='usualPanel') { $('usualPercent').focus(); return; }
+    if(key==='structurePanel' && $('structureScope').value==='all'){
+      $('structureScope').value='selected';
+      $('structureScope').dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    if(key==='chartPanel' && $('chartBreakdown').value==='organizations' && $('chartOrgScope').value==='all'){
+      $('chartOrgScope').value='selected';
+      $('chartOrgScope').dispatchEvent(new Event('change',{bubbles:true}));
+    }
+    window.referenceFilters.openFilters();
+    if (['chartPanel','structurePanel'].includes(key)) document.querySelector('[data-pick="works"]').click();
+  }
+  function setEmpty(key, reason, description) {
+    if (active!==key) return false;
+    const box = document.querySelector('[data-detail-empty="'+key+'"]');
+    if (!box) return false;
+    const panel=$(key), example=panel.querySelector('[data-example-trigger]');
+    if(window.unifiedUI.snapshot?.reports===0)reason='database';
+    if(key==='changes'){
+      const warnings=$('changesWarnings');
+      if(reason)$('changesMoreOptions').append(warnings);
+      else $('changesSummary').before(warnings);
+    }
+    if (!reason) {
+      if(example && box.contains(example)) panel.append(example);
+      box.hidden=true;
+      delete panel.dataset.empty;
+      return false;
+    }
+    const [title,body,label]=emptyCopy[key];
+    const shared=window.referenceFilters?.scope;
+    if(!description && ['chartPanel','structurePanel'].includes(key) && shared?.from && shared?.to) {
+      const date=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',timeZone:'UTC'});
+      const from=new Date(shared.from+'T00:00:00Z'), to=new Date(visibleEnd(shared,shared.to)+'T00:00:00Z');
+      if(Number.isFinite(+from)&&Number.isFinite(+to)&&+from<=+to)description='Измените выбор работ и групп или проверьте отчёты за '+date.formatRange(from,to)+'.';
+    }
+    if(!box.hidden && panel.dataset.empty===reason && box.querySelector('p')?.textContent===(description||body))return true;
+    box.hidden=false;
+    panel.dataset.empty=reason;
+    const actions=node('div','','detail-empty-actions');
+    const primary=key==='regularityPanel'?reports:()=>filters(key);
+    actions.append(action(label,primary,'button detail-primary'),
+      key==='regularityPanel'?action('Изменить период',()=>filters(key)):action('Проверить отчёты',reports));
+    if(example&&key!=='changes')actions.append(example);
+    box.replaceChildren(node('h3',reason==='selection'&&key!=='chartPanel'&&key!=='structurePanel'?'Работы не выбраны':reason==='filtered'?'Нет результатов по выбранным условиям':title),node('p',description||body),actions);
+    return true;
+  }
+  function resetEmpty(key) {
+    if (!emptyCopy[key]) return false;
+    if(key==='comparison')for(const id of ['referenceComparisonTotals','referenceContributionPreview'])if($(id))$(id).hidden=true;
+    return setEmpty(key,window.unifiedUI.snapshot?.reports===0?'database':null);
+  }
+
+  function detailLayout(box) {
+    const key=box.dataset.detailEmpty, panel=$(key);
+    panel.classList.add('detail-workspace');
+    const note=node('p','Настройки этой вкладки не меняют общие фильтры.','detail-local-note');
+    panel.prepend(note);
+    if (key==='changes') {
+      const settings=$('changesHeading').parentElement;
+      settings.classList.add('detail-settings');
+      const intro=settings.querySelector(':scope > p'),guide=settings.querySelector('.quick-help');
+      note.textContent=intro.textContent;
+      intro.remove();
+      const thresholds=settings.querySelector('.change-sensitivity'), options=$('changesMoreOptions');
+      const fields=settings.querySelector('.changes-filters');
+      $('changesMetrics').parentElement.querySelector('legend').textContent='Показатель';
+      const direction=$('changesDirection').closest('label');
+      direction.firstChild.textContent='Направление изменения';
+      fields.append(direction);
+      const thresholdFields=thresholds.querySelector('.changes-filters');
+      const amountLabel=$('changesAmountMin').closest('label');
+      const countLabel=$('changesCountMin').closest('label');
+      amountLabel.firstChild.textContent='Минимальное изменение суммы';
+      countLabel.firstChild.textContent='Минимальное изменение количества';
+      thresholdFields.append(countLabel);
+      settings.append(thresholdFields,node('p','Значимое изменение достигает одновременно процентного и абсолютного порогов.','muted small'));
+      const footnote=settings.querySelector(':scope > p');
+      if(footnote && footnote!==settings.lastElementChild) {
+        const historyNote=node('section','','detail-history-note');
+        historyNote.append(
+          node('p','Рост — синий; снижение — фиолетовый. Направление числа не означает оценку эффективности.'),
+          node('p','Новые и исчезнувшие работы учитываются независимо от порогов. Одна услуга может расти и снижаться в разных парах периодов.'),
+          node('p','Работы с малой базой и отрицательными значениями рассматриваются отдельно.')
+        );
+        guide.append(footnote);
+        panel.append(historyNote);
+      }
+      guide.append(...thresholds.querySelectorAll('p'));
+      thresholds.remove();
+      options.querySelector('summary').firstChild.textContent='Поиск, режим и сортировка';
+      options.append(guide);
+      panel.append(options);
+      return;
+    }
+    const settings=node('div','','detail-settings');
+    note.after(settings);
+    if (key==='chartPanel') {
+      settings.append(panel.querySelector('.sectionbar'));
+      const guide=panel.querySelector('#chartNotes');
+      guide.querySelector('summary').textContent='Как читать динамику';
+      guide.append(node('p','Разрыв линии означает, что данных нет. Нулевая точка показывает подтверждённое значение в отчёте.'));
+      panel.append(guide);
+    } else if(key==='comparison') {
+      const extras=$('comparisonMetrics').closest('fieldset');
+      extras.classList.add('detail-comparison-options');
+      settings.append(panel.querySelector('.section-filter-row'),$('periodComparisonFilters'),$('orgComparisonFilters'));
+      panel.append(extras);
+      const summary=node('section','','detail-comparison-totals');
+      summary.id='referenceComparisonTotals';
+      summary.hidden=true;
+      const preview=node('section','','detail-comparison-totals');
+      preview.id='referenceContributionPreview';preview.hidden=true;
+      box.after(summary,preview);
+      extras.after($('comparisonCharts'),$('comparisonTable'));
+    } else {
+      const lead=panel.querySelector(':scope > p.muted'), fields=panel.querySelector('.extended-filters');
+      const guide=panel.querySelector(':scope > .quick-help');
+      if(key==='structurePanel')lead.textContent='Доля каждой услуги в выбранном показателе и накопленная доля.';
+      if(key==='usualPanel')lead.textContent='Сравнение выбранных работ с обычным уровнем за предыдущие отчётные периоды.';
+      if(key==='regularityPanel')lead.textContent='Частота показывает долю периодов с выполнением услуги среди периодов с отчётами.';
+      if(key==='regularityPanel'||key==='usualPanel') {
+        const field=$(key==='regularityPanel'?'regularityGap':'usualWindow');
+        const wrap=field.closest('.pattern-window'),caption=key==='regularityPanel'?'Периодов для расчёта частоты':'Периодов для расчёта среднего';
+        const label=field.closest('label');
+        label.firstChild.textContent='Число периодов';
+        const custom=node('details','','detail-custom-window');
+        custom.append(node('summary','Другое количество'),label);
+        const modes=wrap.querySelector('.button-row');
+        for(const btn of modes.children)btn.textContent=btn.id.endsWith('4')?'4 периода':'8 периодов';
+        const refresh=()=>{for(const btn of modes.children)btn.setAttribute('aria-pressed',String(field.value===btn.id.slice(field.id.length)));};
+        field.addEventListener('change',refresh);modes.addEventListener('click',refresh);
+        wrap.prepend(node('span',caption)); guide.append(custom); refresh();
+      }
+      settings.append(lead,fields);
+      if(key==='usualPanel') {
+        const metrics=$('usualMetrics').closest('fieldset');
+        metrics.classList.add('detail-deviation-metrics');
+        $('usualResults').before(metrics);
+      }
+      if(key==='regularityPanel')guide.querySelector('summary').textContent='Как определяется выполнение работы';
+      if(guide)panel.append(guide);
+      else panel.append(node('p','Группы и входящие в них работы не удваивают итог. Отсутствующий отчёт не считается нулём.','detail-footnote'));
+    }
   }
 
   function init() {
     if (attached) return;
     attached = true;
+    document.querySelectorAll?.('[data-detail-empty]').forEach(detailLayout);
+    window.unifiedUI.onSnapshot?.(() => resetEmpty(active));
     addExample($('chartPanel'), 'Посмотреть пример отображения');
     addExample($('changes'), 'Посмотреть пример истории', true);
     $('refNative').addEventListener('keydown', closeNested);
-    window.unifiedUI.onScope(() => { if (active) scopeLine(active); if(active==='chartPanel') { singlePeriodChart=false; chartButtons(); } if(active==='comparison')compareDates(); });
+    window.unifiedUI.onScope(() => { if (active) { scopeLine(active); resetEmpty(active); } if(active==='chartPanel') { singlePeriodChart=false; chartButtons(); } if(active==='comparison')compareDates(); });
   }
 
   function show(key) {
+    closeExample?.();
     if(active && active!==key)window.unifiedExtended.leaveDetail();
     if (key === 'chartPanel' && active !== 'chartPanel') {
       previousChart = window.unifiedUI.state.chart;
@@ -294,6 +537,7 @@
     native.dataset.panel = key;
     init();
     scopeLine(key);
+    resetEmpty(key);
     if(key==='comparison'){comparisonTabs();compareDates();}
     const analytic = analyticPanels.includes(key);
     const advanced = $('advancedAnalytics');
@@ -311,6 +555,7 @@
   }
 
   function hide() {
+    closeExample?.();
     window.unifiedExtended.leaveDetail();
     active = null;
     if (previousChart !== null) {
@@ -327,7 +572,7 @@
     $('structurePanel').hidden = true;
   }
 
-  window.referenceDetail = Object.freeze({init, show, hide, currentComparison,
+  window.referenceDetail = Object.freeze({init, show, hide, currentComparison, setEmpty, resetEmpty, periodTotals, contributionPreview,
     setChartPeriodCount(count) {
       if (active !== 'chartPanel') return;
       singlePeriodChart = count <= 1;

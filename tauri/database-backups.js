@@ -69,6 +69,55 @@
         else renderSchedule();
       }
     }
+    const restoreDialog = byId('databaseRestoreDialog');
+    let restoreStep = null;
+    const plural = new Intl.PluralRules('ru');
+    const reportCount = count => count + ' ' + ({one:'отчёт',few:'отчёта',many:'отчётов'}[plural.select(count)] || 'отчёта');
+    function showRestoreStep(step) {
+      restoreStep = step;
+      byId('databaseRestoreError').hidden = true;
+      byId('databaseRestoreHeading').textContent = {
+        preview: 'Копия проверена', confirm: 'Заменить личную базу?', complete: 'Восстановление запланировано'
+      }[step];
+      byId('databaseRestoreIntro').textContent = {
+        preview: 'Файл для восстановления личной базы', confirm: 'Восстановление начнётся при следующем запуске.',
+        complete: 'Проверенная копия подготовлена к восстановлению.'
+      }[step];
+      byId('databaseRestorePreview').hidden = step !== 'preview';
+      byId('databaseRestoreConfirm').hidden = step !== 'confirm';
+      byId('databaseRestoreComplete').hidden = step !== 'complete';
+      byId('databaseRestoreDismiss').textContent = step === 'confirm' ? 'Назад' : 'Отмена';
+      byId('databaseRestoreDismiss').hidden = step === 'complete';
+      byId('databaseRestoreNext').hidden = step !== 'preview';
+      byId('databaseRestoreDone').hidden = step !== 'complete';
+      if (step !== 'complete') {
+        byId('databaseRestoreFile').textContent = review.source;
+        byId('databaseRestoreCounts').textContent = 'Сейчас в базе: ' + reportCount(review.before) + '. В проверенной копии: ' + review.after + '.';
+        byId('databaseRestoreDifference').textContent = 'Сейчас: ' + reportCount(review.before) + '. В копии: ' + reportCount(review.after) + '.';
+      }
+      render();
+      if (!restoreDialog.open) restoreDialog.showModal();
+      byId(step === 'complete' ? 'databaseRestoreDone' : 'databaseRestoreDismiss').focus();
+    }
+    byId('databaseRestoreReviewed').addEventListener('click', () => {
+      if (!busy && personal() && same(review) && pending === false) showRestoreStep('preview');
+    });
+    byId('databaseRestoreNext').addEventListener('click', () => {
+      if (!busy && same(review) && pending === false) showRestoreStep('confirm');
+    });
+    byId('databaseRestoreDismiss').addEventListener('click', () => {
+      if (busy) return;
+      if (restoreStep === 'confirm' && same(review)) showRestoreStep('preview');
+      else restoreDialog.close();
+    });
+    byId('databaseRestoreDone').addEventListener('click', () => restoreDialog.close());
+    restoreDialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+    restoreDialog.addEventListener('close', () => {
+      restoreStep = null;
+      render();
+      const next = pending ? byId('cancelDatabaseRestore') : byId('importBackup');
+      if (!next.disabled && next.getClientRects().length) next.focus({preventScroll:true});
+    });
     function render() {
       const ready = same(current()), local = personal();
       byId('exportBackup').textContent = workspace()?.mode === 'shared' ? 'Сохранить копию общей базы' : 'Сохранить копию личной базы';
@@ -76,7 +125,8 @@
       byId('openBackupFolder').hidden = !saved;
       byId('openBackupFolder').disabled = busy || !ready;
       byId('importBackup').disabled = busy || !ready || !local || pending !== false;
-      byId('scheduleDatabaseRestore').hidden = !local || !same(review) || pending !== false;
+      byId('databaseRestoreReviewed').hidden = !local || !same(review) || pending !== false;
+      byId('scheduleDatabaseRestore').hidden = restoreStep !== 'confirm' || !local || !same(review) || pending !== false;
       byId('scheduleDatabaseRestore').disabled = busy || !ready;
       byId('cancelDatabaseRestore').hidden = !local || pending !== true;
       byId('cancelDatabaseRestore').disabled = busy || !ready;
@@ -87,11 +137,16 @@
         const context = current();
         if (!same(context)) return;
         busy = true;
+        if (id === 'scheduleDatabaseRestore') byId('databaseRestoreError').hidden = true;
         render();
         try { await action(context); }
         catch (error) {
           const message = window.analizUserError ? window.analizUserError(error) : error?.message || String(error);
           ui.notice(message, true);
+          if (id === 'scheduleDatabaseRestore' && restoreDialog.open) {
+            byId('databaseRestoreError').textContent = message;
+            byId('databaseRestoreError').hidden = false;
+          }
           if (same(context) && id === 'importBackup' && !review) status('databaseRestoreStatus', message);
         } finally { busy = false; render(); }
       });
@@ -121,6 +176,7 @@
       review = {...context, source, verification: result.verification, before: ui.snapshot.reports, after: result.reportCount};
       status('databaseRestoreStatus', 'Копия проверена. Сейчас отчётов в личной базе: ' + review.before +
         '. После восстановления: ' + review.after + '. Файл: ' + source);
+      if (byId('importBackup').getClientRects().length) showRestoreStep('preview');
     });
     bind('scheduleDatabaseRestore', async context => {
       const selected = review;
@@ -133,6 +189,7 @@
       if (result?.restartRequired !== true) throw Error('Приложению не удалось подтвердить подготовку восстановления.');
       review = null;
       pending = true;
+      showRestoreStep('complete');
       status('databaseRestoreStatus', 'Восстановление запланировано. Закройте приложение и запустите снова. Изменения, внесённые до перезапуска, останутся в страховочной копии.');
     });
     bind('cancelDatabaseRestore', async context => {
@@ -145,6 +202,7 @@
     let lastToken;
     async function refresh() {
       const id = ++sequence, context = current();
+      if (restoreDialog.open) restoreDialog.close();
       if (scheduleToken !== context.token || !scheduleState) void updateSchedule();
       else renderSchedule();
       if (context.token !== lastToken) {

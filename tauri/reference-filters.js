@@ -11,6 +11,12 @@ const make=(tag,text)=>{const el=document.createElement(tag);if(text!==undefined
 const button=(text,fn)=>{const el=make('button',text);el.type='button';el.onclick=fn;return el;};
 const size=(lo,hi)=>1+Math.round((Date.parse(hi)-Date.parse(lo))/86400000);
 const interval=(lo,hi)=>lo===hi?C.stamp(lo):(lo.slice(0,4)===hi.slice(0,4)?C.stamp(lo).slice(0,5):C.stamp(lo))+' — '+C.stamp(hi);
+const longDate=new Intl.DateTimeFormat('ru',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'});
+const shortDate=new Intl.DateTimeFormat('ru',{day:'numeric',month:'long',timeZone:'UTC'});
+function rangeCaption(lo,hi,includeYear=true){
+ const format=includeYear?longDate:shortDate;
+ return format.formatRange(C.dateOf(lo),C.dateOf(hi)).replace(/\s*г\.$/,'');
+}
 const duration=(lo,hi)=>{const n=size(lo,hi);return n+' '+({one:'день',few:'дня',many:'дней',other:'дня'}[plural.select(n)])+' · дата «По» включительно';};
 const today=()=>{const d=new Date();return C.dateAt(d.getFullYear(),d.getMonth(),d.getDate());};
 let initialized=false,scope=null,revision=null,snapshot=null,latestDay=null,lastTicket=0,latestType=null,userDates=false,syncFields=null;
@@ -119,6 +125,10 @@ function paint(lo,hi){
  one('[data-base-duration]').textContent=range?duration(lo,hi):'';
  const months=(Number(to.slice(0,4))-Number(from.slice(0,4)))*12+Number(to.slice(5,7))-Number(from.slice(5,7))+1;
  const units={day:[size(from,to),'дн.'],week:[size(from,to)/7,'нед.'],month:[months,'мес.'],year:[months/12,'г.']};
+ const days=size(from,to);
+ const offset=kind==='month'||kind==='year'?units[kind].join(' '):days+' '+({one:'день',few:'дня',many:'дней',other:'дня'}[plural.select(days)]);
+ one('[data-shift-caption]').textContent='Сдвиг на '+offset;
+ one('.filter-shift-note').textContent=rule==='custom'?'Начало периода сравнения задано вручную.':'Сравнение сдвигается автоматически вместе с выбранным периодом.';
  for(const arrow of many('[data-shift]')){
   arrow.title='Сдвинуть '+(arrow.dataset.shift==='1'?'вперёд':'назад')+' на '+units[kind].join(' ');
   arrow.setAttribute('aria-label',arrow.title);
@@ -132,12 +142,16 @@ function paint(lo,hi){
  workFilter.textContent=stagedWorks?(allNames?'Все работы и группы':'Выбрано позиций: '+nameRows.size):workCountNotice||(workCounts
   ? window.analysisSummary.workSelectionText({selected:allNames?workCounts.total:workCounts.selected,total:workCounts.total})
   : allNames?'Все работы и группы':'Выбрано '+nameRows.size+' из '+nameCount);
- const summary=[caption,'база '+interval(lo,hi)];
- if(!allOrgs)summary.push('подразделений '+orgs.size+' из '+orgNames.length);
+ const currentCaption=rangeCaption(from,to);
+ one('.filter-current-period').textContent='Период: '+currentCaption;
+ const sameYear=lo.slice(0,4)===hi.slice(0,4)&&lo.slice(0,4)===from.slice(0,4)&&lo.slice(0,4)===to.slice(0,4);
+ const summary=[allOrgs?'Все подразделения':'Подразделений '+orgs.size+' из '+orgNames.length];
+ if(allNames)summary.push('Все работы');
  if(source!=='daily')summary.push('отчёты выбранного типа');
  if(metric==='count')summary.push('количество');
  if(!allNames)summary.push('в аналитике: '+(nameRows.size===1?[...nameRows.values()][0].name:'выбрано позиций '+nameRows.size));
- one('.filter-summary').textContent=summary.join(', ');
+ one('.filter-summary').dataset.current=currentCaption+'\u00a0· ';
+ one('.filter-summary').textContent='Сравнение: '+rangeCaption(lo,hi,!sameYear)+'\u00a0·\u00a0'+summary.join(', ');
  const note=one('.period-length-note');note.hidden=size(lo,hi)===size(from,to);note.textContent=note.hidden?'':'Интервалы разной длительности. Сравниваются итоги за каждый интервал.';
 }
 let appliedDetailScope;
@@ -165,12 +179,16 @@ function stage(){
  const current=filterState();
  apply.disabled=boundsPending||!snapshot||boundsFailed&&source===draftStart.source||
   !draftReset&&Object.keys(draftStart).every(key=>draftStart[key]===current[key]);
+ const status=one('[data-filter-draft-status]');
+ status.hidden=apply.disabled;
+ status.textContent=apply.disabled?'':'Изменения не применены'+(orgs!==draftStart.orgs&&orgs.size&&orgs.size<=3?' · '+[...orgs].join(', '):'');
 }
 function discardDraft(){
  if(!draftStart)return;
  ({kind,source,mode,rule,custom,customEnd,from,to,userDates,importedWeekday,metric,orgs,allOrgs,allNames,nameRows}=draftStart);
  draftStart=null;draftReset=false;
  one('[data-apply-filters]').disabled=true;
+ one('[data-filter-draft-status]').hidden=true;
 }
 function applyDraft(){
  if(!draftStart||one('[data-apply-filters]').disabled)return;
@@ -178,6 +196,7 @@ function applyDraft(){
  if(draftReset)window.referenceResults.resetSelection?.();
  const worksChanged=nameRows!==draftStart.nameRows;
  draftStart=null;draftReset=false;
+ one('[data-filter-draft-status]').hidden=true;
  if(!reload&&worksChanged)refreshWorkCount();
  one('[data-apply-filters]').disabled=true;
  if(!atSide())closeFilters();
@@ -260,7 +279,9 @@ function listShell(title,anchor,described){
  const query=make('input');query.type='search';query.setAttribute('aria-label','Найти в списке');
  const actions=make('div'),list=make('div'),count=make('output'),pages=make('div');
  actions.className='filter-list-actions';list.className='filter-checkboxes';pages.className='filter-list-actions';
- box.append(query,actions,list,pages);return {box,query,actions,list,count,pages};
+ const label=make('label',title==='Подразделения'?'Поиск':'Поиск по названиям');
+ label.className='filter-search-label';query.id='referenceFilterQuery';label.htmlFor=query.id;
+ box.append(count,label,query,actions,list,pages);return {box,query,actions,list,count,pages};
 }
 function checkbox(list,text,checked,change,textClass){
  const label=make('label'),input=make('input');input.type='checkbox';input.checked=checked;
@@ -270,12 +291,12 @@ function checkbox(list,text,checked,change,textClass){
 function chooseOrgs(anchor){
  const {box,query,actions,list,count}=listShell('Подразделения',anchor);
  const opened=snapshot,selected=new Set(orgs);
- query.placeholder='Найти подразделение';query.hidden=orgNames.length<=8;
+ query.placeholder='Введите название подразделения';
  const visible=()=>orgNames.filter(o=>o.toLocaleLowerCase('ru').includes(query.value.trim().toLocaleLowerCase('ru')));
  const all=button('Выбрать все',()=>{visible().forEach(x=>selected.add(x));draw();});
  const none=button('Снять выбор',()=>{visible().forEach(x=>selected.delete(x));draw();});
  const update=()=>count.textContent='Выбрано '+selected.size+' из '+orgNames.length;
- actions.append(all,none,count);
+ actions.append(all,none);
  function draw(){
   const items=visible();list.replaceChildren();for(const name of items)checkbox(list,name,selected.has(name),input=>{if(input.checked)selected.add(name);else selected.delete(name);update();});
   if(!items.length)list.append(make('p',orgNames.length?'Совпадений нет.':'Список пуст.'));
@@ -284,7 +305,7 @@ function chooseOrgs(anchor){
  query.oninput=draw;const apply=button('Применить',()=>{if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}close(box);setOrganizations([...selected],true);});window.referenceDesktop.setDialogApply(apply);draw();if(!query.hidden)query.focus();
 }
 function chooseWorks(anchor){
- const {box,query,actions,list,count,pages}=listShell('Работы в подробной аналитике',anchor,'Выбор применяется к подробной аналитике. В сводке учитываются все работы.');
+ const {box,query,actions,list,count,pages}=listShell('Работы и группы',anchor,'Для подробной аналитики. В сводке учитываются все работы.');
  query.placeholder='Найти работу';query.setAttribute('aria-label',query.placeholder);list.dataset.sqlScrollHost='reference-work-options';
  const opened=snapshot,selected=new Map(nameRows);
  let everything=allNames,rows=[],index=0,ticket=0,matchingTotal=0,hasUnselectable=false;
@@ -306,7 +327,7 @@ function chooseWorks(anchor){
   draw();
  });
  const clear=button('Снять выбор',()=>{if(query.value.trim()&&!everything){for(const row of rows)selected.delete(row.key);}else{everything=false;selected.clear();}draw();});
- actions.append(all,clear,count);
+ actions.append(all,clear);
  const apply=button('Применить',()=>{if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}close(box);setWorks(everything,selected,false,true);});window.referenceDesktop.setDialogApply(apply);
  function draw(){
   list.replaceChildren();update();

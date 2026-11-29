@@ -11,11 +11,11 @@ const flush=()=>new Promise(r=>setImmediate(r));
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
 function fixture(overrides={}){
  const body=new Node('body');const add=(root,tag,cls='',text='')=>{const n=new Node(tag,text);n.className=cls;root.append(n);return n;};
- const s1=add(body,'section');s1.id='s1';const s2=add(body,'section');s2.id='s2';add(s1,'p','report-range');add(s2,'p','report-range');
+ const s1=add(body,'section');s1.id='s1';const s2=add(body,'section');s2.id='s2';add(s1,'p','report-range');add(s1,'p','compact-report-range');add(s2,'p','report-range');
  for(const s of [s1,s2]){const note=add(s,'div','quality-notice');add(note,'span');add(note,'button','','Проверить отчёты');add(s,'button','','Печать / PDF');}
  const grid=add(s1,'section','metrics-grid');for(let i=0;i<3;i++){const c=add(grid,'div','metric-card');for(const cls of ['metric-name','metric-value','metric-delta'])add(c,'div',cls);}
  const table=add(s1,'table');table.setAttribute('aria-label','Распределение по подразделениям');add(table,'thead');add(table,'tbody');const data=add(s1,'div','data-card');add(data,'button','','Скачать CSV');
- const insight=add(s1,'div','insight-card');const header=add(insight,'header');add(header,'h2');add(header,'button','','Все изменения →');
+ const insight=add(s1,'div','insight-card');const header=add(insight,'header');add(header,'h2');add(insight,'button','','Все изменения →').id='referenceAllChanges';
  for(const direction of ['up','down'])add(insight,'button').setAttribute('data-leader-direction',direction);
  add(insight,'div','leader-list');
  for(let i=0;i<4;i++){const n=add(s2,'button','kpi');add(n,'div');const v=add(n,'div','num');v.setAttribute('data-count','');add(n,'div');}
@@ -56,8 +56,9 @@ test('summary presents observed partial totals for all selected organizations',a
  f.window.referenceResults.init();await f.window.referenceResults.refresh(f.scope);
  assert.match(f.s1.querySelector('.metric-value').textContent,/70/);assert.match(f.s1.querySelector('.quality-notice').textContent,/1 из 2/);assert.equal(f.calls.length,1);assert.deepEqual([...f.calls[0][6]],['A','B']);assert.doesNotMatch(f.s1.textContent,/₽|ед\./);
  assert.match(f.s1.querySelector('.quality-notice').textContent,/B · 02\.01\.2024: нет пригодного отчёта/);
- assert.match(f.s1.querySelector('.report-range').textContent,/2 янв\. 2024/);
- for(const screen of [f.s1,f.s2]) assert.match(screen.querySelector('.report-range').children[1].textContent,/^Сравнение с /);
+ assert.equal(f.s1.querySelector('.report-range').textContent,'Сводка за выбранный период');
+ assert.match(f.s1.querySelector('.compact-report-range').textContent,/2 января 2024/);
+ assert.match(f.s2.querySelector('.report-range').children[2].textContent,/^Сравнение с /);
  await f.s1.querySelector('.metric-sample').click();const cells=f.document.querySelectorAll('.sample-values tbody tr');
  assert.deepEqual(cells.map(row=>row.children.map(c=>c.textContent)),[['Сумма','100,00','70,00'],['Количество','10,000','7,000']]);
  incomplete.missing=2;await f.window.referenceResults.refresh(f.scope);assert.doesNotMatch(f.s1.querySelector('.quality-notice').textContent,/02\.01\.2024/);
@@ -77,7 +78,7 @@ test('summary cards and leaders compare available reports when every organizatio
  assert.match(f.s1.querySelector('.leader-list').textContent,/Спад/);assert.doesNotMatch(f.s1.querySelector('.leader-list').textContent,/Ремонт/);
  const note=f.s1.querySelector('.quality-notice').textContent;
  assert.match(note,/по доступным отчётам/);assert.match(note,/Пропусков: 3/);
- await f.s1.querySelector('.insight-card header button').click();
+ await f.s1.querySelector('#referenceAllChanges').click();
  assert.match(f.s2.querySelector('.match-note').textContent,/Все позиции/);
 });
 test('summary keeps quantities and reports unavailable amounts in complete periods',async()=>{
@@ -88,7 +89,7 @@ test('summary keeps quantities and reports unavailable amounts in complete perio
  f.api.nativeAnalysisOrganizations=async()=>[{org:'A',complete:true,missing:0,total}];
  f.window.referenceResults.init();
  await f.window.referenceResults.refresh({...f.scope,metric:'count'});
- assert.deepEqual(f.s1.querySelectorAll('.metric-value').map(n=>n.textContent),['—','17,000','Нет сопоставимых строк']);
+ assert.deepEqual(f.s1.querySelectorAll('.metric-value').map(n=>n.textContent),['—','17','Нет сопоставимых строк']);
  assert.match(f.s1.querySelector('.quality-counters').textContent,/Есть строки без суммы/);
  assert.match(f.s1.querySelector('.quality-details').textContent,/сумма не указана.*Количество учтено/);
  await f.s1.querySelector('.metric-sample').click();

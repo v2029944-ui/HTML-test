@@ -2,7 +2,20 @@
 (function(){
 'use strict';
 if(window.appReady)throw Error('Приложение уже запущено.');
+const document=window.document;
+const startup=document?.getElementById('startupStatus');
+const message=document?.getElementById('startupMessage');
+const shell=document?.getElementById('refRoot');
 window.appReady=Promise.resolve().then(async()=>{
+ if(startup){
+  if(!window.__TAURI__?.core?.invoke || !window.__TAURI__?.dialog?.open)
+   throw Error('Для работы с SQLite запустите настольное приложение «Анализ работ».');
+  if([...document.querySelectorAll('link[rel="stylesheet"]')].some(link=>!link.sheet) ||
+     window.getComputedStyle(shell).getPropertyValue('--desktop-shell-styles').trim()!=='ready')
+   throw Error('Не удалось загрузить оформление. Запустите приложение из полной сборки.');
+  startup.querySelector('h1').textContent='Открытие приложения';
+  message.textContent='Подключение к SQLite…';
+ }
  const UI=window.unifiedUI;
  if(!UI)throw Error('Не загружен интерфейс приложения.');
  for(const name of ['unifiedManagement','unifiedReports','unifiedExtended','unifiedAnalytics','databaseBackups']){
@@ -12,6 +25,10 @@ window.appReady=Promise.resolve().then(async()=>{
  UI.init();
  await window.sharedWorkspace?.init();
  window.referenceDesktop?.init();
+ if(startup){
+  startup.hidden=true;
+  shell.hidden=false;
+ }
  try{await UI.refresh();}
  catch(error){
   const active=window.sharedWorkspace?.state;
@@ -20,7 +37,11 @@ window.appReady=Promise.resolve().then(async()=>{
  }
  return true;
 }).catch(error=>{
- window.unifiedUI?.notice('Не удалось открыть приложение: '+(error?.message||String(error)),true);
+ const reason=error?.message||String(error);
+ if(startup&&!startup.hidden){
+  startup.querySelector('h1').textContent='Интерфейс недоступен';
+  message.textContent=reason;
+ }else window.unifiedUI?.notice('Не удалось открыть приложение: '+reason,true);
  // Keep the error visible and leave retry to the common SQLite controller.
  return false;
 });

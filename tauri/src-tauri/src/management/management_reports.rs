@@ -427,6 +427,35 @@ impl Storage {
         Ok(SqlPage { rows, total_rows })
     }
 
+    pub fn management_report_rows_window(
+        &self, rev: i64, id: &str, page_index: usize, size: usize,
+    ) -> Result<SqlPage<crate::storage::IndexedRow>, String> {
+        batch(size)?;
+        label(id)?;
+        let mut conn = self.management_connect()?;
+        let tx = conn.transaction().map_err(err)?;
+        check_revision(&tx, rev)?;
+        let total_rows = tx.query_row(
+            "SELECT row_count FROM report_row_index WHERE report_id=?1", [id], |row| row.get(0),
+        ).map_err(err)?;
+        let offset = direct_page_offset(page_index, size, total_rows)?;
+        let mut stmt = tx.prepare(
+            "SELECT row_index,organization,work,count,amount FROM report_rows
+             WHERE report_id=?1 ORDER BY row_index LIMIT ?2 OFFSET ?3",
+        ).map_err(err)?;
+        let rows = stmt.query_map(params![id, size as i64, offset], |row| {
+            Ok(crate::storage::IndexedRow {
+                report_id: id.to_owned(),
+                row_index: row.get(0)?,
+                organization: row.get(1)?,
+                work: row.get(2)?,
+                count: row.get(3)?,
+                amount: row.get(4)?,
+            })
+        }).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+        Ok(SqlPage { rows, total_rows })
+    }
+
     fn check_report_org_index(tx: &Transaction<'_>, id: &str) -> Result<(), String> {
         let exists: bool = tx
             .query_row(

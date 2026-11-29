@@ -5,7 +5,10 @@ from reference_data_smoke import apply_filter_edits, choose_calendar_date, selec
 def common_filters(page):
     fold = page.locator('#reportShell .filter-fold')
     if not fold.evaluate('node => node.open'):
-        fold.locator(':scope > summary').click()
+        trigger = fold.locator(':scope > summary')
+        if not trigger.is_visible():
+            trigger = page.locator('#summaryFilters')
+        trigger.click()
     return fold
 
 

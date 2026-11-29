@@ -72,15 +72,18 @@
   }
 
   function disclosures() {
+    byId('refRoot').toggleAttribute('data-tools-open', Boolean(panel));
+    byId('refRoot').toggleAttribute('data-management-open', management.includes(panel));
     byId('refSettings').setAttribute('aria-expanded', String(Boolean(settingsReturn)));
     const nav = byId('sharedHeader').querySelectorAll('.main-nav button');
     for (const [index, tab] of nav.entries()) {
-      if (!settingsReturn && active === ['s1','s2'][index]) tab.setAttribute('aria-current', 'page');
+      if (!settingsReturn && !management.includes(panel) && active === ['s1','s2'][index]) tab.setAttribute('aria-current', 'page');
       else tab.removeAttribute('aria-current');
     }
   }
 
   function closePanel(restoreFocus = true) {
+    window.unifiedReports?.closeReportRows?.(false);
     if (settingsReturn) {
       const previous = settingsReturn;
       settingsReturn = null;
@@ -98,7 +101,7 @@
         return;
       }
     }
-    if (!panel || (restoreFocus && analyticsTabs.includes(panel))) return;
+    if (!panel) return;
     if (restoreFocus && returnPanel) {
       const previous = returnPanel;
       returnPanel = null;
@@ -107,11 +110,6 @@
       return;
     }
     returnPanel = null;
-    if (restoreFocus && active === 's1') {
-      openPanel(analyticsTab, null, false);
-      if (panelOpener?.isConnected) panelOpener.focus({preventScroll:true});
-      return;
-    }
     window.referenceDetail.hide();
     ++panelChange;
     panel = '';
@@ -131,8 +129,9 @@
 
   function openPanel(key, opener, moveFocus = true) {
     if (!Object.hasOwn(sections, key)) return;
+    if(panel==='upload')window.unifiedReports?.closeReportRows?.(false);
     const tools = byId('toolsPage'), nav = tools.querySelector('.tool-tabs');
-    const change = ++panelChange;
+    ++panelChange;
     if (byId('sheet').open) byId('sheet').close();
     const openingSettings = key === 'storage' && !settingsReturn;
     if (openingSettings) {
@@ -149,7 +148,9 @@
     const back = byId('backBtn');
     back.hidden = analyticsTabs.includes(key);
     const returnTitle = settingsReturn && (sections[settingsReturn.panel] || (active === 's1' ? 'Сводка' : 'Анализ изменений'));
-    back.textContent = returnTitle && (!settingsReturn.panel || analyticsTabs.includes(settingsReturn.panel)) ? '← К анализу' : 'Назад';
+    back.textContent = key === 'changes' ? '← К анализу изменений' :
+      settingsReturn?.panel && analyticsTabs.includes(settingsReturn.panel) ? '← К анализу' :
+      returnPanel || settingsReturn?.panel ? 'Назад' : active === 's1' ? 'К сводке' : 'К анализу изменений';
     if (returnTitle) back.setAttribute('aria-label', 'Вернуться в раздел «' + returnTitle + '»');
     else back.removeAttribute('aria-label');
     tools.hidden = false;
@@ -184,22 +185,17 @@
     disclosures();
     const focus = (opener || openingSettings) ? title : (nav.querySelector('[aria-pressed=true]') || title);
     if (moveFocus) focus.focus({preventScroll:true});
-    if (openingSettings) {
-      window.scrollTo(0, 0);
-    } else if (opener && !settingsReturn) {
-      scrollToPanel(change);
-    }
+    if (openingSettings || opener) window.scrollTo(0, 0);
   }
 
   function navigate(id) {
     if (id !== 's1' && id !== 's2') return;
-    if (settingsReturn || id === 's2') closePanel(false);
+    if (panel) closePanel(false);
     active = id;
     byId('s1').hidden = id !== 's1';
     byId('s2').hidden = id !== 's2';
     disclosures();
     window.referenceResults.setScreen(active);
-    if (id === 's1' && !analyticsTabs.includes(panel)) openPanel(analyticsTab, null, false);
     window.scrollTo(0, 0);
   }
 
@@ -216,7 +212,7 @@
     document.addEventListener('keydown', event => {
       if (!(event.ctrlKey || event.metaKey) || event.code !== 'KeyP' || event.shiftKey || event.altKey ||
           byId(active).hidden || byId('sheet').open || document.querySelector('dialog[open]') ||
-          (panel && tools.contains(document.activeElement))) return;
+          panel) return;
       event.preventDefault();
       byId(active).querySelector('[data-print-report]')?.click();
     });
@@ -245,6 +241,7 @@
       });
     });
     const summaryLayout = byId('summaryLayout');
+    byId('summaryFilters').addEventListener('click', () => window.referenceFilters.openFilters());
     summaryLayout.addEventListener('click', () => {
       const full = summaryLayout.getAttribute('aria-pressed') !== 'true';
       summaryLayout.setAttribute('aria-pressed', String(full));
@@ -262,20 +259,26 @@
         scrollToPanel(panelChange);
       }
     });
-    byId('backBtn').addEventListener('click', () => closePanel());
+    byId('backBtn').addEventListener('click', () => {
+      if(!window.unifiedReports?.closeReportRows?.())closePanel();
+    });
     root.addEventListener('keydown', event => {
       // Let the browser dismiss only the active select picker.
       if (event.key === 'Escape' && CSS.supports('selector(select:open)') && event.target.closest('select:open')) event.stopPropagation();
     }, true);
     document.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog:modal')) return;
+      if(panel==='upload'&&window.unifiedReports?.closeReportRows?.()){
+        event.preventDefault();return;
+      }
       const disclosure = event.target.closest?.('details[open]');
       if (disclosure && root.contains(disclosure) && disclosure.id !== 'advancedAnalytics') {
         if (disclosure.matches('.filter-fold')) window.referenceFilters.closeFilters();
         else disclosure.open = false;
         disclosure.querySelector(':scope > summary')?.focus({preventScroll:true});
         event.preventDefault();
-      } else if (panel && !analyticsTabs.includes(panel) && tools.contains(event.target)) {
+      } else if (panel && tools.contains(event.target) &&
+          (!analyticsTabs.includes(panel) || event.target === byId('toolsTitle'))) {
         closePanel();
         event.preventDefault();
       }

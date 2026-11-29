@@ -1,6 +1,8 @@
 'use strict';
 // The original markup/styles are canonical; only its full-history controller is retired.
 const fs=require('node:fs'),path=require('node:path');
+const referenceStyles=['reference-shell','reference-detail','figma-shell','figma-filters',
+ 'figma-analytics','figma-reports','figma-groups','figma-database','figma-settings'];
 const dateIds=['overviewPeriod','rangeStart','rangeEnd','basePeriod','currentPeriod','baseRangeStart','baseRangeEnd','currentRangeStart','currentRangeEnd','comparisonPeriod','comparisonRangeStart','comparisonRangeEnd','structureBase','structureCurrent','usualPeriod','groupAuditFrom','groupAuditTo','changesFrom','changesTo'];
 const rangeBoundaries={rangeStart:'start',rangeEnd:'end',baseRangeStart:'start',baseRangeEnd:'end',currentRangeStart:'start',currentRangeEnd:'end',comparisonRangeStart:'start',comparisonRangeEnd:'end',groupAuditFrom:'start',groupAuditTo:'end',changesFrom:'start'};
 function buildUnified(source){
@@ -234,7 +236,11 @@ function buildUnified(source){
  const originalSensitivity="<details class=\"change-sensitivity\">\n          <summary>Чувствительность анализа</summary>\n          <div class=\"changes-filters\">\n            <label>Процентный порог, %<input id=\"changesPercent\" type=\"number\" min=\"0\" step=\"any\" value=\"30\"></label>";
  const sensitivityInput=html.includes(originalSensitivity)?originalSensitivity:originalSensitivity.replaceAll('\n','\r\n');
  if(!html.includes(sensitivityInput))throw Error('Original change sensitivity controls changed');
- html=html.replace(sensitivityInput,"<div class=\"changes-sensitivity-quick\" role=\"group\" aria-labelledby=\"changesSensitivityLabel\">\n          <label id=\"changesSensitivityLabel\" for=\"changesPercent\">Чувствительность: процентный порог</label>\n          <div class=\"changes-sensitivity-row\"><input id=\"changesPercent\" type=\"range\" min=\"0\" max=\"200\" step=\"5\" value=\"30\" aria-describedby=\"changesSensitivityExample\"><output id=\"changesSensitivityValue\" for=\"changesPercent\">30%</output></div>\n          <p id=\"changesSensitivityExample\" class=\"muted small\" aria-live=\"polite\">При базе 100 единиц изменение на 30 достигает порога 30%. Для сильного изменения необходим также минимальный абсолютный порог.</p>\n        </div>\n        <details class=\"change-sensitivity\">\n          <summary>Дополнительно: минимальные изменения</summary>\n          <div class=\"changes-filters\">");
+ html=html.replace(sensitivityInput,`<details class="change-sensitivity">
+          <summary>Чувствительность анализа</summary>
+          <p id="changesSensitivityExample" class="muted small"></p>
+          <div class="changes-filters changes-thresholds">
+            <label>Порог изменения, %<input id="changesPercent" type="number" min="0" max="200" step="5" value="30" required></label>`);
  const extraToolbar=/<div class="changes-filters change-toolbar">([\s\S]*?)<\/div>/;
  if(!extraToolbar.test(html))throw Error('Original changes toolbar changed');
  html=html.replace(extraToolbar,(_match,contents)=>'<details class="changes-more-options" id="changesMoreOptions"><summary>Дополнительно: режим, поиск и сортировка <span id="changesActiveFilter" class="muted small" aria-live="polite"></span></summary><div class="changes-filters change-toolbar">'+contents+'</div></details>');
@@ -246,7 +252,7 @@ function buildUnified(source){
  const originalChartModes="<div class=\"segmented chart-mode-controls\"><button data-chart=\"line\" class=\"active\" title=\"Показывать изменение значений по периодам линиями\">Линейный график</button><button data-chart=\"bar\" title=\"Сравнивать значения столбцами\">Столбцы</button><button data-chart=\"table\" title=\"Показывать точные значения по периодам\">Таблица значений</button></div>";
  if(!html.includes(originalChartModes))throw Error('Canonical chart modes changed');
  const chartViewControls=`<div class="chart-mode-line">
-   <div><strong id="chartViewLabel">Вид</strong><div class="segmented chart-mode-controls" role="group" aria-labelledby="chartViewLabel">
+   <div><strong id="chartViewLabel">Отображение</strong><div class="segmented chart-mode-controls" role="group" aria-labelledby="chartViewLabel">
      <button type="button" data-chart="bar" class="active" title="Сравнить значения по периодам">Диаграмма</button>
      <button type="button" data-chart="table" title="Показать точные значения">Таблица</button>
    </div></div>
@@ -332,12 +338,12 @@ function buildUnified(source){
  html=html.replace('</head>','<style>'+paletteCss+'</style></head>');
  const filterSetting='<label class="placement-setting"><span id="filterPlacementLabel">Закреплять фильтр слева</span>'+
   '<input type="checkbox" role="switch" id="appearanceFilterPlacement" aria-labelledby="filterPlacementLabel" aria-describedby="filterPlacementHint">'+
-  '<small class="muted" id="filterPlacementHint">Включено: фильтр слева, если хватает места. Выключено: фильтр всегда сверху.</small></label>';
- const appearanceScale='<fieldset class="appearance-category appearance-size">';
+  '<small class="muted" id="filterPlacementHint"><span class="when-unpinned">Выключено: фильтр сверху. При включении размещается слева, если хватает места.</span><span class="when-pinned">Включено: фильтр слева, если хватает места. В узком окне фильтр сверху.</span></small></label>';
+ const appearanceScale='<fieldset class="appearance-category appearance-size"><legend>Размер интерфейса</legend>';
  if(!html.includes(appearanceScale))throw Error('Missing desktop appearance settings');
- html=html.replace(appearanceScale,()=>filterSetting+appearanceScale);
+ html=html.replace(appearanceScale,()=>filterSetting+appearanceScale.replace('Размер интерфейса','Масштаб интерфейса'));
  const storageView='<section id="storage" class="view">';
- html=html.replace('<div id="groupAuditResults"></div>','<div id="groupAuditResults"></div><div class="audit-load-error" id="groupAuditError" hidden><p>Не удалось загрузить результаты проверки.</p><button type="button" class="button secondary" id="groupAuditRetry">Повторить загрузку</button></div>');
+ html=html.replace('<div id="groupAuditResults"></div>','<div id="groupAuditResults"></div><div class="audit-load-error" id="groupAuditError" hidden><p>Не удалось загрузить результаты проверки</p><p class="muted small" role="alert"></p><button type="button" class="button secondary" id="groupAuditRetry">Повторить загрузку</button></div>');
  const uploadView='<section id="upload" class="view">';
  if(!html.includes(storageView)||!html.includes(uploadView))throw Error('Missing desktop management view');
  const backupStart=html.indexOf('<div class="panel"><h2>Резервная копия</h2>');
@@ -367,16 +373,34 @@ function buildUnified(source){
  if(!description)throw Error('Missing group exchange description');
  html=html.slice(0,exchangeStart)+'<details id="groupExchange"><summary>Обмен файлами</summary>'+
   '<div class="actions">'+commands+'</div>'+description[0]+'</details>'+html.slice(exchangeEnd+8).replace(description[0],'');
+ // Each SQL result has a separate, actionable empty state in the reference view.
+ for(const [panel,anchor] of [
+  ['chartPanel','<div class="chart-and-filter">'],['structurePanel','<div id="structureResults">'],
+  ['comparison','<div class="kpis" id="kpis"'],['usualPanel','<div id="usualCoverage"'],
+  ['regularityPanel','<div id="regularityCoverage"'],['changes','<div id="changesWarnings"']
+ ]){
+  const start=html.indexOf('id="'+panel+'"'),at=html.indexOf(anchor,start);
+  if(start<0||at<0)throw Error('Missing analytics result container: '+panel);
+  html=html.slice(0,at)+'<section class="detail-empty" data-detail-empty="'+panel+'" hidden aria-live="polite"></section>'+html.slice(at);
+ }
+ html=html.replace('Что сравнивать<select id="chartBreakdown"','Что показать на графике<select id="chartBreakdown"')
+  .replace('Ведущие услуги<select id="structureLimit"','Сколько услуг показать<select id="structureLimit"')
+  .replace('Признак<select id="regularityStatus"','Какие работы показать<select id="regularityStatus"');
  // Mount the shared navigation and SQL forms once, retaining their inputs and listeners.
  const nativeStart=html.indexOf('<header class="topbar">');
  const nativeEnd=html.indexOf('<section id="printReport"');
  if(nativeStart<0||nativeEnd<nativeStart)throw Error('Missing native workspace layout');
- const reference=fs.readFileSync(path.join(__dirname,'reference-shell.html'),'utf8');
+ const template=fs.readFileSync(path.join(__dirname,'reference-shell.html'),'utf8');
+ const reference=template.match(/<template id="reference-shell-template">([\s\S]*?)<\/template>/)?.[1];
+ if(!reference?.includes('<div id="refNative"></div>'))throw Error('Missing desktop interface template');
  const workspace=html.slice(nativeStart,nativeEnd);
- html=html.slice(0,nativeStart)+reference.replace('<div id="refNative"></div>',()=>'<div id="refNative">'+workspace+'</div>')+html.slice(nativeEnd);
- html=html.replace('</head>','<link rel="stylesheet" href="tauri-reference-shell.css"><link rel="stylesheet" href="tauri-reference-detail.css"></head>');
+ const startup='<section id="startupStatus" role="status" style="max-width:40rem;margin:3rem auto;padding:1.5rem;font:1rem/1.5 system-ui,sans-serif">'+
+  '<h1>Интерфейс недоступен</h1><p id="startupMessage">Откройте настольное приложение «Анализ работ». Этот HTML-файл требует ресурсов сборки и подключения SQLite.</p></section>';
+ html=html.slice(0,nativeStart)+startup+reference.replace('<div id="refNative"></div>',()=>'<div id="refNative">'+workspace+'</div>')+html.slice(nativeEnd);
+ html=html.replace('</head>','<style>#refRoot[hidden],#startupStatus[hidden]{display:none!important}</style></head>');
+ html=html.replace('</head>',referenceStyles.map(name=>'<link rel="stylesheet" href="tauri-'+name+'.css">').join('')+'</head>');
  const modules=['unified-original','unified-horizontal-bars','native-errors','native-period-selection','app-status','analysis-summary','unified-base','sql-row-scroll','unified-coverage','unified-management','database-backups','unified-reports','native-metric-kinds','unified-extended','unified-analytics','reference-calendar','reference-detail','reference-results','reference-filters','reference-desktop','unified-app','updates'];
  html=html.replace('</body>',modules.map(name=>'<script src="tauri-'+name+'.js"></script>').join('\n')+'\n</body>');
  return {html,script};
 }
-module.exports={buildUnified};
+module.exports={buildUnified,referenceStyles};

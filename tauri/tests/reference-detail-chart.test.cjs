@@ -12,6 +12,7 @@ function fixture() {
     tagName: tag.toUpperCase(), children: [], dataset: {}, listeners: {}, hidden: false,
     disabled: false, open: false, value: '', title: '', textContent: '',
     classList: {toggle(){}}, setAttribute(){}, focus(){},
+    querySelector(){return null;},
     append(...children){this.children.push(...children);},
     addEventListener(name, callback){(this.listeners[name] ??= []).push(callback);},
     dispatchEvent(event){for(const callback of this.listeners[event.type] || [])callback(event);},

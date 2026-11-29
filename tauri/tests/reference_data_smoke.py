@@ -364,7 +364,10 @@ def check_reference_data(page, output):
     def fold():
         root = page.locator('#reportShell .filter-fold')
         if not root.evaluate('(node) => node.open'):
-            root.locator(':scope > summary').click()
+            trigger = root.locator(':scope > summary')
+            if not trigger.is_visible():
+                trigger = page.locator('#summaryFilters')
+            trigger.click()
 
     def select_period(unit, start, end=None, baseline='prev'):
         fold()
@@ -419,7 +422,18 @@ def check_reference_data(page, output):
         # Change-table printing prepares all filtered SQL pages asynchronously.
         title = ('Сводка выполненных работ' if screen == '#s1' else
                  page.locator('#s2 .changes-heading h2').inner_text())
-        periods = page.locator(screen + ' .report-range span').all_text_contents()
+        periods = page.evaluate("""() => {
+            const scope = window.referenceFilters.scope;
+            const format = new Intl.DateTimeFormat('ru-RU', {
+              day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'
+            });
+            const day = stamp => new Date(stamp + 'T12:00:00Z');
+            const range = (from, to) => from === to ? format.format(day(from)) : format.formatRange(day(from), day(to));
+            return [
+              range(scope.displayFrom || scope.from, scope.displayTo || scope.to),
+              range(scope.displayBaseFrom || scope.baseFrom, scope.displayBaseTo || scope.baseTo)
+            ];
+        }""")
         source = '#s1 .data-card table :is(tbody,tfoot) tr' if screen == '#s1' else '#s2 .changes-table tbody tr'
         expected_rows = page.locator(source).evaluate_all(
             '(rows) => rows.map(row => [...row.cells].slice(0, row.closest("#s1") ? row.cells.length : 6).map(cell => cell.textContent))')

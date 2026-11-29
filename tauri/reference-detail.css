@@ -262,12 +262,6 @@
 
 #refNative .saved-reports-table :is(th,td).report-number {text-align:end}
 #refNative .saved-reports-table :is(th,td).report-select {width:2.5em;text-align:center;padding-inline:4px}
-#refNative .saved-reports-table .report-row-menu > summary {
- display:inline-grid;place-items:center;min-width:30px;min-height:28px;list-style:none;
- color:var(--muted);border-radius:var(--radius-control);
-}
-#refNative .report-row-menu > summary::-webkit-details-marker {display:none}
-#refNative .report-row-menu > summary:hover {background:var(--hover);color:var(--text)}
 #refNative .saved-reports-table .report-actions-cell {width:1%;white-space:nowrap}
 #refNative .saved-reports-table .report-record > td {vertical-align:middle}
 #refNative .report-period > summary {display:flex;align-items:center;gap:var(--figma-gap-xs);list-style:none}
