@@ -75,7 +75,7 @@
 }
 #refNative[data-panel=chartPanel] #chartPanel .detail-settings .sectionbar > :first-child {display:none}
 #refNative[data-panel=chartPanel] #chartPanel .chart-presentation {display:contents}
-#refNative[data-panel=chartPanel] #chartPanel .chart-view-controls {grid-column:2;grid-row:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:12px}
+#refNative[data-panel=chartPanel] #chartPanel .chart-view-controls {grid-column:2;grid-row:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13.5rem),1fr));align-items:start;gap:12px}
 #refNative[data-panel=chartPanel] #chartPanel .chart-view-controls > :is(label,fieldset) {min-width:0}
 #refNative[data-panel=chartPanel] #chartPanel :is(.chart-mode-line,.chart-view-controls) label {font-size:var(--figma-label-size);font-weight:600}
 #refNative[data-panel=chartPanel] #chartPanel :is(#chartNotes > summary,.detail-example-link) {color:var(--accent);font-size:var(--figma-label-size);font-weight:600;text-decoration:underline;text-underline-offset:.15em;cursor:pointer}
