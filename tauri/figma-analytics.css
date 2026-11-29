@@ -97,6 +97,9 @@
   #refNative[data-panel] #regularityPanel label:has(#regularitySearch) {grid-row:auto;grid-column:auto}
   #refNative .detail-empty-actions .detail-example-link {margin-inline-start:0}
 }
+@media (max-width:420px) {
+  #refNative[data-panel=chartPanel] #chartPanel > .detail-settings {padding-inline:var(--figma-gap-xs)}
+}
 #refRoot #toolsPage :is(.chart-mode-controls,#refComparisonModes) {
   background:transparent;border:0;padding:0;gap:4px;
 }
