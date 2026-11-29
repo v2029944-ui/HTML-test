@@ -683,9 +683,8 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         focused(chart_tab)
         panel('chartPanel')
         page.keyboard.press('Escape')
-        expect(page.locator('#toolsPage')).to_be_hidden()
-        analytics.click()
         panel('chartPanel')
+        focused(chart_tab)
 
         settings = page.locator('#refSettings')
         settings.click()
