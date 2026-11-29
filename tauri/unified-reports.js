@@ -426,8 +426,14 @@ function init(){
      if(inTable&&reportListActive()&&workspaceState()?.workspace_token===token){
       const count=UI.snapshot?.reports;
       if(Number.isSafeInteger(count)){
+       const canRestoreFocus=()=>{
+        const focused=document.activeElement;
+        return !deleteReportsBusy&&(!focused||focused===document.body||focused===action);
+       };
+       const restoreFocus=canRestoreFocus();
        await loadReports(Math.min(pageBefore,Math.max(0,Math.ceil(count/LIMIT)-1)));
-       if(reportListActive()&&workspaceState()?.workspace_token===token){
+       // The reload can finish after the user has moved to another action.
+       if(restoreFocus&&canRestoreFocus()&&reportListActive()&&workspaceState()?.workspace_token===token){
         const rows=$('reports').querySelectorAll('.report-record');
         const next=rows[Math.min(position,rows.length-1)]?.querySelector('summary')||uploaded.querySelector('summary');
         next?.focus({preventScroll:true});next?.scrollIntoView({block:'nearest'});
