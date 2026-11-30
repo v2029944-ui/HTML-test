@@ -291,28 +291,31 @@ impl Analytics<'_> {
         while let Some(row) = orgs.next().map_err(err)? {
             if divisions.len()>=100 {return Err("Comparison exceeds 100 divisions".into());}
             let org: String = row.get(0).map_err(err)?;
-            let available_before = complete(&tx,1,Some(&org))?;
-            let available_after = complete(&tx,2,Some(&org))?;
-            let get_totals = |slot:i64,ok:bool| -> Result<AnalysisTotals,String> {
-                let (c,a):(f64,Option<f64>) = tx.query_row(
-                    "SELECT COALESCE(SUM(count),0),CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END
-                     FROM temp.an_values WHERE slot=?1 AND org=?2",
-                    params![slot,&org],
-                    |r| Ok((r.get(0)?,r.get(1)?)),
+            let get_totals = |slot: i64| -> Result<(AnalysisTotals, AnalysisTotals), String> {
+                let (count, amount, known): (f64, Option<f64>, Option<f64>) =
+                    tx.query_row(
+                        "SELECT COALESCE(SUM(count),0),
+                            CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,
+                            SUM(known_amount)
+                         FROM temp.an_values WHERE slot=?1 AND org=?2",
+                        params![slot, &org],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    ).map_err(err)?;
+                let observed: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM temp.an_valid v
+                     JOIN temp.an_periods p ON p.slot=?1 AND p.start=v.start WHERE v.org=?2)",
+                    params![slot, &org], |row| row.get(0),
                 ).map_err(err)?;
-                totals(c,a,ok)
+                Ok((totals(count, amount, complete(&tx, slot, Some(&org))?)?,
+                    observed_totals(count, amount, known, observed)?))
             };
-            let b = get_totals(1,available_before)?;
-            let a = get_totals(2,available_after)?;
-            let dc = if let (Some(b),Some(a)) = (b.count,a.count) {
-                Some(measure(b,a,q.min_count,q.percent)?)
-            } else {None};
-            let da = if let (Some(b),Some(a)) = (b.amount,a.amount) {
-                Some(measure(b,a,q.min_amount,q.percent)?)
-            } else {None};
-            divisions.push(DivisionPeriodChange {
-                organization:org,before:b,after:a,count:dc,amount:da
-            });
+            let (before, observed_before) = get_totals(1)?;
+            let (after, observed_after) = get_totals(2)?;
+            let count = observed_before.count.zip(observed_after.count)
+                .map(|(b, a)| measure(b, a, q.min_count, q.percent)).transpose()?;
+            let amount = observed_before.amount.zip(observed_after.amount)
+                .map(|(b, a)| measure(b, a, q.min_amount, q.percent)).transpose()?;
+            divisions.push(DivisionPeriodChange { organization: org, before, after, count, amount });
         }
         drop(orgs);
         drop(stmt);

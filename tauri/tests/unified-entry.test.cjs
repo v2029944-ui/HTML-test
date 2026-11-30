@@ -21,9 +21,9 @@ test('both installed and GUI-test windows use the sole application entry',()=>{
   const config=JSON.parse(fs.readFileSync(path.join(__dirname,'..',name),'utf8'));assert.equal(config.app.windows[0].url,'index.html');
  }
 });
-test('canonical DOM and all styles survive except duplicate source/year calendar selectors',()=>{
+test('desktop keeps canonical controls and shared styles with the documented exceptions',()=>{
  const html=prepareHtml(original),ids=text=>[...text.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
- const removed=new Set(['calendarType','calendarYearSelect']),built=ids(html);
+ const removed=new Set(['calendarType','calendarYearSelect','appearanceDesign']),built=ids(html);
  for(const id of ids(original))if(!removed.has(id))assert.equal(built.filter(x=>x===id).length,1,'missing or duplicate canonical control '+id);
  assert.equal(html.match(/<style>([\s\S]*?)<\/style>/)[1],original.match(/<style>([\s\S]*?)<\/style>/)[1]);
  assert.match(html,/<input[^>]*id="groupAuditFrom"[^>]*type="date"/);

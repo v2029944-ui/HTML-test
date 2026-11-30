@@ -185,7 +185,7 @@ def _check_detail_table_csv_parity(page, scratch, scope, evidence):
         assert values == [_number(v) for v in exported] == expected, (name, rendered, exported, expected)
         observed[name] = values
 
-    page.locator('#refAnalytics').click()
+    page.locator('#sharedHeader .main-nav').get_by_role('button', name='Сводка', exact=True).click()
     page.locator('#toolsPage .tool-tabs [data-section="chartPanel"]').click()
     expect(page.locator('#refNative')).to_have_attribute('data-panel', 'chartPanel')
     try:
@@ -269,7 +269,7 @@ def check_partial_comparison_details(page, organizations):
         page.locator(f'#toolsPage .tool-tabs [data-section="{key}"]').click()
         expect(page.locator('#refNative')).to_have_attribute('data-panel', key)
 
-    page.locator('#refAnalytics').click()
+    page.locator('#sharedHeader .main-nav').get_by_role('button', name='Сводка', exact=True).click()
     try:
         tab('comparison')
         page.locator('#refComparisonModes [data-value="periods"]').click()

@@ -591,6 +591,29 @@ impl Storage {
         after: Option<(&str, &str)>,
         page_size: usize,
     ) -> Result<Vec<ReportHeader>, String> {
+        self.read_report_page(expected_revision, filter, after, page_size, false)
+    }
+
+    /// Report changes invalidate these projections in the same transaction.
+    pub fn startup_report_page(
+        &self,
+        expected_revision: i64,
+        report_type: String,
+        after: Option<(&str, &str)>,
+        page_size: usize,
+    ) -> Result<Vec<ReportHeader>, String> {
+        let filter = ReadFilter { report_type: Some(report_type), ..Default::default() };
+        self.read_report_page(expected_revision, &filter, after, page_size, true)
+    }
+
+    fn read_report_page(
+        &self,
+        expected_revision: i64,
+        filter: &ReadFilter,
+        after: Option<(&str, &str)>,
+        page_size: usize,
+        missing_projections_only: bool,
+    ) -> Result<Vec<ReportHeader>, String> {
         let cap = limit(page_size)?;
         let (predicate, mut values) = filters(filter)?;
         let mut predicate =
@@ -600,6 +623,13 @@ impl Storage {
             let f = filters(filter)?;
             predicate = f.0;
             values = f.1;
+        }
+        if missing_projections_only {
+            predicate.push_str(" AND (
+                NOT EXISTS(SELECT 1 FROM analysis_reports WHERE report_id=r.id)
+                OR NOT EXISTS(SELECT 1 FROM report_row_index WHERE report_id=r.id)
+                OR NOT EXISTS(SELECT 1 FROM management_report_meta WHERE report_id=r.id)
+            )");
         }
         if let Some((date, id)) = after {
             if date.len() > MAX_TOKEN_BYTES || id.len() > MAX_TOKEN_BYTES {

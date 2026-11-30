@@ -99,7 +99,11 @@ function summaryCards(values,comparison,comparable,totalOrganizations){
     delta.append(el('span',Number.isFinite(m?.delta)?'Учтены строки с указанной суммой.':'Для сравнения нужна указанная сумма в каждом интервале.','mut'));
    if(metric==='average'&&canCompare(summary)){
     const note=periods.map((period,i)=>{const text=window.analysisSummary.averageNote(period);return text?(i?'Текущий период: ':'База: ')+text:'';}).filter(Boolean).join(' ');
-    if(note||!Number.isFinite(m?.delta))delta.append(el('span',note||'Для сравнения нужны сопоставимые строки с суммой и положительным количеством в обоих интервалах.','mut'));
+    if(note||!Number.isFinite(m?.delta)){
+     const details=el('details',null,'metric-average-details');
+     details.append(el('summary','Данные для расчёта среднего'),el('p',note||'Для сравнения нужны сопоставимые строки с суммой и положительным количеством в обоих интервалах.','mut'));
+     delta.append(details);
+    }
    }
   }
   if(i===0&&comparison&&totalOrganizations>0){

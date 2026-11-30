@@ -162,6 +162,9 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         page.locator('#backBtn').click()
         if return_panel:
             panel(return_panel)
+        elif page.locator('#s1').is_visible():
+            expect(page.locator('#refRoot')).to_have_attribute('data-summary-analytics','')
+            expect(page.locator('#toolsPage')).to_be_visible()
         else:
             expect(page.locator('#toolsPage')).not_to_be_visible(timeout=TIMEOUT)
         focused(trigger)
@@ -332,7 +335,8 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         expect(page.locator('#sharedHeader')).to_be_visible(timeout=TIMEOUT)
         expect(page.locator('#s1')).to_be_visible(timeout=TIMEOUT)
         expect(page.locator('#s2')).not_to_be_visible()
-        expect(page.locator('#toolsPage')).not_to_be_visible()
+        panel('chartPanel')
+        expect(page.get_by_role('button', name='Открыть подробную аналитику')).to_have_count(0)
         top_fold = page.locator('#reportShell .filter-fold')
         if not screenshot_scope:
             expect(top_fold).to_have_js_property('open', False)
@@ -454,7 +458,6 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             expect(page.locator('#importManualWrap')).not_to_be_visible()
             page.locator('#importFormat').select_option('daily-wide')
             expect(page.locator('#dailyWideOptions')).to_be_visible()
-            page.locator('#unifiedYearDetails > summary').click()
             year_trigger = page.locator('#dailyYear + .ref-calendar-field')
             calendar(year_trigger, '05-wide-year', 'years')
             layout.select_option('legacy')
@@ -477,31 +480,14 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         close_panel(importer)
 
         # Tabs must switch actual native sections, not another application route.
-        analytics = page.locator('#refAnalytics')
-        if not analytics.is_visible():
-            page.locator('#summaryLayout').click()
-        for activate in ('click', 'Enter'):
-            if activate == 'click':
-                analytics.click()
-            else:
-                analytics.focus()
-                analytics.press(activate)
-            expect(page.locator('#advancedAnalytics')).to_have_js_property('open', True)
-            expect(page.locator('#s1')).to_be_hidden()
-            expect(page.locator('#chartPanel')).to_be_visible()
-            expect(page.locator('#toolsTitle')).to_be_focused()
-            page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
-            assert page.locator('#toolsTitle').evaluate('''el => {
-              const top = Math.max(...['#sharedHeader','#reportShell > .report-filter'].map(selector =>
-                document.querySelector(selector).getBoundingClientRect().bottom));
-              const r = el.getBoundingClientRect();
-              return r.top >= top - 1 && r.bottom <= innerHeight;
-            }'''), activate
-            if activate == 'click':
-                page.keyboard.press('Escape')
-                expect(page.locator('#toolsPage')).to_be_hidden()
-                focused(analytics)
+        page.locator('#sharedHeader .main-nav').get_by_role('button', name='Сводка', exact=True).click()
         panel('chartPanel')
+        expect(page.locator('#s1')).to_be_visible()
+        expect(page.locator('#advancedAnalytics')).to_have_js_property('open', True)
+        expect(page.get_by_role('heading', name='Подробная аналитика', level=2)).to_be_visible()
+        assert page.locator('#toolsPage').evaluate('''el =>
+            el.getBoundingClientRect().top >= document.querySelector('#s1').getBoundingClientRect().bottom - 1
+        ''')
         sections = [('Состав работ', 'structurePanel'), ('Сравнение', 'comparison'),
                     ('Отклонения', 'usualPanel'), ('Частота', 'regularityPanel'),
                     ('Динамика', 'chartPanel')]
@@ -709,7 +695,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         expect(page.locator('#backBtn')).to_have_text('← К анализу')
         expect(page.locator('#backBtn')).to_have_accessible_name('Вернуться в раздел «Динамика»')
         page.locator('input[name="appearanceThemeChoice"][value="light"]').check()
-        page.locator('input[name="appearanceSizeChoice"][value="125"]').check()
+        page.locator('input[name="appearanceSizeChoice"][value="90"]').check()
         update_notes = page.locator('#appUpdateWhatsNew')
         available_notes = bool(update_notes.count() and update_notes.is_visible() and update_notes.is_enabled())
         inventory.append({'step': '09-update-notes-availability', 'available': available_notes,
@@ -771,11 +757,8 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         settings.click()
         panel('storage')
         settings.click()
-        if has_reports:
-            expect(page.locator('#s1')).to_be_visible()
-            expect(page.locator('#toolsPage')).to_be_hidden()
-        else:
-            panel('chartPanel')
+        expect(page.locator('#s1')).to_be_visible()
+        panel('chartPanel')
         focused(settings)
 
         # Shared date/unit and picker dialogs are tested from the actual toolbar.

@@ -47,6 +47,7 @@ pub async fn unified_name_options(
     selected_keys: Option<Vec<String>>,
     all_series: Option<bool>,
     parent_key: Option<String>,
+    work_picker: Option<bool>,
     workspace_token: Option<String>,
 ) -> Result<UnifiedNameOptions, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -56,6 +57,15 @@ pub async fn unified_name_options(
             crate::storage::shared_runtime::Access::Read,
             |routed_storage| {
                 let store = routed_storage;
+                if work_picker == Some(true) {
+                    let index = page_index.ok_or("Work picker requires a page index")?;
+                    if after.is_some() || selected_keys.is_some() || all_series == Some(true)
+                        || (parent_key.is_some() && !search.is_empty())
+                    {
+                        return Err("Invalid work picker query".into());
+                    }
+                    return store.unified_work_picker_at_page(revision, &search, parent_key.as_deref(), index, limit);
+                }
                 if let Some(parent) = &parent_key {
                     let index = page_index.ok_or("Group details require a page index")?;
                     if !search.is_empty() || after.is_some() || selected_keys.is_some() || all_series == Some(true) {

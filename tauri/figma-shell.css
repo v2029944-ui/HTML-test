@@ -103,10 +103,7 @@
     margin: 0;
   }
   #refRoot #s1 .summary-actions { align-self: start; margin-top: var(--figma-gap-xs) }
-  #refRoot #s1 #refAnalytics {
-    font-size: var(--figma-label-size);
-    font-weight: 600;
-  }
+
 
   #refRoot #s1 .metric-card {
     padding: var(--figma-gap) var(--figma-filter-inset) !important;
@@ -128,6 +125,9 @@
     color: var(--muted);
     font-size: var(--figma-small-size);
   }
+  #refRoot #s1 .metric-average-details {max-width:100%;text-align:start;}
+  #refRoot #s1 .metric-average-details summary {cursor:pointer;color:var(--accent);}
+  #refRoot #s1 .metric-average-details p {margin:var(--figma-gap-xs) 0 0;}
   #refRoot #s1 .metric-delta .metric-base { color: var(--muted); font-weight: 400 }
   #refRoot #s1 [data-metric-variant="compact"] { display: none; }
   #refRoot #s1 .metric-info-icon {
@@ -176,7 +176,7 @@
   }
   #refRoot #s1 .leader-list { flex: 1; padding-top: var(--figma-gap-sm) }
   #refRoot #s1 .insight-row { gap: var(--figma-gap-xs); font-size: var(--figma-body-size) }
-  #refRoot #s1 .insight-row strong { font-size: var(--figma-compact-value); font-weight: 600; white-space:normal; text-align:end }
+  #refRoot #s1 .insight-row strong { font-size: var(--figma-compact-value); font-weight: 600; white-space:normal; text-align:start }
   #refRoot :is(#s1,#s2) .quality-notice.coverage-confirmed {background:var(--subtle)!important;border-color:var(--border)!important}
   #refRoot .quality-notice.coverage-confirmed :is(span,button) {color:var(--text)}
   #refRoot .quality-notice.coverage-confirmed > svg {display:none}
@@ -251,7 +251,7 @@
   #refRoot #s2 .changes-table :is(th,td):nth-child(-n+2) { text-align: left !important; }
   #refRoot #s2 .changes-table :is(th,td):first-child { width: 32%; }
   #refRoot #s2 .changes-table td:first-child { font-weight: 400; }
-  #refRoot #s2 .changes-table td { height: 52px; }
+  #refRoot #s2 .changes-table :is(th,td) { height:var(--figma-field-height);padding-block:var(--figma-gap-xs); }
   #refRoot #s2 .changes-table th { font-size: var(--figma-small-size); font-weight: 400; }
   #refRoot #s2 .changes-card:has(.table-empty:not([hidden])) .table-viewport { display: none; }
   #refRoot #s2 .table-footer {
@@ -269,6 +269,8 @@
   #refRoot #s2 #referenceChangesHelp { text-decoration: underline; }
 
   #refRoot #toolsPage[data-kind="analytics"] > header { padding-top: var(--figma-content-top) }
+  #refRoot[data-summary-analytics] #toolsPage > header {padding-top:0}
+  #refRoot[data-summary-analytics] .tools-layout {padding-bottom:var(--figma-section-gap)}
   #refRoot #toolsPage[data-kind="analytics"] > header #toolsTitle {
     font-size: var(--figma-title-size);
     font-weight: 700;
@@ -432,12 +434,6 @@
     #refRoot #s1:not([data-full-summary]) .data-card tbody tr { border-bottom: 1px solid var(--border); }
     #refRoot #s1:not([data-full-summary]) .data-card tbody tr:nth-child(even) { background: var(--field-bg); }
     #refRoot #s2 .table-tools { grid-template-columns: minmax(0,1fr); gap: var(--figma-gap-sm) }
-  }
-  #refRoot #s1:has(#summaryEmpty:not([hidden])) .summary-actions { display: flex !important; }
-  #refRoot #s1:has(#summaryEmpty:not([hidden])) #refAnalytics {
-    border-color: var(--desktop-action-border);
-    background: var(--field-bg);
-    color: var(--accent);
   }
   @media (max-width:560px) {
     #refRoot #s1 .title-row { flex-wrap: wrap }

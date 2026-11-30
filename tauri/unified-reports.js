@@ -26,7 +26,7 @@ function init(){
  const reportBaseLabel=el('small',undefined,'report-base-label');
  const reportCaption=$('reportCount').parentElement;
  reportCaption.append(reportBaseLabel);
- const databaseSummary=$('databaseReportSummary'),databaseCoverage=$('databaseReportCoverage');
+ const databaseDeleteScope=$('databaseDeleteScope');
  const reportListActive=()=>uploadMode==='list'&&!$('toolsPage')?.hidden&&($('refNative')?.dataset.panel??'upload')==='upload';
  const uploadNav=el('div',undefined,'actions');uploadNav.id='unifiedUploadNav';uploadNav.setAttribute('role','group');uploadNav.setAttribute('aria-label','Разделы отчётов');
  const reportViews=[
@@ -93,7 +93,6 @@ function init(){
   $('calendarNext').textContent='Следующий год →';
   $('reportCalendar').after(el('p','Полнота зависит от ожидаемых периодов и подразделений.','muted small calendar-coverage-note'));
  }
- const yearDetails=el('details');yearDetails.id='unifiedYearDetails';yearDetails.append(el('summary','Уточнить год в заголовках'),$('dailyYear').parentElement);$('dailyWideOptions').prepend(yearDetails);
  const wideManual=el('details');wideManual.id='unifiedWideManual';wideManual.append(el('summary','Указать столбцы вручную'));
 
  const plural=new Intl.PluralRules('ru'),reportNoun=count=>({one:'отчёт',few:'отчёта',many:'отчётов',other:'отчёта'}[plural.select(count)]);
@@ -140,8 +139,7 @@ function init(){
  const hasBulkDeletion=Boolean(api.unifiedReportDeletionCount&&api.unifiedDeleteReports);
  if(hasBulkDeletion){
   const actions=el('div',undefined,'actions report-delete-actions');actions.setAttribute('role','group');actions.setAttribute('aria-label','Удаление отчётов');
-  actions.append(selectionStatus,deleteSelected,
-   el('span','Чекбокс в заголовке выбирает отчёты на этой странице.','muted report-selection-hint'));
+  actions.append(selectionStatus,deleteSelected);
   $('reports').before(actions);
   const periodDeletion=el('section',undefined,'panel danger report-delete-actions report-delete-period');
   const heading=el('h3','Удаление отчётов за период');heading.id='reportDeletePeriodHeading';
@@ -175,26 +173,13 @@ function init(){
    ?{label:'Общая база · '+selected.folder,target:'общей базы «'+selected.folder+'»'}
    :{label:workspaceReady()?'Личная база':'База не определена',target:'личной базы'};
  }
- let databaseSummaryTicket=0;
- async function loadDatabaseSummary(){
-  const rev=UI.revision,token=workspaceState()?.workspace_token,ticket=++databaseSummaryTicket;
-  const label=databaseScope().label;
-  const current=()=>live(rev,ticket,databaseSummaryTicket)&&workspaceState()?.workspace_token===token;
-  const deleteScope=$('databaseDeleteScope');
-  if(deleteScope)deleteScope.textContent=workspaceReady()?'Загрузка сводки…':'Активная база недоступна';
-  databaseCoverage.hidden=true;
-  if(!workspaceReady()){databaseSummary.textContent=label+' · База временно недоступна';return;}
-  databaseSummary.textContent=label+' · Загрузка сводки…';
-  if(!Number.isSafeInteger(rev))return;
-  try{
-   const {reports,rows}=await api.managementReportSummary(rev,reportFilter());
-   if(!current())return;
-   databaseSummary.textContent=label+' · '+reports.toLocaleString('ru-RU')+' '+reportNoun(reports)+' · '+rows.toLocaleString('ru-RU')+' '+rowNoun(rows);
-   if(deleteScope)deleteScope.textContent=label+' · '+(reports===1?'Будет удалён 1 отчёт':reports?'Будут удалены все '+reports.toLocaleString('ru-RU')+' '+reportNoun(reports):'Нет отчётов для удаления');
-   databaseCoverage.hidden=reports===0;
-  }catch(error){
-   if(current()){databaseSummary.textContent=label+' · Не удалось загрузить сводку: '+String(error.message||error);if(deleteScope)deleteScope.textContent='Число отчётов недоступно';}
-  }
+ function updateDatabaseDeleteScope(){
+  if(!workspaceReady()){databaseDeleteScope.textContent='Активная база недоступна';return;}
+  const reports=UI.snapshot?.reports;
+  if(!Number.isSafeInteger(reports)||reports<0){databaseDeleteScope.textContent='Число отчётов уточняется…';return;}
+  const scope=databaseScope().label;
+  const count=reports===1?'Будет удалён 1 отчёт':reports?'Будут удалены все '+reports.toLocaleString('ru-RU')+' '+reportNoun(reports):'Нет отчётов для удаления';
+  databaseDeleteScope.textContent=scope+' · '+count;
  }
  function deletionContext(){
   const rev=UI.revision,currentGeneration=generation,token=workspaceState()?.workspace_token;
@@ -513,31 +498,11 @@ function init(){
    const table=el('table',undefined,'saved-reports-table'),head=el('thead'),header=el('tr'),body=el('tbody');
    const pageChecks=new Map();
    if(hasBulkDeletion){
-    const cell=el('th',undefined,'report-select'),check=el('input');
-    cell.scope='col';check.type='checkbox';
-    check.setAttribute('aria-label','Выбрать все отчёты на этой странице');
-    check.title='Выбрать все отчёты на этой странице';
-    const label=el('label');label.append(check);cell.append(label);header.append(cell);
+    const cell=el('th',undefined,'report-select');
+    cell.scope='col';cell.setAttribute('aria-label','Выбор отчёта');header.append(cell);
     updatePageSelection=()=>{
-     let count=0;
-     for(const [id,input] of pageChecks){
-      input.checked=selectedReportIds.has(id);
-      if(input.checked)count++;
-     }
-     check.checked=pageChecks.size>0&&count===pageChecks.size;
-     check.indeterminate=count>0&&!check.checked;
-     check.disabled=deleteReportsBusy||!pageChecks.size;
+     for(const [id,input] of pageChecks)input.checked=selectedReportIds.has(id);
     };
-    check.addEventListener('change',()=>{
-     if(!current()||deleteReportsBusy){updatePageSelection?.();return;}
-     if(check.checked){
-      const additional=[...pageChecks.keys()].filter(id=>!selectedReportIds.has(id));
-      if(selectedReportIds.size+additional.length<=selectionLimit){
-       for(const id of additional)selectedReportIds.add(id);
-      }else UI.notice?.('Можно выбрать до '+selectionLimit+' отчётов.');
-     }else for(const id of pageChecks.keys())selectedReportIds.delete(id);
-     syncDeletionActions();
-    });
    }
    for(const title of [listKind?listKind[0]+' отчёт':'Период','Строки','Сумма','Замечания','Действие']){
     const th=el('th',title);th.scope='col';
@@ -1115,15 +1080,17 @@ function init(){
   const label=el('label','Листы для загрузки'),mode=el('select');mode.id='unifiedWideSheetMode';
   for(const [value,text] of [['auto','Все листы с единым списком'],['selected','Только отмеченные листы']]){const option=el('option',text);option.value=value;mode.append(option);}mode.value='auto';label.append(mode);root.append(label);
   mode.addEventListener('change',()=>{updateWideSheetSummary();changed();});
-  const summary=el('textarea',undefined,'wide-sheet-summary');summary.id='unifiedWideSheets';summary.rows=2;summary.readOnly=true;summary.setAttribute('aria-label','Отмеченные листы');root.append(summary);
+  const summary=el('textarea',undefined,'wide-sheet-summary');summary.id='unifiedWideSheets';summary.rows=1;summary.readOnly=true;summary.setAttribute('aria-label','Отмеченные листы');root.append(summary);
+  const list=el('div',undefined,'wide-sheet-list');root.append(list);
   for(const [i,sheet] of found.entries()){
    const row=el('div',undefined,'daily-sheet-option'),checkLabel=el('label',undefined,'checkline'),box=el('input');box.type='checkbox';box.id='unifiedWideSheet'+i;
    checkLabel.append(box,el('span',sheet.name));row.append(checkLabel);
-   const periodLabel=el('label','Даты дневных колонок'),period=el('select');period.id='unifiedWidePeriod'+i;
-   for(const [value,text] of [['dates','Даты указаны в Excel'],['q1','Последовательно: I квартал'],['q2','Последовательно: II квартал'],['q3','Последовательно: III квартал'],['q4','Последовательно: IV квартал'],['year','Последовательно: весь год']]){const option=el('option',text);option.value=value;period.append(option);}period.value='dates';periodLabel.append(period);row.append(periodLabel);
+   const periodLabel=el('label',undefined,'wide-sheet-period'),period=el('select');period.id='unifiedWidePeriod'+i;
+   period.setAttribute('aria-label','Даты дневных колонок · '+sheet.name);
+   for(const [value,text] of [['dates','Даты указаны в Excel'],['q1','I квартал подряд'],['q2','II квартал подряд'],['q3','III квартал подряд'],['q4','IV квартал подряд'],['year','Весь год подряд']]){const option=el('option',text);option.value=value;period.append(option);}period.value='dates';periodLabel.append(period);row.append(periodLabel);
    wideSheetRows.push({name:sheet.name,box,period});
    box.addEventListener('change',()=>{mode.value='selected';updateWideSheetSummary();changed();});
-   period.addEventListener('change',()=>{if(period.value!=='dates')yearDetails.open=true;box.checked=true;mode.value='selected';updateWideSheetSummary();changed();});root.append(row);
+   period.addEventListener('change',()=>{box.checked=true;mode.value='selected';updateWideSheetSummary();changed();});list.append(row);
   }
   const hint=el('p','Для последовательных колонок укажите год выше и квартал каждого отмеченного листа. Требуется ровно одна пара «Количество / Сумма» на каждый день; итог квартала по дням не распределяется. Даты и количество отчётов проверьте до сохранения.','muted small');hint.id='unifiedSequentialHint';root.append(hint);
   const wideMap=el('textarea');wideMap.id='unifiedWideMapping';wideMap.rows=3;wideMap.maxLength=8192;wideMap.placeholder='Ручные столбцы по листам: Имя листа; строка заголовка; работа; первое количество; итог количества; итог суммы';wideMap.addEventListener('input',changed);wideManual.replaceChildren(el('summary','Указать столбцы вручную'),wideMap);
@@ -1142,7 +1109,7 @@ function init(){
    $('importType').value=rule.type||'day';
    $('importWeek').value=rule.start||'';$('importMonth').value=(rule.start||'').slice(0,7);
    $('importFormat').value='daily-wide';
-   $('dailyYear').value=String(rule.year||'');yearDetails.open=!!rule.year;
+   $('dailyYear').value=String(rule.year||'');
    const available=new Set(found.map(sheet=>sheet.name));
    const mappings=Object.entries(rule.mappings||{});
    const missing=[...(rule.sheets||[]),...mappings.map(([name])=>name)].some(name=>!available.has(name));
@@ -1320,7 +1287,7 @@ function init(){
   if(importBusy||!sourcePath)return;importBusy=true;resetReview();importLock();const rev=UI.revision,ticket=sourceTicket,parameters=parameterTicket,epoch=generation;
   const assertCurrent=()=>{if(epoch!==generation||ticket!==sourceTicket||UI.revision!==rev||parameters!==parameterTicket)throw Error('Данные или файл изменились. Проверьте Excel заново.');};
   try{const wide=$('importFormat').value==='daily-wide';await refreshRuleContext(sourcePath,rev);assertCurrent();options=getOptions();const result=await (wide?api.nativeWideImportPreview(sourcePath,options):api.nativeLegacyImportPreview(sourcePath,options));assertCurrent();if(!result||typeof result.reviewToken!=='string'||!/^[a-f0-9]{64}$/.test(result.reviewToken))throw Error('Некорректный токен проверки импорта.');review=result;renderReview(result);sourceWasChecked=true;if(uploadMode==='quality'&&$('qualitySource').value==='pending'){syncQualityPeriods();void loadQuality();}}
-  catch(error){resetReview();if($('importFormat').value==='daily-wide'){if(/year|год/i.test(String(error.message||error)))yearDetails.open=true;else wideManual.open=true;}else if($('importAdvanced'))$('importAdvanced').open=true;const message='Не удалось проверить Excel: '+String(error.message||error);
+  catch(error){resetReview();if($('importFormat').value==='daily-wide'){if(!/year|год/i.test(String(error.message||error)))wideManual.open=true;}else if($('importAdvanced'))$('importAdvanced').open=true;const message='Не удалось проверить Excel: '+String(error.message||error);
    status('unifiedImportStatus',message);$('importPreview').replaceChildren();
    showOutcome('error','Файл требует исправления',message,[button('Изменить структуру',()=>{outcome.hidden=true;goToControl($('importType'));}),selectAnother()]);}
   finally{importBusy=false;importLock();}
@@ -1468,8 +1435,8 @@ function init(){
   closeReportRows(false);
   closeIssueDetail();
   selectedReportIds.clear();reportSummary=null;deletionPeriod=null;syncDeletionActions();
-  const databaseVisible=databaseSummary&&$('refNative')?.dataset.panel==='databases';
-  if(databaseVisible)void loadDatabaseSummary();
+  const databaseVisible=$('refNative')?.dataset.panel==='databases';
+  if(databaseVisible&&databaseDeleteScope)updateDatabaseDeleteScope();
   const folder=activeWorkspace();
   if(folder!==workspaceFolder){
    workspaceFolder=folder;sourceWasChecked=false;++sourceTicket;sourcePath=null;sourceFolderContext=null;sheets=[];wideSheetRows=[];
@@ -1481,7 +1448,7 @@ function init(){
  });
  async function refreshUpload(){if(uploadMode==='calendar')return loadCalendar();if(uploadMode==='list'&&reportListActive())return loadReports();if(uploadMode==='quality')return loadQuality();}
  UI.onView('upload',()=>openUploadView('import'));
- if(databaseSummary)UI.onView('databases',loadDatabaseSummary);
+ if(databaseDeleteScope)UI.onView('databases',updateDatabaseDeleteScope);
  importLock();formatChanged();folderControls();buildUploadLayout();status('unifiedImportStatus','');void openUploadView('import');
  window.unifiedReports.refresh=refreshUpload;window.unifiedReports.openView=openUploadView;
  window.unifiedReports.closeReportRows=closeReportRows;

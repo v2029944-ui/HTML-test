@@ -26,13 +26,6 @@
     </div>
     <p class="database-switch-note muted">При переключении базы отчёты остаются в исходной базе.</p>
   </div>
-  <section class="panel database-report-shortcut" aria-label="Сводка активной базы">
-    <div>
-      <p id="databaseReportSummary" role="status">Загрузка сводки…</p>
-      <p id="databaseReportCoverage" hidden><img src="assets/figma/database-warning.png" alt="" width="16" height="16"> Полнота периодов не подтверждена</p>
-    </div>
-    <button type="button" id="databaseReportList" class="button secondary">Открыть список отчётов →</button>
-  </section>
   <section class="panel" id="personalTransferPanel" hidden aria-labelledby="personalTransferHeading">
     <h2 id="personalTransferHeading">Перенос отчётов между базами</h2>
     <p class="muted">Отчёты копируются в выбранную базу. Перед записью создаётся проверенная резервная копия базы назначения.</p>
@@ -73,7 +66,7 @@
   </section>
   </div>
   <section class="panel danger"><h2>Массовое удаление отчётов</h2>
-    <p id="databaseDeleteScope" role="status">Загрузка сводки…</p>
+    <p id="databaseDeleteScope" role="status">Число отчётов уточняется…</p>
     <p class="muted">Группы, справочник, настройки и исходные файлы Excel сохранятся. Сначала будет показано подтверждение.</p>
     <button id="clearReports" type="button" class="button danger-button">Удалить все отчёты…</button>
   </section>

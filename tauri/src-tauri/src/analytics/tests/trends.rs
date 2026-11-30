@@ -553,6 +553,18 @@ fn work_tree_timeline_rolls_up_descendant_works_once_and_can_open_an_individual_
     assert_eq!(top_level.rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(),
         ["work:Outside", "group:root"]);
 
+    let roots = store.unified_work_picker_at_page(revision, "", None, 0, 1).unwrap();
+    assert_eq!(roots.total_rows, 2);
+    assert_eq!(roots.rows[0].key, "group:root");
+    assert!(roots.rows[0].has_children);
+    let next = store.unified_work_picker_at_page(revision, "", None, 1, 1).unwrap();
+    assert_eq!(next.rows[0].key, "work:Outside");
+    let children = store.unified_work_picker_at_page(revision, "", Some("group:root"), 0, 50).unwrap();
+    assert_eq!(children.rows[0].key, "group:branch");
+    assert_eq!(children.rows[0].ancestor_keys, ["group:root"]);
+    let search = store.unified_work_picker_at_page(revision, "Nested", None, 0, 50).unwrap();
+    assert_eq!(search.rows[0].key, "work:Nested");
+
     let selection = store.unified_selected_name_options(revision,
         &["group:root".into(), "group:leaf".into(), "work:Nested".into()]).unwrap();
     let counts = selection.work_counts.unwrap();

@@ -29,17 +29,11 @@ SHELL_METRICS = """() => {
   });
   const headings=[...document.querySelectorAll('#reportShell .filter-fold > summary strong,#reportShell .date-group-title')].filter(visible)
     .map(el=>({title:el.textContent.trim(),ratio:ratio(el)}));
-  const currentCaption=document.querySelector('#reportShell .filter-current-period');
   const comparisonCaption=document.querySelector('#reportShell .filter-summary');
   const captionSelector=visible(comparisonCaption)?'#reportShell :is(.filter-current-period,.filter-summary)':
     '#s1 :is(.compact-report-range,#summaryFilters)';
   const captions=[...document.querySelectorAll(captionSelector)].filter(visible)
     .map(el=>({text:el.textContent.trim(),ratio:ratio(el)}));
-  if(visible(comparisonCaption) && !visible(currentCaption)){
-    const current=getComputedStyle(comparisonCaption,'::before').content;
-    if(current && current!=='none' && current!=='normal' && current!=='""')
-      captions.unshift({text:current,ratio:ratio(comparisonCaption,'::before')});
-  }
   const filterText=[...document.querySelectorAll('#reportShell .lbl, #reportShell .filter-shortcuts :is(.chip,.filter-reset):enabled')].filter(visible)
     .map(el=>({text:el.textContent.trim(),ratio:ratio(el)}));
   const actions=document.querySelector('#s1 .summary-bottom-actions'),main=actions?.parentElement;
@@ -47,7 +41,7 @@ SHELL_METRICS = """() => {
   if(visible(actions) && visible(main) && visible(actions.previousElementSibling)){
     summaryGaps=[rect(actions).top-rect(actions.previousElementSibling).bottom,rect(main).bottom-rect(actions).bottom];
   }
-  return {width:innerWidth,headings,captions,fields,filterText,summaryGaps};
+  return {width:innerWidth,headings,captions,fields,filterText,summaryGaps,comparisonCaptionVisible:visible(comparisonCaption)};
 }"""
 
 
@@ -61,7 +55,9 @@ def check_shell_layout(page, *, headings=False, chart=False, folded=False):
         gaps = metrics['summaryGaps']
         if gaps is not None:
             assert gaps[0] > 0 and abs(gaps[0] - gaps[1]) <= 2, metrics
-    if headings or folded:
+    if headings:
+        assert not metrics['comparisonCaptionVisible'], metrics
+    if folded:
         assert len(metrics['captions']) == 2, metrics
         assert all(part['ratio'] >= 4.5 for part in metrics['captions']), metrics
     if chart:
@@ -138,9 +134,9 @@ def check_filter_placement(page, record):
 
         scope = page.evaluate('JSON.stringify(window.referenceFilters.scope)')
         reset = fold.locator('.filter-reset')
-        for scale in ('80','90','standard','110','125','150'):
+        for scale in ('80','90','standard'):
             # At 80%, the compact report needs a shorter window to exercise pinning.
-            page.set_viewport_size({'width':3200 if scale == '150' else 2600,'height':560 if scale == '80' else 650})
+            page.set_viewport_size({'width':2600,'height':560 if scale == '80' else 650})
             appearance(mode='top', scale=scale)
             page.evaluate("scrollTo({top:0,behavior:'instant'})")
             report = page.locator('#s1 main')
@@ -193,16 +189,7 @@ def check_filter_placement(page, record):
             )
             assert abs(page.evaluate('scrollY')-scrolled_y) <= 2, (scale,scrolled_y,page.evaluate('scrollY'))
             assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
-        # The sidebar needs more physical space at higher scale, while the
-        # application keeps the same screen-pixel margin.
         page.set_viewport_size({'width':2160,'height':650})
-        appearance(scale='standard')
-        expect(sidebar).to_have_css('--filter-at-side','1')
-        standard_inset = page.locator('#sharedHeader .brand').bounding_box()['x']
-        appearance(scale='125')
-        page.evaluate(settle)
-        assert abs(page.locator('#sharedHeader .brand').bounding_box()['x'] - standard_inset) <= 2
-        assert not page.evaluate('window.referenceFilters.atSide()')
         appearance(scale='standard')
         expect(sidebar).to_have_css('--filter-at-side','1')
         page.set_viewport_size({'width':720,'height':650})

@@ -432,13 +432,9 @@ async fn native_analysis_index_page(
                     return Err("Analysis indexing batch must contain 1..=20 reports".into());
                 }
                 let store = routed_storage;
-                let filter = ReadFilter {
-                    report_type: Some(report_type),
-                    ..Default::default()
-                };
-                let headers = store.report_page(
+                let headers = store.startup_report_page(
                     revision,
-                    &filter,
+                    report_type,
                     after
                         .as_ref()
                         .map(|cursor| (cursor.start.as_str(), cursor.id.as_str())),

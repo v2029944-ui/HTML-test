@@ -72,7 +72,9 @@
   }
 
   function disclosures() {
-    byId('refRoot').toggleAttribute('data-tools-open', Boolean(panel));
+    const inline = active === 's1' && analyticsTabs.includes(panel);
+    byId('refRoot').toggleAttribute('data-summary-analytics', inline);
+    byId('refRoot').toggleAttribute('data-tools-open', Boolean(panel) && !inline);
     byId('refRoot').toggleAttribute('data-management-open', management.includes(panel));
     byId('refSettings').setAttribute('aria-expanded', String(Boolean(settingsReturn)));
     const nav = byId('sharedHeader').querySelectorAll('.main-nav button');
@@ -80,6 +82,13 @@
       if (!settingsReturn && !management.includes(panel) && active === ['s1','s2'][index]) tab.setAttribute('aria-current', 'page');
       else tab.removeAttribute('aria-current');
     }
+  }
+
+  function restoreScroll(y) {
+    const change = panelChange;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (change === panelChange) window.scrollTo(0, y);
+    }));
   }
 
   function closePanel(restoreFocus = true) {
@@ -94,10 +103,7 @@
         returnPanel = previous.returnPanel;
         panelOpener = previous.panelOpener;
         if (previous.opener?.isConnected) previous.opener.focus({preventScroll:true});
-        const change = panelChange;
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-          if (change === panelChange) window.scrollTo(0, previous.scrollY);
-        }));
+        restoreScroll(previous.scrollY);
         return;
       }
     }
@@ -107,6 +113,7 @@
       returnPanel = null;
       openPanel(previous.key);
       if (previous.opener.isConnected) previous.opener.focus({preventScroll:true});
+      restoreScroll(previous.scrollY);
       return;
     }
     returnPanel = null;
@@ -117,14 +124,8 @@
     byId('toolsPage').style.removeProperty('min-block-size');
     delete byId('refNative').dataset.panel;
     disclosures();
+    if (restoreFocus && active === 's1') openPanel(analyticsTab, null, false);
     if (restoreFocus && panelOpener?.isConnected) panelOpener.focus({preventScroll: true});
-  }
-
-  function scrollToPanel(change) {
-    // The filter disclosure updates its sticky height through ResizeObserver.
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (change === panelChange) byId('toolsPage').scrollIntoView({block:'start'});
-    }));
   }
 
   function openPanel(key, opener, moveFocus = true) {
@@ -139,7 +140,7 @@
       byId('refRoot').dataset.settingsPage = 'true';
       returnPanel = null;
     } else if (opener && !settingsReturn) {
-      returnPanel = panel && tools.contains(opener) ? {key: panel, opener} : null;
+      returnPanel = panel && tools.contains(opener) ? {key: panel, opener, scrollY: window.scrollY} : null;
       if (!returnPanel) panelOpener = opener;
       if (!window.referenceFilters.atSide()) window.referenceFilters.closeFilters();
     }
@@ -168,14 +169,16 @@
     for (const tab of nav.children) tab.setAttribute('aria-pressed', String(tab.dataset.section === key));
     nav.hidden = key === 'changes' || key === 'overviewPanel';
     const title = byId('toolsTitle');
+    const inline = active === 's1' && analyticsTabs.includes(key);
     if (manage || analyticsTabs.includes(key)) {
       title.setAttribute('role', 'heading');
-      title.setAttribute('aria-level', '1');
+      title.setAttribute('aria-level', inline ? '2' : '1');
     } else {
       title.removeAttribute('role');
       title.removeAttribute('aria-level');
     }
-    title.textContent = manage ? sections[key] :
+    title.textContent = inline ? 'Подробная аналитика' :
+      manage ? sections[key] :
       key === 'changes' ? 'История соседних периодов' :
       key === 'overviewPanel' ? 'Сводка' :
       byId(key)?.querySelector('h2')?.textContent || sections[key];
@@ -190,11 +193,12 @@
 
   function navigate(id) {
     if (id !== 's1' && id !== 's2') return;
-    if (panel) closePanel(false);
+    if (panel && (settingsReturn || id !== 's1' || active !== 's1' || !analyticsTabs.includes(panel))) closePanel(false);
     active = id;
     byId('s1').hidden = id !== 's1';
     byId('s2').hidden = id !== 's2';
     disclosures();
+    if (active === 's1' && !panel) openPanel(analyticsTab, null, false);
     window.referenceResults.setScreen(active);
     window.scrollTo(0, 0);
   }
@@ -212,12 +216,10 @@
     document.addEventListener('keydown', event => {
       if (!(event.ctrlKey || event.metaKey) || event.code !== 'KeyP' || event.shiftKey || event.altKey ||
           byId(active).hidden || byId('sheet').open || document.querySelector('dialog[open]') ||
-          panel) return;
+          (panel && !root.hasAttribute('data-summary-analytics'))) return;
       event.preventDefault();
       byId(active).querySelector('[data-print-report]')?.click();
     });
-    const toolsHeader=tools.querySelector('header');
-    new ResizeObserver(()=>tools.style.setProperty('--management-header-height',toolsHeader.offsetHeight+'px')).observe(toolsHeader);
     const native = byId('refNative');
     let plotWidth = 0;
     new ResizeObserver(([entry]) => {
@@ -233,13 +235,6 @@
     header.querySelectorAll('.main-nav button').forEach((tab, i) =>
       tab.addEventListener('click', () => navigate(i ? 's2' : 's1')));
     byId('refImport').addEventListener('click', event => openPanel('upload', event.currentTarget));
-    byId('databaseReportList').addEventListener('click', event => {
-      openPanel('upload', event.currentTarget);
-      // Activation queues the normal upload view first. Then choose the saved report list.
-      queueMicrotask(() => {
-        if (panel === 'upload') void window.unifiedReports.openView('list');
-      });
-    });
     const summaryLayout = byId('summaryLayout');
     byId('summaryFilters').addEventListener('click', () => window.referenceFilters.openFilters());
     summaryLayout.addEventListener('click', () => {
@@ -250,15 +245,6 @@
     });
     byId('refSettings').addEventListener('click', event => settingsReturn ? closePanel() : openPanel('storage', event.currentTarget));
     byId('referenceAdjacentHistory')?.addEventListener('click', event => openPanel('changes', event.currentTarget));
-    byId('refAnalytics').addEventListener('click', event => {
-      if (!analyticsTabs.includes(panel) || !byId('advancedAnalytics').open || tools.hidden) {
-        openPanel(analyticsTab, event.currentTarget);
-      } else {
-        if (!window.referenceFilters.atSide()) window.referenceFilters.closeFilters();
-        byId('toolsTitle').focus({preventScroll:true});
-        scrollToPanel(panelChange);
-      }
-    });
     byId('backBtn').addEventListener('click', () => {
       if(!window.unifiedReports?.closeReportRows?.())closePanel();
     });
@@ -278,7 +264,7 @@
         disclosure.querySelector(':scope > summary')?.focus({preventScroll:true});
         event.preventDefault();
       } else if (panel && tools.contains(event.target) &&
-          (!analyticsTabs.includes(panel) || event.target === byId('toolsTitle'))) {
+          (!analyticsTabs.includes(panel) || (!root.hasAttribute('data-summary-analytics') && event.target === byId('toolsTitle')))) {
         closePanel();
         event.preventDefault();
       }
