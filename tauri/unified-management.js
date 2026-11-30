@@ -944,7 +944,7 @@ function init(){
    editorOpener=null;opener.focus({preventScroll:true});
   }
  });
- auditPanel.addEventListener('toggle',()=>{if(auditPanel.open){showWorkMode('audit');if(exchange&&valid(revision)&&!coverage.textContent)void readGroupTotals(revision);return load(audit);}});
+ auditPanel.addEventListener('toggle',()=>{if(auditPanel.open){showWorkMode('audit');return load(audit);}});
  function readGroupTotals(expected){
   const generation=U.generation;
   return api.unifiedManagementPage(expected,'works','',null,0,1).then(result=>{
@@ -960,14 +960,14 @@ function init(){
  });
  U.onSnapshot(snapshot=>{
   if(editorDialog?.open&&editorRevision!==snapshot?.revision)editorDialog.close();
-  auditSelected.clear();markedGroups.clear();selectingGroups=false;revision=Number.isSafeInteger(snapshot?.revision)?snapshot.revision:null;editTicket++;editing=null;selected=new Set();resetCatalogEditor();for(const p of pages)clear(p);found.textContent='';coverage.textContent='';$('catalogStatus').textContent='';$('groupAuditCoverage').textContent=U.scope?'':auditEmptyPeriod;organizationFields();lock();if(active&&valid(revision)){void reloadGroups();if(auditPanel.open)void load(audit);else if(!exchange||editor.open)void load(works);if(auditPanel.open)void readGroupTotals(revision);if(catalogPanel.open)void load(catalog);}});
+  auditSelected.clear();markedGroups.clear();selectingGroups=false;revision=Number.isSafeInteger(snapshot?.revision)?snapshot.revision:null;editTicket++;editing=null;selected=new Set();resetCatalogEditor();for(const p of pages)clear(p);found.textContent='';coverage.textContent='';$('catalogStatus').textContent='';$('groupAuditCoverage').textContent=U.scope?'':auditEmptyPeriod;organizationFields();lock();if(active&&valid(revision)){void reloadGroups();if(auditPanel.open)void load(audit);else if(!exchange||editor.open)void load(works);if(exchange||auditPanel.open)void readGroupTotals(revision);if(catalogPanel.open)void load(catalog);}});
  U.onView('groups',()=>{
   active=true;
   if(valid(revision))void reloadGroups(groups.offset);
   if(valid(revision)){
    if(auditPanel.open)void load(audit,audit.offset);
    else if(!exchange||editor.open)void load(works,works.offset);
-   if(!coverage.textContent&&(auditPanel.open||(!exchange&&workSearch.value.trim())))void readGroupTotals(revision);
+   if(!coverage.textContent&&(exchange||auditPanel.open||workSearch.value.trim()))void readGroupTotals(revision);
    if(catalogPanel.open)void load(catalog);
   }
  });U.onView('storage',()=>{organizationFields();});
