@@ -565,6 +565,35 @@ fn reference_usual_calculates_deviation_for_partial_current_and_historical_windo
 }
 
 #[test]
+fn reference_usual_total_compares_priced_rows_across_multiple_works() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().join("store")).unwrap();
+    let days = [("2024-01-01", 10), ("2024-01-02", 10), ("2024-01-03", 20)];
+    let reports: Vec<_> = days.iter().map(|(day, rate)| {
+        json!({"id":day,"type":"day","start":day,"end":day,"organizations":["A"],"rows":[
+            {"organization":"A","work":"Первая работа","count":1,"amount":rate},
+            {"organization":"A","work":"Вторая работа","count":2,"amount":rate * 2},
+            {"organization":"A","work":"Без суммы","count":10,"amount":null}
+        ]})
+    }).collect();
+    store.save(json!({"reports":reports,"settings":{"orgNames":["A","B","C","D"],"groups":[],"catalog":[]}})).unwrap();
+    let revision = store.revision().unwrap();
+    for (day, _) in days { store.analysis_index_report(day, revision).unwrap(); }
+    store.analysis_index_settings(revision).unwrap();
+    let scope = partial_pattern_scope(&store, revision);
+    let q = ChangeQuery { from: "2024-01-03".into(), to: "2024-01-03".into(), ..query() };
+    let options = UnifiedPatternOptions { search: String::new(), status: "all".into(), range_window: true, baseline: None };
+    let page = store.unified_pattern_page_at_page(revision, &scope, &q, None, "usual", 2, &options, 0).unwrap();
+    assert_eq!(page.used, 2);
+    let total = page.rows.iter().find(|row| row["key"].is_null()).unwrap();
+    assert_eq!(total["average"]["base"], 10.);
+    assert_eq!(total["average"]["current"], 20.);
+    assert_eq!(total["average"]["delta"], 10.);
+    let unknown = page.rows.iter().find(|row| row["name"] == "Без суммы").unwrap();
+    assert!(unknown["average"]["delta"].is_null());
+}
+
+#[test]
 fn reference_usual_classifies_decimal_thresholds_and_equivalent_totals() {
     let dir = tempdir().unwrap();
     let store = Storage::new(dir.path().join("store")).unwrap();

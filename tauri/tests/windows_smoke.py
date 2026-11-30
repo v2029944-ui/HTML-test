@@ -300,7 +300,7 @@ def navigate(page, section):
     if key == 'overviewPanel':
         page.locator('#sharedHeader .main-nav button').first.click()
         page.evaluate("""() => window.referenceDesktop.openPanel(
-            'overviewPanel', document.getElementById('refAnalytics'))""")
+            'overviewPanel', document.querySelector('#sharedHeader .main-nav button'))""")
         expect(page.locator('#refNative')).to_have_attribute('data-panel','overviewPanel')
         expect(page.locator('#overviewPanel')).to_be_visible()
         return
@@ -319,9 +319,7 @@ def navigate(page, section):
         if key in ('upload', 'groups', 'databases', 'storage'):
             page.locator('#refImport' if key == 'upload' else '#refSettings').click()
         else:
-            if not page.locator('#refAnalytics').is_visible():
-                page.locator('#sharedHeader .main-nav button').first.click()
-            page.locator('#refAnalytics').click()
+            page.locator('#sharedHeader .main-nav button').first.click()
     if tab.get_attribute('aria-pressed') != 'true':
         tab.click()
     expect(tab).to_have_attribute('aria-pressed', 'true')
@@ -417,15 +415,15 @@ def check_runtime(page):
         assert len(colors) == len(set(colors)) == 3
         palette.select_option(original_palette)
     preset = page.locator('#appearancePreset')
-    design = page.locator('#appearanceDesign')
+    expect(page.locator('#appearanceDesign')).to_have_count(0)
     saved_theme = page.locator('#appearanceTheme').input_value()
     preset.select_option('paper')
     expect(palette).to_have_value('paper')
-    expect(design).to_have_value('paper')
+    expect(page.locator('#refRoot')).to_have_attribute('data-design', 'paper')
     expect(page.locator('#appearanceDescription')).to_contain_text('Терракотовый и оливковый')
-    design.select_option('compact')
+    palette.select_option('minimal')
     expect(preset).to_have_value('custom')
-    design.select_option('paper')
+    palette.select_option('paper')
     expect(preset).to_have_value('paper')
     expect(page.locator('#appearanceTheme')).to_have_value(saved_theme)
     targets = page.locator('#refSettings, #checkAppUpdate')
@@ -433,7 +431,7 @@ def check_runtime(page):
     heights = 'nodes => nodes.map(node => node.getBoundingClientRect().height)'
     standard = targets.evaluate_all(heights)
     assert min(standard) > 0
-    for percent in (80, 90, 110, 125, 150):
+    for percent in (80, 90):
         page.locator(f'input[name="appearanceSizeChoice"][value="{percent}"]').check()
         expect(page.locator('#refRoot')).to_have_attribute('data-ui-size', str(percent))
         assert page.evaluate("localStorage.getItem('work-reports-ui-size-v1')") == str(percent)
@@ -441,12 +439,11 @@ def check_runtime(page):
             assert abs(actual - baseline * percent / 100) <= 1, (percent, actual, baseline)
     page.locator('input[name="appearanceSizeChoice"][value="standard"]').check()
     page.locator('input[name="appearanceThemeChoice"][value="dark"]').check()
-    page.locator('#appearancePalette').select_option('paper')
-    page.locator('#appearanceDesign').select_option('compact')
-    page.locator('input[name="appearanceSizeChoice"][value="110"]').check()
+    page.locator('#appearancePreset').select_option('paper')
+    page.locator('input[name="appearanceSizeChoice"][value="90"]').check()
     assert page.evaluate('''() => {
       const {theme,palette,design,uiSize}=document.documentElement.dataset;
-      return [theme,palette,design,uiSize].join('/')==='dark/paper/compact/110';
+      return [theme,palette,design,uiSize].join('/')==='dark/paper/paper/90';
     }''')
     check_caption_colors(page)
     check_palette_contrast(page)
@@ -533,8 +530,6 @@ def set_folder(page, folder, filenames):
 
 
 def set_calendar_field(page, field_id, value):
-    if field_id == 'dailyYear' and not page.locator('#unifiedYearDetails').evaluate('node=>node.open'):
-        page.locator('#unifiedYearDetails > summary').click()
     field = page.locator('#' + field_id)
     trigger = page.locator('#' + field_id + 'Calendar')
     expect(field).to_be_hidden()
@@ -1706,9 +1701,10 @@ def check_delete_without_backup(page, temporary, confirmations):
     files={p.name for p in database.parent.glob('*.sqlite3')}
     stored=backup_contents(database)
     navigate(page,'databases')
-    expect(page.locator('#databaseReportSummary')).to_contain_text('Личная база · ')
+    expect(page.locator('#databaseDeleteScope')).to_contain_text('Личная база · ')
     expect(page.locator('#databases #unifiedSavedReports')).to_have_count(0)
-    page.locator('#databaseReportList').click()
+    navigate(page,'upload')
+    page.locator('#unifiedUploadList').click()
     expect(page.locator('#unifiedUploadList')).to_have_attribute('aria-pressed','true')
     loaded=page.locator('#uploadedReports')
     if not loaded.evaluate('node=>node.open'):

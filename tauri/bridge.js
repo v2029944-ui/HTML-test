@@ -167,6 +167,8 @@
     unifiedPeriodOptions:(revision,reportType,grouping=null,after=null,limit=100,weekCalendarMonth=null)=>tracked('unified_period_options',{revision,reportType,grouping,after,limit,weekCalendarMonth},'reads'),
     unifiedNameOptions:(revision,search='',after=null,limit=50)=>tracked('unified_name_options',{revision,search,after,limit},'reads'),
     unifiedSelectedNameOptions:(revision,selectedKeys)=>tracked('unified_name_options',{revision,search:'',after:null,limit:50,selectedKeys},'reads'),
+    unifiedWorkPickerAtPage:(revision,search,pageIndex,parentKey=null)=>tracked(
+      'unified_name_options',{revision,search,pageIndex,parentKey,limit:50,workPicker:true},'reads'),
     unifiedGroupChildrenAtPage:(revision,parentKey,pageIndex)=>tracked('unified_name_options',{revision,search:'',limit:50,pageIndex,parentKey},'reads'),
     unifiedNameOptionsAtPage:(revision,search='',pageIndex=0,limit=50,allSeries=false)=>tracked('unified_name_options',{revision,search,after:null,limit,pageIndex,...(allSeries?{allSeries:true}:{})},'reads'),
     unifiedChangesPage:(request,options,after=null)=>tracked('unified_changes_page',{request,options,after},'reads'),

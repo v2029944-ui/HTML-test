@@ -145,9 +145,9 @@ function buildUnified(source){
   const select=new RegExp('<label>[^<]+<select id="'+id+'"[^>]*>[\\s\\S]*?</select></label>');
   if(!select.test(html))throw Error('Original historical period control changed: '+id);
   const baseline=id==='regularityGap'?'<label><input type="checkbox" id="regularityUseBaseline" checked> Сравнить с выбранным базовым периодом</label>':'';
-  html=html.replace(select,`<div class="pattern-window"><label>${label}<input id="${id}" type="number" min="1" max="120" step="1" value="4" title="${help}"></label>
-    <div class="button-row"><button id="${id}4" type="button" class="button secondary" aria-label="${label}: 4">4</button>
-    <button id="${id}8" type="button" class="button secondary" aria-label="${label}: 8">8</button></div></div>${baseline}`);
+  const presets=id==='usualWindow'?`<div class="button-row"><button id="${id}4" type="button" class="button secondary" aria-label="${label}: 4">4</button>
+    <button id="${id}8" type="button" class="button secondary" aria-label="${label}: 8">8</button></div>`:'';
+  html=html.replace(select,`<div class="pattern-window"><label>${label}<input id="${id}" type="number" min="1" max="120" step="1" value="4" title="${help}"></label>${presets}</div>${baseline}`);
  }
  html=html.replace('прошло 4 или 8 полных периодов подряд','прошло указанное число периодов подряд с доступными отчётами');
 
@@ -170,13 +170,22 @@ function buildUnified(source){
  // The desktop controller supplies the entire selection caption.
  html=html.replace('Выбрано: <span id="categoryCount"', '<span id="categoryCount"');
 
- // Extend the shared preference only in the installed application.
- const desktopSizes=['80','90','standard','110','125','150'];
+ // Offer only the installed application's supported display scales.
+ const desktopSizes=['80','90','standard'];
  script=script.replace("const UI_SIZES=['standard','large','xlarge'];", 'const UI_SIZES='+JSON.stringify(desktopSizes)+';')
-  .replace("function uiSizePreference(value){","function uiSizePreference(value){if(value==='large')return '110';if(value==='xlarge')return '125';");
+  .replace(",designSelect=$('appearanceDesign')","")
+  .replace('designSelect.value=design;','')
+  .replace("'. Дизайн: '+designSelect.selectedOptions[0].textContent+",'')
+  .replace("  designSelect.addEventListener('change',()=>{design=designSelect.value;apply();save();});\n",'');
+ if(script.includes('designSelect'))throw Error('Unexpected desktop design control binding');
  const sizeSelect=/<select id="appearanceSize">[\s\S]*?<\/select>/;
- if(!sizeSelect.test(html))throw Error('Missing desktop scale selector');
- html=html.replace(sizeSelect,'<select id="appearanceSize">'+desktopSizes.map(size=>'<option value="'+size+'">'+(size==='standard'?'100':size)+'%</option>').join('')+'</select>');
+ const appearanceScale=/<fieldset class="appearance-category appearance-size">[\s\S]*?<\/fieldset>/;
+ const appearanceDesign=/<label>Дизайн<select id="appearanceDesign">[\s\S]*?<\/select><\/label>/;
+ const appearancePreview=/<div class="appearance-preview">[\s\S]*?(<p id="appearanceDescription"[^>]*><\/p>)<\/div>/;
+ if(![sizeSelect,appearanceScale,appearanceDesign,appearancePreview].every(pattern=>pattern.test(html)))throw Error('Missing desktop appearance settings');
+ const desktopScale='<select id="appearanceSize">'+desktopSizes.map(size=>'<option value="'+size+'">'+(size==='standard'?'100':size)+'%</option>').join('')+'</select>';
+ html=html.replace(appearanceDesign,()=>'<label>Масштаб интерфейса'+desktopScale+'</label>')
+  .replace(appearancePreview,'$1');
  const importFields=/<label>Формат Excel<select id="importFormat">[\s\S]*?<\/label>\s*<label>Тип отчётов<select id="importType">[\s\S]*?<\/label>/;
  if(!importFields.test(html))throw Error('Original Excel period and layout fields changed');
  html=html.replace(importFields,`<label>Период отчёта<select id="importType"><option value="day">День</option><option value="week" selected>Неделя</option><option value="month">Месяц</option></select></label>
@@ -342,9 +351,7 @@ function buildUnified(source){
  const filterSetting='<label class="placement-setting"><span id="filterPlacementLabel">Закреплять фильтр слева</span>'+
   '<input type="checkbox" role="switch" id="appearanceFilterPlacement" aria-labelledby="filterPlacementLabel" aria-describedby="filterPlacementHint">'+
   '<small class="muted" id="filterPlacementHint"><span class="when-unpinned">Выключено: фильтр сверху. При включении размещается слева, если хватает места.</span><span class="when-pinned">Включено: фильтр слева, если хватает места. В узком окне фильтр сверху.</span></small></label>';
- const appearanceScale='<fieldset class="appearance-category appearance-size"><legend>Размер интерфейса</legend>';
- if(!html.includes(appearanceScale))throw Error('Missing desktop appearance settings');
- html=html.replace(appearanceScale,()=>filterSetting+appearanceScale.replace('Размер интерфейса','Масштаб интерфейса'));
+ html=html.replace(appearanceScale,()=>filterSetting);
  const storageView='<section id="storage" class="view">';
  html=html.replace('<div id="groupAuditResults"></div>','<div id="groupAuditResults"></div><div class="audit-load-error" id="groupAuditError" hidden><p>Не удалось загрузить результаты проверки</p><p class="muted small" role="alert"></p><button type="button" class="button secondary" id="groupAuditRetry">Повторить загрузку</button></div>');
  const uploadView='<section id="upload" class="view">';

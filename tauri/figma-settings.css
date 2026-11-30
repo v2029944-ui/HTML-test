@@ -19,7 +19,7 @@
  gap:var(--settings-gap);
  margin:20px 0 var(--settings-gap);
 }
-#refNative #storage :is(.appearance-category,.placement-setting,.appearance-preview,.panel:has(> #organizationFields)) {
+#refNative #storage :is(.appearance-category,.placement-setting,.panel:has(> #organizationFields)) {
  min-inline-size:0;
  border:1px solid var(--desktop-panel-border);
  border-radius:var(--settings-radius);
@@ -28,7 +28,6 @@
 }
 #refNative #storage .appearance-category {
  display:block;
- min-height:312px;
  padding:18px var(--settings-inset);
 }
 #refNative #storage .appearance-category > legend {
@@ -69,7 +68,9 @@
  font-weight:400;
 }
 @supports (appearance:base-select) {
- #refNative #storage .appearance-grid select {display:inline-flex;align-items:center;padding-block:0}
+ #refNative #storage .appearance-grid select {
+  display:flex;align-items:center;line-height:20px;padding-block:11px;
+ }
 }
 #refNative #storage .appearance-choices {
  gap:4px;
@@ -87,6 +88,12 @@
  font-size:14px;
  line-height:20px;
  border-radius:6px;
+}
+#refNative #storage .appearance-choices:has([name="appearanceThemeChoice"]) {
+ display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:fit-content;max-width:100%;
+}
+#refNative #storage .appearance-choices:has([name="appearanceThemeChoice"]) label span {
+ width:100%;height:auto;min-height:32px;min-width:0;text-align:center;overflow-wrap:anywhere;
 }
 #refNative #storage .appearance-choices input:checked + span {font-weight:600}
 #refRoot[data-theme="light"] #storage .appearance-choices:has([name="appearanceThemeChoice"]) input:checked + span {
@@ -124,51 +131,7 @@
  }
  #refNative #storage #appearanceFilterPlacement:not(:checked)::before {display:none}
 }
-#refNative #storage .appearance-size {
- min-height:112px;
- padding-block:15px;
-}
-#refNative #storage .appearance-size .appearance-grid {max-width:none}
-#refNative #storage .appearance-size > legend {font-size:18px;line-height:26px;margin-bottom:16px}
-#refNative #storage .appearance-preview {
- min-height:134px;
- padding:15px var(--settings-inset);
-}
-#refNative #storage .appearance-preview > strong {
- font-size:14px;
- font-weight:400;
- line-height:20px;
- color:var(--muted);
-}
-#refNative #storage .appearance-preview .preview-table {
- display:flex;
- flex-direction:column-reverse;
- gap:10px;
- margin:20px 0 0;
- width:100%;
-}
-#refNative #storage .preview-table tr {
- display:grid;
- grid-template-columns:minmax(0,1fr) minmax(76px,12.3%);
- gap:16px;
-}
-#refNative #storage .appearance-preview .preview-table :is(th,td) {
- padding:0;
- width:auto;
- min-width:0;
- text-align:start;
- font-size:18px;
- font-weight:400;
- line-height:26px;
-}
-#refNative #storage .appearance-preview .preview-table th {
- font-size:13px;
- line-height:19px;
- color:var(--muted);
-}
-#refNative #storage .appearance-preview .preview-table :is(th,td):last-child {text-align:start;width:auto}
-#refNative #storage .appearance-preview .preview-table td:last-child {font-weight:600}
-#refNative #storage :is(.appearance-category > p,.appearance-size .appearance-choices legend,#appearanceDescription,.preview-examples) {
+#refNative #storage :is(.appearance-category > p,#appearanceDescription) {
  position:absolute;
  inline-size:1px;
  block-size:1px;
@@ -213,9 +176,7 @@
 }
 @container (max-width:640px) {
  #refNative #storage .appearance-categories {grid-template-columns:minmax(0,1fr);gap:16px}
- #refNative #storage .appearance-category {min-height:0}
  #refNative #storage .appearance-category,
- #refNative #storage .appearance-preview,
  #refNative #storage .placement-setting,
  #refNative #storage .panel:has(> #organizationFields) {padding-inline:15px}
  #refNative #storage #organizationFields {grid-template-columns:minmax(0,1fr)}

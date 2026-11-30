@@ -22,11 +22,14 @@ test('installed reference screens and detail tools share the same native forms',
   }
 });
 
-test('preset precedes its design and palette controls in standalone and installed settings', () => {
-  for (const markup of [original,html]) {
-    const fields = Array.from(markup.matchAll(/<select id="appearance(Preset|Design|Palette|Theme)">/g), match => match[1]);
-    assert.deepEqual(fields,['Preset','Design','Theme','Palette']);
+test('desktop scale shares the design card while classic appearance controls remain available', () => {
+  function fields(markup) {
+    return Array.from(markup.matchAll(/<select id="appearance(Preset|Design|Palette|Theme|Size)">/g), match => match[1]);
   }
+  assert.deepEqual(fields(original),['Preset','Design','Theme','Palette','Size']);
+  assert.deepEqual(fields(html),['Preset','Size','Theme','Palette']);
+  assert.match(html, /<legend>Дизайн интерфейса<\/legend>(?:(?!<\/fieldset>)[\s\S])*id="appearanceSize"/);
+  assert.doesNotMatch(html, /<div class="appearance-preview">|<fieldset class="appearance-category appearance-size">/);
 });
 
 test('desktop starts in reference colors and honors previously selected appearance', () => {
@@ -45,17 +48,18 @@ test('main change metric is read only and neighboring periods have a distinct he
  assert.match(html,/<div class="changes-heading"><h2[^>]*>Значимые изменения<\/h2>/);
 });
 
-test('desktop compact scales match the picker and keep existing preference values', () => {
+test('desktop keeps compact scales and normalizes old larger sizes to 100%', () => {
   const context = {window:{}};
   vm.runInNewContext(script, context);
   const options = html.match(/<select id="appearanceSize">([\s\S]*?)<\/select>/)[1];
   const values = Array.from(options.matchAll(/value="([^"]+)"/g), match => match[1]);
-  assert.deepEqual(values, ['80', '90', 'standard', '110', '125', '150']);
+  assert.deepEqual(values, ['80', '90', 'standard']);
   for (const value of values) {
     assert.equal(vm.runInNewContext(`uiSizePreference(${JSON.stringify(value)})`, context), value);
   }
-  assert.equal(vm.runInNewContext('uiSizePreference("large")', context), '110');
-  assert.equal(vm.runInNewContext('uiSizePreference("xlarge")', context), '125');
+  for (const previous of ['large','xlarge','110','125','150']) {
+    assert.equal(vm.runInNewContext(`uiSizePreference(${JSON.stringify(previous)})`, context), 'standard');
+  }
   assert.equal(vm.runInNewContext('uiSizePreference(null)', context), 'standard');
   assert.equal(html.split('id="appVersion"').length - 1, 1);
   assert.match(html, /id="onlineUpdates"[^>]*>[\s\S]*?Приложение и обновления<\/h2>\s*<span id="appVersion"/);

@@ -444,6 +444,9 @@ fn usual_row(
     available: bool,
     percent: f64,
 ) -> Result<Value, String> {
+    // The total follows the summary's ratio of sums of priced rows over the selection.
+    // Individual rows still require a matching original work for partial averages.
+    let selection_total = available && key.is_empty();
     let (
         base_count_sum, strict_priced_count, strict_amount, strict_samples, base_known_amount,
         base_paired_count, base_work, known_samples, current_count, current_amount,
@@ -463,7 +466,7 @@ fn usual_row(
                 coalesce(SUM(amount),0) AS strict_amount,
                 ?2-COUNT(*) FILTER(WHERE amount IS NULL) AS strict_samples,
                 CASE WHEN COUNT(*)<?2 THEN COALESCE(SUM(known_amount),0) ELSE SUM(known_amount) END AS known_amount,
-                CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN SUM(paired_count) END AS paired_count,
+                CASE WHEN ?3 OR (COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work)) THEN SUM(paired_count) END AS paired_count,
                 CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END AS source_work,
                 ?2-COUNT(*) FILTER(WHERE known_amount IS NULL) AS known_samples
             FROM historical
@@ -471,11 +474,11 @@ fn usual_row(
             SELECT coalesce(SUM(count),0) AS count,
                 CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END AS amount,
                 SUM(known_amount) AS known_amount,
-                CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN SUM(paired_count) END AS paired_count,
+                CASE WHEN ?3 OR (COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work)) THEN SUM(paired_count) END AS paired_count,
                 CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END AS source_work
             FROM adv_combined JOIN adv_dates USING(label) WHERE key=?1 AND slot=1 AND observed
          ) SELECT baseline.*, current.* FROM baseline CROSS JOIN current",
-        params![key, previous],
+        params![key, previous, selection_total],
         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,
                  r.get(8)?,r.get(9)?,r.get(10)?,r.get(11)?,r.get(12)?)),
     ).map_err(err)?;
@@ -498,7 +501,7 @@ fn usual_row(
     };
     let enough = |n| !available || n >= 2;
     let same_work = base_work.as_ref().zip(current_work.as_ref()).is_some_and(|(b, a)| b == a);
-    let comparable_average = comparable_averages(&base_money, &current, same_work)
+    let comparable_average = comparable_averages(&base_money, &current, selection_total || same_work)
         .map(|(_, value)| value).filter(|_| enough(samples));
     Ok(json!({
         "count": usual_metric(base_count, current.count.filter(|_| enough(previous)), current.count, previous, percent)?,

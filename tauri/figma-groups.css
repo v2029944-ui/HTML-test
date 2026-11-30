@@ -69,9 +69,14 @@
 #refNative #groupWorkspace .group-removal h3 {font-size:1.125rem}
 #refNative #groupWorkspace #groupExchange {position:relative}
 #refNative #groupExchange > summary {
+ display:inline-flex;align-items:center;gap:.55rem;
  list-style:none;padding:.6rem .75rem;margin:0;border:0;color:var(--accent);font-size:.875rem;
 }
-#refNative #groupExchange > summary::after {content:'⌄';margin-inline-start:.55rem}
+#refNative #groupExchange > summary::after {
+ content:'';inline-size:.45em;block-size:.45em;margin:0;
+ border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-.1em) rotate(45deg);
+}
+#refNative #groupExchange[open] > summary::after {transform:translateY(.1em) rotate(225deg)}
 #refNative #groupExchange .group-exchange-menu {
  position:absolute;z-index:8;inset-inline-start:0;top:100%;width:min(420px,80vw);min-height:280px;
  padding:1.25rem 1.5rem;background:var(--surface);border:1px solid var(--desktop-panel-border);border-radius:10px;
@@ -83,6 +88,13 @@
 }
 #refNative #groupExchange .group-exchange-menu .actions > .button {
  width:100%;min-width:0;justify-content:center;text-align:center;white-space:normal;
+ background:color-mix(in srgb,var(--text) 8%,var(--surface));
+ border-color:var(--muted);
+ color:var(--text);
+}
+#refNative #groupExchange .group-exchange-menu .actions > .button:is(:enabled:hover,.file-label:hover,.file-label:focus-within) {
+ background:var(--selected);
+ border-color:var(--accent);
 }
 #refNative .catalog-toolbar .file-label {position:relative}
 #refNative .catalog-toolbar .group-file-input {position:absolute;width:1px;height:1px;clip-path:inset(50%);padding:0}

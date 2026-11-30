@@ -442,6 +442,31 @@ fn comparison_dashboard_complete_partial_and_signed_changes() {
 }
 
 #[test]
+fn comparison_divisions_compare_observed_totals_without_turning_missing_reports_into_zeros() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let mut data = fixture();
+    data["reports"][0]["rows"] = json!([
+        {"organization":"A","work":"one","count":1,"amount":0}
+    ]);
+    data["reports"][0]["organizations"] = json!(["A"]);
+    let revision = prepare(&store, &data);
+    let selected = scope(&store, revision, "day", &["A", "B"], None);
+    let q = ComparisonQuery {
+        before: query("2024-02-27", "2024-02-28"),
+        after: query("2024-02-29", "2024-02-29"),
+        percent: 0., min_count: 0., min_amount: 0.,
+    };
+    let dashboard = store.analysis_comparison_dashboard(revision, &selected, &q).unwrap();
+    let [a, b] = dashboard.divisions.as_slice() else { panic!("expected two divisions") };
+    assert_eq!(a.before.count, None);
+    assert_eq!(a.amount.as_ref().map(|change| (change.base, change.delta, change.percent)), Some((0., 170., None)));
+    assert_eq!(a.count.as_ref().map(|change| change.delta), Some(3.));
+    assert!(b.amount.is_none());
+    assert!(b.count.is_none());
+}
+
+#[test]
 fn comparison_dashboard_ranking_has_fixed_size_and_zero_base_no_percent() {
     let dir=tempdir().unwrap();
     let store=Storage::new(dir.path().into()).unwrap();

@@ -456,9 +456,9 @@ fn summary_csv_exports_observed_partial_values_and_leaves_unknown_cells_empty() 
     assert!(csv.contains("2024-01-10"));
     assert!(csv.contains("2024-01-01"));
     assert!(csv.contains("Доля суммы, %"));
-    assert!(csv.contains("\"A\";\"20\";\"2\";\"100\";\"10\";\"частичные данные\""));
-    assert!(csv.contains("\"Empty\";\"0\";\"0\";\"0\";\"\";\"частичные данные\""));
-    assert!(csv.contains("\"Missing\";\"\";\"\";\"\";\"\";\"нет данных\""));
+    assert!(csv.lines().any(|row| row == r#""A";"20";"2";"100";"10";"частичные данные";"20""#));
+    assert!(csv.lines().any(|row| row == r#""Empty";"0";"0";"0";"";"частичные данные";"0""#));
+    assert!(csv.lines().any(|row| row == r#""Missing";"";"";"";"";"нет данных";"""#));
     assert!(csv.lines().any(|r|r == r#""Итого";"20";"2";"100";"10";"";"20""#));
     let observed=csv.split("\"Подразделение\";\"Сумма\";").nth(1).unwrap();
     assert!(observed.find("\"A\";").unwrap()<observed.find("\"Empty\";").unwrap());

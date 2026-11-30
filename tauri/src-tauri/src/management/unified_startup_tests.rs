@@ -48,3 +48,37 @@ fn restored_reports_preserve_quality_without_certifying_a_partial_raw_index() {
     assert_eq!(flags, (true, true, false, true));
     assert_eq!(store.revision().unwrap(), revision);
 }
+
+#[test]
+fn startup_pages_skip_complete_reports_and_revisit_invalidated_projections() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let conn = store.connect().unwrap();
+    for day in ["2024-02-01", "2024-02-02", "2024-02-03"] {
+        let report = json!({"id":day,"type":"day","start":day,"end":day,"organizations":["A"],
+            "rows":[{"organization":"A","work":"service","count":1,"amount":7}]});
+        conn.execute(
+            "INSERT INTO reports(id,report_type,period_start,period_end,json) VALUES(?1,'day',?1,?1,?2)",
+            params![day, report.to_string()],
+        ).unwrap();
+    }
+    let revision = store.revision().unwrap();
+    let page = |after| store.startup_report_page(revision, "day".into(), after, 1).unwrap();
+    let first = page(None);
+    assert_eq!(first[0].id, "2024-02-01");
+    store.index_unified_startup_report(&first[0], revision, &ManagementJob::new()).unwrap();
+
+    let pending = page(None);
+    assert_eq!(pending[0].id, "2024-02-02");
+    let next = page(Some((&pending[0].period_start, &pending[0].id)));
+    assert_eq!(next[0].id, "2024-02-03");
+
+    conn.execute("DELETE FROM management_report_meta WHERE report_id='2024-02-01'", []).unwrap();
+    assert_eq!(page(None)[0].id, "2024-02-01");
+    store.index_unified_startup_report(&first[0], revision, &ManagementJob::new()).unwrap();
+    conn.execute("UPDATE reports SET json=json WHERE id='2024-02-01'", []).unwrap();
+    assert!(store.startup_report_page(revision, "day".into(), None, 1).is_err());
+    let current = store.revision().unwrap();
+    assert_eq!(store.startup_report_page(current, "day".into(), None, 1).unwrap()[0].id, "2024-02-01");
+    assert!(store.startup_report_page(current, "week".into(), None, 1).unwrap().is_empty());
+}

@@ -31,12 +31,6 @@
 @media (min-width:741px) {
  #refNative #databases .database-switch-note {margin-block-start:calc(var(--figma-gap) + var(--figma-filter-corner))}
 }
-#refNative #databases .database-report-shortcut {min-height:112px;padding-block:18px}
-#refNative #databases #databaseReportSummary {font-size:20px;font-weight:600;line-height:1.45}
-#refNative #databases #databaseReportCoverage {
- display:flex;align-items:center;gap:8px;margin-top:12px;padding:5px 10px;
- border-radius:6px;font-size:14px;line-height:20px;
-}
 #refRoot #refNative #databases :is(.database-source,.database-backup-cards,#personalTransferPanel) .button.secondary {
  min-height:36px;padding:7px 12px;border-radius:6px;font-size:14px;line-height:20px;font-weight:500;
  color:var(--text);background:var(--field-bg);border-color:var(--field-border);
@@ -48,8 +42,6 @@
  border-color:var(--accent);background:var(--hover);
 }
 #refNative #databases #personalDatabaseCard .database-selection:not(:empty) + p {margin-top:12px}
-:root[data-theme=dark][data-palette=neon] #refNative #databases #databaseReportCoverage {background:#3a3224}
-#refNative #databases #databaseReportCoverage img {flex:none}
 #refNative #databases .database-backup-cards > section {min-height:234px;gap:12px}
 #refNative #databases :is(.database-backup-cards,.danger,#personalTransferPanel) h2 {font-size:20px;line-height:1.45;font-weight:600}
 #refNative #databases .database-backup-cards .actions {margin-top:auto;margin-bottom:8px}

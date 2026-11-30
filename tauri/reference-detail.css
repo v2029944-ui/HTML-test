@@ -256,7 +256,6 @@
 #refNative .saved-reports-table th {position:sticky;top:var(--app-header-viewport-height,0px);z-index:1;background:var(--surface)}
 #refNative .saved-reports-table summary {cursor:pointer}
 #refNative .saved-reports-table input {accent-color:var(--accent)}
-#refRoot[data-settings-page] #refNative .saved-reports-table th {top:calc(var(--app-header-height,0px) + var(--management-header-height,0px))}
 #refNative .report-warning-link {font:inherit;color:var(--text);background:transparent;border:0;text-decoration:underline;text-underline-offset:.2em;cursor:pointer}
 #refNative .database-backup-cards :is(.muted,[role=status]) {color:var(--muted)}
 #refNative #hideEmptyExplanation {color:var(--muted)}
@@ -335,9 +334,11 @@
  border:1px solid var(--border);
  border-radius:var(--radius-control);
 }
-#refRoot #toolsPage[data-kind="management"] #toolsTitle {
- grid-column:1/-1;
- grid-row:2;
+#refRoot #toolsPage[data-kind="management"]:not(:has(#unifiedReportRows:not([hidden]))) #toolsTitle {
+ position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;
+}
+#refRoot #toolsPage[data-kind="management"]:has(#unifiedReportRows:not([hidden])) #toolsTitle {
+ grid-column:1/-1;grid-row:2;
 }
 #refRoot #toolsPage[data-kind="management"] #backBtn {
  grid-column:2;
@@ -481,9 +482,6 @@
  margin-block:0;
  scroll-margin-block-start:var(--app-header-height,0px);
 }
-#refRoot[data-settings-page] #unifiedUploadNav {
- scroll-margin-block-start:calc(var(--app-header-height,0px) + var(--management-header-height,0px));
-}
 #refRoot #refNative #unifiedUploadNav button {
  min-height:var(--figma-primary-height);
  padding-inline:var(--figma-gap);
@@ -493,7 +491,7 @@
  --management-card-gap:var(--figma-section-gap);
 }
 #refNative[data-panel] .view.active {gap:var(--management-card-gap)}
-#refNative[data-panel] :is(.panel,.database-source,.appearance-category,.appearance-preview) {
+#refNative[data-panel] :is(.panel,.database-source,.appearance-category) {
  border-color:var(--desktop-panel-border);
  background:var(--surface);
  padding:var(--figma-panel-inset);
@@ -563,16 +561,6 @@
  color:var(--muted);
  font-size:var(--figma-label-size);
 }
-#refNative #storage .appearance-preview .preview-table th:first-child {
- text-align:start;
-}
-#refNative #storage .appearance-preview .preview-table :is(th,td):last-child {
- text-align:end;
-}
-#refNative #storage .appearance-preview .preview-table td:last-child {
- font-weight:650;
- color:var(--accent);
-}
 #refNative #storage .appearance-choices input:not(:checked) + span {
  color:var(--muted);
  background:transparent;
@@ -596,11 +584,6 @@
 #refNative #storage .placement-setting input {
  grid-column:2;
  grid-row:1 / span 2;
-}
-#refNative #storage .appearance-preview {border-style:solid}
-#refNative #storage .appearance-preview .preview-table :is(thead,tbody,tr,th,td) {
- background:transparent;
- border:0;
 }
 #refNative #storage .panel:has(> #organizationFields) {
  display:grid;
@@ -847,14 +830,14 @@
 
 @media (max-width:680px) {
  #refNative[data-panel] {--management-card-gap:var(--figma-gap)}
- #refNative[data-panel] :is(.panel,.database-source,.appearance-category,.appearance-preview,#groupAuditPanel) {
+ #refNative[data-panel] :is(.panel,.database-source,.appearance-category,#groupAuditPanel) {
   padding:var(--figma-gap-sm);
  }
  #refRoot #toolsPage[data-kind="management"] > header .tool-tabs {
   grid-column:1/-1;
   grid-row:2;
  }
- #refRoot #toolsPage[data-kind="management"] #toolsTitle {grid-row:3}
+ #refRoot #toolsPage[data-kind="management"]:has(#unifiedReportRows:not([hidden])) #toolsTitle {grid-row:3}
  #refNative[data-panel="chartPanel"] #chartPanel > .sectionbar {grid-template-columns:minmax(0,1fr)}
  #refRoot #toolsPage #backBtn {justify-self:end}
  #refNative .upload-step {padding-inline:var(--figma-gap-xs)}
@@ -885,30 +868,6 @@
  background:var(--warning-bg);
 }
 #refRoot .audit-load-error p {margin:0}
-#refRoot .database-report-shortcut {
- display:flex;
- align-items:center;
- justify-content:space-between;
- flex-wrap:wrap;
- gap:var(--figma-gap);
-}
-#refRoot .database-report-shortcut > div {min-width:0}
-#refRoot #refNative #databaseReportList {
- background:transparent;
- border-color:transparent;
- color:var(--accent);
-}
-#refRoot #refNative #databaseReportList:hover {text-decoration:underline}
-#databaseReportSummary {margin:0;font-weight:600;overflow-wrap:anywhere}
-#databaseReportCoverage {
- width:fit-content;
- margin:var(--figma-gap-xs) 0 0;
- padding:var(--figma-gap-xs) var(--figma-gap-sm);
- color:var(--warning);
- background:var(--warning-bg);
- border-radius:var(--radius-control);
- font-size:var(--figma-small-size);
-}
 #refRoot :is(.analytics-example,#summaryLayout) {width:fit-content;max-width:100%}
 #sheet .analytics-example-plot {display:block;width:min(100%,26rem);color:var(--accent)}
 #summaryLayout {display:none}
@@ -966,22 +925,22 @@
  border-block-start:1px solid var(--border);
 }
 
-#refNative :is(#sourceRuleEditor,#importAdvanced,#unifiedWideManual,#unifiedYearDetails) {
+#refNative :is(#sourceRuleEditor,#importAdvanced,#unifiedWideManual) {
  padding:var(--figma-gap-sm) var(--figma-gap);
  border:1px solid var(--desktop-panel-border);
  border-radius:var(--radius-panel);
  background:var(--surface);
 }
-#refNative :is(#sourceRuleEditor,#importAdvanced,#unifiedWideManual,#unifiedYearDetails) > summary {
+#refNative :is(#sourceRuleEditor,#importAdvanced,#unifiedWideManual) > summary {
  padding:0;
  color:var(--text);
  cursor:pointer;
  font-weight:650;
 }
-#refNative :is(#sourceRuleEditor,#importAdvanced,#unifiedWideManual,#unifiedYearDetails)[open] > summary {
+#refNative :is(#sourceRuleEditor,#importAdvanced,#unifiedWideManual)[open] > summary {
  margin-block-end:var(--figma-gap-sm);
 }
-#refNative :is(#sourceRuleEditor,#importAdvanced,#unifiedWideManual,#unifiedYearDetails) > summary:hover {
+#refNative :is(#sourceRuleEditor,#importAdvanced,#unifiedWideManual) > summary:hover {
  color:var(--accent);
 }
 #refNative #sourceRuleEditor .import-grid,
@@ -993,7 +952,7 @@
  gap:var(--figma-gap-sm) var(--figma-gap);
  margin-block:var(--figma-gap-sm);
 }
-#refNative :is(#sourceRuleEditor,#personalTransferPanel,#importAdvanced,#unifiedYearDetails) label {
+#refNative :is(#sourceRuleEditor,#personalTransferPanel,#importAdvanced) label {
  min-inline-size:0;
 }
 #refNative #personalTransferPanel .personal-transfer-list:empty,
@@ -1004,7 +963,7 @@
  margin-block:var(--figma-gap) var(--figma-gap-xs);
 }
 #refNative #importAdvanced > label,
-#refNative #unifiedYearDetails > label {
+#refNative #dailyWideOptions > label:has(#dailyYear) {
  display:block;
  width:min(100%,24rem);
 }

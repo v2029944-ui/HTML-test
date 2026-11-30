@@ -766,13 +766,10 @@ function init(){if(initialized)return;initialized=true;explainSensitivity();desc
   if($('regularityUseBaseline'))$('regularityUseBaseline').checked=false;
  });
  bind(['regularityUseBaseline'],'change',()=>patterns('regularity'));
- for(const [id,mode] of [['usualWindow','usual'],['regularityGap','regularity']]){
-  for(const size of [4,8])$(id+size)?.addEventListener('click',()=>{
-   $(id).value=String(size);
-   if(mode==='regularity'&&$('regularityUseBaseline'))$('regularityUseBaseline').checked=false;
-   patterns(mode);
-  });
- }
+ for(const size of [4,8])$('usualWindow'+size)?.addEventListener('click',()=>{
+  $('usualWindow').value=String(size);
+  patterns('usual');
+ });
  bind(['comparisonMode','periodComparisonScope','basePeriod','currentPeriod','baseRangeStart','baseRangeEnd','currentRangeStart','currentRangeEnd','comparisonScope','comparisonPeriod','comparisonRangeStart','comparisonRangeEnd','comparisonBaseOrg'],'change',()=>{invalidate('comparison');invalidate('contribution');comparison();});
  bind(['structureBase','structureCurrent','structureMetric','structureLimit','structureScope'],'change',structure);bind(['usualPeriod','usualWindow'],'change',()=>patterns('usual'));bind(['usualPercent'],'input',()=>schedule('usual',()=>patterns('usual')));bind(['regularityGap','regularityStatus'],'change',()=>patterns('regularity'));bind(['regularitySearch'],'input',()=>schedule('regularity',()=>patterns('regularity')));
  $('advancedAnalytics').addEventListener('toggle',()=>{

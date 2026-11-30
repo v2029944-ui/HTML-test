@@ -38,7 +38,10 @@
 .sql-page-choices[data-layout=medium] {--sql-choice-columns:3}
 .sql-page-choices[data-layout=wide] {--sql-choice-columns:2}
 :is(.sql-pager,#sheet .sql-pager,#toolsPage .sql-pager) .sql-page-choices button {
-  min-width:0;padding:2px 3px;overflow-wrap:anywhere;white-space:normal;
+  width:100%;min-width:0;padding:2px 3px;overflow-wrap:anywhere;white-space:normal;
+}
+:is(.sql-pager,#sheet .sql-pager,#toolsPage .sql-pager) .sql-page-choices [data-page-action=page] {
+  height:var(--sql-page-button-size);padding-block:0;
 }
 :is(.sql-pager,#sheet .sql-pager,#toolsPage .sql-pager) .sql-page-options [data-page-action=ranges] {margin-block-start:.35rem}
 .sql-pager [data-page-action=ranges][hidden] {display:none!important}

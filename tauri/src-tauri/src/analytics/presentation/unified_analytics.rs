@@ -253,22 +253,22 @@ impl Analytics<'_> {
         after: Option<&str>,
         limit: usize,
     ) -> Result<UnifiedNameOptions, String> {
-        self.name_options_window(revision, search, after, limit, None, None, false, None)
+        self.name_options_window(revision, search, after, limit, None, None, false, None, false)
     }
     pub(super) fn unified_name_options_at_page(&self, revision:i64, search:&str, page_index:usize, limit:usize) -> Result<UnifiedNameOptions,String> {
-        self.name_options_window(revision,search,None,limit,Some(page_index),None,false,None)
+        self.name_options_window(revision,search,None,limit,Some(page_index),None,false,None,false)
     }
     pub(super) fn unified_work_series_at_page(&self, revision:i64, page_index:usize, limit:usize) -> Result<UnifiedNameOptions,String> {
-        self.name_options_window(revision,"",None,limit,Some(page_index),None,true,None)
+        self.name_options_window(revision,"",None,limit,Some(page_index),None,true,None,false)
     }
     pub(super) fn unified_selected_name_options(&self, revision: i64, keys: &[String]) -> Result<UnifiedNameOptions, String> {
         if keys.len() > 50 || keys.iter().any(String::is_empty) {
             return Err("Invalid selected name keys".into());
         }
         for key in keys { key_bound(key)?; }
-        self.name_options_window(revision, "", None, 50, None, Some(keys), false, None)
+        self.name_options_window(revision, "", None, 50, None, Some(keys), false, None, false)
     }
-    fn name_options_window(&self, revision:i64, search:&str, after:Option<&str>, limit:usize, page_index:Option<usize>, selected_keys:Option<&[String]>, all_series:bool, parent:Option<&str>) -> Result<UnifiedNameOptions,String> {
+    fn name_options_window(&self, revision:i64, search:&str, after:Option<&str>, limit:usize, page_index:Option<usize>, selected_keys:Option<&[String]>, all_series:bool, parent:Option<&str>, work_picker:bool) -> Result<UnifiedNameOptions,String> {
         if !(1..=50).contains(&limit) || search.len() > 512 {
             return Err("Invalid name option query".into());
         }
@@ -295,9 +295,13 @@ impl Analytics<'_> {
         let hierarchy = super::workspace::tree_indexed(&tx)?;
         let has_omitted_names = if let Some(parent) = parent {
             key_bound(parent)?;
-            if !hierarchy || !tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM analysis_group_nodes WHERE key=?1)",
-                [parent], |row| row.get::<_, bool>(0),
+            let group_exists = if hierarchy {
+                "SELECT EXISTS(SELECT 1 FROM analysis_group_nodes WHERE key=?1)"
+            } else {
+                "SELECT EXISTS(SELECT 1 FROM analysis_groups WHERE key=?1)"
+            };
+            if (!hierarchy && !work_picker) || !tx.query_row(
+                group_exists, [parent], |row| row.get::<_, bool>(0),
             ).map_err(err)? {
                 return Err("Group for this detail page is unavailable".into());
             }
@@ -305,9 +309,20 @@ impl Analytics<'_> {
                 SELECT key,name,'group' kind,name label FROM analysis_group_nodes WHERE parent_key=?1
                 UNION ALL SELECT 'work:'||work,work,'work',work FROM analysis_groups WHERE key=?1",
                 [parent]).map_err(err)?;
+            if work_picker && hierarchy {
+                tx.execute_batch("DELETE FROM unified_names WHERE length(CAST(name AS BLOB))>512
+                    OR (kind='work' AND EXISTS(SELECT 1 FROM analysis_group_names g WHERE g.name=unified_names.name))
+                    OR (kind='group' AND (SELECT COUNT(*) FROM analysis_group_nodes g WHERE g.name=unified_names.name)>1)")
+                    .map_err(err)?;
+            }
             false
         } else {
-            create_name_catalog(&tx,all_series)?
+            let omitted = create_name_catalog(&tx,all_series)?;
+            if work_picker && search.is_empty() && hierarchy {
+                tx.execute_batch("DELETE FROM unified_names WHERE key IN
+                    (SELECT key FROM an_tree_catalog WHERE parent_key IS NOT NULL)").map_err(err)?;
+            }
+            omitted
         };
         let work_counts = if hierarchy && !all_series && parent.is_none() {
             let selected = serde_json::to_string(&selected_keys.unwrap_or_default()).map_err(err)?;
@@ -344,11 +359,14 @@ impl Analytics<'_> {
                (EXISTS(SELECT 1 FROM analysis_group_nodes child WHERE child.parent_key=n.key)
                 OR EXISTS(SELECT 1 FROM analysis_groups member WHERE member.key=n.key))
              FROM unified_names n"
+        } else if work_picker {
+            ", '[]', EXISTS(SELECT 1 FROM analysis_groups g WHERE g.key=n.key) FROM unified_names n"
         } else {
             ", '[]', 0 FROM unified_names n"
         };
+        let groups_first = if work_picker && term.is_empty() { "(n.kind<>'group')," } else { "" };
         let mut stmt=tx.prepare(&format!("SELECT n.key,n.label,n.kind {metadata}
-            ORDER BY (instr(classic_normalized(n.name),?1)<>1),n.name COLLATE classic_ru,n.key LIMIT ?2 OFFSET ?3")).map_err(err)?;
+            ORDER BY {groups_first} (instr(classic_normalized(n.name),?1)<>1),n.name COLLATE classic_ru,n.key LIMIT ?2 OFFSET ?3")).map_err(err)?;
         let mut result = stmt
             .query(params![term, (limit + 1) as i64, offset])
             .map_err(err)?;
@@ -632,8 +650,14 @@ impl Storage {
         self.analysis().unified_name_options(revision, search, after, limit)
     }
 
+    pub fn unified_work_picker_at_page(
+        &self, revision: i64, search: &str, parent: Option<&str>, index: usize, limit: usize,
+    ) -> Result<UnifiedNameOptions, String> {
+        self.analysis().name_options_window(revision, search, None, limit, Some(index), None, false, parent, true)
+    }
+
     pub fn unified_group_children_at_page(&self, revision: i64, parent: &str, index: usize, limit: usize) -> Result<UnifiedNameOptions, String> {
-        self.analysis().name_options_window(revision, "", None, limit, Some(index), None, false, Some(parent))
+        self.analysis().name_options_window(revision, "", None, limit, Some(index), None, false, Some(parent), false)
     }
 
     pub fn unified_name_options_at_page(&self, revision:i64, search:&str, page_index:usize, limit:usize) -> Result<UnifiedNameOptions,String> {

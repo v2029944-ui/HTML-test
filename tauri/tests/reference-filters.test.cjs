@@ -8,11 +8,17 @@ const vm = require('node:vm');
 async function fixture(storage = new Map(), width = 1440) {
   const elements = new Map();
   const lists = new Map();
-  function element() {
-    return {value:'',dataset:{}, options: [], style: {setProperty() {},removeProperty() {}}, classList: {toggle() {}},
+  function element(tag) {
+    return {tag,value:'',dataset:{}, options: [], style: {setProperty() {},removeProperty() {}}, classList: {toggle() {}},
       append(...children) { this.options.push(...children); }, replaceChildren(...children) { this.options = children; },
-      isConnected: true, focus() {}, closest() {return {close(){}};},
-      addEventListener() {}, hasAttribute() {return false;}, setAttribute() {}, removeAttribute() {}, getBoundingClientRect() { return {height: 40}; },
+      querySelectorAll(selector) {
+        return this.options.flatMap(child=>[
+          ...(selector==='input[type=checkbox]'&&child.tag==='input'&&child.type==='checkbox'?[child]:[]),
+          ...(child.querySelectorAll?.(selector)||[])
+        ]);
+      },
+      attrs:{}, isConnected: true, focus() {}, closest() {return {close(){}};},
+      addEventListener() {}, hasAttribute(name) {return name in this.attrs;}, setAttribute(name,value) {this.attrs[name]=value;}, removeAttribute(name) {delete this.attrs[name];}, getBoundingClientRect() { return {height: 40}; }, getClientRects() { return [this.getBoundingClientRect()]; },
     };
   }
   function one(selector) {
@@ -42,12 +48,16 @@ async function fixture(storage = new Map(), width = 1440) {
     return visit(dialog);
   }
   function findInDialog(text) {
-    const visit=node=>node.textContent===text?node:node.options.map(visit).find(Boolean);
+    const visit=node=>node.textContent===text||node.attrs?.['aria-label']===text?node:node.options.map(visit).find(Boolean);
     return visit(dialog);
   }
   const ui = window.unifiedUI = {revision:1, notice() {}, onSnapshot(fn) {this.configure = fn;}, api:{
     async unifiedNameOptions() { calls.push('catalog');return {total_rows:choices.length}; },
-    async unifiedNameOptionsAtPage(){return {total_rows:choices.length,rows:choices,has_omitted_names:ui.hiddenNames===true};},
+    async unifiedWorkPickerAtPage(revision,search,page,parent){
+      calls.push(['picker',revision,search,page,parent]);
+      const rows=parent?ui.groupMembers:choices;
+      return {total_rows:rows.length,rows,has_omitted_names:ui.hiddenNames===true};
+    },
     async unifiedSelectedNameOptions(rev,keys){return {total_rows:choices.length,rows:choices.filter(row=>keys.includes(row.key))};},
     async unifiedPeriodOptions(revision,kind,group,after,limit,day) {
       calls.push([kind,day]);
@@ -424,4 +434,34 @@ test('confirming the work picker changes only the draft until the shared filter 
   assert.match(one('[data-pick=works]').textContent,/1/);
   await one('[data-apply-filters]').onclick();
   assert.deepEqual([...controls.scope.selectedKeys],['group:1']);
+});
+
+test('work picker loads group members only on expansion and inherits selection', async () => {
+  const {one,ui,calls,choices,findInDialog,checkboxInDialog,controls} = await fixture();
+  choices[0].has_children=true;
+  ui.groupMembers=[{kind:'work',key:'work:Монтаж',name:'Монтаж',ancestor_keys:['group:1']}];
+  await ui.configure({revision:1,org_names:['A'],work_group_hierarchy:true});
+  one('[data-pick=works]').onclick();
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  await flush();
+  assert.equal(calls.some(call=>call[4]==='group:1'),false);
+  const toggle=findInDialog('Состав группы «Ремонт»');
+  assert.equal(toggle.attrs['aria-expanded'],'false');
+  toggle.onclick();
+  await flush();
+  assert.equal(toggle.attrs['aria-expanded'],'true');
+  assert.equal(calls.filter(call=>call[4]==='group:1').length,1);
+  const child=checkboxInDialog('Монтаж'),group=checkboxInDialog('Ремонт (группа)');
+  findInDialog('Снять выбор').onclick();
+  assert.equal(child.checked,false);
+  group.checked=true;group.onchange();
+  assert.equal(child.checked,true);
+  assert.equal(child.disabled,true);
+  group.checked=false;group.onchange();
+  assert.equal(child.disabled,false);
+  child.checked=true;child.onchange();
+  toggle.onclick();toggle.onclick();
+  assert.equal(calls.filter(call=>call[4]==='group:1').length,1);
+  findInDialog('Применить').onclick();
+  assert.deepEqual([...controls.scope.selectedKeys],['work:Монтаж']);
 });

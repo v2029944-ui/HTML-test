@@ -421,8 +421,8 @@ impl Analytics<'_> {
                     SELECT f.item,coalesce(o.reports,0),o.count,o.amount,
                     NOT EXISTS(SELECT 1 FROM an_missing m WHERE m.slot=2 AND m.org=f.item),
                     (SELECT SUM(coalesce(amount,known_amount)) FROM observed WHERE slot=2),o.known_amount,o.paired_count,
-                    CASE WHEN EXISTS(SELECT 1 FROM ref_orgs complete WHERE complete.org=f.item)
-                         THEN CASE WHEN ?2='count' THEN o.count-b.count ELSE o.amount-b.amount END END
+                    CASE WHEN ?2='count' THEN o.count-b.count
+                         ELSE coalesce(o.amount,o.known_amount)-coalesce(b.amount,b.known_amount) END
                     FROM analysis_filter_items f LEFT JOIN observed o ON o.org=f.item AND o.slot=2
                     LEFT JOIN observed b ON b.org=f.item AND b.slot=1 WHERE f.id=?1
                     ORDER BY (coalesce(o.amount,o.known_amount) IS NULL),coalesce(o.amount,o.known_amount) DESC,f.item COLLATE classic_ru,f.item").map_err(err)?;

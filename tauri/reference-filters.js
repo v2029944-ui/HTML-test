@@ -150,7 +150,6 @@ function paint(lo,hi){
  if(source!=='daily')summary.push({day:'Дневные отчёты',week:'Недельные отчёты',month:'Месячные отчёты'}[kind]);
  if(metric==='count')summary.push('количество');
  if(!allNames)summary.push('в аналитике: '+(nameRows.size===1?window.analysisSummary.workLabel([...nameRows.values()][0].name):'выбрано позиций '+nameRows.size));
- one('.filter-summary').dataset.current=currentCaption+'\u00a0· ';
  one('.filter-summary').textContent='Сравнение: '+rangeCaption(lo,hi,!sameYear)+'\u00a0·\u00a0'+summary.join(', ');
  const note=one('.period-length-note');note.hidden=size(lo,hi)===size(from,to);note.textContent=note.hidden?'':'Интервалы разной длительности. Сравниваются итоги за каждый интервал.';
 }
@@ -199,7 +198,7 @@ function applyDraft(){
  one('[data-filter-draft-status]').hidden=true;
  if(!reload&&worksChanged)refreshWorkCount();
  one('[data-apply-filters]').disabled=true;
- if(!atSide())closeFilters();
+ if(!atSide())closeFilters(true);
  return reload&&snapshot?readBounds(snapshot):publish();
 }
 function publish(appliedInOverview=false){
@@ -309,7 +308,9 @@ function chooseWorks(anchor){
  query.placeholder='Найти работу';query.setAttribute('aria-label',query.placeholder);list.dataset.sqlScrollHost='reference-work-options';
  const opened=snapshot,selected=new Map(nameRows);
  let everything=allNames,rows=[],index=0,ticket=0,matchingTotal=0,hasUnselectable=false;
- const limit=50;
+ const limit=50,entries=new WeakMap(),omission=make('p');
+ let branchId=0;
+ const current=()=>box.isConnected&&opened===snapshot;
  let countTicket=0;
  const update=()=>{
   const mine=++countTicket;
@@ -324,53 +325,113 @@ function chooseWorks(anchor){
  const all=button('Выбрать все',()=>{
   if(!query.value.trim()){everything=true;selected.clear();}
   else if(!everything){const added=new Map(selected);for(const row of rows)added.set(row.key,row);if(added.size>limit){UI.notice('Можно выбрать до 50 отдельных работ или все работы.',true);return;}for(const row of rows)selected.set(row.key,row);}
-  draw();
+  updateSelection();
  });
- const clear=button('Снять выбор',()=>{if(query.value.trim()&&!everything){for(const row of rows)selected.delete(row.key);}else{everything=false;selected.clear();}draw();});
+ const clear=button('Снять выбор',()=>{if(query.value.trim()&&!everything){for(const row of rows)selected.delete(row.key);}else{everything=false;selected.clear();}updateSelection();});
  actions.append(all,clear);
  const apply=button('Применить',()=>{if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}close(box);setWorks(everything,selected,false,true);});window.referenceDesktop.setDialogApply(apply);
- function draw(){
-  list.replaceChildren();update();
-  const search=Boolean(query.value.trim());all.textContent=search?(matchingTotal>limit?'Выбрать показанные':'Выбрать найденные'):'Выбрать все';
-  clear.textContent=search&&!everything?'Снять выбор с показанных':'Снять выбор';all.disabled=search&&!rows.length;
-  if(hasUnselectable)list.append(make('p',everything
-   ?'В общий итог входят также работы и группы с совпадающими или слишком длинными названиями. Для индивидуального выбора нажмите «Снять выбор».'
-   :'Для индивидуального выбора доступны только работы и группы с уникальными названиями допустимой длины.'));
+ function updateSelection(){
+  const search=Boolean(query.value.trim());
   const explicitOnly=search||nameCount>limit||hasUnselectable||Boolean(workCounts);
-  const checkboxes=[];
-  const updateCheckboxes=()=>{
-   for(const {row,input} of checkboxes){
-    const inherited=row.ancestor_keys?.some(key=>selected.has(key));
-    input.checked=everything||inherited||selected.has(row.key);
-    input.disabled=Boolean(inherited||(everything&&explicitOnly));
-    if(inherited)input.setAttribute('aria-description','Входит в выбранную группу');
-    else input.removeAttribute('aria-description');
-   }
-  };
-  for(const row of rows){
-   const group=row.kind==='group';
-   const input=checkbox(list,window.analysisSummary.itemLabel(row),everything||selected.has(row.key),field=>{
-    if(everything){
-     if(explicitOnly){field.checked=true;UI.notice('Для индивидуального выбора нажмите «Снять выбор».',true);return;}
-     everything=false;for(const item of rows)selected.set(item.key,item);
-    }
-    if(field.checked&&selected.size===limit&&!selected.has(row.key)){field.checked=false;UI.notice('Можно выбрать до 50 отдельных работ или все работы.',true);return;}
-    if(field.checked)selected.set(row.key,row);else selected.delete(row.key);updateCheckboxes();update();
-   },group?'work-group-option':null);
-   checkboxes.push({row,input});
+  for(const input of list.querySelectorAll('input[type=checkbox]')){
+   const row=entries.get(input);
+   const inherited=row.ancestor_keys?.some(key=>selected.has(key));
+   input.checked=everything||inherited||selected.has(row.key);
+   input.disabled=Boolean(inherited||(everything&&explicitOnly));
+   if(inherited)input.setAttribute('aria-description','Входит в выбранную группу');
+   else input.removeAttribute('aria-description');
   }
-  updateCheckboxes();
+  clear.textContent=search&&!everything?'Снять выбор с показанных':'Снять выбор';
+  if(hasUnselectable)omission.textContent=everything
+   ?'В общий итог входят также работы и группы с совпадающими или слишком длинными названиями. Для индивидуального выбора нажмите «Снять выбор».'
+   :'Для индивидуального выбора доступны только работы и группы с уникальными названиями допустимой длины.';
+  update();
+ }
+ function drawRows(host,batch,insideGroup=false){
+  for(const row of batch){
+   const group=row.kind==='group';
+   // Older flat catalogs only support filtering by the whole group.
+   if(insideGroup&&!opened.work_group_hierarchy){
+    host.append(make('p',row.name,'work-picker-member'));
+    continue;
+   }
+   const line=row.has_children?make('div'):host;
+   if(row.has_children){line.className='work-picker-row';host.append(line);}
+   const input=checkbox(line,window.analysisSummary.itemLabel(row),false,field=>{
+    if(everything){
+     everything=false;
+     for(const item of rows)selected.set(item.key,item);
+    }
+    if(field.checked&&selected.size===limit&&!selected.has(row.key)){
+     field.checked=false;UI.notice('Можно выбрать до 50 отдельных работ или все работы.',true);return;
+    }
+    if(field.checked)selected.set(row.key,row);else selected.delete(row.key);
+    updateSelection();
+   },group?'work-group-option':null);
+   entries.set(input,row);
+   if(row.has_children)groupBranch(host,line,row);
+  }
+ }
+ function groupBranch(host,line,row){
+  const branch=make('div'),items=make('div'),footer=make('div');
+  branch.id='work-picker-branch-'+(++branchId);branch.className='work-picker-branch';
+  branch.hidden=true;branch.append(items,footer);host.append(branch);
+  let requested=false;
+  const toggle=button('›',()=>{
+   branch.hidden=!branch.hidden;
+   toggle.setAttribute('aria-expanded',String(!branch.hidden));
+   if(!branch.hidden&&!requested)void read(0);
+  });
+  toggle.className='text-button work-picker-toggle';
+  toggle.setAttribute('aria-controls',branch.id);
+  toggle.setAttribute('aria-label','Состав группы «'+row.name+'»');
+  toggle.setAttribute('aria-expanded','false');line.append(toggle);
+  async function read(pageIndex,restoreFocus=false){
+   if(!current()||!branch.isConnected)return false;
+   requested=true;
+   items.replaceChildren(make('p','Загрузка состава…'));
+   try{
+    const page=await UI.api.unifiedWorkPickerAtPage(opened.revision,'',pageIndex,row.key);
+    if(!current()||!branch.isConnected)return false;
+    items.replaceChildren();
+    drawRows(items,page.rows,true);
+    if(!page.rows.length)items.append(make('p','Нет доступных работ и подгрупп.'));
+    const pager=page.total_rows>limit?window.sqlRowScroll.attach(items,{
+     index:pageIndex,size:limit,count:page.rows.length,total:page.total_rows,
+     controlsOnly:true,footer,label:'Страницы группы '+row.name,go:i=>read(i,true)
+    }):null;
+    if(restoreFocus&&!branch.hidden)(pager?.querySelector('[data-page-action=choose]')||toggle).focus({preventScroll:true});
+    updateSelection();
+    return true;
+   }catch(error){
+    if(current()&&branch.isConnected){
+     requested=false;window.sqlRowScroll.reset(items);
+     items.replaceChildren(make('p','Не удалось открыть группу. '+(window.analizUserError?.(error)||error.message)),
+      button('Повторить',()=>read(pageIndex)));
+    }
+    return false;
+   }
+  }
+ }
+ function draw(){
+  list.replaceChildren();
+  const search=Boolean(query.value.trim());
+  all.textContent=search?(matchingTotal>limit?'Выбрать показанные':'Выбрать найденные'):'Выбрать все';
+  all.disabled=search&&!rows.length;
+  if(hasUnselectable)list.append(omission);
+  drawRows(list,rows);
+  updateSelection();
   if(!rows.length)list.append(make('p',search?'Совпадений нет.':'Нет позиций для индивидуального выбора.'));
   window.sqlRowScroll.attach(list,{index,size:limit,count:rows.length,total:matchingTotal,footer:pages,label:'Страницы списка работ',go:i=>{
-   if(!box.isConnected||opened!==snapshot)return false;
+   if(!current())return false;
    return load(i);
   }});
  }
  async function load(requested){
   const mine=++ticket;all.disabled=clear.disabled=true;
   try{
-   const page=!opened?{rows:[],total_rows:0}:await UI.api.unifiedNameOptionsAtPage(opened.revision,query.value.trim(),requested,limit);
-   if(mine!==ticket||!box.isConnected||opened!==snapshot)return;
+   const page=!opened?{rows:[],total_rows:0}:await UI.api.unifiedWorkPickerAtPage(opened.revision,query.value.trim(),requested);
+   if(mine!==ticket||!current())return;
    rows=page.rows;matchingTotal=page.total_rows;hasUnselectable=page.has_omitted_names===true;index=requested;clear.disabled=false;draw();
   }catch(error){if(mine===ticket&&box.isConnected&&opened===snapshot){window.sqlRowScroll.reset(list);list.replaceChildren(make('p','Не удалось открыть список. '+(window.analizUserError?.(error)||error.message)));}}
  }
@@ -494,11 +555,16 @@ function openFilters(){
  draftStart??=filterState();
  fold.querySelector('summary').focus({preventScroll:true});
 }
-function closeFilters(){
+function closeFilters(restoreFocus=false){
  if(draftStart){discardDraft();paint(...baseRange());}
  const fold=one('.filter-fold');
  if(fold.open)keepFilterSpace();
  fold.open=false;
+ if(restoreFocus){
+  const summary=fold.querySelector('summary');
+  const target=summary.getClientRects().length?summary:document.getElementById('summaryFilters');
+  target?.focus({preventScroll:true});
+ }
 }
 function initPlacement(){
  const root=document.getElementById('refRoot'),fold=one('.filter-fold'),summary=one('.filter-fold > summary');
@@ -545,7 +611,11 @@ function initPlacement(){
   try{window.localStorage.setItem(layoutKey,layout);}
   catch{UI.notice('Расположение фильтра изменено на этот сеанс. Сохранить настройку на устройстве не удалось.');}
  };
- summary.addEventListener('click',()=>{keepFilterSpace();if(!fold.open)draftStart??=filterState();});
+ summary.addEventListener('click',event=>{
+  if(fold.open){event.preventDefault();closeFilters(true);return;}
+  keepFilterSpace();
+  draftStart??=filterState();
+ });
  fold.addEventListener('toggle',()=>{
   if(fold.open){draftStart??=filterState();return;}
   if(draftStart){discardDraft();paint(...baseRange());}

@@ -489,9 +489,12 @@
       if(key==='structurePanel')lead.textContent='Доля каждой услуги в выбранном показателе и накопленная доля.';
       if(key==='usualPanel')lead.textContent='Сравнение выбранных работ с обычным уровнем за предыдущие отчётные периоды.';
       if(key==='regularityPanel')lead.textContent='Частота показывает долю периодов с выполнением услуги среди периодов с отчётами.';
-      if(key==='regularityPanel'||key==='usualPanel') {
-        const field=$(key==='regularityPanel'?'regularityGap':'usualWindow');
-        const wrap=field.closest('.pattern-window'),caption=key==='regularityPanel'?'Периодов для расчёта частоты':'Периодов для расчёта среднего';
+      if(key==='regularityPanel') {
+        $('regularityGap').closest('label').firstChild.textContent='Периодов для расчёта частоты';
+      }
+      if(key==='usualPanel') {
+        const field=$('usualWindow');
+        const wrap=field.closest('.pattern-window');
         const label=field.closest('label');
         label.firstChild.textContent='Число периодов';
         const custom=node('details','','detail-custom-window');
@@ -500,7 +503,7 @@
         for(const btn of modes.children)btn.textContent=btn.id.endsWith('4')?'4 периода':'8 периодов';
         const refresh=()=>{for(const btn of modes.children)btn.setAttribute('aria-pressed',String(field.value===btn.id.slice(field.id.length)));};
         field.addEventListener('change',refresh);modes.addEventListener('click',refresh);
-        wrap.prepend(node('span',caption)); guide.append(custom); refresh();
+        wrap.prepend(node('span','Периодов для расчёта среднего')); guide.append(custom); refresh();
       }
       settings.append(lead,fields);
       if(key==='usualPanel') {

@@ -12,17 +12,15 @@
   }
   #refRoot #reportShell .filter-fold > summary::after {display:none}
   #refRoot #reportShell .filter-fold:not([open]) > summary :is(strong,.filter-close-label),
-  #refRoot #reportShell .filter-fold[open] > summary .filter-current-period {display:none}
+  #refRoot #reportShell .filter-fold[open] > summary :is(.filter-current-period,.filter-summary) {display:none}
   #refRoot #reportShell .filter-fold[open] > summary {
     min-height:40px;
-    grid-template-columns:minmax(0,19%) minmax(0,1fr) auto;
+    grid-template-columns:minmax(0,1fr) auto;
     padding-inline:20px;
   }
   #refRoot #reportShell .filter-fold > summary strong {font-size:16px}
   #refRoot #reportShell .filter-summary {min-width:0;overflow-wrap:anywhere;font-size:14px}
   #refRoot #reportShell .filter-close-label {color:var(--muted);font-size:13px}
-  #refRoot #reportShell .filter-fold[open] .filter-summary {font-size:13px}
-  #refRoot #reportShell .filter-fold[open] .filter-summary::before {content:attr(data-current)}
   #refRoot #reportShell .filter-content {
     display:grid;
     grid-template-columns:minmax(0,1.07fr) minmax(0,.46fr) minmax(0,.54fr);
@@ -83,7 +81,7 @@
   #refRoot #reportShell .date-shifts {display:flex;align-items:center;gap:8px;min-height:36px}
   #refRoot #reportShell .date-shifts .filter-shift {
     flex:1 1 0;min-width:0!important;max-width:112px;height:32px;min-height:32px;
-    border:0;border-radius:16px;font:500 14px/20px var(--font-body,system-ui,sans-serif);
+    border:1px solid var(--accent-fill);border-radius:16px;font:500 14px/20px var(--font-body,system-ui,sans-serif);
   }
   #refRoot #reportShell .filter-shift-note {grid-area:hint;align-self:end}
   #refRoot #reportShell .filter-shortcuts {
@@ -176,32 +174,31 @@
 
 @media screen {
   #refRoot .period-calendar[open] {
-    width:min(620px,calc((100vw - 16px) / var(--desktop-ui-scale,1)));
+    width:min(328px,calc((100vw - 16px) / var(--desktop-ui-scale,1)));
     max-height:calc((100dvh - 16px) / var(--desktop-ui-scale,1));
-    padding:clamp(12px,2vw,24px);
-    gap:12px;
+    padding:var(--figma-gap-sm);
+    gap:var(--figma-gap-xs);
     border:1px solid var(--border);
     border-radius:10px;
   }
-  #refRoot .period-calendar .cal-title,
+  #refRoot .period-calendar .cal-title {margin:0;color:var(--text);font-size:16px;line-height:22px}
   #refRoot #sheet:has(.filter-list-dialog) h2 {
     margin:0;color:var(--text);font-size:22px;line-height:28px;font-weight:600;
   }
   #refRoot .period-calendar :is(.cal-footer output,.cal-weekdays) {font-size:14px;line-height:20px}
-  #refRoot .period-calendar .cal-toolbar {grid-template-columns:44px minmax(0,1fr) 44px}
-  #refRoot .period-calendar .cal-toolbar button {min-height:44px;border-radius:6px}
+  #refRoot .period-calendar .cal-toolbar {grid-template-columns:32px minmax(0,1fr) 32px}
+  #refRoot .period-calendar .cal-toolbar button {min-height:32px;border-radius:6px}
   #refRoot .period-calendar .cal-toolbar button:nth-child(2) {
     background:transparent;border-color:transparent;color:var(--text);font-size:16px;
   }
   #refRoot .period-calendar :is(.cal-grid,.cal-weekdays) {column-gap:0}
-  #refRoot .period-calendar .cal-grid button {min-height:38px;border:0;font-size:14px}
+  #refRoot .period-calendar .cal-grid button {min-height:29px;border:0;font-size:13px}
   #refRoot .period-calendar .cal-grid button[aria-pressed="true"] {background:var(--subtle);color:var(--accent)}
   #refRoot .period-calendar .cal-grid button[aria-pressed="true"]:has(+button[aria-pressed="true"]):not(:nth-child(7n)) {border-start-end-radius:0;border-end-end-radius:0}
   #refRoot .period-calendar .cal-grid button[aria-pressed="true"]+button[aria-pressed="true"]:not(:nth-child(7n+1)) {border-start-start-radius:0;border-end-start-radius:0}
-  #refRoot .period-calendar .cal-footer {padding-top:12px;gap:12px}
-  #refRoot .period-calendar .cal-actions {display:flex;justify-content:flex-end;gap:12px}
-  #refRoot .period-calendar .cal-actions button {width:auto;min-width:min(112px,40%);min-height:36px}
-  #refRoot .period-calendar .cal-actions .cal-confirm {min-width:min(168px,51%)}
+  #refRoot .period-calendar .cal-footer {padding-top:var(--figma-gap-xs);gap:var(--figma-gap-xs)}
+  #refRoot .period-calendar .cal-actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--figma-gap-xs)}
+  #refRoot .period-calendar .cal-actions button {width:100%;min-width:0;min-height:32px}
 
   #refRoot #sheet:has(.filter-list-dialog) {
     width:min(620px,calc((100vw - 16px) / var(--desktop-ui-scale,1)));
@@ -240,3 +237,24 @@
 @media (forced-colors:active) {
   #refRoot #sheet .filter-checkboxes input {appearance:auto}
 }
+
+#refRoot #sheet .work-picker-row {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;
+  gap:var(--figma-gap-xs);
+}
+#refRoot #sheet .work-picker-toggle {
+  inline-size:2rem;
+  min-block-size:2rem;
+  padding:0;
+  font-size:1.25rem;
+}
+#refRoot #sheet .work-picker-toggle[aria-expanded="true"] {transform:rotate(90deg)}
+#refRoot #sheet .work-picker-branch {
+  margin-inline-start:var(--figma-gap-sm);
+  padding-inline-start:var(--figma-gap-sm);
+  border-inline-start:1px solid var(--border);
+}
+#refRoot #sheet :is(.work-picker-row, .work-picker-branch) :is(label, p) {overflow-wrap:anywhere}
+#refRoot #sheet .work-picker-member {padding-block:var(--figma-gap-xs)}
