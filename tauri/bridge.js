@@ -22,6 +22,13 @@
     reportOperation(command);
     try{return await invoke(command,args);}finally{operations[kind]--;reportOperation(command);}
   }
+  /**
+   * @param {import('./ipc-name-options').UnifiedNameOptionsArgs} args
+   * @returns {Promise<import('./ipc-name-options').UnifiedNameOptions>}
+   */
+  function nameOptions(args){
+    return tracked('unified_name_options',args,'reads');
+  }
   // Native pickers disable their owner HWND; remember the actual visible opener
   // before an async controller disables its hidden file input or button.
   const document=window.document;
@@ -45,7 +52,7 @@
   },true);
   document?.addEventListener('keydown',event=>{
     newInteraction();
-    const opener=document.activeElement;
+    const opener=/** @type {HTMLLabelElement & {control: HTMLInputElement | null}} */ (document.activeElement);
     if(!restoredLabels.has(opener)||!['Enter',' '].includes(event.key)||opener.control?.disabled)return;
     event.preventDefault();
     if(!pickerOpen)opener.click();
@@ -165,12 +172,19 @@
     nativePreviewQualityPage:(query,offset)=>tracked('native_preview_quality_page',{query,offset},'reads'),
     nativePreviewQualityCsv:(query,destination)=>tracked('native_preview_quality_csv',{query,destination},'saves'),
     unifiedPeriodOptions:(revision,reportType,grouping=null,after=null,limit=100,weekCalendarMonth=null)=>tracked('unified_period_options',{revision,reportType,grouping,after,limit,weekCalendarMonth},'reads'),
-    unifiedNameOptions:(revision,search='',after=null,limit=50)=>tracked('unified_name_options',{revision,search,after,limit},'reads'),
-    unifiedSelectedNameOptions:(revision,selectedKeys)=>tracked('unified_name_options',{revision,search:'',after:null,limit:50,selectedKeys},'reads'),
-    unifiedWorkPickerAtPage:(revision,search,pageIndex,parentKey=null)=>tracked(
-      'unified_name_options',{revision,search,pageIndex,parentKey,limit:50,workPicker:true},'reads'),
-    unifiedGroupChildrenAtPage:(revision,parentKey,pageIndex)=>tracked('unified_name_options',{revision,search:'',limit:50,pageIndex,parentKey},'reads'),
-    unifiedNameOptionsAtPage:(revision,search='',pageIndex=0,limit=50,allSeries=false)=>tracked('unified_name_options',{revision,search,after:null,limit,pageIndex,...(allSeries?{allSeries:true}:{})},'reads'),
+    /** @param {number} revision @param {string | null} [after] */
+    unifiedNameOptions:(revision,search='',after=null,limit=50)=>nameOptions({revision,search,after,limit}),
+    /** @param {number} revision @param {string[]} selectedKeys */
+    unifiedSelectedNameOptions:(revision,selectedKeys)=>nameOptions({revision,search:'',after:null,limit:50,selectedKeys}),
+    /** @param {number} revision @param {string} search @param {number} pageIndex @param {string | null} [parentKey] */
+    unifiedWorkPickerAtPage:(revision,search,pageIndex,parentKey=null)=>nameOptions({revision,search,pageIndex,parentKey,limit:50,workPicker:true}),
+    /** @param {number} revision @param {string} parentKey @param {number} pageIndex */
+    unifiedGroupChildrenAtPage:(revision,parentKey,pageIndex)=>nameOptions({revision,search:'',limit:50,pageIndex,parentKey}),
+    /** @param {number} revision */
+    unifiedNameOptionsAtPage:(revision,search='',pageIndex=0,limit=50,allSeries=false)=>{
+      const args={revision,search,after:null,limit,pageIndex};
+      return allSeries?nameOptions({...args,allSeries:true}):nameOptions(args);
+    },
     unifiedChangesPage:(request,options,after=null)=>tracked('unified_changes_page',{request,options,after},'reads'),
     unifiedChangesPageAtPage:(request,options,pageIndex=0)=>tracked('unified_changes_page',{request,options,after:null,pageIndex},'reads'),
     unifiedChangesCsv:(request,options,destination)=>tracked('unified_changes_csv',{request,options,destination},'saves'),

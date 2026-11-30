@@ -30,6 +30,7 @@ class DesktopTablePager(unittest.TestCase):
         p=self.page
         p.set_content((TAURI/'reference-shell.html').read_text())
         p.add_style_tag(path=str(TAURI/'reference-shell.css'))
+        p.add_style_tag(path=str(TAURI/'reference-shell-controls.css'))
         self.assets()
         p.evaluate("""() => {
           window.reads=[];
@@ -99,6 +100,7 @@ class DesktopTablePager(unittest.TestCase):
         p.set_content('<div id="refRoot" style="--ui-accent:#315e49"><dialog id="sheet"><div id="rows"></div></dialog></div>')
         self.assets()
         p.add_style_tag(path=str(TAURI/'reference-shell.css'))
+        p.add_style_tag(path=str(TAURI/'reference-shell-controls.css'))
         p.evaluate("""()=>{
           const sheet=document.getElementById('sheet'),root=document.getElementById('rows');
           sheet.showModal();window.calls=[];window.fail=true;
@@ -255,6 +257,7 @@ class DesktopTablePager(unittest.TestCase):
         p=self.page
         p.set_content((TAURI/'reference-shell.html').read_text() + '<select id="appearanceFilterPlacement"></select>')
         p.add_style_tag(path=str(TAURI/'reference-shell.css'))
+        p.add_style_tag(path=str(TAURI/'reference-shell-controls.css'))
         self.assets()
         p.evaluate("""()=>{
           window.calls=[];const snap={revision:1,org_names:['A','B']};

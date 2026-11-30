@@ -66,7 +66,8 @@ test('desktop keeps compact scales and normalizes old larger sizes to 100%', () 
 });
 
 test('reference colors stay readable across palettes in both themes', () => {
-  const css = fs.readFileSync(path.join(__dirname, '../reference-shell.css'), 'utf8');
+  const css = ['reference-shell.css', 'reference-shell-controls.css']
+    .map(file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')).join('');
   assert.ok(css.includes(':scope[data-theme="light"] :is(#s1,#s2,#sharedHeader,#reportShell) .table-viewport tbody tr:hover {background:var(--hover)}'));
   const luminance = hex => {
     const channels = hex.slice(1).match(/../g).map(channel => {

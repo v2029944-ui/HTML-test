@@ -1,4 +1,4 @@
-use crate::{storage::*, with_selected_work_names};
+use crate::{native_analysis_queries::with_selected_work_names, storage::*};
 use serde::Deserialize;
 use tauri::AppHandle;
 
