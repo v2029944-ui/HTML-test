@@ -259,9 +259,12 @@
       }
       const disclosure = event.target.closest?.('details[open]');
       if (disclosure && root.contains(disclosure) && disclosure.id !== 'advancedAnalytics') {
-        if (disclosure.matches('.filter-fold')) window.referenceFilters.closeFilters();
-        else disclosure.open = false;
-        disclosure.querySelector(':scope > summary')?.focus({preventScroll:true});
+        if (disclosure.matches('.filter-fold')) {
+          window.referenceFilters.closeFilters(true);
+        } else {
+          disclosure.open = false;
+          disclosure.querySelector(':scope > summary')?.focus({preventScroll:true});
+        }
         event.preventDefault();
       } else if (panel && tools.contains(event.target) &&
           (!analyticsTabs.includes(panel) || (!root.hasAttribute('data-summary-analytics') && event.target === byId('toolsTitle')))) {

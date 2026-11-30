@@ -18,7 +18,7 @@ async function fixture(storage = new Map(), width = 1440) {
         ]);
       },
       attrs:{}, isConnected: true, focus() {}, closest() {return {close(){}};},
-      addEventListener() {}, hasAttribute(name) {return name in this.attrs;}, setAttribute(name,value) {this.attrs[name]=value;}, removeAttribute(name) {delete this.attrs[name];}, getBoundingClientRect() { return {height: 40}; },
+      addEventListener() {}, hasAttribute(name) {return name in this.attrs;}, setAttribute(name,value) {this.attrs[name]=value;}, removeAttribute(name) {delete this.attrs[name];}, getBoundingClientRect() { return {height: 40}; }, getClientRects() { return [this.getBoundingClientRect()]; },
     };
   }
   function one(selector) {

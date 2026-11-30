@@ -198,7 +198,7 @@ function applyDraft(){
  one('[data-filter-draft-status]').hidden=true;
  if(!reload&&worksChanged)refreshWorkCount();
  one('[data-apply-filters]').disabled=true;
- if(!atSide())closeFilters();
+ if(!atSide())closeFilters(true);
  return reload&&snapshot?readBounds(snapshot):publish();
 }
 function publish(appliedInOverview=false){
@@ -555,11 +555,16 @@ function openFilters(){
  draftStart??=filterState();
  fold.querySelector('summary').focus({preventScroll:true});
 }
-function closeFilters(){
+function closeFilters(restoreFocus=false){
  if(draftStart){discardDraft();paint(...baseRange());}
  const fold=one('.filter-fold');
  if(fold.open)keepFilterSpace();
  fold.open=false;
+ if(restoreFocus){
+  const summary=fold.querySelector('summary');
+  const target=summary.getClientRects().length?summary:document.getElementById('summaryFilters');
+  target?.focus({preventScroll:true});
+ }
 }
 function initPlacement(){
  const root=document.getElementById('refRoot'),fold=one('.filter-fold'),summary=one('.filter-fold > summary');
@@ -606,7 +611,11 @@ function initPlacement(){
   try{window.localStorage.setItem(layoutKey,layout);}
   catch{UI.notice('Расположение фильтра изменено на этот сеанс. Сохранить настройку на устройстве не удалось.');}
  };
- summary.addEventListener('click',()=>{keepFilterSpace();if(!fold.open)draftStart??=filterState();});
+ summary.addEventListener('click',event=>{
+  if(fold.open){event.preventDefault();closeFilters(true);return;}
+  keepFilterSpace();
+  draftStart??=filterState();
+ });
  fold.addEventListener('toggle',()=>{
   if(fold.open){draftStart??=filterState();return;}
   if(draftStart){discardDraft();paint(...baseRange());}

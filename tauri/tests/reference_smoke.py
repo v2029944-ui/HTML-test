@@ -812,8 +812,11 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
 
         page.keyboard.press('Escape')
         assert not fold.evaluate('(node) => node.open')
-        focused(fold.locator(':scope > summary'))
-        fold.locator(':scope > summary').click()
+        reopen_filter = (page.locator('#summaryFilters') if not fold.is_visible()
+                         else fold.locator(':scope > summary'))
+        focused(reopen_filter)
+        reopen_filter.click()
+        expect(fold).to_have_js_property('open', True)
 
         # Main tabs, help and sensitivity are ordinary route buttons.
         page.locator('#sharedHeader').get_by_role('button', name='Анализ изменений', exact=True).click()

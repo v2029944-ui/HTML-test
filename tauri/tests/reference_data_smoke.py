@@ -519,7 +519,7 @@ def check_reference_data(page, output):
                 assert all(row[1:5] == ['', '', '', ''] and row[5] == 'нет данных' for row in data), rows
             elif coverage == 'partial':
                 assert all([_number(value) for value in row[1:5]] == [5, .5, 25, 10]
-                           and row[5] == 'частичные данные' for row in data), rows
+                           and row[5] == 'частичные данные' and _number(row[6]) == 0 for row in data), rows
             else:
                 assert all(_number(row[1]) == 145 and _number(row[2]) == 14.5 for row in data), rows
                 assert all(_number(row[3]) == 25 for row in data), rows
@@ -680,7 +680,7 @@ def check_reference_data(page, output):
                 reason, 'База: пропусков отчётов — 4', 'Анализ: пропусков отчётов — 4')), frame
             assert [_number(n) for n in frame['comparison'][0][1:5]] == [20, 20, 0, 0], frame
             csv_export('referenceSummaryCsv', scratch / 'partial-summary.csv', coverage='partial')
-            assert all([_number(v) for v in row.locator('td').all_text_contents()[1:]] == [5, .5, 25, 10, None]
+            assert all([_number(v) for v in row.locator('td').all_text_contents()[1:]] == [5, .5, 25, 10, 0]
                        for row in page.locator('#s1 table tbody tr').all())
             check_partial_comparison_details(page, organizations)
             navigate('Анализ изменений')
