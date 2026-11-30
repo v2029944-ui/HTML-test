@@ -1125,8 +1125,8 @@ body:has(#refRoot)>footer {display:none}
 
 /* Group members and work pages use the vertical scroll of the workspace. */
 #groupWorkspace :is(.group-members,.works-list) {max-height:none;overflow:visible}
-#groupWorkspace .group-details > summary::before {content:"📁" / "";margin-inline-end:.45em}
-#groupWorkspace .group-details[open] > summary::before {content:"📂" / ""}
+#groupWorkspace .group-details > summary .group-title::before {content:"📁" / "";margin-inline-end:.45em}
+#groupWorkspace .group-details[open] > summary .group-title::before {content:"📂" / ""}
 #groupWorkspace .group-members .group-member > span:first-child::before {content:"📄" / "";margin-inline-end:.45em}
 #groupWorkspace .group-members .group-member > span:first-child {min-width:0;overflow-wrap:anywhere}
 
@@ -1416,8 +1416,8 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
 #refRoot #sharedHeader .app-header {
  display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,auto);column-gap:clamp(8px,1vw,16px)!important;
 }
-#sharedHeader .app-header nav {overflow-x:auto;scrollbar-width:thin}
-#sharedHeader .app-header nav button,
+#refRoot #sharedHeader .app-header nav {flex-wrap:wrap;overflow:visible}
+#sharedHeader .app-header nav button {min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere}
 #sharedHeader .head-tools > :not(.source-state) {flex:none;white-space:nowrap}
 #refRoot #sharedHeader .head-tools .source-state {
  display:inline-flex;flex:0 1 auto;justify-content:start;min-width:0;margin:0;
@@ -1765,18 +1765,6 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
  #refRoot #s1 .metric-card .metric-value {font-size:var(--figma-heading-size)!important;margin:0!important}
  #refRoot #s1 .metric-card .metric-delta {grid-column:1/-1;justify-content:flex-end}
 }
-@media screen and (max-width:900px) {
- #refRoot:is([data-ui-size="125"],[data-ui-size="150"]) #sharedHeader .main-nav {
-  grid-column:2;
-  grid-row:1;
-  justify-content:flex-end;
- }
- #refRoot:is([data-ui-size="125"],[data-ui-size="150"]) #sharedHeader .head-tools {
-  grid-column:1/-1;
-  grid-row:2;
-  flex-wrap:wrap;
- }
-}
 @media screen and (max-width:680px) {
  #refRoot #reportShell .filter-fold > summary {flex-wrap:wrap}
  #refRoot #reportShell .filter-summary {order:1;flex-basis:100%}
@@ -1787,11 +1775,13 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
   font-size:var(--figma-small-size);
  }
 }
-@media screen and (max-width:520px) {
+@media screen and (max-width:680px) {
  #refRoot #sharedHeader .app-header {grid-template-columns:minmax(0,1fr)}
- #refRoot #reportShell .filter-edit-label {font-size:var(--figma-small-size)}
  #refRoot #sharedHeader .app-header .head-tools {grid-row:2;grid-column:1;justify-content:flex-start;flex-wrap:wrap}
  #refRoot #sharedHeader .app-header .main-nav {grid-row:3;grid-column:1;justify-content:flex-start}
  #refRoot #sharedHeader .head-tools .source-state {display:none}
+}
+@media screen and (max-width:520px) {
+ #refRoot #reportShell .filter-edit-label {font-size:var(--figma-small-size)}
 }
 }

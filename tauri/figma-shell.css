@@ -449,7 +449,7 @@
     #refRoot:not([data-tools-open]):has(#s1:not([hidden],[data-full-summary])) #sharedHeader .app-header {
       min-height: 62px;
     }
-    #refRoot:not([data-tools-open]):has(#s1:not([hidden],[data-full-summary])) #sharedHeader :is(.brand-mark,.main-nav,.header-symbol) {
+    #refRoot:not([data-tools-open]):has(#s1:not([hidden],[data-full-summary])) #sharedHeader :is(.brand-mark,.header-symbol) {
       display: none;
     }
     #refRoot:not([data-tools-open]):has(#s1:not([hidden],[data-full-summary])) #sharedHeader .head-tools {

@@ -56,6 +56,27 @@ fn unified_group_json_round_trips_empty_groups_and_extension_metadata() {
 }
 
 #[test]
+fn unified_group_member_names_are_bounded_and_use_the_requested_revision() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let works: Vec<_> = (0..10_000).map(|index| format!("Работа {index}")).collect();
+    let data = json!({"reports":[],"settings":{"orgNames":["A","B","C","D"],"catalog":[],"groups":[
+        {"id":"large","name":"Large group","works":works},
+        {"id":"empty","name":"Empty group","works":[]},
+        {"id":"duplicates","name":"Duplicates","works":["Точное имя,","Точное имя,","Точное имя"]}
+    ]}});
+    let revision = management_setup(&store, &data);
+    let groups = store.management_group_page(revision, "", None, 50).unwrap();
+    let handle = |id| groups.iter().find(|group| group.id == id).unwrap().handle;
+    assert_eq!(store.unified_group_member_names(revision, handle("large")).unwrap(), works);
+    assert!(store.unified_group_member_names(revision, handle("empty")).unwrap().is_empty());
+    assert_eq!(store.unified_group_member_names(revision, handle("duplicates")).unwrap(),
+        ["Точное имя,", "Точное имя,", "Точное имя"]);
+    assert!(store.unified_group_member_names(revision, i64::MAX).is_err());
+    assert!(store.unified_group_member_names(revision + 1, handle("large")).is_err());
+}
+
+#[test]
 fn unified_search_is_bounded_russian_case_insensitive_prefix_first() {
     let dir = tempdir().unwrap();
     let s = Storage::new(dir.path().into()).unwrap();

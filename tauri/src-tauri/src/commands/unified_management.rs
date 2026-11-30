@@ -48,6 +48,26 @@ pub async fn unified_management_page(
 }
 
 #[tauri::command]
+pub async fn unified_group_member_names(
+    app: AppHandle,
+    revision: i64,
+    group: String,
+    workspace_token: Option<String>,
+) -> Result<Vec<String>, String> {
+    let group = group_handle(Some(group))?.ok_or("Выберите группу.")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::native_shared_runtime::execute(
+            &app,
+            workspace_token.as_deref(),
+            crate::storage::shared_runtime::Access::Read,
+            |storage| storage.unified_group_member_names(revision, group),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub async fn unified_group_save(
     app: AppHandle,
     revision: i64,
