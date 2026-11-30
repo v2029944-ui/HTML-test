@@ -8,7 +8,9 @@
  border-radius:8px;background:var(--surface);
 }
 #refNative #groupWorkspace .group-list-card {
- display:grid;padding:20px 23px;grid-template-columns:minmax(0,760px) minmax(0,1fr);column-gap:2rem;align-items:end;
+ display:grid;padding:20px 23px;align-items:end;
+ grid-template-columns:minmax(0,760px) minmax(min(42%,23rem),1fr);
+ column-gap:var(--figma-gap);
 }
 #refNative .group-list-card > :not(.group-search,.group-result-counts) {grid-column:1/-1}
 #refNative .group-list-card > p:first-child {margin:0;color:var(--muted);font-size:1rem}
@@ -17,32 +19,43 @@
 #refNative .group-list-card .group-search {width:100%;max-width:none}
 #refNative #groupWorkspace label:has(> input[type="search"]) {font-weight:400;color:var(--muted);font-size:.875rem}
 #refNative #groupWorkspace input[type="search"] {min-height:2.75rem;background:var(--field-bg);border-radius:8px}
-#refNative #groupWorkspace .group-result-counts {align-self:end;align-items:center;min-height:2.75rem;gap:0 .5rem}
-#refNative #groupWorkspace .group-result-counts p {margin:0;color:var(--muted)}
-#refNative #groupWorkspace .group-result-counts p + p:not(:empty)::before {content:'· ';color:var(--muted)}
+#refNative #groupWorkspace .group-result-counts {display:block;align-self:end;align-content:center;min-height:2.75rem}
+#refNative #groupWorkspace .group-result-counts p {display:inline;margin:0;color:var(--muted)}
+#refNative #groupWorkspace .group-result-counts p:not(:empty) + p:not(:empty)::before {content:'\00a0·\00a0'}
 #refNative #groupList {margin-top:1.25rem}
 #refNative #groupWorkspace .group-details {border-radius:8px;margin:0}
 #refNative #groupWorkspace .group-details + .group-details {margin-block-start:.5rem}
 #refNative #groupWorkspace .group-details > summary {
- display:flex;align-items:center;flex-wrap:wrap;gap:.5rem;min-height:2.875rem;
- padding:.0625rem 1rem;font-size:1rem;font-weight:500;list-style:none;cursor:pointer;
+ display:flex;align-items:center;gap:.75rem;min-height:2.875rem;
+ padding:.5rem 1rem;font-size:1rem;font-weight:500;list-style:none;cursor:pointer;
 }
-#refNative #groupWorkspace .group-details > summary::before,
-#refNative #groupWorkspace .group-members .group-member > span:first-child::before {content:none}
+#refNative #groupWorkspace .group-title {flex:1;min-width:0;overflow-wrap:anywhere}
 #refNative #groupWorkspace .group-details > summary::after {
- content:'Раскрыть ⌄';color:var(--accent);font-size:.875rem;font-weight:400;margin-inline-start:clamp(0px,4vw,4rem);
+ content:'⌄' / '';flex:none;color:var(--accent);font-size:1rem;
 }
-#refNative #groupWorkspace .group-details[open] > summary::after {content:'Свернуть ⌃'}
+#refNative #groupWorkspace .group-details[open] > summary::after {content:'⌃' / ''}
 #refNative #groupWorkspace .group-details[open] {display:block}
-#refNative #groupWorkspace .group-details[open] > .group-heading-actions {justify-content:flex-end;padding:.125rem 1rem}
-#refNative #groupWorkspace .group-details > summary small {margin:0;font-size:.875rem}
-#refNative .group-shortcuts {display:inline-flex;gap:.5rem;margin-inline-start:auto}
-#refNative #groupWorkspace .group-shortcuts .button {
- width:44px;height:44px;min-height:0;padding:0;font-size:0;border-radius:8px;
+#refNative #groupWorkspace .group-details[open] > .group-heading-actions {
+ justify-content:flex-start;align-items:center;gap:.5rem;padding:0 1rem .5rem;
 }
-#refNative .group-shortcuts button::before {
- content:'';width:20px;height:20px;background:var(--text);mask:var(--group-icon) center/contain no-repeat;
+#refNative #groupWorkspace .group-details > summary small {flex:0 1 auto;margin:0;font-size:.875rem}
+#refNative #groupWorkspace .group-heading-actions .button {
+ min-height:2.25rem;white-space:normal;overflow-wrap:anywhere;
 }
+#refNative .group-heading-actions [data-group-icon]::before {
+ content:'';flex:none;width:1rem;height:1rem;margin-inline-end:.375rem;
+ background:currentColor;mask:var(--group-icon) center/contain no-repeat;
+}
+#refNative #groupWorkspace .group-load-status {flex-basis:100%;margin:0}
+#refNative #groupWorkspace .group-children {
+ margin:0 clamp(.5rem,1vw,1rem) .5rem;
+ padding-inline-start:.375rem;
+}
+#refNative #groupWorkspace .group-children:empty,
+#refNative #groupWorkspace .group-details > [role="status"]:empty {display:none}
+#refNative #groupWorkspace .group-details > :is([role="status"],button) {margin:.25rem 1rem .75rem}
+#refNative #groupWorkspace .group-members > [role="status"] {margin:.25rem 0 .75rem}
+#refNative #groupWorkspace .group-members:not(:has(.group-member)) {padding:0 1rem}
 #refNative [data-group-icon="members"] {--group-icon:url("assets/figma/group-members.png")}
 #refNative [data-group-icon="subgroup"] {--group-icon:url("assets/figma/group-subgroup.png")}
 #refNative #groupWorkspace .group-member {padding:.5rem 1rem;margin:0;border-top:1px solid var(--border)}
@@ -65,8 +78,12 @@
  box-shadow:var(--shadow-panel);
 }
 #refNative .group-exchange-menu h3 {margin:0}
-#refNative .group-exchange-menu .actions {display:grid;gap:.375rem;margin:.75rem 0}
-#refNative #groupExchange .group-exchange-menu .button {justify-content:start}
+#refNative #groupExchange .group-exchange-menu .actions {
+ display:grid;grid-template-columns:minmax(0,1fr);gap:.375rem;margin:.75rem 0;
+}
+#refNative #groupExchange .group-exchange-menu .actions > .button {
+ width:100%;min-width:0;justify-content:center;text-align:center;white-space:normal;
+}
 #refNative .catalog-toolbar .file-label {position:relative}
 #refNative .catalog-toolbar .group-file-input {position:absolute;width:1px;height:1px;clip-path:inset(50%);padding:0}
 #refNative .catalog-toolbar .file-label:focus-within {outline:2px solid var(--focus);outline-offset:2px}
@@ -87,10 +104,10 @@
 #refNative #groupWorkspace #groupAuditError p {margin:0}
 @media(max-width:760px) {
  #refNative #groupWorkspace .group-list-card {grid-template-columns:minmax(0,1fr)}
+ #refNative #groupWorkspace .group-result-counts {min-height:0;margin-block-start:var(--figma-gap-xs)}
  #refNative #groupWorkspace :where(.group-list-card,#groupAuditPanel,#groupCatalog,.group-removal) {padding:1rem}
  #refNative #groupExchange .group-exchange-menu {position:static;width:100%;margin-top:.5rem}
  #refNative #groupExchange[open] {flex-basis:100%}
- #refNative #groupWorkspace .group-details > summary::after {margin-inline-start:auto}
 }
 #refNative #groupWorkspace .group-search input {min-height:44px}
 #refNative #groupWorkspace #groupList > details > summary {min-height:46px}
@@ -140,18 +157,21 @@
 #refNative #groupAuditResults .works-list:empty {display:none}
 #refNative #groupWorkspace > :is(#groupAuditPanel,#groupCatalog,.group-removal) {margin:0;border-radius:8px}
 #refNative #groupWorkspace > .group-removal {min-height:176px;padding:16px 23px 20px}
-#refNative #groupWorkspace .group-details:not([open]) > summary [data-group-more] {display:none}
-#refNative #groupWorkspace .group-shortcuts [data-group-more] {font-size:12px}
-#refNative #groupWorkspace .group-shortcuts [data-group-more]::before {display:none}
-#refNative #groupWorkspace .group-heading-actions:has(> .group-extra-actions[hidden]:only-child) {display:none}
-#refNative #groupWorkspace .group-members:has(.group-member) {padding:0 16px 11px;margin-block-start:10px}
+#refNative #groupWorkspace .group-members:has(.group-member) {padding:0 1rem .5rem}
 #refNative #groupWorkspace .group-members .group-member {
- display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:50px;padding:6px 16px;font-size:15px;
+ display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:50px;padding:.375rem 0;font-size:15px;
 }
-#refNative #groupWorkspace .group-member .group-assign {min-height:38px;min-width:min(192px,32%);margin:0}
+#refNative #groupWorkspace .group-member .group-assign {min-height:38px;min-width:0;max-width:45%;margin:0}
 #refNative :is(.group-editor-dialog,.group-picker)[open] {min-height:min(470px,calc(100dvh - 2rem))}
 #refNative .group-message[open] {display:flex;flex-direction:column;min-height:min(300px,calc(100dvh - 2rem))}
 #refNative .group-message[data-kind=file] {min-height:min(345px,calc(100dvh - 2rem))}
 #refNative .group-message[data-kind=result] {width:min(620px,calc(100vw - 2rem));min-height:min(240px,calc(100dvh - 2rem))}
 #refNative .group-message[open] .actions {margin-block-start:auto;padding-block-start:16px}
 #refNative .group-editor-error {padding:8px 12px;border:1px solid var(--negative-border);border-radius:8px;color:var(--negative);background:var(--negative-bg)}
+
+@media(max-width:520px) {
+ #refNative #groupWorkspace .group-details > summary {flex-wrap:wrap;gap:.25rem .5rem}
+ #refNative #groupWorkspace .group-title {flex-basis:calc(100% - 3rem)}
+ #refNative #groupWorkspace .group-details > summary::after {margin-inline-start:auto}
+ #refNative #groupWorkspace .group-details > summary small {order:1;flex-basis:100%}
+}

@@ -231,6 +231,30 @@ impl Storage {
         Ok(UnifiedManagementPage { rows,total,grouped,ungrouped:total-grouped,hierarchy:link_root.is_some() })
     }
 
+    pub fn unified_group_member_names(&self, revision: i64, group: i64) -> Result<Vec<String>, String> {
+        let mut connection = self.management_connect()?;
+        let tx = settings_snapshot(&mut connection, revision)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM management_groups WHERE handle=?1)",
+            [group],
+            |row| row.get(0),
+        ).map_err(err)?;
+        if !exists {
+            return Err("Группа не найдена.".into());
+        }
+        let mut statement = tx.prepare(
+            "SELECT work FROM management_members WHERE group_handle=?1 ORDER BY handle LIMIT ?2",
+        ).map_err(err)?;
+        let works = statement.query_map(params![group, MAX_GROUP_WORKS + 1], |row| row.get(0))
+            .map_err(err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?;
+        if works.len() > MAX_GROUP_WORKS {
+            return Err(format!("В группе допускается до {MAX_GROUP_WORKS} работ."));
+        }
+        Ok(works)
+    }
+
     pub fn unified_save_group(&self, revision:i64, handle:Option<i64>, id:&str, name:&str, works:&[String]) -> Result<ManagementReceipt,String> {
         if name.trim().is_empty() || name.len()>1024 || id.len()>128 || works.len()>MAX_GROUP_WORKS { return Err(format!("Введите название и выберите не более {MAX_GROUP_WORKS} работ.")); }
         for work in works { if work.trim().is_empty() || work.len()>4096 { return Err("Некорректное название работы.".into()); } }

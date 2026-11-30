@@ -1,6 +1,6 @@
 {
   "name": "analiz-rabot-tauri",
-  "version": "1.13.2",
+  "version": "1.13.3",
   "private": true,
   "scripts": {
     "prepare:frontend": "node prepare.cjs",

@@ -201,6 +201,7 @@
     padding: var(--figma-gap) var(--figma-filter-inset);
     font-weight: 400;
     gap: var(--figma-gap-xs);
+    overflow-wrap: anywhere;
   }
   #refRoot #s2 .kind-grid .kpi [data-count] { font-size: var(--figma-value-size) !important; font-weight: 600 !important }
   #refRoot #s2 .leaders { align-self: stretch; margin-top: 3px; }
@@ -449,7 +450,7 @@
     #refRoot:not([data-tools-open]):has(#s1:not([hidden],[data-full-summary])) #sharedHeader .app-header {
       min-height: 62px;
     }
-    #refRoot:not([data-tools-open]):has(#s1:not([hidden],[data-full-summary])) #sharedHeader :is(.brand-mark,.main-nav,.header-symbol) {
+    #refRoot:not([data-tools-open]):has(#s1:not([hidden],[data-full-summary])) #sharedHeader :is(.brand-mark,.header-symbol) {
       display: none;
     }
     #refRoot:not([data-tools-open]):has(#s1:not([hidden],[data-full-summary])) #sharedHeader .head-tools {

@@ -181,6 +181,7 @@
     unifiedComparisonWindow:(request,before,organization=null,pageIndex=0,limit=50)=>tracked('unified_comparison_window',{request,before,organization,pageIndex,limit},'reads'),
     unifiedGroupAuditPage:(request,mode,search='',offset=0,limit=50)=>tracked('unified_group_audit_page',{request,mode,search,offset,limit},'reads'),
     unifiedManagementPage:(revision,kind,query='',group=null,offset=0,limit=50)=>tracked('unified_management_page',{revision,kind,query,group,offset,limit},'reads'),
+    unifiedGroupMemberNames:(revision,group)=>tracked('unified_group_member_names',{revision,group},'reads'),
     unifiedGroupSave:(revision,handle,id,name,works)=>tracked('unified_group_save',{revision,handle,id,name,works},'saves'),
     unifiedGroupTreeEdit:(revision,action)=>tracked('unified_group_tree_edit',{revision,action},'saves'),
     unifiedWorksAssign:(revision,works,group)=>tracked('unified_works_assign',{revision,works,group},'saves'),

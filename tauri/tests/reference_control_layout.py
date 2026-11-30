@@ -20,6 +20,25 @@ def check_control_layout(page):
       const paint = document.createElement('canvas').getContext('2d');
       const color = value => { paint.fillStyle = value; return paint.fillStyle; };
       const close = (a,b) => Math.abs(a-b) <= tolerance;
+      const header = document.querySelector('#sharedHeader');
+      const navigation = header?.querySelector('.main-nav');
+      const toolbar = header?.querySelector('.head-tools');
+      if (visible(navigation) && visible(toolbar)) {
+        const tabs = rect(navigation), tools = rect(toolbar);
+        if (tabs.left < tools.right - tolerance && tools.left < tabs.right - tolerance &&
+            tabs.top < tools.bottom - tolerance && tools.top < tabs.bottom - tolerance)
+          errors.push(['Шапка', 'navigation overlaps header actions']);
+      }
+      const exchange = document.querySelector('#groupExchange[open] .group-exchange-menu .actions');
+      if (visible(exchange)) {
+        for (const button of exchange.querySelectorAll(':scope > .button')) {
+          const box = rect(button);
+          const label = titleBox(button);
+          if (!close(box.width, rect(exchange).width) || !label ||
+              !close((box.left + box.right) / 2, (label.left + label.right) / 2))
+            errors.push([button.textContent, 'group menu action must fill the row and center its label']);
+        }
+      }
       if (innerWidth >= 720) {
         const tables = document.querySelectorAll('#s1 .table-viewport table,#s2 .changes-table,#refNative[data-panel] .metric-table,#refNative[data-panel] .table-scroll table');
         for (const table of tables) {
@@ -107,6 +126,9 @@ def check_control_layout(page):
         const label = button.previousElementSibling;
         const inline = Boolean(button.closest('#reportShell'));
         const value=document.createRange();value.selectNodeContents(button);
+        const valueBounds = value.getBoundingClientRect();
+        if (inline && valueBounds.right > field.right + tolerance)
+          errors.push([button.textContent, 'date text overflows its control']);
         const labelAligned = label && (inline ?
           rect(label).left >= field.left && rect(label).right <= value.getBoundingClientRect().left+tolerance &&
           close((rect(label).top+rect(label).bottom)/2,(field.top+field.bottom)/2) :

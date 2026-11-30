@@ -169,6 +169,9 @@
     grid-template-columns:minmax(0,1fr);grid-template-areas:"periods" "options" "dates" "shifts" "hint" "actions";
   }
   #refRoot #reportShell :is(.filter-options,.filter-periods,.report-dates) {grid-template-columns:minmax(0,1fr)}
+  #refRoot:not([data-filter-sidebar]) #reportShell .report-dates:not(.single-date) .report-date-values {
+    grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr));
+  }
 }
 
 @media screen {

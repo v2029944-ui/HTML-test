@@ -1888,6 +1888,7 @@ fn main() {
             unified_group_audit_csv,
             unified_quality_csv,
             unified_management_page,
+            unified_group_member_names,
             unified_group_save,
             unified_group_tree_edit,
             unified_work_assign,

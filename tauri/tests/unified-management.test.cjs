@@ -25,7 +25,7 @@ function mount(){
  nodes.groupAuditPanel.append(auditFilters,nodes.groupAuditResults);auditFilters.append(auditSearchLabel);auditSearchLabel.append(nodes.groupAuditSearch);backupPanel.append(backupActions);backupActions.append(backupLabel);backupLabel.append(nodes.importBackup);
  const reads=[],writes=[],messages=[],questions=[],pickers=[],snapshots=[],views={},scopes=[];let confirm=true,prompt=null,backup=null,source=null,handler=null;
  const api={unifiedManagementPage:async(...args)=>{reads.push(args);if(handler)return handler(...args);const kind=args[1];return {rows:kind==='works'?[{name:'Работа '+args[4],group:'g1'}]:kind==='groups'?[{handle:'g1',id:'group-1',name:'Группа',members:1}]:kind==='members'?[{name:'Работа 0',group:'g1'}]:[],total:kind==='works'?101:1,grouped:1,ungrouped:100};},
-  unifiedGroupSave:async(...args)=>{writes.push(['save',...args]);return {revision:8};},unifiedWorkAssign:async(...args)=>{writes.push(['assign',...args]);return {revision:8};},nativeSettingsEdit:async(...args)=>{writes.push(['settings',...args]);return {revision:8};},nativeGroupRename:async(...args)=>{writes.push(['rename',...args]);return {revision:8};},
+  unifiedGroupMemberNames:async()=>['Работа 0'],unifiedGroupSave:async(...args)=>{writes.push(['save',...args]);return {revision:8};},unifiedWorkAssign:async(...args)=>{writes.push(['assign',...args]);return {revision:8};},nativeSettingsEdit:async(...args)=>{writes.push(['settings',...args]);return {revision:8};},nativeGroupRename:async(...args)=>{writes.push(['rename',...args]);return {revision:8};},
   chooseSqliteBackupPath:async()=>{pickers.push('backup');return backup;},unifiedClearReports:async(...args)=>{writes.push(['clear',...args]);return {revision:8};},unifiedRenameOrganizations:async(...args)=>{writes.push(['org',...args]);return {revision:8};},chooseGroupsImport:async()=>source,unifiedGroupsPreview:async()=>({hash:'hash',groups:2,works:3}),unifiedGroupsImport:async(...args)=>{writes.push(['import',...args]);return {revision:8};},chooseXlsx:async()=>source,unifiedCatalogPreview:async()=>({hash:'catalog-hash',catalog:3}),unifiedCatalogApply:async(...args)=>{writes.push(['catalog',...args]);return {revision:8};},chooseRestoreBackupPath:async()=>source,nativeRestorePreview:async()=>({verification:'a'.repeat(64),reportCount:2}),chooseRestoreDestination:async()=>{pickers.push('restore');return backup;},nativeRestoreCopy:async(...args)=>{writes.push(['copy',...args]);return {verification:'a'.repeat(64),reportCount:2};},nativeRestoreSchedule:async(...args)=>{writes.push(['schedule',...args]);return {restartRequired:true,reportCount:2};},nativeRestoreCancel:async()=>{writes.push(['cancel']);return true;},nativeBackupSqlite:async(...args)=>{writes.push(['backup',...args]);return 7;}};
  const UI={api,$:id=>nodes[id],el:(tag,text,cls)=>Object.assign(new Node(tag,text),{className:cls}),revision:null,state:{reports:[],settings:{orgNames:['А','Б','В','Г']}},notice:(...x)=>messages.push(x),onSnapshot:fn=>snapshots.push(fn),onView:(view,fn)=>views[view]=fn,onScope:fn=>scopes.push(fn),setPeriodInput:(id,kind,date)=>{nodes[id].value=date;},range:(kind,from,to,source)=>({displayType:kind,from,to,source}),scope:{revision:7,displayType:'day',source:'daily',organizations:['А'],selectedNames:['Only selected'],from:'2024-01-01',to:'2024-01-31'},request:scope=>scope,refresh:async()=>snapshot(8)};
  const sharedWorkspace={state:{mode:'personal',workspace_token:'personal',available:true,pending:false}};
@@ -211,6 +211,29 @@ test('editing and audit share one visible search and result list',async()=>{
  assert.equal(m.nodes.createGroup.focused,true);
  assert.equal(m.writes.length,0);
 });
+test('a member page finishing while the group is collapsed is available when it reopens',async()=>{
+ const m=mount();
+ let resolve;
+ m.setHandler((revision,kind,query,handle,offset,limit)=>{
+  if(kind==='groups')return {rows:[{handle:'g1',id:'group-1',name:'Группа',members:51}],total:1};
+  if(kind==='members'&&offset)return new Promise(done=>{resolve=done;});
+  if(kind==='members')return {rows:Array.from({length:limit},(_,i)=>({name:'Работа '+i,group:'g1'})),total:51};
+  return {rows:[],total:0};
+ });
+ m.snapshot(7);m.views.groups();await tick();
+ const group=m.nodes.groupList.children[0],members=group.children[2];
+ const status=members.children[0],more=actionByText(members,'Показать ещё работы');
+ group.open=true;await group.fire('toggle');
+ const pending=more.fire();
+ group.open=false;await group.fire('toggle');
+ resolve({rows:[{name:'Последняя работа',group:'g1'}],total:51});
+ await pending;
+ group.open=true;await group.fire('toggle');
+ assert.equal(status.hidden,true);
+ assert.equal(more.hidden,true);
+ assert.equal(members.querySelectorAll('span').at(-1).textContent,'Последняя работа');
+ assert.equal(m.reads.filter(args=>args[1]==='members').length,2);
+});
 test('closing an existing group editor returns focus to its edit button',async()=>{
  const m=mount();m.snapshot(7);m.views.groups();await tick();
  const edit=actionByText(m.nodes.groupList,'Изменить состав');
@@ -219,13 +242,37 @@ test('closing an existing group editor returns focus to its edit button',async()
  m.nodes.groupEditor.open=false;await m.nodes.groupEditor.fire('toggle');
  assert.equal(edit.focused,true);
 });
+test('the editor loads a large group selection once and shows progress before it arrives',async()=>{
+ const m=mount(),names=Array.from({length:10000},(_,i)=>'Работа '+i),calls=[];
+ let resolve;
+ m.api.unifiedGroupMemberNames=(...args)=>{
+  calls.push(args);
+  return new Promise(done=>{resolve=done;});
+ };
+ m.snapshot(7);m.views.groups();await tick();
+ const edit=actionByText(m.nodes.groupList,'Изменить состав');
+ const status=edit.parentNode.children.find(node=>node.role==='status');
+ const readsBefore=m.reads.length,pending=edit.fire();
+ assert.equal(status.hidden,false);
+ assert.match(status.textContent,/Загрузка состава/);
+ assert.equal(m.nodes.groupEditor.hidden,true);
+ resolve(names);
+ await pending;
+ assert.deepEqual(calls,[[7,'g1']]);
+ assert.deepEqual(m.reads.slice(readsBefore).map(args=>args[1]),['works']);
+ assert.equal(status.hidden,true);
+ assert.equal(m.nodes.groupEditor.hidden,false);
+ assert.equal(m.nodes.worksList.children[1].children[0].checked,true);
+ await m.nodes.saveGroup.fire();
+ assert.deepEqual(Array.from(m.writes[0][5]),names);
+});
 test('failure to open a group editor leaves the active audit results intact',async()=>{
  const m=mount();
  m.api.unifiedGroupAuditPage=async()=>({rows:[{key:'work:a',name:'Проверенная работа',group:'g1',active:true}],total:101});
  m.snapshot(7);m.views.groups();await tick();
  m.nodes.groupAuditPanel.open=true;await m.nodes.groupAuditPanel.fire('toggle');
  const original=m.nodes.worksList.children[0],pager=m.nodes.worksList.scrollWindow;
- m.setHandler(()=>{throw Error('Не удалось прочитать состав');});
+ m.api.unifiedGroupMemberNames=async()=>{throw Error('Не удалось прочитать состав');};
  await actionByText(m.nodes.groupList,'Изменить состав').fire();
  assert.equal(m.nodes.worksList.children[0],original);
  assert.equal(m.nodes.worksList.scrollWindow,pager);
