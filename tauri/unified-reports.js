@@ -1307,7 +1307,18 @@ function init(){
    if(!current())throw Error('Данные, файл или параметры изменились. Проверьте Excel заново.');
    let backupDestination=null;if(c.replacements>0){backupDestination=await api.chooseSqliteBackupPath('analiz-before-import-'+new Date().toISOString().slice(0,10)+'.sqlite3');if(!backupDestination){status('unifiedImportStatus','Сохранение отменено: для замены требуется резервная копия SQLite.');return;}}
    if(!current())throw Error('Данные, файл или параметры изменились. Проверьте Excel заново.');
-   const flags={replaceExact:replace,acceptCrossType:overlap,acceptQuality:quality,backupDestination};const result=await (checked.wide?api.nativeWideImportApply(checked.source,checked.options,checked.review.reviewToken,flags):api.nativeLegacyImportApply(checked.source,checked.options,checked.review.reviewToken,flags));
+   const flags={replaceExact:replace,acceptCrossType:overlap,acceptQuality:quality,backupDestination};
+   status('unifiedImportStatus','Повторная проверка файла Excel перед сохранением…');
+   const showProgress=update=>{
+    if(!importBusy||!current())return;
+    if(update.phase==='before_commit'){
+     status('unifiedImportStatus','Завершение записи отчётов…');
+    }else{
+     status('unifiedImportStatus','Запись в SQLite. Подготовлено отчётов: '+update.reports+' из '+checked.review.reportCount+'.');
+    }
+   };
+   const applyImport=checked.wide?api.nativeWideImportApply:api.nativeLegacyImportApply;
+   const result=await applyImport(checked.source,checked.options,checked.review.reviewToken,flags,showProgress);
     // This commit changed reports only. Keep the verified book and its file
     // signature available if the user previews it again to save a folder rule.
     if(sourceFolderContext?.revision===checked.revision&&Number.isSafeInteger(result.revision))

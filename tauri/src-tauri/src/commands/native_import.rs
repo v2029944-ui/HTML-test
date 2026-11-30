@@ -2,13 +2,13 @@
 //! Stage objects borrow StageArea and may not cross commands. Apply repeats the
 //! bounded parse, verifies the exact reviewed digest, then invokes C3's atomic
 //! revision-checked publication. No report JSON enters the WebView.
-use crate::storage::{ImportConfirmation, ImportCounts, ImportJob, ImportPreview, ImportReceipt, Storage};
+use crate::storage::{ImportConfirmation, ImportCounts, ImportJob, ImportPreview, ImportProgress, ImportReceipt, Storage};
 use analiz_import_core::{LegacyOptions, Limits, PreparedImport, QualityCounts, SourceDiagnostics, StageArea, WideOptions};
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{path::Path, sync::{atomic::AtomicBool, Arc}};
-use tauri::Manager;
+use tauri::{ipc::JavaScriptChannelId, Manager};
 
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
@@ -227,15 +227,38 @@ pub async fn native_wide_import_preview(
     .await
     .map_err(|e| e.to_string())?
 }
+/// The transactional callback is hot while copying BLOBs. Coalesce messages
+/// before sending them and let the normal IPC result report the commit outcome.
+fn stream_import_progress(
+    webview: tauri::Webview,
+    progress: Option<JavaScriptChannelId>,
+) -> impl FnMut(ImportProgress) {
+    let channel = progress.map(|id| id.channel_on::<_, ImportProgress>(webview));
+    let mut last = None;
+    move |update| {
+        if let Some(channel) = &channel {
+            if update.phase == "before_commit"
+                || last.is_none_or(|sent| update.elapsed_millis.saturating_sub(sent) >= 500)
+            {
+                last = Some(update.elapsed_millis);
+                let _ = channel.send(update);
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn native_wide_import_apply(
     app: tauri::AppHandle,
+    webview: tauri::Webview,
     source: String,
     options: WideOptions,
     review_token: String,
     confirmation: NativeWideConfirmation,
     workspace_token: Option<String>,
+    progress: Option<JavaScriptChannelId>,
 ) -> Result<ImportReceipt, String> {
+    let progress = stream_import_progress(webview, progress);
     tauri::async_runtime::spawn_blocking(move || { crate::native_shared_runtime::execute(&app, workspace_token.as_deref(), crate::storage::shared_runtime::Access::Write, |routed_storage| {
         if review_token.len()!=64||!review_token.bytes().all(|b|b.is_ascii_hexdigit()) {
             return Err("Invalid import review token".into());
@@ -275,7 +298,7 @@ pub async fn native_wide_import_apply(
                 accept_quality:confirmation.accept_quality,
             };
             let job=ImportJob::new();
-            storage.apply_import(prepared,preview,flags,&job,|_|{})
+            storage.apply_import(prepared,preview,flags,&job,progress)
         })
      }) }).await.map_err(|e|e.to_string())?
 }
@@ -461,12 +484,15 @@ pub async fn native_legacy_import_preview(
 #[tauri::command]
 pub async fn native_legacy_import_apply(
     app: tauri::AppHandle,
+    webview: tauri::Webview,
     source: String,
     options: LegacyOptions,
     review_token: String,
     confirmation: NativeWideConfirmation,
     workspace_token: Option<String>,
+    progress: Option<JavaScriptChannelId>,
 ) -> Result<ImportReceipt, String> {
+    let progress = stream_import_progress(webview, progress);
     tauri::async_runtime::spawn_blocking(move || { crate::native_shared_runtime::execute(&app, workspace_token.as_deref(), crate::storage::shared_runtime::Access::Write, |routed_storage| {
         if review_token.len()!=64 || !review_token.bytes().all(|b|b.is_ascii_hexdigit()) {
             return Err("Invalid import review token".into());
@@ -504,7 +530,7 @@ pub async fn native_legacy_import_apply(
                 accept_quality:confirmation.accept_quality,
             };
             let job=ImportJob::new();
-            storage.apply_import(prepared,preview,flags,&job,|_|{})
+            storage.apply_import(prepared,preview,flags,&job,progress)
         })
      }) }).await.map_err(|e|e.to_string())?
 }

@@ -42,6 +42,8 @@ pub mod shared_runtime;
 #[path = "shared/shared_folder.rs"]
 pub mod shared_folder;
 
+#[path = "database/file_publish.rs"]
+mod file_publish;
 #[path = "database/csv_export.rs"]
 mod csv_export;
 #[path = "database/backup.rs"]
@@ -519,7 +521,14 @@ fn open_checked_folder_excel(path: &Path, expected_signature: &str) -> Result<fs
         // FILE_FLAG_OPEN_REPARSE_POINT, and share read access only.
         options.custom_flags(0x00200000).share_mode(1);
     }
-    let file = options.open(path).map_err(err)?;
+    let file = options.open(path).map_err(|error| {
+        #[cfg(windows)]
+        // ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION are transient.
+        if matches!(error.raw_os_error(), Some(32 | 33)) {
+            return "Файл Excel занят другой программой.".into();
+        }
+        err(error)
+    })?;
     let metadata = file.metadata().map_err(err)?;
     #[cfg(windows)]
     {

@@ -710,13 +710,7 @@ impl Storage {
     pub fn unified_groups_export(&self, revision: i64, destination: &Path) -> Result<(), String> {
         let mut c = self.management_connect()?;
         let tx = settings_snapshot(&mut c, revision)?;
-        let file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(destination)
-            .map_err(err)?;
-        let result = (|| {
-            let mut out = BufWriter::new(file);
+        crate::storage::file_publish::write_new_file_before(destination, |out| {
             let parents = group_parents_node(&tx)?;
             let version = if parents.is_some() { 2 } else { 1 };
             write!(out, "{{\"format\":\"work-groups\",\"version\":{version},\"groups\":[").map_err(err)?;
@@ -731,21 +725,15 @@ impl Storage {
                 }
                 first = false;
                 let handle: i64 = row.get(0).map_err(err)?;
-                tree::write(&tx, handle, &mut out, &ManagementJob::new(), 0)?;
+                tree::write(&tx, handle, out, &ManagementJob::new(), 0)?;
             }
             out.write_all(b"]").map_err(err)?;
             if let Some(node) = parents {
                 out.write_all(b",\"parents\":").map_err(err)?;
-                tree::write(&tx, node, &mut out, &ManagementJob::new(), 0)?;
+                tree::write(&tx, node, out, &ManagementJob::new(), 0)?;
             }
-            out.write_all(b"}\n").map_err(err)?;
-            out.flush().map_err(err)?;
-            out.get_ref().sync_all().map_err(err)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(destination);
-        }
-        result
+            out.write_all(b"}\n").map_err(err)
+        }, || {})
     }
 }
 

@@ -61,7 +61,7 @@ pub struct ImportReceipt {
     pub rows: u64,
     pub replaced: u64,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct ImportProgress {
     pub phase: &'static str,
     pub bytes: u64,

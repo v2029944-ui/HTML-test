@@ -897,7 +897,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             focused(works)
 
         # Layout checks include classic Windows scrollbars (clientWidth, not innerWidth).
-        for width, height in [(1440, 1000), (768, 1024), (390, 844), (320, 568)]:
+        for width, height in [(1440, 1000), (800, 1000), (768, 1024), (390, 844), (320, 568)]:
             page.set_viewport_size({'width': width, 'height': height})
             assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1'), width
             record(f'17-summary-{width}', page.locator('#s1'))

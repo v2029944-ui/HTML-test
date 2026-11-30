@@ -161,6 +161,12 @@
       return comparable;
     }finally{signal?.removeEventListener('abort',abort);}
   }
+  function applyImport(command,args,onProgress){
+    if(operations.updating||typeof onProgress!=='function'||typeof tauri.core.Channel!=='function')
+      return tracked(command,args,'saves');
+    const progress=new tauri.core.Channel(onProgress);
+    return tracked(command,{...args,progress},'saves').finally(()=>{progress.onmessage=()=>{};});
+  }
   window.desktopAPI=Object.freeze({
     load:()=>invoke('load_data'),
     referenceChangesPrint,
@@ -296,16 +302,16 @@
     nativeFolderImportPreview:request=>tracked('native_folder_import_preview',{request},'reads'),
     nativeFolderImportApply:(request,reviewToken)=>tracked('native_folder_import_apply',{request,reviewToken},'saves'),
     nativeWideImportPreview:(source,options)=>tracked('native_wide_import_preview',{source,options},'reads'),
-    nativeWideImportApply:(source,options,reviewToken,confirmation)=>tracked(
-      'native_wide_import_apply',{source,options,reviewToken,confirmation},'saves'),
+    nativeWideImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
+      'native_wide_import_apply',{source,options,reviewToken,confirmation},onProgress),
     nativeLegacyImportSheets:source=>tracked(
       'native_legacy_import_sheets',{source},'reads'),
     nativeImportFolderContext:source=>tracked('native_import_folder_context',{source},'reads'),
     nativeImportSheets:(source,rule=null)=>tracked('native_import_sheets',{source,...(rule?{rule}:{})},'reads'),
     nativeLegacyImportPreview:(source,options)=>tracked(
       'native_legacy_import_preview',{source,options},'reads'),
-    nativeLegacyImportApply:(source,options,reviewToken,confirmation)=>tracked(
-      'native_legacy_import_apply',{source,options,reviewToken,confirmation},'saves'),
+    nativeLegacyImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
+      'native_legacy_import_apply',{source,options,reviewToken,confirmation},onProgress),
     chooseSqliteBackupPath:async defaultPath=>{
       if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
       if(typeof tauri.dialog.save!=='function')throw Error('Диалог резервного копирования недоступен.');
