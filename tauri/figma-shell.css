@@ -201,6 +201,7 @@
     padding: var(--figma-gap) var(--figma-filter-inset);
     font-weight: 400;
     gap: var(--figma-gap-xs);
+    overflow-wrap: anywhere;
   }
   #refRoot #s2 .kind-grid .kpi [data-count] { font-size: var(--figma-value-size) !important; font-weight: 600 !important }
   #refRoot #s2 .leaders { align-self: stretch; margin-top: 3px; }

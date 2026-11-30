@@ -11,7 +11,7 @@
   let attached = false;
 
   function closeNested(event) {
-    if (event.key !== 'Escape' || event.defaultPrevented || event.target.closest('dialog')?.id === 'sheet') return;
+    if (event.key !== 'Escape' || event.defaultPrevented || event.target.closest('#sheet, .group-editor-dialog')) return;
     const target = event.target;
     const detail = target.closest('details[open]');
     const panel = target.closest('#analyticsDetails, #changeDetails');

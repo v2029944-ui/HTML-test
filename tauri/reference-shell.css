@@ -1428,10 +1428,14 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
  #sharedHeader .app-header nav {grid-column:1/-1;grid-row:2}
  #sharedHeader .app-header .brand {min-width:0;overflow:hidden}
 }
-#refRoot[data-ui-size="125"] #sharedHeader .app-header,
-#refRoot[data-ui-size="150"] #sharedHeader .app-header {grid-template-columns:minmax(0,1fr) minmax(0,auto)}
-#refRoot[data-ui-size="125"] #sharedHeader .app-header nav,
-#refRoot[data-ui-size="150"] #sharedHeader .app-header nav {grid-column:1/-1;grid-row:2}
+@media (width > 680px) {
+ #refRoot:is([data-ui-size="125"],[data-ui-size="150"]) #sharedHeader .app-header {
+  grid-template-columns:minmax(0,1fr) minmax(0,auto);
+ }
+ #refRoot:is([data-ui-size="125"],[data-ui-size="150"]) #sharedHeader .app-header nav {
+  grid-column:1/-1;grid-row:2;
+ }
+}
 
 #groupWorkspace .group-details[open] {display:grid;grid-template-columns:minmax(0,1fr) auto}
 #groupWorkspace .group-details[open]::details-content {display:contents}
@@ -1783,5 +1787,10 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
 }
 @media screen and (max-width:520px) {
  #refRoot #reportShell .filter-edit-label {font-size:var(--figma-small-size)}
+}
+@media screen and (max-width:430px) {
+ #refRoot:is([data-ui-size="125"],[data-ui-size="150"]) #s2 .kind-grid {
+  grid-template-columns:minmax(0,1fr)!important;
+ }
 }
 }
