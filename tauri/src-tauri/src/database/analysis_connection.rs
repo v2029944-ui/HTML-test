@@ -1,4 +1,4 @@
-//! A bounded SQLite session for analytics and its short-lived filter operations.
+//! A bounded SQLite session for analytics, reports and management reads.
 use super::{err, Storage};
 use rusqlite::Connection;
 use std::{
@@ -39,9 +39,16 @@ pub(super) struct AnalysisConnection<'a>(MutexGuard<'a, Option<Connection>>);
 
 impl Storage {
     pub(super) fn connect_analysis(&self) -> Result<AnalysisConnection<'_>, String> {
+        self.connect_analysis_with(|| self.connect())
+    }
+
+    pub(super) fn connect_analysis_with(
+        &self,
+        open: impl FnOnce() -> Result<Connection, String>,
+    ) -> Result<AnalysisConnection<'_>, String> {
         let mut slot = self.local_connections.analysis.lock().map_err(err)?;
         if slot.is_none() {
-            let connection = self.connect()?;
+            let connection = open()?;
             connection.execute_batch(SESSION_PRAGMAS).map_err(err)?;
             *slot = Some(connection);
         }
@@ -74,7 +81,6 @@ impl Drop for AnalysisConnection<'_> {
 
 fn reset(connection: &Connection) -> rusqlite::Result<()> {
     connection.progress_handler(0, None::<fn() -> bool>);
-    connection.flush_prepared_statement_cache();
     if !connection.is_autocommit() {
         connection.execute_batch("ROLLBACK")?;
     }
@@ -96,6 +102,18 @@ fn reset(connection: &Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_reads_warm_the_same_session_used_by_analytics() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Storage::new(root.path().to_owned()).unwrap();
+        let revision = crate::storage::read_model::revision(&store.connect().unwrap()).unwrap();
+        assert!(store.report_page(revision, &crate::storage::ReadFilter::default(), None, 10)
+            .unwrap().is_empty());
+        assert_eq!(store.management_revision().unwrap(), revision);
+        let connection = store.connect_analysis_with(|| panic!("read connection was not retained")).unwrap();
+        assert_eq!(connection.pragma_query_value(Some("main"), "cache_size", |r| r.get::<_, i64>(0)).unwrap(), -32768);
+    }
 
     #[test]
     fn analytics_reuses_a_session_for_the_same_database_and_resets_it_on_error() {
