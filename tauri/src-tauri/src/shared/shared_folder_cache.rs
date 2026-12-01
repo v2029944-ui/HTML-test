@@ -100,7 +100,18 @@ impl SavedCheckout {
                 Err(_) => return None,
             }
         }
-        storage.revision().ok()?;
+        // A readable revision and SQLite header don't establish that the
+        // report tables survived a crash. A damaged copy must fall back to
+        // Checkout::open's verified wire path.
+        let connection = storage.connect().ok()?;
+        let integrity: String = connection
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+            .ok()?;
+        if integrity != "ok" {
+            return None;
+        }
+        crate::storage::read_model::revision(&connection).ok()?;
+        drop(connection);
         Some(Checkout {
             storage,
             snapshot: LocalSnapshot {
