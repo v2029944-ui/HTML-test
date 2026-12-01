@@ -2,7 +2,7 @@
 use crate::{native_name_selection, NativeReportCursor};
 use crate::storage::{self, AnalysisScope, ManagementJob, RangeQuery, RangeSummary, Storage};
 use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};
-use tauri::{ipc::Channel, Listener};
+use tauri::{ipc::JavaScriptChannelId, Listener, Webview};
 
 #[derive(serde::Serialize)]
 pub(crate) struct NativeAnalysisProgress {
@@ -517,6 +517,7 @@ pub async fn native_analysis_compare(
 #[tauri::command]
 pub async fn native_analysis_work_timeline(
     app: tauri::AppHandle,
+    webview: Webview,
     revision: i64,
     report_type: String,
     from: String,
@@ -530,7 +531,7 @@ pub async fn native_analysis_work_timeline(
     workspace_token: Option<String>,
 ) -> Result<storage::WorkTrendSummary, String> {
     native_analysis_work_timelines(
-        app, revision, report_type, from, to, organizations, organization, vec![key],
+        app, webview, revision, report_type, from, to, organizations, organization, vec![key],
         selected_name, selected_names, grouping, workspace_token, None,
     )
     .await?
@@ -541,6 +542,7 @@ pub async fn native_analysis_work_timeline(
 #[tauri::command]
 pub async fn native_analysis_work_timelines(
     app: tauri::AppHandle,
+    webview: Webview,
     revision: i64,
     report_type: String,
     from: String,
@@ -552,11 +554,12 @@ pub async fn native_analysis_work_timelines(
     selected_names: Option<Vec<String>>,
     grouping: Option<String>,
     workspace_token: Option<String>,
-    control: Option<Channel<String>>,
+    control: Option<JavaScriptChannelId>,
 ) -> Result<Vec<storage::WorkTrendSummary>, String> {
     if !(1..=50).contains(&keys.len()) {
         return Err("Select 1..=50 works or groups for timelines".into());
     }
+    let control = control.map(|id| id.channel_on::<_, String>(webview));
     tauri::async_runtime::spawn_blocking(move || {
         static NEXT_CONTROL: AtomicU64 = AtomicU64::new(0);
         let cancelled = Arc::new(AtomicBool::new(false));
