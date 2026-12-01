@@ -110,7 +110,6 @@ function buildUnified(source){
       label:'Серии графика',go:index=>{options.seriesPage=index;drawChart(periods,orgs,metric,root,options);}});
   }
 `+script.slice(seriesEnd);
- script=script.replace("  const restoreSeriesFocus=root.contains(document.activeElement)&&document.activeElement?.matches('.chart-series-control select');\n",'');
  const horizontalMarker="  const data=options.data||periods.map(p=>reportHasOrganizations(p,orgs)?summary(p,orgs).by:null);\n  if(periods.length===1){";
  if(!script.includes(horizontalMarker))throw Error('Original chart geometry changed');
  script=script.replace(horizontalMarker,"  const data=options.data||periods.map(p=>reportHasOrganizations(p,orgs)?summary(p,orgs).by:null);\n  if(bar&&options.orientation==='horizontal'){\n    if(typeof window.unifiedHorizontalBars!=='function')throw Error('Не загружена горизонтальная диаграмма.');\n    window.unifiedHorizontalBars(periods,shown,data,metric,root,options,seriesColor,()=>drawChart(periods,orgs,metric,root,options),seriesNumbers);\n    return;\n  }\n  if(periods.length===1){");
@@ -120,6 +119,7 @@ function buildUnified(source){
  const verticalData=horizontalMarker.split('\n')[0];
  const multiPage="const pageSize=12,page=horizontal?Math.min(Math.floor((periods.length-1)/pageSize),options.page||0):0;";
  script=replaceChartPagination(script,[
+  ["  const restoreSeriesFocus=root.contains(document.activeElement)&&document.activeElement?.matches('.chart-series-control select');\n",''],
   ['function drawChart(periods,orgs,metric,root,options={}) {',
    'function drawChart(allPeriods,orgs,metric,root,options={}) {\n  let periods=allPeriods;'],
   // Resize, series paging and horizontal paging must each see the full input.

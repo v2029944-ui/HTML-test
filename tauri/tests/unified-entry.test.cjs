@@ -158,8 +158,10 @@ test('Windows CRLF presentation still generates the column-orientation controls'
  assert.match(html,/id="chartOrientation"/);assert.match(html,/id="changesPeriodOverride"/);assert.match(html,/id="analysisBasePeriod"/);assert.match(html,/id="changesSensitivityExample"/);assert.match(html,/id="changesMoreOptions"/);assert.doesNotMatch(html,/data-chart="line"/);
 });
 
-test('desktop preparation rejects moved chart pagination anchors',()=>{
+test('desktop preparation rejects moved chart pagination anchors in LF and CRLF',()=>{
+ const source=original.replace(/\r\n/g,'\n');
  const changes=[
+  ['const restoreSeriesFocus=root.contains','const restoreSeriesFocus = root.contains'],
   ['data.filter(Boolean).flatMap(m=>','data.filter (Boolean).flatMap(m=>'],
   ['chartPointNotice(data[i],shown,metric,options,i)','chartPointNotice(data[i],shown,metric,options, i)'],
   ['shown=horizontal?periods.slice(start,start+pageSize):periods','shown=horizontal ? periods.slice(start,start+pageSize) : periods'],
@@ -168,8 +170,10 @@ test('desktop preparation rejects moved chart pagination anchors',()=>{
    'const step=usableW / periods.length,px=i=>left+step*(i+.5);\n  const svg=svgEl']
  ];
  for(const [anchor,changed] of changes){
-  assert.ok(original.includes(anchor),anchor);
-  assert.throws(()=>prepareHtml(original.replace(anchor,changed)),/Chart pagination source changed/,anchor);
+  assert.ok(source.includes(anchor),anchor);
+  const mutated=source.replace(anchor,changed);
+  assert.throws(()=>prepareHtml(mutated),/Chart pagination source changed/,'LF: '+anchor);
+  assert.throws(()=>prepareHtml(mutated.replace(/\n/g,'\r\n')),/Chart pagination source changed/,'CRLF: '+anchor);
  }
 });
 
