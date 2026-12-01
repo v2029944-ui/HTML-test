@@ -367,7 +367,7 @@ function chooseWorks(anchor){
  refreshOpenWorkPicker=onSnapshotChange;
  function updateSelection(){
   const search=Boolean(query.value.trim());
-  const explicitOnly=search||nameCount>limit||hasUnselectable||Boolean(workCounts);
+  const explicitOnly=search||nameCount>limit||matchingTotal<nameCount||hasUnselectable||Boolean(workCounts);
   for(const input of list.querySelectorAll('input[type=checkbox]')){
    const row=entries.get(input);
    const inherited=row.ancestor_keys?.some(key=>selected.has(key));
@@ -456,7 +456,10 @@ function chooseWorks(anchor){
   if(hasUnselectable)list.append(omission);
   drawRows(list,rows);
   updateSelection();
-  if(!rows.length)list.append(make('p',search?'Совпадений нет.':'Нет позиций для индивидуального выбора.'));
+  if(!rows.length){
+   const empty=search?'Совпадений нет.':nameCount?'Нет доступных групп. Введите название работы в поиск.':'Нет позиций для индивидуального выбора.';
+   list.append(make('p',empty));
+  }
   window.sqlRowScroll.attach(list,{index,size:limit,count:rows.length,total:matchingTotal,footer:pages,label:'Страницы списка работ',go:i=>{
    if(!current())return false;
    return load(i,true);
