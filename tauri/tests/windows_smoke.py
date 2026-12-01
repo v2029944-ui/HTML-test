@@ -553,9 +553,7 @@ def import_year(page, workbook, confirmations):
     page.locator('#sourceFolderRows tr').filter(has_text=workbook.name).get_by_role('button',name='Открыть для проверки '+workbook.name,exact=True).click()
     wait_for_text(page,'#excelFileStatus',workbook.name)
     page.locator('#importType').select_option('day')
-    if page.locator('#editImportLayout').is_visible():
-        page.locator('#editImportLayout').click()
-    page.locator('#importFormat').select_option('daily-wide')
+    page.locator('#importLayoutChoices [data-layout="daily-wide"]').click()
     set_calendar_field(page, 'dailyYear', '2024')
     metadata=api(page,'nativeImportSheets',str(workbook))
     assert [sheet['name'] for sheet in metadata]==['Q1','Q2','Q3','Q4'],metadata

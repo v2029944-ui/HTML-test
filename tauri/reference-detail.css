@@ -196,31 +196,24 @@
 #uploadParameterCard > .import-grid {
   grid-template-columns:minmax(0,1fr);row-gap:var(--field-gap);
 }
-#refNative #uploadParameterCard > .import-grid > label:not([hidden]),
-#uploadParameterCard .import-layout-control,
-#uploadParameterCard #importLayoutLabel:not([hidden]),
-#uploadParameterCard #importLayoutSummary:not([hidden]) {
+#refNative #uploadParameterCard > .import-grid > label:not([hidden]) {
   display:grid;grid-template-rows:subgrid;align-items:start;row-gap:var(--field-gap);
+  grid-row:span 2;min-inline-size:0;
 }
-#uploadParameterCard > .import-grid > :is(label,.import-layout-control) {grid-row:span 3}
-#uploadParameterCard :is(#importLayoutLabel,#importLayoutSummary) {grid-row:span 2}
-#uploadParameterCard #importLayoutLabel {
-  font-size:var(--label-size);font-weight:600;line-height:var(--label-leading);
-}
-#uploadParameterCard :is(label > select,label > input,#importLayoutHint) {
+#uploadParameterCard .import-grid label > :is(select,input) {
   margin:0;width:100%;min-width:0;
 }
 @supports (appearance:base-select) {
-  #refNative #uploadParameterCard :is(#importFormat,#sheetSelect) {
+  #refNative #uploadParameterCard #sheetSelect {
     white-space:normal;overflow-wrap:anywhere;height:auto;min-height:var(--control-height);
     padding-block:.35em;
   }
 }
 @container upload-parameters (min-width:30rem) {
-  #uploadParameterCard > .import-grid {grid-template-columns:minmax(0,1fr) minmax(0,1.25fr)}
+  #uploadParameterCard > .import-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
-@container upload-parameters (min-width:60rem) {
-  #uploadParameterCard > .import-grid {grid-template-columns:minmax(0,.8fr) minmax(0,1.45fr) repeat(2,minmax(0,1fr))}
+@container upload-parameters (min-width:48rem) {
+  #uploadParameterCard > .import-grid {grid-template-columns:repeat(3,minmax(0,1fr))}
 }
 
 #refNative #unifiedUploadNav {padding-inline:clamp(10px,1.25vw,18px);gap:8px}
@@ -962,8 +955,7 @@
 #refNative #importAdvanced > h3 {
  margin-block:var(--figma-gap) var(--figma-gap-xs);
 }
-#refNative #importAdvanced > label,
-#refNative #dailyWideOptions > label:has(#dailyYear) {
+#refNative #importAdvanced > label {
  display:block;
  width:min(100%,24rem);
 }
