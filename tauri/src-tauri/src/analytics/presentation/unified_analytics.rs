@@ -60,6 +60,29 @@ pub struct UnifiedNameOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_counts: Option<UnifiedWorkCounts>,
 }
+
+pub(in crate::storage) struct NameCatalog {
+    connection: Connection,
+    stamp: Option<CatalogStamp>,
+}
+
+struct CatalogStamp {
+    revision: i64,
+    data_version: i64,
+    has_omitted_names: bool,
+}
+
+impl NameCatalog {
+    fn open(storage: &Storage) -> Result<Self, String> {
+        let connection = storage.connect()?;
+        presentation_functions(&connection)?;
+        Ok(Self { connection, stamp: None })
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/name_catalog.rs"]
+mod name_catalog_tests;
 #[derive(Serialize)]
 pub struct UnifiedPeriodOption {
     pub start: String,
@@ -245,38 +268,30 @@ fn top(c: &Connection, q: &ChangeQuery, m: &str) -> Result<Option<ChangeValue>, 
         .map(|r| unified_change_value(r, q))
         .transpose()
 }
-impl Analytics<'_> {
-    pub(super) fn unified_name_options(
-        &self,
-        revision: i64,
-        search: &str,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<UnifiedNameOptions, String> {
-        self.name_options_window(revision, search, after, limit, None, None, false, None, false)
-    }
-    pub(super) fn unified_name_options_at_page(&self, revision:i64, search:&str, page_index:usize, limit:usize) -> Result<UnifiedNameOptions,String> {
-        self.name_options_window(revision,search,None,limit,Some(page_index),None,false,None,false)
-    }
-    pub(super) fn unified_work_series_at_page(&self, revision:i64, page_index:usize, limit:usize) -> Result<UnifiedNameOptions,String> {
-        self.name_options_window(revision,"",None,limit,Some(page_index),None,true,None,false)
-    }
-    pub(super) fn unified_selected_name_options(&self, revision: i64, keys: &[String]) -> Result<UnifiedNameOptions, String> {
-        if keys.len() > 50 || keys.iter().any(String::is_empty) {
-            return Err("Invalid selected name keys".into());
-        }
-        for key in keys { key_bound(key)?; }
-        self.name_options_window(revision, "", None, 50, None, Some(keys), false, None, false)
-    }
+impl Storage {
     fn name_options_window(&self, revision:i64, search:&str, after:Option<&str>, limit:usize, page_index:Option<usize>, selected_keys:Option<&[String]>, all_series:bool, parent:Option<&str>, work_picker:bool) -> Result<UnifiedNameOptions,String> {
         if !(1..=50).contains(&limit) || search.len() > 512 {
             return Err("Invalid name option query".into());
         }
-        let mut conn = self.database.connect()?;
-        let tx = conn.transaction().map_err(err)?;
+        // The unfiltered selection catalog lives in TEMP on a single local
+        // connection per Storage. Group pages and chart series use their own
+        // projections and never replace that catalog.
+        let cacheable = parent.is_none() && !all_series;
+        let mut cached;
+        let mut transient;
+        let catalog = if cacheable {
+            cached = self.name_catalog.lock().map_err(err)?;
+            if cached.is_none() {
+                *cached = Some(NameCatalog::open(self)?);
+            }
+            cached.as_mut().expect("name catalog initialized")
+        } else {
+            transient = NameCatalog::open(self)?;
+            &mut transient
+        };
+        let tx = catalog.connection.transaction().map_err(err)?;
         check_revision(&tx, revision)?;
         check_metadata_bounds(&tx)?;
-        presentation_functions(&tx)?;
         let indexed: bool = tx
             .query_row("SELECT EXISTS(SELECT 1 FROM analysis_settings)", [], |r| {
                 r.get(0)
@@ -293,6 +308,7 @@ impl Analytics<'_> {
         );
         let cursor_offset = page_offset(after, &fingerprint)?;
         let hierarchy = super::workspace::tree_indexed(&tx)?;
+        let mut new_stamp = None;
         let has_omitted_names = if let Some(parent) = parent {
             key_bound(parent)?;
             let group_exists = if hierarchy {
@@ -316,17 +332,46 @@ impl Analytics<'_> {
                     .map_err(err)?;
             }
             false
-        } else {
-            let omitted = create_name_catalog(&tx,all_series)?;
-            if work_picker && search.is_empty() && hierarchy {
-                tx.execute_batch("DELETE FROM unified_names WHERE key IN
-                    (SELECT key FROM an_tree_catalog WHERE parent_key IS NOT NULL)").map_err(err)?;
+        } else if cacheable {
+            // Report rows and group indexes can be published at the same
+            // storage revision. The connection's data version catches those
+            // commits, including commits made by a different Storage handle.
+            let data_version = tx.pragma_query_value(Some("main"), "data_version", |row| row.get(0)).map_err(err)?;
+            match &catalog.stamp {
+                Some(stamp) if stamp.revision == revision && stamp.data_version == data_version => stamp.has_omitted_names,
+                _ => {
+                    tx.execute_batch("DROP TABLE IF EXISTS temp.unified_names; DROP TABLE IF EXISTS temp.an_tree_catalog;").map_err(err)?;
+                    let has_omitted_names = create_name_catalog(&tx, false)?;
+                    new_stamp = Some(CatalogStamp { revision, data_version, has_omitted_names });
+                    has_omitted_names
+                }
             }
-            omitted
+        } else {
+            create_name_catalog(&tx,all_series)?
+        };
+        let term = normalized(search);
+        let root_picker = work_picker && parent.is_none();
+        let roots_only = if root_picker && term.is_empty() && hierarchy {
+            " AND NOT EXISTS(SELECT 1 FROM an_tree_catalog t WHERE t.key=n.key AND t.parent_key IS NOT NULL)"
+        } else {
+            ""
+        };
+        let kind_filter = if root_picker {
+            let groups_match = term.is_empty() || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM unified_names
+                 WHERE kind='group' AND instr(classic_normalized(name),?1)>0)",
+                [&term],
+                |row| row.get::<_, bool>(0),
+            ).map_err(err)?;
+            if groups_match { " AND n.kind='group'" } else { " AND n.kind='work'" }
+        } else {
+            ""
         };
         let work_counts = if hierarchy && !all_series && parent.is_none() {
             let selected = serde_json::to_string(&selected_keys.unwrap_or_default()).map_err(err)?;
-            Some(tx.query_row("WITH selected AS (
+            // This set contains at most 50 keys. Materialize it once so the
+            // membership count never rescans the full catalog for every work.
+            Some(tx.query_row("WITH selected AS MATERIALIZED (
                 SELECT n.key,n.kind FROM json_each(?1) f JOIN unified_names n ON n.key=f.value
             ) SELECT COUNT(*) FILTER (WHERE EXISTS(
                 SELECT 1 FROM selected s WHERE s.key=w.key OR (s.kind='group' AND EXISTS(
@@ -339,17 +384,13 @@ impl Analytics<'_> {
         } else {
             None
         };
-        let term = normalized(search);
-        tx.execute(
-            "DELETE FROM unified_names WHERE instr(classic_normalized(name),?1)=0",
+        let name_filter = format!("instr(classic_normalized(n.name),?1)>0{kind_filter}{roots_only}");
+        let total_rows = tx.query_row(
+            &format!("SELECT COUNT(*) FROM unified_names n WHERE {name_filter}"),
             [&term],
-        )
-        .map_err(err)?;
-        let total_rows = count_sql(&tx, "SELECT count(*) FROM unified_names")?;
-        if let Some(keys) = selected_keys {
-            tx.execute("DELETE FROM unified_names WHERE key NOT IN (SELECT value FROM json_each(?1))",
-                [serde_json::to_string(keys).map_err(err)?]).map_err(err)?;
-        }
+            |row| row.get(0),
+        ).map_err(err)?;
+        let keys = selected_keys.map(serde_json::to_string).transpose().map_err(err)?;
         let offset=match page_index {Some(index)=>crate::storage::direct_page_offset(index,limit,total_rows)?,None=>cursor_offset};
         let metadata = if hierarchy {
             ", (SELECT json_group_array(a.ancestor_key) FROM analysis_group_ancestors a
@@ -365,27 +406,33 @@ impl Analytics<'_> {
             ", '[]', 0 FROM unified_names n"
         };
         let groups_first = if work_picker && term.is_empty() { "(n.kind<>'group')," } else { "" };
-        let mut stmt=tx.prepare(&format!("SELECT n.key,n.label,n.kind {metadata}
-            ORDER BY {groups_first} (instr(classic_normalized(n.name),?1)<>1),n.name COLLATE classic_ru,n.key LIMIT ?2 OFFSET ?3")).map_err(err)?;
-        let mut result = stmt
-            .query(params![term, (limit + 1) as i64, offset])
-            .map_err(err)?;
-        let mut rows = Vec::new();
-        while let Some(r) = result.next().map_err(err)? {
-            rows.push(UnifiedNameOption {
-                key: r.get(0).map_err(err)?,
-                name: r.get(1).map_err(err)?,
-                kind: r.get(2).map_err(err)?,
-                ancestor_keys: serde_json::from_str(&r.get::<_, String>(3).map_err(err)?).map_err(err)?,
-                has_children: r.get(4).map_err(err)?,
-            })
-        }
+        let mut rows = {
+            let mut stmt=tx.prepare(&format!("SELECT n.key,n.label,n.kind {metadata}
+                WHERE {name_filter} AND (?4 IS NULL OR n.key IN (SELECT value FROM json_each(?4)))
+                ORDER BY {groups_first} (instr(classic_normalized(n.name),?1)<>1),n.name COLLATE classic_ru,n.key LIMIT ?2 OFFSET ?3")).map_err(err)?;
+            let mut result = stmt.query(params![term, (limit + 1) as i64, offset, keys]).map_err(err)?;
+            let mut rows = Vec::new();
+            while let Some(r) = result.next().map_err(err)? {
+                rows.push(UnifiedNameOption {
+                    key: r.get(0).map_err(err)?,
+                    name: r.get(1).map_err(err)?,
+                    kind: r.get(2).map_err(err)?,
+                    ancestor_keys: serde_json::from_str(&r.get::<_, String>(3).map_err(err)?).map_err(err)?,
+                    has_children: r.get(4).map_err(err)?,
+                });
+            }
+            rows
+        };
         let next = if rows.len() > limit {
             rows.pop();
             Some(next_cursor(&fingerprint, offset + limit as i64)?)
         } else {
             None
         };
+        tx.commit().map_err(err)?;
+        if let Some(stamp) = new_stamp {
+            catalog.stamp = Some(stamp);
+        }
         Ok(UnifiedNameOptions {
             has_omitted_names,
             rows,
@@ -394,6 +441,8 @@ impl Analytics<'_> {
             work_counts,
         })
     }
+}
+impl Analytics<'_> {
     pub(super) fn unified_period_options(
         &self,
         revision: i64,
@@ -647,30 +696,34 @@ impl Storage {
         after: Option<&str>,
         limit: usize,
     ) -> Result<UnifiedNameOptions, String> {
-        self.analysis().unified_name_options(revision, search, after, limit)
+        self.name_options_window(revision, search, after, limit, None, None, false, None, false)
     }
 
     pub fn unified_work_picker_at_page(
         &self, revision: i64, search: &str, parent: Option<&str>, index: usize, limit: usize,
     ) -> Result<UnifiedNameOptions, String> {
-        self.analysis().name_options_window(revision, search, None, limit, Some(index), None, false, parent, true)
+        self.name_options_window(revision, search, None, limit, Some(index), None, false, parent, true)
     }
 
     pub fn unified_group_children_at_page(&self, revision: i64, parent: &str, index: usize, limit: usize) -> Result<UnifiedNameOptions, String> {
-        self.analysis().name_options_window(revision, "", None, limit, Some(index), None, false, Some(parent), false)
+        self.name_options_window(revision, "", None, limit, Some(index), None, false, Some(parent), false)
     }
 
     pub fn unified_name_options_at_page(&self, revision:i64, search:&str, page_index:usize, limit:usize) -> Result<UnifiedNameOptions,String> {
-        self.analysis().unified_name_options_at_page(revision, search, page_index, limit)
+        self.name_options_window(revision, search, None, limit, Some(page_index), None, false, None, false)
     }
 
     pub fn unified_work_series_at_page(&self, revision:i64, page_index:usize, limit:usize) -> Result<UnifiedNameOptions,String> {
-        self.analysis().unified_work_series_at_page(revision, page_index, limit)
+        self.name_options_window(revision, "", None, limit, Some(page_index), None, true, None, false)
     }
 
     /// One revision-consistent read returns the catalog total and the surviving selection.
     pub fn unified_selected_name_options(&self, revision: i64, keys: &[String]) -> Result<UnifiedNameOptions, String> {
-        self.analysis().unified_selected_name_options(revision, keys)
+        if keys.len() > 50 || keys.iter().any(String::is_empty) {
+            return Err("Invalid selected name keys".into());
+        }
+        for key in keys { key_bound(key)?; }
+        self.name_options_window(revision, "", None, 50, None, Some(keys), false, None, false)
     }
 
     /// Genuine report-period options (no generated zero-valued report facts).

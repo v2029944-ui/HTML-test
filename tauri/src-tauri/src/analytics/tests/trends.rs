@@ -554,16 +554,20 @@ fn work_tree_timeline_rolls_up_descendant_works_once_and_can_open_an_individual_
         ["work:Outside", "group:root"]);
 
     let roots = store.unified_work_picker_at_page(revision, "", None, 0, 1).unwrap();
-    assert_eq!(roots.total_rows, 2);
+    assert_eq!(roots.total_rows, 1);
     assert_eq!(roots.rows[0].key, "group:root");
     assert!(roots.rows[0].has_children);
-    let next = store.unified_work_picker_at_page(revision, "", None, 1, 1).unwrap();
-    assert_eq!(next.rows[0].key, "work:Outside");
+    assert!(roots.next.is_none());
+    let outside = store.unified_work_picker_at_page(revision, "Outside", None, 0, 1).unwrap();
+    assert_eq!(outside.rows[0].key, "work:Outside");
     let children = store.unified_work_picker_at_page(revision, "", Some("group:root"), 0, 50).unwrap();
     assert_eq!(children.rows[0].key, "group:branch");
     assert_eq!(children.rows[0].ancestor_keys, ["group:root"]);
     let search = store.unified_work_picker_at_page(revision, "Nested", None, 0, 50).unwrap();
     assert_eq!(search.rows[0].key, "work:Nested");
+    let matching_group = store.unified_work_picker_at_page(revision, "e", None, 0, 50).unwrap();
+    assert_eq!(matching_group.total_rows, 1);
+    assert_eq!(matching_group.rows[0].key, "group:leaf");
 
     let selection = store.unified_selected_name_options(revision,
         &["group:root".into(), "group:leaf".into(), "work:Nested".into()]).unwrap();

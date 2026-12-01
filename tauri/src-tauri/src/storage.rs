@@ -253,6 +253,7 @@ pub struct Storage {
     root: PathBuf,
     gate: Mutex<()>,
     analysis_filter_gate: Arc<Mutex<()>>,
+    name_catalog: Mutex<Option<analytics::NameCatalog>>,
 }
 
 // Each live database has one queue for filter writes and settings index publication. Weak
@@ -582,6 +583,7 @@ impl Storage {
             root,
             gate: Mutex::new(()),
             analysis_filter_gate,
+            name_catalog: Mutex::new(None),
             folder_import: Arc::new(Mutex::new(None)),
             folder_import_serial: AtomicU64::new(0),
         })

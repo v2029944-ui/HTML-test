@@ -174,6 +174,19 @@ test('mixed work results mark only groups with a folder icon', async () => {
   assert.notEqual(findInDialog('Покраска').className,'work-group-option');
 });
 
+test('group-first results preserve selection of hidden works until the user clears it', async () => {
+  const {ui,one,findInDialog,checkboxInDialog,choices}=await fixture();
+  ui.api.unifiedWorkPickerAtPage=async()=>({rows:[choices[0]],total_rows:1});
+  one('[data-pick=works]').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  const group=checkboxInDialog('Ремонт (группа)');
+  assert.equal(group.checked,true);
+  assert.equal(group.disabled,true);
+  findInDialog('Снять выбор').onclick();
+  assert.equal(group.checked,false);
+  assert.equal(group.disabled,false);
+});
+
 test('an open work or organization picker cannot apply its draft to a replacement snapshot', async () => {
   const {controls,ui,one,findInDialog}=await fixture();
   for (const type of ['works','orgs']) {
