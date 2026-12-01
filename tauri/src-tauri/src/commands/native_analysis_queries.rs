@@ -928,6 +928,3 @@ pub async fn native_export_range_csv(
     .await
     .map_err(|error| error.to_string())?
 }
-
-#[derive(Default)]
-struct LastBackup(std::sync::Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>>);

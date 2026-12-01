@@ -405,6 +405,8 @@ async fn native_group_rename(
     .map_err(|error| error.to_string())?
 }
 
+#[derive(Default)]
+struct LastBackup(std::sync::Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>>);
 
 #[tauri::command]
 async fn native_backup_sqlite(
