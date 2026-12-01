@@ -1028,7 +1028,10 @@ def check_filtered_zero_chart(page, temporary, output):
         filters.locator(':scope > summary').click()
     select_filter_period(filters, 'День', 'single')
     apply_filter_edits(page)
-    page.wait_for_function("() => window.referenceFilters.scope?.overviewMode === 'single'", timeout=90_000)
+    wait_for_app_state(page, """() =>
+        window.referenceFilters.scope?.overviewMode === 'single' &&
+        window.unifiedAnalytics.displayedChartScope?.overviewMode === 'single'
+    """, 'Chart rendered for a single day', timeout_ms=90_000)
     line=page.locator('#chartPanel [data-reference-line]')
     expect(line).to_be_visible(timeout=90_000)
     expect(line).to_be_disabled()
@@ -1103,10 +1106,18 @@ def check_filtered_zero_chart(page, temporary, output):
     if not filters.evaluate('node => node.open'):
         filters.locator(':scope > summary').click()
     select_filter_period(filters, 'День', 'range')
+    choose_calendar_date(page,filters.locator('[data-date="end"]'),'2019-01-04')
     apply_filter_edits(page)
-    page.wait_for_function("() => window.referenceFilters.scope?.overviewMode === 'range'", timeout=90_000)
+    wait_for_app_state(page, """() => {
+        const restoredRange = scope => scope?.overviewMode === 'range' &&
+            scope.from === '2019-01-01' && scope.to === '2019-01-04';
+        return restoredRange(window.referenceFilters.scope) &&
+            restoredRange(window.unifiedAnalytics.displayedChartScope);
+    }""", 'Chart rendered for the restored four-day interval', timeout_ms=90_000)
     expect(line).to_be_visible(timeout=90_000)
+    expect(line).to_be_enabled()
     expect(line).to_have_attribute('aria-pressed', 'true')
+    expect(chart.locator('svg [data-chart-tooltip*="04.01.2019"]').first).to_be_visible()
 
 
 def check_partial_amount_charts(page, temporary, output):
