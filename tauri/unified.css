@@ -6,6 +6,7 @@ body{min-width:0}
 :root[data-theme="dark"][data-palette="paper"]{--selected-border:var(--accent)}
 :root[data-theme="light"][data-palette="paper"]{--selected-border:var(--accent)}
 .table-scroll{overflow-x:auto;overflow-y:visible;max-height:none}
+.report-work-rows td:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 label input:is([type=date],[type=week],[type=month],[type=number]){min-width:0;max-width:100%;font:inherit}
 #reportPeriods .calendar-day-legend{display:flex;flex-wrap:wrap;gap:var(--field-gap);padding:0;list-style:none}
 #reportPeriods .calendar-day-legend li{padding:3px 7px;border-width:1px;border-style:solid;border-radius:var(--radius-control);color:var(--text)}
