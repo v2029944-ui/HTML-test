@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-async function fixture(storage = new Map(), width = 1440) {
+async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,clearTimeout}) {
   const elements = new Map();
   const lists = new Map();
   function element(tag) {
@@ -40,8 +40,14 @@ async function fixture(storage = new Map(), width = 1440) {
   const weeks = ['2026-11-04','2026-11-06','2026-11-16'];
   const window = {addEventListener() {}, referenceResults: {beginScopeChange() {},failScopeChange() {},refresh(scope) {seen.push(scope);}}};
   const choices=[{key:'group:1',kind:'group',name:'Ремонт'},{key:'work:p',kind:'work',name:'Покраска'}];
-  let dialog;
-  window.referenceDesktop={dialog(){dialog=element();return dialog;},setDialogApply(action){dialog.append(action);}};
+  let dialog,modal;
+  window.referenceDesktop={dialog(){
+    const listeners=new Map();
+    modal={open:true,addEventListener(name,fn){listeners.set(name,fn);},close(){this.open=false;listeners.get('close')?.();}};
+    dialog=element();
+    dialog.append=child=>{child.closest=()=>modal;dialog.options.push(child);};
+    return dialog;
+  },setDialogApply(action){dialog.append(action);}};
   window.sqlRowScroll={attach(){},reset(){}};
   function checkboxInDialog(text) {
     const visit=node=>node.options.some(child=>child.textContent===text)?node.options[0]:node.options.map(visit).find(Boolean);
@@ -74,7 +80,7 @@ async function fixture(storage = new Map(), width = 1440) {
     '--filter-at-side':one('#refRoot').dataset.filterSidebar?'1':''
   })[key]||''});
   const observer=class {observe(){}};
-  const ctx={window,document,getComputedStyle,matchMedia:()=>({matches:width<=680}),ResizeObserver:observer,IntersectionObserver:observer};
+  const ctx={window,document,getComputedStyle,matchMedia:()=>({matches:width<=680}),ResizeObserver:observer,IntersectionObserver:observer,...timers};
   const run = name => vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../'+name+'.js'),'utf8'),ctx);
   run('analysis-summary');
   run('reference-calendar');
@@ -87,7 +93,7 @@ async function fixture(storage = new Map(), width = 1440) {
   controls.init();await ui.configure({revision:1,org_names:['A']});
   const source = async val=>{const n=panel.querySelector('#referenceSource');n.value=val;n.onchange();await new Promise(r=>setImmediate(r));};
   const selectPeriod=value=>{const n=one('[data-period-selection]');n.value=value;return n.onchange();};
-  return {selectPeriod, controls, calls, ui, source, seen, one, panel, choices, window, findInDialog, checkboxInDialog, draft:()=>draft, open:()=>{date.onclick();return draft;}};
+  return {selectPeriod, controls, calls, ui, source, seen, one, panel, choices, window, findInDialog, checkboxInDialog, closeDialog:()=>modal.close(), draft:()=>draft, open:()=>{date.onclick();return draft;}};
 }
 
 test('an imported week and its comparison base can use different saved weekdays', async () => {
@@ -464,4 +470,42 @@ test('work picker loads group members only on expansion and inherits selection',
   assert.equal(calls.filter(call=>call[4]==='group:1').length,1);
   findInDialog('Применить').onclick();
   assert.deepEqual([...controls.scope.selectedKeys],['work:Монтаж']);
+});
+
+test('work picker coalesces typing and invalidates outstanding reads before the delay',async()=>{
+  const pending=new Map();
+  let nextTimer=0;
+  const {one,ui,findInDialog,closeDialog}=await fixture(new Map(),1440,{
+    setTimeout(run,delay){assert.equal(delay,180);pending.set(++nextTimer,run);return nextTimer;},
+    clearTimeout(id){pending.delete(id);}
+  });
+  const calls=[];
+  let releaseInitial;
+  ui.api.unifiedWorkPickerAtPage=(revision,query,index)=>{
+    calls.push([revision,query,index]);
+    return query ? Promise.resolve({rows:[{key:'work:new',kind:'work',name:'Новая работа'}],total_rows:1}) :
+      new Promise(resolve=>{releaseInitial=resolve;});
+  };
+  one('[data-pick=works]').onclick();
+  const search=findInDialog('Найти работу');
+  assert.deepEqual(calls,[[1,'',0]]);
+  for(const term of ['но','нов','новая']){
+    search.value=term;
+    search.oninput({});
+  }
+  assert.equal(pending.size,1);
+  assert.deepEqual(calls,[[1,'',0]]);
+  releaseInitial({rows:[{key:'work:old',kind:'work',name:'Старая работа'}],total_rows:1});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(findInDialog('Старая работа'),undefined);
+
+  const [id,run]=pending.entries().next().value;
+  pending.delete(id);run();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,[[1,'',0],[1,'новая',0]]);
+  assert.ok(findInDialog('Новая работа'));
+  search.value='отмена';search.oninput({});
+  assert.equal(pending.size,1);
+  closeDialog();
+  assert.equal(pending.size,0);
 });
