@@ -1,5 +1,10 @@
 //! Comparison summaries and pages over two independent ranges.
 use super::*;
+use super::snapshot_cache::{fill_cached_range, SnapshotSize};
+
+const COMPARISON_KEYS: &str = "SELECT MAX(
+    (SELECT COUNT(DISTINCT key) FROM temp.an_combined),
+    (SELECT COUNT(*) FROM temp.an_comparison))";
 
 #[derive(Debug, Serialize)]
 pub struct ComparisonValue {
@@ -124,6 +129,17 @@ pub(super) fn comparison(
     q: &ComparisonQuery,
     org: Option<&str>,
 ) -> Result<(bool, bool), String> {
+    prepare_comparison(c, s, q, org, fill_range)?;
+    Ok((complete(c, 1, org)?, complete(c, 2, org)?))
+}
+
+fn prepare_comparison(
+    c: &Connection,
+    s: &AnalysisScope,
+    q: &ComparisonQuery,
+    org: Option<&str>,
+    fill: fn(&Connection, &AnalysisScope, &RangeQuery, i64) -> Result<(), String>,
+) -> Result<(), String> {
     if [q.percent, q.min_count, q.min_amount]
         .iter()
         .any(|x| !x.is_finite() || *x < 0.)
@@ -131,8 +147,8 @@ pub(super) fn comparison(
         return Err("Invalid comparison thresholds".into());
     }
     org_check(c, s, org)?;
-    fill_range(c, s, &q.before, 1)?;
-    fill_range(c, s, &q.after, 2)?;
+    fill(c, s, &q.before, 1)?;
+    fill(c, s, &q.after, 2)?;
     c.execute_batch("CREATE TEMP TABLE an_comparison(key TEXT PRIMARY KEY,name TEXT,kind TEXT,bc REAL,ba REAL,cc REAL,ca REAL,b_known REAL,a_known REAL,b_paired REAL,a_paired REAL,same_source_work INTEGER) WITHOUT ROWID;").map_err(err)?;
     let table = if org.is_some() {
         "temp.an_values"
@@ -152,7 +168,7 @@ pub(super) fn comparison(
     } else {
         c.execute("INSERT INTO temp.an_comparison SELECT 'absent:'||f.item,f.item,'work',0,0,0,0,NULL,NULL,NULL,NULL,0 FROM analysis_filter_items f WHERE f.id=?1 AND NOT EXISTS(SELECT 1 FROM temp.an_comparison a WHERE a.name=f.item)",[&s.names]).map_err(err)?;
     }
-    Ok((complete(c, 1, org)?, complete(c, 2, org)?))
+    Ok(())
 }
 pub(super) fn comparison_value(
     r: &rusqlite::Row<'_>,
@@ -232,31 +248,34 @@ impl Analytics<'_> {
         s: &AnalysisScope,
         q: &ComparisonQuery,
     ) -> Result<ComparisonSummary, String> {
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        comparison(&tx, s, q, None)?;
-        let b = range_summary(&tx, s, 1)?;
-        let a = range_summary(&tx, s, 2)?;
-        let count = if let (Some(b), Some(a)) = (b.total.count, a.total.count) {
-            Some(measure(b, a, q.min_count, q.percent)?)
-        } else {
-            None
-        };
-        let amount = if let (Some(b), Some(a)) = (b.total.amount, a.total.amount) {
-            Some(measure(b, a, q.min_amount, q.percent)?)
-        } else {
-            None
-        };
-        let average = average_change(b.total.average, a.total.average, q.percent)?;
-        Ok(ComparisonSummary {
-            before: b,
-            after: a,
-            values: count_sql(&tx, "SELECT COUNT(*) FROM temp.an_comparison")?,
-            count,
-            amount,
-            average,
-        })
+        self.with_cached_snapshot(
+            expected, s, json!(["comparison", q, None::<&str>]),
+            SnapshotSize::filled_ranges(COMPARISON_KEYS),
+            |tx| prepare_comparison(tx, s, q, None, fill_cached_range),
+            |tx| {
+                let b = range_summary(&tx, s, 1)?;
+                let a = range_summary(&tx, s, 2)?;
+                let count = if let (Some(b), Some(a)) = (b.total.count, a.total.count) {
+                    Some(measure(b, a, q.min_count, q.percent)?)
+                } else {
+                    None
+                };
+                let amount = if let (Some(b), Some(a)) = (b.total.amount, a.total.amount) {
+                    Some(measure(b, a, q.min_amount, q.percent)?)
+                } else {
+                    None
+                };
+                let average = average_change(b.total.average, a.total.average, q.percent)?;
+                Ok(ComparisonSummary {
+                    before: b,
+                    after: a,
+                    values: count_sql(&tx, "SELECT COUNT(*) FROM temp.an_comparison")?,
+                    count,
+                    amount,
+                    average,
+                })
+            },
+        )
     }
     pub(crate) fn analysis_comparison_dashboard(
         &self,
@@ -265,130 +284,138 @@ impl Analytics<'_> {
         q: &ComparisonQuery,
         include_work_leaders: bool,
     ) -> Result<ComparisonDashboard, String> {
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        let (before_complete, after_complete) = comparison(&tx, s, q, None)?;
-        let before = range_summary(&tx, s, 1)?;
-        let after = range_summary(&tx, s, 2)?;
-        let count = if let (Some(b), Some(a)) = (before.available_total.count, after.available_total.count) {
-            Some(measure(b, a, q.min_count, q.percent)?)
-        } else { None };
-        let amount = if let (Some(b), Some(a)) = (before.available_total.amount, after.available_total.amount) {
-            Some(measure(b, a, q.min_amount, q.percent)?)
-        } else { None };
-        let average = observed_average_change(&before, &after, q.percent)?;
-        let summary = ComparisonSummary {
-            before, after,
-            values: count_sql(&tx, "SELECT COUNT(*) FROM temp.an_comparison")?,
-            count, amount, average,
-        };
-        let mut divisions = Vec::new();
-        let mut stmt = tx.prepare(
-            "SELECT item FROM analysis_filter_items WHERE id=?1 ORDER BY ordinal LIMIT 101"
-        ).map_err(err)?;
-        let mut orgs = stmt.query([&s.organizations]).map_err(err)?;
-        while let Some(row) = orgs.next().map_err(err)? {
-            if divisions.len()>=100 {return Err("Comparison exceeds 100 divisions".into());}
-            let org: String = row.get(0).map_err(err)?;
-            let get_totals = |slot: i64| -> Result<(AnalysisTotals, AnalysisTotals), String> {
-                let (count, amount, known): (f64, Option<f64>, Option<f64>) =
-                    tx.query_row(
-                        "SELECT COALESCE(SUM(count),0),
-                            CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,
-                            SUM(known_amount)
-                         FROM temp.an_values WHERE slot=?1 AND org=?2",
-                        params![slot, &org],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    ).map_err(err)?;
-                let observed: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM temp.an_valid v
-                     JOIN temp.an_periods p ON p.slot=?1 AND p.start=v.start WHERE v.org=?2)",
-                    params![slot, &org], |row| row.get(0),
+        self.with_cached_snapshot(
+            expected, s, json!(["comparison", q, None::<&str>]),
+            SnapshotSize::filled_ranges(COMPARISON_KEYS),
+            |tx| prepare_comparison(tx, s, q, None, fill_cached_range),
+            |tx| {
+                let (before_complete, after_complete) = (complete(tx, 1, None)?, complete(tx, 2, None)?);
+                let before = range_summary(&tx, s, 1)?;
+                let after = range_summary(&tx, s, 2)?;
+                let count = if let (Some(b), Some(a)) = (before.available_total.count, after.available_total.count) {
+                    Some(measure(b, a, q.min_count, q.percent)?)
+                } else { None };
+                let amount = if let (Some(b), Some(a)) = (before.available_total.amount, after.available_total.amount) {
+                    Some(measure(b, a, q.min_amount, q.percent)?)
+                } else { None };
+                let average = observed_average_change(&before, &after, q.percent)?;
+                let summary = ComparisonSummary {
+                    before, after,
+                    values: count_sql(&tx, "SELECT COUNT(*) FROM temp.an_comparison")?,
+                    count, amount, average,
+                };
+                let mut divisions = Vec::new();
+                let mut stmt = tx.prepare(
+                    "SELECT item FROM analysis_filter_items WHERE id=?1 ORDER BY ordinal LIMIT 101"
                 ).map_err(err)?;
-                Ok((totals(count, amount, complete(&tx, slot, Some(&org))?)?,
-                    observed_totals(count, amount, known, observed)?))
-            };
-            let (before, observed_before) = get_totals(1)?;
-            let (after, observed_after) = get_totals(2)?;
-            let count = observed_before.count.zip(observed_after.count)
-                .map(|(b, a)| measure(b, a, q.min_count, q.percent)).transpose()?;
-            let amount = observed_before.amount.zip(observed_after.amount)
-                .map(|(b, a)| measure(b, a, q.min_amount, q.percent)).transpose()?;
-            divisions.push(DivisionPeriodChange { organization: org, before, after, count, amount });
-        }
-        drop(orgs);
-        drop(stmt);
-        let mut top_amount=Vec::new();
-        let mut top_count=Vec::new();
-        let mut top_average=Vec::new();
-        if summary.before.available_reports > 0 && summary.after.available_reports > 0 {
-            for metric in ["amount","count"] {
-                let sql = format!("SELECT {COMPARISON_COLUMNS} FROM temp.an_comparison
-                    WHERE ?1='count' OR (coalesce(ba,b_known) IS NOT NULL AND coalesce(ca,a_known) IS NOT NULL)
-                    ORDER BY ABS(CASE WHEN ?1='amount' THEN coalesce(ca,a_known)-coalesce(ba,b_known)
-                                      ELSE cc-bc END) DESC, key ASC LIMIT 12");
-                let mut ranking = tx.prepare(&sql).map_err(err)?;
-                let mut values=ranking.query([metric]).map_err(err)?;
-                while let Some(row)=values.next().map_err(err)? {
-                    let mut item=observed_comparison_value(row,q,true,true)?;
-                    if !(before_complete && after_complete) {
-                        item.status = None;
+                let mut orgs = stmt.query([&s.organizations]).map_err(err)?;
+                while let Some(row) = orgs.next().map_err(err)? {
+                    if divisions.len()>=100 {return Err("Comparison exceeds 100 divisions".into());}
+                    let org: String = row.get(0).map_err(err)?;
+                    let get_totals = |slot: i64| -> Result<(AnalysisTotals, AnalysisTotals), String> {
+                        let (count, amount, known): (f64, Option<f64>, Option<f64>) =
+                            tx.query_row(
+                                "SELECT COALESCE(SUM(count),0),
+                                    CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,
+                                    SUM(known_amount)
+                                 FROM temp.an_values WHERE slot=?1 AND org=?2",
+                                params![slot, &org],
+                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                            ).map_err(err)?;
+                        let observed: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM temp.an_valid v
+                             JOIN temp.an_periods p ON p.slot=?1 AND p.start=v.start WHERE v.org=?2)",
+                            params![slot, &org], |row| row.get(0),
+                        ).map_err(err)?;
+                        Ok((totals(count, amount, complete(&tx, slot, Some(&org))?)?,
+                            observed_totals(count, amount, known, observed)?))
+                    };
+                    let (before, observed_before) = get_totals(1)?;
+                    let (after, observed_after) = get_totals(2)?;
+                    let count = observed_before.count.zip(observed_after.count)
+                        .map(|(b, a)| measure(b, a, q.min_count, q.percent)).transpose()?;
+                    let amount = observed_before.amount.zip(observed_after.amount)
+                        .map(|(b, a)| measure(b, a, q.min_amount, q.percent)).transpose()?;
+                    divisions.push(DivisionPeriodChange { organization: org, before, after, count, amount });
+                }
+                drop(orgs);
+                drop(stmt);
+                let mut top_amount=Vec::new();
+                let mut top_count=Vec::new();
+                let mut top_average=Vec::new();
+                if summary.before.available_reports > 0 && summary.after.available_reports > 0 {
+                    for metric in ["amount","count"] {
+                        let sql = format!("SELECT {COMPARISON_COLUMNS} FROM temp.an_comparison
+                            WHERE ?1='count' OR (coalesce(ba,b_known) IS NOT NULL AND coalesce(ca,a_known) IS NOT NULL)
+                            ORDER BY ABS(CASE WHEN ?1='amount' THEN coalesce(ca,a_known)-coalesce(ba,b_known)
+                                              ELSE cc-bc END) DESC, key ASC LIMIT 12");
+                        let mut ranking = tx.prepare(&sql).map_err(err)?;
+                        let mut values=ranking.query([metric]).map_err(err)?;
+                        while let Some(row)=values.next().map_err(err)? {
+                            let mut item=observed_comparison_value(row,q,true,true)?;
+                            if !(before_complete && after_complete) {
+                                item.status = None;
+                            }
+                            if metric=="amount" {top_amount.push(item);}
+                            else {top_count.push(item);}
+                        }
                     }
-                    if metric=="amount" {top_amount.push(item);}
-                    else {top_count.push(item);}
+                    let sql = format!("WITH averages AS (
+                        SELECT {COMPARISON_COLUMNS},
+                               CASE WHEN ba IS NOT NULL AND bc>0 THEN ba/bc
+                                    WHEN ba IS NULL AND b_paired>0 THEN b_known/b_paired END AS before_average,
+                               CASE WHEN ca IS NOT NULL AND cc>0 THEN ca/cc
+                                    WHEN ca IS NULL AND a_paired>0 THEN a_known/a_paired END AS after_average
+                        FROM temp.an_comparison
+                    )
+                    SELECT {COMPARISON_COLUMNS} FROM averages
+                    WHERE ((ba IS NOT NULL AND ca IS NOT NULL) OR same_source_work)
+                      AND before_average<>after_average
+                    ORDER BY abs(after_average-before_average) DESC,key LIMIT 12");
+                    let mut ranking = tx.prepare(&sql).map_err(err)?;
+                    let mut rows = ranking.query([]).map_err(err)?;
+                    while let Some(row) = rows.next().map_err(err)? {
+                        let mut item = observed_comparison_value(row, q, true, true)?;
+                        if !(before_complete && after_complete) {
+                            item.status = None;
+                        }
+                        top_average.push(item);
+                    }
                 }
-            }
-            let sql = format!("WITH averages AS (
-                SELECT {COMPARISON_COLUMNS},
-                       CASE WHEN ba IS NOT NULL AND bc>0 THEN ba/bc
-                            WHEN ba IS NULL AND b_paired>0 THEN b_known/b_paired END AS before_average,
-                       CASE WHEN ca IS NOT NULL AND cc>0 THEN ca/cc
-                            WHEN ca IS NULL AND a_paired>0 THEN a_known/a_paired END AS after_average
-                FROM temp.an_comparison
-            )
-            SELECT {COMPARISON_COLUMNS} FROM averages
-            WHERE ((ba IS NOT NULL AND ca IS NOT NULL) OR same_source_work)
-              AND before_average<>after_average
-            ORDER BY abs(after_average-before_average) DESC,key LIMIT 12");
-            let mut ranking = tx.prepare(&sql).map_err(err)?;
-            let mut rows = ranking.query([]).map_err(err)?;
-            while let Some(row) = rows.next().map_err(err)? {
-                let mut item = observed_comparison_value(row, q, true, true)?;
-                if !(before_complete && after_complete) {
-                    item.status = None;
-                }
-                top_average.push(item);
-            }
-        }
-        let (amount_leaders, count_leaders) = if include_work_leaders && s.names.is_none() && summary.before.available_reports > 0 && summary.after.available_reports > 0 {
-            dashboard_work_leaders(&tx)?
-        } else {
-            (WorkLeaders::default(), WorkLeaders::default())
-        };
-        Ok(ComparisonDashboard { summary, divisions, top_amount, top_count, top_average, amount_leaders, count_leaders })
+                let (amount_leaders, count_leaders) = if include_work_leaders && s.names.is_none() && summary.before.available_reports > 0 && summary.after.available_reports > 0 {
+                    dashboard_work_leaders(&tx)?
+                } else {
+                    (WorkLeaders::default(), WorkLeaders::default())
+                };
+                Ok(ComparisonDashboard { summary, divisions, top_amount, top_count, top_average, amount_leaders, count_leaders })
+            },
+        )
     }
     pub(crate) fn analysis_comparison_window(&self,expected:i64,s:&AnalysisScope,q:&ComparisonQuery,org:Option<&str>,page_index:usize,size:usize)->Result<SqlPage<ComparisonValue>,String> {
         let limit=cap(size)?;
-        let mut connection=self.database.connect()?;
-        let tx=connection.transaction().map_err(err)?;
-        workspace(&tx,expected,s)?;
-        let (before,after)=comparison(&tx,s,q,org)?;
-        let total_rows=count_sql(&tx,"SELECT count(*) FROM temp.an_comparison")?;
-        let offset=crate::storage::direct_page_offset(page_index,size,total_rows)?;
-        let b_observed = observed_reports(&tx,1,org)?;
-        let a_observed = observed_reports(&tx,2,org)?;
-        let mut statement=tx.prepare(&format!("SELECT {COMPARISON_COLUMNS} FROM temp.an_comparison ORDER BY key LIMIT ?1 OFFSET ?2")).map_err(err)?;
-        let mut result=statement.query(params![limit,offset]).map_err(err)?;
-        let mut rows=Vec::new();
-        while let Some(row)=result.next().map_err(err)? {
-            let mut value = observed_comparison_value(row,q,b_observed,a_observed)?;
-            if !(before && after) {
-                value.status = None;
-            }
-            rows.push(value);
-        }
-        Ok(SqlPage {rows,total_rows})
+        self.with_cached_snapshot(
+            expected, s, json!(["comparison", q, org]),
+            SnapshotSize::filled_ranges(COMPARISON_KEYS),
+            |tx| prepare_comparison(tx, s, q, org, fill_cached_range),
+            |tx| {
+                let (before, after) = (complete(tx, 1, org)?, complete(tx, 2, org)?);
+                let total_rows=count_sql(&tx,"SELECT count(*) FROM temp.an_comparison")?;
+                let offset=crate::storage::direct_page_offset(page_index,size,total_rows)?;
+                let b_observed = observed_reports(&tx,1,org)?;
+                let a_observed = observed_reports(&tx,2,org)?;
+                let mut statement=tx.prepare(&format!("SELECT {COMPARISON_COLUMNS} FROM temp.an_comparison ORDER BY key LIMIT ?1 OFFSET ?2")).map_err(err)?;
+                let mut result=statement.query(params![limit,offset]).map_err(err)?;
+                let mut rows=Vec::new();
+                while let Some(row)=result.next().map_err(err)? {
+                    let mut value = observed_comparison_value(row,q,b_observed,a_observed)?;
+                    if !(before && after) {
+                        value.status = None;
+                    }
+                    rows.push(value);
+                }
+                Ok(SqlPage {rows,total_rows})
+            },
+        )
     }
     pub(crate) fn analysis_comparison_page(
         &self,
@@ -403,17 +430,21 @@ impl Analytics<'_> {
         if let Some(a) = after {
             key_bound(a)?;
         }
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        let (b, a) = comparison(&tx, s, q, org)?;
-        let mut stmt=tx.prepare("SELECT key,name,kind,bc,ba,cc,ca FROM temp.an_comparison WHERE (?1 IS NULL OR key>?1) ORDER BY key LIMIT ?2").map_err(err)?;
-        let mut rows = stmt.query(params![after, n]).map_err(err)?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next().map_err(err)? {
-            out.push(comparison_value(r, q, b, a)?);
-        }
-        Ok(out)
+        self.with_cached_snapshot(
+            expected, s, json!(["comparison", q, org]),
+            SnapshotSize::filled_ranges(COMPARISON_KEYS),
+            |tx| prepare_comparison(tx, s, q, org, fill_cached_range),
+            |tx| {
+                let (b, a) = (complete(tx, 1, org)?, complete(tx, 2, org)?);
+                let mut stmt=tx.prepare("SELECT key,name,kind,bc,ba,cc,ca FROM temp.an_comparison WHERE (?1 IS NULL OR key>?1) ORDER BY key LIMIT ?2").map_err(err)?;
+                let mut rows = stmt.query(params![after, n]).map_err(err)?;
+                let mut out = Vec::new();
+                while let Some(r) = rows.next().map_err(err)? {
+                    out.push(comparison_value(r, q, b, a)?);
+                }
+                Ok(out)
+            },
+        )
     }
 }
 

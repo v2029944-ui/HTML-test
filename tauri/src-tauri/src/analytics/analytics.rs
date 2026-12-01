@@ -2,6 +2,7 @@
 use super::csv_export::{csv_record, export, Cell};
 use super::read_model::{check_metadata_bounds, check_revision, ReportPeriodIndex};
 use super::*;
+use super::analysis_connection::AnalysisConnection;
 use chrono::{Datelike, Duration, Months};
 use rusqlite::OptionalExtension;
 use std::io::Write;
@@ -33,6 +34,11 @@ const BOUND: usize = 65536;
 mod index;
 #[path = "workspace.rs"]
 mod workspace;
+#[path = "snapshot_cache.rs"]
+mod snapshot_cache;
+#[cfg(test)]
+#[path = "tests/snapshot_cache.rs"]
+mod snapshot_cache_tests;
 #[path = "temporary_filters.rs"]
 mod temporary_filters;
 #[path = "ranges.rs"]
@@ -90,12 +96,17 @@ pub(crate) struct Analytics<'a> {
 }
 
 trait AnalysisDatabase {
-    fn connect(&self) -> Result<Connection, String>;
+    fn connect(&self) -> Result<AnalysisConnection<'_>, String>;
+    fn connect_snapshot(&self) -> Result<AnalysisConnection<'_>, String>;
 }
 
 impl AnalysisDatabase for Storage {
-    fn connect(&self) -> Result<Connection, String> {
-        Storage::connect(self)
+    fn connect(&self) -> Result<AnalysisConnection<'_>, String> {
+        self.connect_analysis()
+    }
+
+    fn connect_snapshot(&self) -> Result<AnalysisConnection<'_>, String> {
+        self.connect_analysis_snapshot()
     }
 }
 

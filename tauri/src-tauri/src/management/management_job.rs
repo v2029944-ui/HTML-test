@@ -9,12 +9,17 @@ use std::{
     },
 };
 
+#[cfg(test)]
+type RecordHook = (u64, Box<dyn FnOnce() + Send>);
+
 #[derive(Default)]
 pub struct ManagementJob {
     state: Mutex<u8>,
     cancelled: Arc<AtomicBool>,
     records: AtomicU64,
     interrupt: Mutex<Option<rusqlite::InterruptHandle>>,
+    #[cfg(test)]
+    record_hook: Mutex<Option<RecordHook>>,
 }
 impl ManagementJob {
     pub fn new() -> Self {
@@ -30,7 +35,20 @@ impl ManagementJob {
         self.records.load(Ordering::Relaxed)
     }
     pub(super) fn record(&self) {
-        self.records.fetch_add(1, Ordering::Relaxed);
+        let _previous = self.records.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        {
+            let mut slot = self.record_hook.lock().unwrap();
+            if slot.as_ref().is_some_and(|(at, _)| *at == _previous + 1) {
+                let (_, hook) = slot.take().unwrap();
+                drop(slot);
+                hook();
+            }
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn on_record(&self, at: u64, hook: impl FnOnce() + Send + 'static) {
+        *self.record_hook.lock().unwrap() = Some((at, Box::new(hook)));
     }
     pub fn cancel(&self) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());

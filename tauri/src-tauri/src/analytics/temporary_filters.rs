@@ -1,5 +1,4 @@
 use super::*;
-use rusqlite::OpenFlags;
 
 const ORGANIZATIONS: &str = "temporary-organizations";
 const NAMES: &str = "temporary-names";
@@ -12,23 +11,22 @@ struct TemporarySelection<'a> {
 }
 
 impl AnalysisDatabase for TemporarySelection<'_> {
-    fn connect(&self) -> Result<Connection, String> {
-        // A routed, indexed database already exists. The read-only handle can
-        // write TEMP tables, but cannot open a writing transaction on main.
-        let mut connection =
-            Connection::open_with_flags(self.store.db_path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(err)?;
-        let version: i64 = connection
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(err)?;
-        if version > STORAGE_SCHEMA_VERSION {
-            return Err("Версия схемы SQLite новее поддерживаемой программой.".into());
-        }
-        connection
-            .execute_batch(
-                "PRAGMA temp_store=FILE; PRAGMA cache_size=-2048; PRAGMA temp.cache_size=-2048;",
-            )
-            .map_err(err)?;
+    fn connect(&self) -> Result<AnalysisConnection<'_>, String> {
+        let connection = self.store.connect_analysis()?;
+        self.install_filters(connection)
+    }
+
+    fn connect_snapshot(&self) -> Result<AnalysisConnection<'_>, String> {
+        let connection = self.store.connect_analysis_snapshot()?;
+        self.install_filters(connection)
+    }
+}
+
+impl TemporarySelection<'_> {
+    fn install_filters<'a>(
+        &self,
+        mut connection: AnalysisConnection<'a>,
+    ) -> Result<AnalysisConnection<'a>, String> {
         let tx = connection.transaction().map_err(err)?;
         tx.execute_batch(
             "CREATE TEMP TABLE analysis_filters(

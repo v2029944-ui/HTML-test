@@ -128,7 +128,7 @@ fn temporary_summary_reads_during_a_main_writer_without_committing_main() {
 }
 
 #[test]
-fn overlapping_temporary_filters_are_private_to_each_sqlite_connection() {
+fn concurrent_requests_keep_their_own_temporary_filter_on_a_reused_session() {
     let (_dir, store, revision) = fixture();
     let barrier = Barrier::new(2);
     std::thread::scope(|threads| {
@@ -143,9 +143,8 @@ fn overlapping_temporary_filters_are_private_to_each_sqlite_connection() {
                         &[org.into()],
                         &["Cleaning".into()],
                         |analysis, scope| {
-                            let connection = analysis.database.connect();
                             barrier.wait();
-                            let mut connection = connection.unwrap();
+                            let mut connection = analysis.database.connect().unwrap();
                             let tx = connection.transaction().unwrap();
                             workspace(&tx, revision, scope).unwrap();
                             fill_range(&tx, scope, &range("2024-01-02"), 1).unwrap();
