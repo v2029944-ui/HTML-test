@@ -141,26 +141,38 @@ class InstallerPowerShellFlowTests(unittest.TestCase):
 
 class InstalledWorkflowOrderTests(unittest.TestCase):
     def test_smb_precedes_personal_and_neither_is_gated_on_the_others_success(self):
-        for filename in ('tauri-windows.yml', 'tauri-signed-release.yml'):
-            with self.subTest(workflow=filename):
-                source = (ROOT / '.github/workflows' / filename).read_text(encoding='utf-8')
-                starts = list(re.finditer(r'^      - (?:name|uses):', source, re.M))
-                blocks = [source[m.start():starts[i+1].start() if i+1 < len(starts) else len(source)]
-                          for i, m in enumerate(starts)]
-                dependencies = next(i for i, block in enumerate(blocks) if 'python -m pip install playwright==' in block)
-                helpers = next(i for i, block in enumerate(blocks) if "-p 'test_reference_*.py'" in block)
-                shared = next(i for i, block in enumerate(blocks) if 'python tauri/tests/windows_shared_smoke.py' in block)
-                personal = next(i for i, block in enumerate(blocks) if 'python tauri/tests/windows_smoke.py' in block)
-                self.assertLess(dependencies, helpers)
-                self.assertLess(helpers, shared)
-                self.assertLess(shared, personal)
-                self.assertEqual(source.count('python -m pip install playwright=='), 1)
-                self.assertEqual(source.count("-p 'test_reference_*.py'"), 1)
-                for index in (shared, personal):
-                    self.assertIn('!cancelled()', blocks[index])
-                    self.assertIn("steps.gui_smoke_dependencies.outcome == 'success'", blocks[index])
-                    self.assertNotIn("steps.shared_gui_smoke.outcome == 'success'", blocks[index])
-                    self.assertNotIn('steps.gui_helpers.outcome', blocks[index])
+        source = (ROOT / '.github/workflows/tauri-windows.yml').read_text(encoding='utf-8')
+        starts = list(re.finditer(r'^      - (?:name|uses):', source, re.M))
+        blocks = [source[m.start():starts[i+1].start() if i+1 < len(starts) else len(source)]
+                  for i, m in enumerate(starts)]
+        dependencies = next(i for i, block in enumerate(blocks) if 'python -m pip install playwright==' in block)
+        helpers = next(i for i, block in enumerate(blocks) if "-p 'test_reference_*.py'" in block)
+        shared = next(i for i, block in enumerate(blocks) if 'python tauri/tests/windows_shared_smoke.py' in block)
+        personal = next(i for i, block in enumerate(blocks) if 'python tauri/tests/windows_smoke.py' in block)
+        self.assertLess(dependencies, helpers)
+        self.assertLess(helpers, shared)
+        self.assertLess(shared, personal)
+        self.assertEqual(source.count('python -m pip install playwright=='), 1)
+        self.assertEqual(source.count("-p 'test_reference_*.py'"), 1)
+        for index in (shared, personal):
+            self.assertIn('!cancelled()', blocks[index])
+            self.assertIn("steps.gui_smoke_dependencies.outcome == 'success'", blocks[index])
+            self.assertNotIn("steps.shared_gui_smoke.outcome == 'success'", blocks[index])
+            self.assertNotIn('steps.gui_helpers.outcome', blocks[index])
+
+    def test_signed_release_requires_verified_main_and_launches_the_distributable(self):
+        source = (ROOT / '.github/workflows/tauri-signed-release.yml').read_text(encoding='utf-8')
+        self.assertIn('needs: signing-ready', source)
+        self.assertIn('actions/workflows/tauri-windows.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success', source)
+        self.assertIn('.head_sha == $sha and .head_branch == "main" and .event == "push"', source)
+        self.assertIn('.conclusion == "success"', source)
+        signature = source.index('node tauri/check-update-signing.cjs')
+        launch = source.index('-Candidate $exe -OutputDirectory tauri/test-artifacts -LaunchOnly')
+        publish = source.index('node tauri/publish.cjs')
+        self.assertLess(signature, launch)
+        self.assertLess(launch, publish)
+        self.assertNotIn('python tauri/tests/windows_shared_smoke.py', source)
+        self.assertNotIn('python tauri/tests/windows_smoke.py', source)
 
 
 class ClientIsolationTests(unittest.TestCase):
