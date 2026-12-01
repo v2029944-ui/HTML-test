@@ -253,7 +253,11 @@ pub struct Storage {
     root: PathBuf,
     gate: Mutex<()>,
     analysis_filter_gate: Arc<Mutex<()>>,
+    local_connections: Arc<analysis_connection::LocalConnections>,
 }
+
+#[path = "database/analysis_connection.rs"]
+mod analysis_connection;
 
 // Each live database has one queue for filter writes and settings index publication. Weak
 // entries avoid retaining paths for databases which are no longer in use.
@@ -578,10 +582,12 @@ impl Storage {
     pub fn new(root: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&root).map_err(err)?;
         let analysis_filter_gate = analysis_filter_gate(&root)?;
+        let local_connections = analysis_connection::for_database(&root)?;
         Ok(Self {
             root,
             gate: Mutex::new(()),
             analysis_filter_gate,
+            local_connections,
             folder_import: Arc::new(Mutex::new(None)),
             folder_import_serial: AtomicU64::new(0),
         })
@@ -593,7 +599,11 @@ impl Storage {
 
     fn connect(&self) -> Result<Connection, String> {
         let mut conn = new_connection(&self.db_path())?;
-        self.migrate_legacy(&mut conn)?;
+        let mut migrated = self.local_connections.migrated.lock().map_err(err)?;
+        if !*migrated {
+            self.migrate_legacy(&mut conn)?;
+            *migrated = true;
+        }
         Ok(conn)
     }
 

@@ -1,5 +1,6 @@
 //! Bounded analysis API; no GUI commands. See storage-core/ANALYTICS.md.
 use super::csv_export::{csv_record, export, Cell};
+use super::analysis_connection::AnalysisConnection;
 use super::read_model::{check_metadata_bounds, check_revision, ReportPeriodIndex};
 use super::*;
 use chrono::{Datelike, Duration, Months};
@@ -88,7 +89,7 @@ struct Analytics<'a> {
 }
 
 trait AnalysisDatabase {
-    fn connect(&self) -> Result<Connection, String>;
+    fn connect(&self) -> Result<AnalysisConnection<'_>, String>;
     fn create_organization_filter(
         &self,
         revision: i64,
@@ -98,8 +99,8 @@ trait AnalysisDatabase {
 }
 
 impl AnalysisDatabase for Storage {
-    fn connect(&self) -> Result<Connection, String> {
-        Storage::connect(self)
+    fn connect(&self) -> Result<AnalysisConnection<'_>, String> {
+        self.connect_analysis()
     }
 
     fn create_organization_filter(
