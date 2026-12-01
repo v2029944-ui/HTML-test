@@ -242,7 +242,7 @@ fn export_patterns(
 }
 
 impl Analytics<'_> {
-    pub(super) fn reference_detail_csv(
+    pub(crate) fn reference_detail_csv(
         &self,
         rev: i64,
         s: &AnalysisScope,
@@ -648,7 +648,7 @@ fn visit_all_organization_works(
 }
 
 impl Analytics<'_> {
-    pub(super) fn organization_work_window(
+    pub(crate) fn organization_work_window(
         &self,
         revision: i64,
         scope: &AnalysisScope,

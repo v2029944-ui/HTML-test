@@ -109,7 +109,7 @@ fn prepare_trend_tree(tx: &Connection, selected: bool) -> Result<(), String> {
 }
 
 impl Analytics<'_> {
-    pub(super) fn reference_trend_csv(&self, revision: i64, scope: &AnalysisScope, range: &RangeQuery,
+    pub(crate) fn reference_trend_csv(&self, revision: i64, scope: &AnalysisScope, range: &RangeQuery,
         grouping: Option<&str>, options: &TrendCsvOptions, destination: &Path) -> Result<(), String> {
         if !destination.is_absolute() || destination.as_os_str().len()>32767 ||
             !destination.extension().and_then(|v|v.to_str()).is_some_and(|v|v.eq_ignore_ascii_case("csv")) {

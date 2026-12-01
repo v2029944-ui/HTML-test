@@ -23,7 +23,9 @@ pub async fn reference_changes(
             &app,
             workspace_token.as_deref(),
             crate::storage::shared_runtime::Access::Read,
-            |routed_storage| routed_storage.reference_changes(&request),
+            |storage| storage.with_reference_analysis(&request, |analysis, scope| {
+                analysis.reference_changes(&request, scope)
+            }),
         )
     })
     .await
@@ -58,16 +60,18 @@ pub async fn reference_changes_print(
                 crate::storage::shared_runtime::Access::Read,
                 |storage| {
                     let mut offset = 0;
-                    storage.reference_changes_print(&request, Arc::clone(&cancelled), |rows| {
-                        let end = offset + rows.len();
-                        batches.send(PrintEvent::Rows { offset, rows }).map_err(|e| e.to_string())?;
-                        let reply = replies.recv_timeout(Duration::from_secs(30))
-                            .map_err(|_| "Прервано получение строк печати.".to_string())?;
-                        if reply != Some(end) || cancelled.load(Ordering::Acquire) {
-                            return Err("Печать отменена.".into());
-                        }
-                        offset = end;
-                        Ok(())
+                    storage.with_reference_analysis(&request, |analysis, scope| {
+                        analysis.reference_changes_print(&request, scope, Arc::clone(&cancelled), |rows| {
+                            let end = offset + rows.len();
+                            batches.send(PrintEvent::Rows { offset, rows }).map_err(|e| e.to_string())?;
+                            let reply = replies.recv_timeout(Duration::from_secs(30))
+                                .map_err(|_| "Прервано получение строк печати.".to_string())?;
+                            if reply != Some(end) || cancelled.load(Ordering::Acquire) {
+                                return Err("Печать отменена.".into());
+                            }
+                            offset = end;
+                            Ok(())
+                        })
                     })
                 },
             )?;
@@ -94,9 +98,9 @@ pub async fn reference_changes_csv(
             &app,
             workspace_token.as_deref(),
             crate::storage::shared_runtime::Access::Read,
-            |routed_storage| {
-                routed_storage.reference_changes_csv(&request, std::path::Path::new(&destination))
-            },
+            |storage| storage.with_reference_analysis(&request, |analysis, scope| {
+                analysis.reference_changes_csv(&request, scope, std::path::Path::new(&destination))
+            }),
         )
     })
     .await
@@ -115,9 +119,9 @@ pub async fn reference_summary_csv(
             &app,
             workspace_token.as_deref(),
             crate::storage::shared_runtime::Access::Read,
-            |routed_storage| {
-                routed_storage.reference_summary_csv(&request, std::path::Path::new(&destination))
-            },
+            |storage| storage.with_reference_analysis(&request, |analysis, scope| {
+                analysis.reference_summary_csv(&request, scope, std::path::Path::new(&destination))
+            }),
         )
     })
     .await

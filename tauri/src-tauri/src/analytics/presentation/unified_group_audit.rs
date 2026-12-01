@@ -25,7 +25,7 @@ pub struct UnifiedGroupAuditPage {
     pub coverage: RangeSummary,
 }
 impl Analytics<'_> {
-    pub(super) fn unified_group_audit_page(
+    pub(crate) fn unified_group_audit_page(
         &self,
         revision: i64,
         scope: &AnalysisScope,
@@ -43,7 +43,7 @@ impl Analytics<'_> {
         Ok(UnifiedGroupAuditPage{rows,total,coverage,counts})
     }
 
-    pub(super) fn unified_group_audit_csv(&self,revision:i64,scope:&AnalysisScope,query:&RangeQuery,mode:&str,search:&str,destination:&Path)->Result<(),String>{
+    pub(crate) fn unified_group_audit_csv(&self,revision:i64,scope:&AnalysisScope,query:&RangeQuery,mode:&str,search:&str,destination:&Path)->Result<(),String>{
         if !destination.is_absolute() || destination.as_os_str().len()>32767 || !destination.extension().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("csv")) {return Err("Choose an absolute CSV file path".into());}
         export(destination,|w| {
             csv_record(w,&["Название","Группа","Названий работ в группе","Выполнения","Период с","Период до"].map(Cell::Text))?;

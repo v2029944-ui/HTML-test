@@ -1,4 +1,4 @@
-use crate::{native_analysis_queries::with_selected_work_names, storage::*};
+use crate::{native_name_selection, storage::*};
 use serde::Deserialize;
 use tauri::AppHandle;
 
@@ -16,7 +16,7 @@ impl AdvancedRequest {
     pub(crate) fn with_scope<T>(
         &self,
         store: &Storage,
-        action: impl FnOnce(i64, &AnalysisScope, &ChangeQuery, Option<&str>) -> Result<T, String>,
+        action: impl FnOnce(&Analytics<'_>, i64, &AnalysisScope, &ChangeQuery, Option<&str>) -> Result<T, String>,
     ) -> Result<T, String> {
         if self.organizations.is_empty() || self.organizations.len() > 100 {
             return Err("Select 1..=100 organizations".into());
@@ -27,40 +27,24 @@ impl AdvancedRequest {
             ("imported", "day" | "week" | "month") => (display, None),
             _ => return Err("Invalid source or calendar period".into()),
         };
-        let rev = self.revision;
-        let id = store.analysis_filter_create(rev, "organizations")?;
-        let result = (|| {
-            store.analysis_filter_append(rev, &id, &self.organizations)?;
-            store.analysis_filter_seal(rev, &id)?;
-            let scope = AnalysisScope {
-                report_type: kind.into(),
-                organizations: id.clone(),
-                names: None,
-            };
-            with_selected_work_names(
-                store,
-                rev,
-                None,
-                Some(self.selected_names.clone()),
-                scope,
-                |s| action(rev, s, &self.query, grouping),
-            )
-        })();
-        let cleanup = store.analysis_filter_delete(&id);
-        match (result, cleanup) {
-            (Ok(value), Ok(())) => Ok(value),
-            (Err(e), _) | (_, Err(e)) => Err(e),
-        }
+        let names = native_name_selection::normalize(None, Some(self.selected_names.clone()))?;
+        store.with_temporary_analysis_scope(
+            self.revision,
+            kind,
+            &self.organizations,
+            &names,
+            |analysis, scope| action(analysis, self.revision, scope, &self.query, grouping),
+        )
     }
 
     pub(crate) fn with_range_scope<T>(
         &self,
         store: &Storage,
-        action: impl FnOnce(i64, &AnalysisScope, &RangeQuery, Option<&str>) -> Result<T, String>,
+        action: impl FnOnce(&Analytics<'_>, i64, &AnalysisScope, &RangeQuery, Option<&str>) -> Result<T, String>,
     ) -> Result<T, String> {
         let range = self.range();
-        self.with_scope(store, |revision, scope, _, grouping| {
-            action(revision, scope, &range, grouping)
+        self.with_scope(store, |analysis, revision, scope, _, grouping| {
+            action(analysis, revision, scope, &range, grouping)
         })
     }
 
@@ -69,7 +53,7 @@ impl AdvancedRequest {
         store: &Storage,
         before: RangeQuery,
         organization: Option<&str>,
-        action: impl FnOnce(i64, &AnalysisScope, &ComparisonQuery) -> Result<T, String>,
+        action: impl FnOnce(&Analytics<'_>, i64, &AnalysisScope, &ComparisonQuery) -> Result<T, String>,
     ) -> Result<T, String> {
         if organization.is_some_and(|org| !self.organizations.iter().any(|name| name == org)) {
             return Err("Selected organization is outside the analysis scope".into());
@@ -81,8 +65,8 @@ impl AdvancedRequest {
             min_count: self.query.min_count,
             min_amount: self.query.min_amount,
         };
-        self.with_scope(store, |revision, scope, _, _| {
-            action(revision, scope, &query)
+        self.with_scope(store, |analysis, revision, scope, _, _| {
+            action(analysis, revision, scope, &query)
         })
     }
 
@@ -108,8 +92,8 @@ pub async fn native_changes_page(
             crate::storage::shared_runtime::Access::Read,
             |routed_storage| {
                 let store = routed_storage;
-                request.with_scope(&store, |revision, scope, query, grouping| {
-                    store.advanced_changes_page(revision, scope, query, grouping, after.as_ref())
+                request.with_scope(&store, |analysis, revision, scope, query, grouping| {
+                    analysis.advanced_changes_page(revision, scope, query, grouping, after.as_ref())
                 })
             },
         )
@@ -141,8 +125,8 @@ pub async fn native_changes_csv(
                     return Err("Choose an absolute CSV file path".into());
                 }
                 let store = routed_storage;
-                request.with_scope(&store, |revision, scope, query, grouping| {
-                    store.advanced_changes_csv(revision, scope, query, grouping, path)
+                request.with_scope(&store, |analysis, revision, scope, query, grouping| {
+                    analysis.advanced_changes_csv(revision, scope, query, grouping, path)
                 })
             },
         )
@@ -166,8 +150,8 @@ pub async fn native_pattern_page(
             crate::storage::shared_runtime::Access::Read,
             |routed_storage| {
                 let store = routed_storage;
-                request.with_scope(&store, |revision, scope, query, grouping| {
-                    store.advanced_patterns(
+                request.with_scope(&store, |analysis, revision, scope, query, grouping| {
+                    analysis.advanced_patterns(
                         revision,
                         scope,
                         query,
@@ -205,9 +189,9 @@ pub async fn native_composition_page(
                     return Err("Do not combine a cursor and a page index".into());
                 }
                 let store = routed_storage;
-                request.with_scope(&store, |revision, scope, query, grouping| {
+                request.with_scope(&store, |analysis, revision, scope, query, grouping| {
                     if let Some(index) = page_index {
-                        return store.advanced_composition_at_page(
+                        return analysis.advanced_composition_at_page(
                             revision,
                             scope,
                             query,
@@ -219,7 +203,7 @@ pub async fn native_composition_page(
                             index,
                         );
                     }
-                    store.advanced_composition_limit(
+                    analysis.advanced_composition_limit(
                         revision,
                         scope,
                         query,

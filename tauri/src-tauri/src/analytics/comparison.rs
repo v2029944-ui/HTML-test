@@ -258,7 +258,7 @@ impl Analytics<'_> {
             average,
         })
     }
-    pub(super) fn analysis_comparison_dashboard(
+    pub(crate) fn analysis_comparison_dashboard(
         &self,
         expected: i64,
         s: &AnalysisScope,
@@ -368,7 +368,7 @@ impl Analytics<'_> {
         };
         Ok(ComparisonDashboard { summary, divisions, top_amount, top_count, top_average, amount_leaders, count_leaders })
     }
-    pub(super) fn analysis_comparison_window(&self,expected:i64,s:&AnalysisScope,q:&ComparisonQuery,org:Option<&str>,page_index:usize,size:usize)->Result<SqlPage<ComparisonValue>,String> {
+    pub(crate) fn analysis_comparison_window(&self,expected:i64,s:&AnalysisScope,q:&ComparisonQuery,org:Option<&str>,page_index:usize,size:usize)->Result<SqlPage<ComparisonValue>,String> {
         let limit=cap(size)?;
         let mut connection=self.database.connect()?;
         let tx=connection.transaction().map_err(err)?;
@@ -390,7 +390,7 @@ impl Analytics<'_> {
         }
         Ok(SqlPage {rows,total_rows})
     }
-    pub(super) fn analysis_comparison_page(
+    pub(crate) fn analysis_comparison_page(
         &self,
         expected: i64,
         s: &AnalysisScope,

@@ -203,7 +203,7 @@ impl Analytics<'_> {
     ) -> Result<TimelineSummary, String> {
         self.analysis_timeline_grouped(expected, s, q, None)
     }
-    pub(super) fn analysis_timeline_grouped(
+    pub(crate) fn analysis_timeline_grouped(
         &self,
         expected: i64,
         s: &AnalysisScope,
@@ -257,7 +257,7 @@ impl Analytics<'_> {
     ) -> Result<OrganizationTrends, String> {
         self.analysis_organization_trends_grouped(expected, s, q, None)
     }
-    pub(super) fn analysis_organization_trends_grouped(
+    pub(crate) fn analysis_organization_trends_grouped(
         &self,
         expected: i64,
         s: &AnalysisScope,
@@ -371,7 +371,7 @@ impl Analytics<'_> {
             buckets_with_reports: timeline_report_buckets(&tx, mode, s)?,
         })
     }
-    pub(super) fn analysis_daily_rollup(
+    pub(crate) fn analysis_daily_rollup(
         &self,
         expected: i64,
         s: &AnalysisScope,
@@ -492,7 +492,7 @@ impl Analytics<'_> {
     ) -> Result<WorkTrendSummary, String> {
         self.analysis_work_timeline_grouped(expected, s, q, organization, key, None)
     }
-    pub(super) fn analysis_work_timeline_grouped(
+    pub(crate) fn analysis_work_timeline_grouped(
         &self,
         expected: i64,
         s: &AnalysisScope,

@@ -33,6 +33,8 @@ const BOUND: usize = 65536;
 mod index;
 #[path = "workspace.rs"]
 mod workspace;
+#[path = "temporary_filters.rs"]
+mod temporary_filters;
 #[path = "ranges.rs"]
 mod ranges;
 #[path = "trends.rs"]
@@ -83,43 +85,17 @@ pub struct AnalysisTotals {
 }
 
 /// Runs analytical reads against the storage's revision and filter handles.
-struct Analytics<'a> {
+pub(crate) struct Analytics<'a> {
     database: &'a dyn AnalysisDatabase,
 }
 
 trait AnalysisDatabase {
     fn connect(&self) -> Result<Connection, String>;
-    fn create_organization_filter(
-        &self,
-        revision: i64,
-        organizations: &[String],
-    ) -> Result<String, String>;
-    fn delete_filter(&self, id: &str) -> Result<(), String>;
 }
 
 impl AnalysisDatabase for Storage {
     fn connect(&self) -> Result<Connection, String> {
         Storage::connect(self)
-    }
-
-    fn create_organization_filter(
-        &self,
-        revision: i64,
-        organizations: &[String],
-    ) -> Result<String, String> {
-        let id = self.analysis_filter_create(revision, "organizations")?;
-        let prepared = self
-            .analysis_filter_append(revision, &id, organizations)
-            .and_then(|_| self.analysis_filter_seal(revision, &id));
-        if let Err(error) = prepared {
-            let _ = self.analysis_filter_delete(&id);
-            return Err(error);
-        }
-        Ok(id)
-    }
-
-    fn delete_filter(&self, id: &str) -> Result<(), String> {
-        self.analysis_filter_delete(id)
     }
 }
 

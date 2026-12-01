@@ -16,8 +16,8 @@ pub async fn reference_trend_csv(
             crate::storage::shared_runtime::Access::Read,
             |routed_storage| {
                 let store = routed_storage;
-                request.with_range_scope(&store, |revision, scope, range, grouping| {
-                    store.reference_trend_csv(
+                request.with_range_scope(&store, |analysis, revision, scope, range, grouping| {
+                    analysis.reference_trend_csv(
                         revision,
                         scope,
                         range,

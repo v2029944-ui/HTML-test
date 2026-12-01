@@ -488,7 +488,7 @@ impl Analytics<'_> {
             total_rows,
         })
     }
-    pub(super) fn unified_changes_page(
+    pub(crate) fn unified_changes_page(
         &self,
         revision: i64,
         s: &AnalysisScope,
@@ -499,7 +499,7 @@ impl Analytics<'_> {
     ) -> Result<UnifiedChangesPage, String> {
         self.changes_window(revision,s,q,grouping,options,after,None)
     }
-    pub(super) fn unified_changes_page_at_page(&self,revision:i64,s:&AnalysisScope,q:&ChangeQuery,grouping:Option<&str>,options:&UnifiedChangeOptions,page_index:usize)->Result<UnifiedChangesPage,String> {
+    pub(crate) fn unified_changes_page_at_page(&self,revision:i64,s:&AnalysisScope,q:&ChangeQuery,grouping:Option<&str>,options:&UnifiedChangeOptions,page_index:usize)->Result<UnifiedChangesPage,String> {
         self.changes_window(revision,s,q,grouping,options,None,Some(page_index))
     }
     fn changes_window(&self,revision:i64,s:&AnalysisScope,q:&ChangeQuery,grouping:Option<&str>,options:&UnifiedChangeOptions,after:Option<&str>,page_index:Option<usize>)->Result<UnifiedChangesPage,String> {
@@ -582,7 +582,7 @@ impl Analytics<'_> {
             last_current,
         })
     }
-    pub(super) fn unified_changes_csv(
+    pub(crate) fn unified_changes_csv(
         &self,
         revision: i64,
         s: &AnalysisScope,
