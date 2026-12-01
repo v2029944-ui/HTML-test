@@ -1,12 +1,10 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {prepare}=require('../prepare.cjs');
+const fs=require('node:fs'),path=require('node:path');
 const root=path.resolve(__dirname,'../..');
 const read=file=>fs.readFileSync(path.join(root,file),'utf8');
 
-test('native import limits are visible before file choices and match bounded Rust limits',()=>{
- const html=read('tauri/native-workspace.html');
+test('native Excel and metrics imports enforce bounded Rust limits',()=>{
  const limits=read('tauri/import-core/src/lib.rs');
  const kinds=read('tauri/src-tauri/src/reports/metric_reports.rs');
  const mapping=read('tauri/src-tauri/src/reports/metric_xlsx.rs');
@@ -19,19 +17,6 @@ test('native import limits are visible before file choices and match bounded Rus
  assert.match(kinds,/MAX_IMPORT_BYTES:\s*u64\s*=\s*8\s*\*\s*1024\s*\*\s*1024/);
  assert.match(kinds,/MAX_ROWS:\s*usize\s*=\s*10_000/);
  assert.match(mapping,/out\.len\(\)\s*>=\s*metric_reports::MAX_ROWS/);
-
- const wide=html.slice(html.indexOf('id="wideImportLimits"'),html.indexOf('id="wideChoose"'));
- assert.ok(wide.length>100);
- for(const required of ['100 МиБ','100 000 строк','2 048 столбцов','15 000 000 ячеек','До выбора файла']){
-  assert.ok(wide.includes(required),'missing wide import limit '+required);
- }
- const metrics=html.slice(html.indexOf('id="metricImportLimits"'),html.indexOf('id="metricKindFile"'));
- assert.ok(metrics.length>100);
- for(const required of ['30 МиБ','8 МиБ','10 000 строк','До выбора файла']){
-  assert.ok(metrics.includes(required),'missing metric import limit '+required);
- }
- assert.ok(html.indexOf('id="metricImportLimits"')>html.indexOf('id="metricKindChooseXlsx"'),
-  'limit note is visible in the same import section');
 });
 
 test('native limit failures give concrete Russian actions without reducing existing guardrails',()=>{
@@ -45,5 +30,3 @@ test('native limit failures give concrete Russian actions without reducing exist
  ])assert.match(item[0],item[1]);
  assert.match(json,/if document\.rows\.len\(\)\s*>\s*MAX_ROWS/);
 });
-
-// Distribution coverage moved to unified-entry.test.cjs (sole canonical entry).

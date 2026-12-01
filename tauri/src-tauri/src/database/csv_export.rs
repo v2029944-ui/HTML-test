@@ -1,6 +1,6 @@
 //! Shared formula-safe CSV encoding and atomic file publication.
-use super::err;
-use std::{fs, io::Write, path::Path, time::UNIX_EPOCH};
+use super::{err, file_publish::write_new_file_before};
+use std::{fs, io::Write, path::Path};
 
 pub(super) enum Cell<'a> {
     Text(&'a str),
@@ -76,47 +76,8 @@ pub(super) fn export_before(
     write: impl FnOnce(&mut std::io::BufWriter<fs::File>) -> Result<(), String>,
     before: impl FnOnce(),
 ) -> Result<(), String> {
-    if fs::symlink_metadata(destination).is_ok() {
-        return Err("Export destination already exists".into());
-    }
-    let parent = destination
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let stamp = std::time::SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(err)?
-        .as_nanos();
-    let mut staging = None;
-    for attempt in 0..100 {
-        let path = parent.join(format!(
-            ".analiz-export-{}-{stamp}-{attempt}.csv",
-            std::process::id()
-        ));
-        match fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&path)
-        {
-            Ok(f) => {
-                staging = Some((path, f));
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(err(e)),
-        }
-    }
-    let (path, file) = staging.ok_or("Could not reserve export staging file")?;
-    let result = (|| {
-        let mut w = std::io::BufWriter::with_capacity(8192, file);
-        w.write_all(b"\xef\xbb\xbf").map_err(err)?;
-        write(&mut w)?;
-        w.flush().map_err(err)?;
-        w.get_ref().sync_all().map_err(err)?;
-        drop(w);
-        before();
-        fs::hard_link(&path, destination).map_err(err)
-    })();
-    let _ = fs::remove_file(&path);
-    result
+    write_new_file_before(destination, |out| {
+        out.write_all(b"\xef\xbb\xbf").map_err(err)?;
+        write(out)
+    }, before)
 }

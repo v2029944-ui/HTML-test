@@ -1,5 +1,48 @@
 import fs from "node:fs";
 
+// Marked-up revisions of screens whose approved frames stay in the export.
+const designFileKey = "GO7fSP2evTM2BYDDinyrTv";
+const retiredFrames = new Set([
+  "140:1378", "140:1497", "140:1676",
+  "141:1103", "141:1226", "141:1294", "141:1342", "141:1385",
+  "141:1441", "141:1482", "141:1529", "141:1578", "141:1701",
+  "141:1804", "141:1934", "141:2023", "141:2137", "141:2203",
+  "141:2247", "141:2288", "141:2342", "141:2381", "141:2426",
+]);
+
+function writeIndex(index) {
+  fs.writeFileSync("design/index.json", JSON.stringify(index, null, 2));
+}
+
+function pruneRetiredFrames() {
+  const index = JSON.parse(fs.readFileSync("design/index.json", "utf8"));
+  if (index.file !== "Анализ работ — экраны приложения") {
+    throw new Error("The retired frame list applies to the application design export");
+  }
+  const retained = index.screens.filter(screen => !retiredFrames.has(screen.id));
+  const retired = index.screens.filter(screen => retiredFrames.has(screen.id));
+  const retainedSlugs = new Set(retained.map(screen => screen.slug));
+  for (const { slug } of retired) {
+    const replacement = slug.replace(/-кнопки-новая-версия$/u, "-кнопки-исправлено");
+    if (replacement === slug || !/^[\p{L}\p{N}-]+$/u.test(slug) || !retainedSlugs.has(replacement)
+        || !fs.existsSync(`design/figma/screens/${replacement}.json`)
+        || !fs.existsSync(`design/screens/${replacement}.png`)) {
+      throw new Error(`Missing approved replacement for ${slug}`);
+    }
+  }
+  for (const { slug } of retired) {
+    fs.rmSync(`design/figma/screens/${slug}.json`, { force: true });
+    fs.rmSync(`design/screens/${slug}.png`, { force: true });
+  }
+  writeIndex({ ...index, screens: retained });
+  console.log(`Pruned ${retired.length} retired frames`);
+}
+
+if (process.argv[2] === "--prune-retired") {
+  pruneRetiredFrames();
+  process.exit(0);
+}
+
 const token = process.env.FIGMA_TOKEN;
 const fileKey = process.env.FILE_KEY;
 const pageFilter = (process.env.PAGE_FILTER || "").trim().toLowerCase();
@@ -21,7 +64,7 @@ function collect(page, node) {
     for (const child of node.children || []) collect(page, child);
     return;
   }
-  if (node.type === "FRAME") {
+  if (node.type === "FRAME" && !(fileKey === designFileKey && retiredFrames.has(node.id))) {
     frames.push({ page: page.name, node });
   }
 }
@@ -61,14 +104,7 @@ for (const { page, node } of frames) {
   });
 }
 
-fs.writeFileSync(
-  "design/index.json",
-  JSON.stringify(
-    { file: raw.name, lastModified: raw.lastModified, styles: raw.styles || {}, screens: manifest },
-    null,
-    2
-  )
-);
+writeIndex({ file: raw.name, lastModified: raw.lastModified, styles: raw.styles || {}, screens: manifest });
 
 const BATCH = 30;
 for (let i = 0; i < manifest.length; i += BATCH) {

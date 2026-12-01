@@ -127,6 +127,7 @@ function describeFile(file){
  if(!Object.hasOwn(listedRules,file.name))return 'Правило не задано';
  const result=window.nativeFolderAutoImport?.fileStatus?.(folder,file,listedRules[file.name]);
  if(result==='imported')return 'Отчёты добавлены автоимпортом';
+ if(result==='busy')return 'Файл занят, ожидается повторная проверка';
  if(result==='manual')return 'Требует ручной проверки';
  return 'Есть правило';
 }

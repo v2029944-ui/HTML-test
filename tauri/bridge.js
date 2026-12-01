@@ -22,6 +22,13 @@
     reportOperation(command);
     try{return await invoke(command,args);}finally{operations[kind]--;reportOperation(command);}
   }
+  /**
+   * @param {import('./ipc-name-options').UnifiedNameOptionsArgs} args
+   * @returns {Promise<import('./ipc-name-options').UnifiedNameOptions>}
+   */
+  function nameOptions(args){
+    return tracked('unified_name_options',args,'reads');
+  }
   // Native pickers disable their owner HWND; remember the actual visible opener
   // before an async controller disables its hidden file input or button.
   const document=window.document;
@@ -45,7 +52,7 @@
   },true);
   document?.addEventListener('keydown',event=>{
     newInteraction();
-    const opener=document.activeElement;
+    const opener=/** @type {HTMLLabelElement & {control: HTMLInputElement | null}} */ (document.activeElement);
     if(!restoredLabels.has(opener)||!['Enter',' '].includes(event.key)||opener.control?.disabled)return;
     event.preventDefault();
     if(!pickerOpen)opener.click();
@@ -154,6 +161,12 @@
       return comparable;
     }finally{signal?.removeEventListener('abort',abort);}
   }
+  function applyImport(command,args,onProgress){
+    if(operations.updating||typeof onProgress!=='function'||typeof tauri.core.Channel!=='function')
+      return tracked(command,args,'saves');
+    const progress=new tauri.core.Channel(onProgress);
+    return tracked(command,{...args,progress},'saves').finally(()=>{progress.onmessage=()=>{};});
+  }
   window.desktopAPI=Object.freeze({
     load:()=>invoke('load_data'),
     referenceChangesPrint,
@@ -165,12 +178,19 @@
     nativePreviewQualityPage:(query,offset)=>tracked('native_preview_quality_page',{query,offset},'reads'),
     nativePreviewQualityCsv:(query,destination)=>tracked('native_preview_quality_csv',{query,destination},'saves'),
     unifiedPeriodOptions:(revision,reportType,grouping=null,after=null,limit=100,weekCalendarMonth=null)=>tracked('unified_period_options',{revision,reportType,grouping,after,limit,weekCalendarMonth},'reads'),
-    unifiedNameOptions:(revision,search='',after=null,limit=50)=>tracked('unified_name_options',{revision,search,after,limit},'reads'),
-    unifiedSelectedNameOptions:(revision,selectedKeys)=>tracked('unified_name_options',{revision,search:'',after:null,limit:50,selectedKeys},'reads'),
-    unifiedWorkPickerAtPage:(revision,search,pageIndex,parentKey=null)=>tracked(
-      'unified_name_options',{revision,search,pageIndex,parentKey,limit:50,workPicker:true},'reads'),
-    unifiedGroupChildrenAtPage:(revision,parentKey,pageIndex)=>tracked('unified_name_options',{revision,search:'',limit:50,pageIndex,parentKey},'reads'),
-    unifiedNameOptionsAtPage:(revision,search='',pageIndex=0,limit=50,allSeries=false)=>tracked('unified_name_options',{revision,search,after:null,limit,pageIndex,...(allSeries?{allSeries:true}:{})},'reads'),
+    /** @param {number} revision @param {string | null} [after] */
+    unifiedNameOptions:(revision,search='',after=null,limit=50)=>nameOptions({revision,search,after,limit}),
+    /** @param {number} revision @param {string[]} selectedKeys */
+    unifiedSelectedNameOptions:(revision,selectedKeys)=>nameOptions({revision,search:'',after:null,limit:50,selectedKeys}),
+    /** @param {number} revision @param {string} search @param {number} pageIndex @param {string | null} [parentKey] */
+    unifiedWorkPickerAtPage:(revision,search,pageIndex,parentKey=null)=>nameOptions({revision,search,pageIndex,parentKey,limit:50,workPicker:true}),
+    /** @param {number} revision @param {string} parentKey @param {number} pageIndex */
+    unifiedGroupChildrenAtPage:(revision,parentKey,pageIndex)=>nameOptions({revision,search:'',limit:50,pageIndex,parentKey}),
+    /** @param {number} revision */
+    unifiedNameOptionsAtPage:(revision,search='',pageIndex=0,limit=50,allSeries=false)=>{
+      const args={revision,search,after:null,limit,pageIndex};
+      return allSeries?nameOptions({...args,allSeries:true}):nameOptions(args);
+    },
     unifiedChangesPage:(request,options,after=null)=>tracked('unified_changes_page',{request,options,after},'reads'),
     unifiedChangesPageAtPage:(request,options,pageIndex=0)=>tracked('unified_changes_page',{request,options,after:null,pageIndex},'reads'),
     unifiedChangesCsv:(request,options,destination)=>tracked('unified_changes_csv',{request,options,destination},'saves'),
@@ -282,16 +302,16 @@
     nativeFolderImportPreview:request=>tracked('native_folder_import_preview',{request},'reads'),
     nativeFolderImportApply:(request,reviewToken)=>tracked('native_folder_import_apply',{request,reviewToken},'saves'),
     nativeWideImportPreview:(source,options)=>tracked('native_wide_import_preview',{source,options},'reads'),
-    nativeWideImportApply:(source,options,reviewToken,confirmation)=>tracked(
-      'native_wide_import_apply',{source,options,reviewToken,confirmation},'saves'),
+    nativeWideImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
+      'native_wide_import_apply',{source,options,reviewToken,confirmation},onProgress),
     nativeLegacyImportSheets:source=>tracked(
       'native_legacy_import_sheets',{source},'reads'),
     nativeImportFolderContext:source=>tracked('native_import_folder_context',{source},'reads'),
     nativeImportSheets:(source,rule=null)=>tracked('native_import_sheets',{source,...(rule?{rule}:{})},'reads'),
     nativeLegacyImportPreview:(source,options)=>tracked(
       'native_legacy_import_preview',{source,options},'reads'),
-    nativeLegacyImportApply:(source,options,reviewToken,confirmation)=>tracked(
-      'native_legacy_import_apply',{source,options,reviewToken,confirmation},'saves'),
+    nativeLegacyImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
+      'native_legacy_import_apply',{source,options,reviewToken,confirmation},onProgress),
     chooseSqliteBackupPath:async defaultPath=>{
       if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
       if(typeof tauri.dialog.save!=='function')throw Error('Диалог резервного копирования недоступен.');

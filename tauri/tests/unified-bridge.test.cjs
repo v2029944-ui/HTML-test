@@ -1,5 +1,42 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+const {execFileSync,spawnSync}=require('node:child_process');
+const {tmpdir}=require('node:os');
+
+test('name options IPC declarations match Rust and type-check bridge calls',()=>{
+ const cwd=path.resolve(__dirname,'..');
+ execFileSync(process.execPath,['check-ipc.cjs'],{cwd});
+ execFileSync(process.execPath,[require.resolve('typescript/bin/tsc'),'--project','tsconfig.ipc.json'],{cwd});
+});
+
+test('IPC contract checks accept Windows line endings and reject changed declarations',t=>{
+ const source=path.resolve(__dirname,'..');
+ const cwd=fs.mkdtempSync(path.join(tmpdir(),'analiz-ipc-'));
+ t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+ const declaration='ipc-name-options.d.ts';
+ for(const file of [
+  'check-ipc.cjs',
+  declaration,
+  'src-tauri/src/commands/unified_commands.rs',
+  'src-tauri/src/analytics/presentation/unified_analytics.rs'
+ ]){
+  const destination=path.join(cwd,file);
+  fs.mkdirSync(path.dirname(destination),{recursive:true});
+  const contents=fs.readFileSync(path.join(source,file),'utf8');
+  fs.writeFileSync(destination,contents.replace(/\r?\n/g,'\r\n'));
+ }
+ const run=()=>spawnSync(process.execPath,['check-ipc.cjs'],{cwd,encoding:'utf8'});
+ const windows=run();
+ assert.equal(windows.status,0,windows.stderr);
+
+ const output=path.join(cwd,declaration);
+ const contents=fs.readFileSync(output,'utf8');
+ fs.writeFileSync(output,contents.replace('revision: number;','revision: string;'));
+ const stale=run();
+ assert.equal(stale.status,1);
+ assert.match(stale.stderr,/IPC contract changed/);
+});
+
 function mount(handle=async()=>({ok:true})){const calls=[],events=[];const window={__TAURI__:{core:{invoke:async(command,args)=>{calls.push({command,args});return handle(command,args);}},dialog:{open:async()=>null,save:async()=>null}},dispatchEvent:event=>events.push(event)};class CustomEvent{constructor(type,init){this.type=type;this.detail=init.detail;}}vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../bridge.js'),'utf8'),{window,CustomEvent});return{api:window.desktopAPI,calls,events};}
 test('worksheet metadata discovery is a tracked read with the original source path',async()=>{
  const m=mount();await m.api.nativeImportSheets('C:/Excel/quarters.xlsx');
@@ -91,4 +128,23 @@ test('critical IPC forwards reviewed requests, optional fields and native errors
  assert.deepEqual(m.events.map(event=>[event.detail.reads,event.detail.saves]),[
   [1,0],[0,0],[0,1],[0,0],[1,0],[0,0],[0,1],[0,0],[0,1],[0,0],[0,1],[0,0],[0,1],[0,0]
  ]);
+});
+
+test('management bridge tracks revision-checked settings reads and writes',async()=>{
+ const groupHandle='9223372036854775700',handle='9223372036854775710';
+ const calls=[];
+ const window={__TAURI__:{dialog:{open(){}},core:{invoke:async(command,args)=>{
+  calls.push({command,args,saves:window.tauriOperations.saves,reads:window.tauriOperations.reads});
+ }}}};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../bridge.js'),'utf8'),{window});
+ const action={kind:'delete_catalog',handle};
+ await window.desktopAPI.nativeMemberPage(4,groupHandle,handle);
+ await window.desktopAPI.nativeCatalogPage(4,handle);
+ await window.desktopAPI.nativeSettingsEdit(4,action);
+ assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
+  {command:'native_member_page',args:{revision:4,group:groupHandle,afterHandle:handle,limit:50},saves:0,reads:1},
+  {command:'native_catalog_page',args:{revision:4,afterHandle:handle,limit:50},saves:0,reads:1},
+  {command:'native_settings_edit',args:{revision:4,action},saves:1,reads:0}
+ ]);
+ assert.equal(window.tauriOperations.saves,0);
 });
