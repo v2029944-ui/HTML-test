@@ -173,7 +173,24 @@ impl Analytics<'_> {
         prepare: impl FnOnce(&Connection) -> Result<(), String>,
         read: impl FnOnce(&Connection) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.with_cached_snapshot_cancellable(revision, scope, parameters, size, None, prepare, read)
+    }
+
+    pub(super) fn with_cached_snapshot_cancellable<T>(
+        &self,
+        revision: i64,
+        scope: &AnalysisScope,
+        parameters: Value,
+        size: SnapshotSize,
+        cancelled: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        prepare: impl FnOnce(&Connection) -> Result<(), String>,
+        read: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut connection = self.database.connect_snapshot()?;
+        if let Some(cancelled) = cancelled {
+            let cancelled = std::sync::Arc::clone(cancelled);
+            connection.progress_handler(1_000, Some(move || cancelled.load(std::sync::atomic::Ordering::Acquire)));
+        }
         let mut tx = connection.transaction().map_err(err)?;
         // Pin the main SQLite read before reading data_version and filter rows.
         check_revision(&tx, revision)?;
