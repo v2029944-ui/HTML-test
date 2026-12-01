@@ -652,12 +652,13 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                                 const labels=[...legend.querySelectorAll('[role=listitem]')];
                                 const matches=marks.every(mark => {
                                     const item=labels.find(entry=>mark.dataset.chartTooltip.startsWith(entry.textContent+' · '));
-                                    if(!item || mark.tabIndex!==0 || mark.getAttribute('aria-label')!==mark.dataset.chartTooltip)return false;
+                                    if(!item || mark.getAttribute('aria-label')!==mark.dataset.chartTooltip)return false;
                                     const sample=item.querySelector(mode==='bar'?'rect':'circle,polygon');
                                     return sample?.tagName===mark.tagName && sample.getAttribute('fill')===mark.getAttribute('fill') &&
                                       (mode==='bar'||sample.tagName!=='polygon'||sample.points.length===mark.points.length);
                                 });
                                 return {marks:marks.length,labels:labels.length,matches,
+                                  keyboardStops:plot.tabIndex===0 && marks.length>0 && marks.every(mark=>mark.tabIndex===-1),
                                   isolatedScroll:plot!==root && getComputedStyle(plot).overflowX==='auto' &&
                                     Boolean(plot.compareDocumentPosition(legend)&Node.DOCUMENT_POSITION_FOLLOWING) &&
                                     (!pager || Boolean(pager.compareDocumentPosition(legend)&Node.DOCUMENT_POSITION_FOLLOWING)),
@@ -667,6 +668,17 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                                 assert results['matches'] and results['labels'] >= 2, results
                                 assert results['isolatedScroll'], results
                                 assert results['scroll'] <= 1 and results['legendScroll'] <= 1, results
+                                assert results['keyboardStops'], results
+                                region = plot.locator('.chart-plot-scroll')
+                                marks = region.locator('svg[role=img] [data-chart-tooltip]')
+                                region.focus()
+                                focused(region)
+                                page.keyboard.press('ArrowRight')
+                                focused(marks.first)
+                                page.keyboard.press('End')
+                                focused(marks.last)
+                                page.keyboard.press('Home')
+                                focused(marks.first)
                             inventory.append({'step': step + '-geometry', **results})
                         page.locator('#chartOrientation').select_option('vertical')
                         if chart.locator('[data-reference-line]').is_enabled():
