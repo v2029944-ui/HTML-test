@@ -41,12 +41,15 @@ function loading(name,ids,paging=false){
  const panel={usual:'usualPanel',regularity:'regularityPanel',structure:'structurePanel',comparison:'comparison',changes:'changes'}[name];
  if(panel)window.referenceDetail?.resetEmpty?.(panel);
  const s=slot(name),ticket=++s.ticket,revision=UI.revision,retain=s.renderedRevision===revision;
+ s.control?.abort();
+ const control=new AbortController();s.control=control;
  s.page=null;s.captured=null;s.ids=ids;
  if(!retain&&$(name+'Page'))$(name+'Page').textContent='Загрузка…';
  for(const id of ids){if(!retain)clear(id,'Загрузка…',!paging);const node=$(id);if(node){node.inert=true;node.setAttribute('aria-busy','true');}}
  for(const suffix of ['Prev','Next'])if($(name+suffix))$(name+suffix).disabled=true;
  let failed=false;
- return {s,ticket,revision,valid:()=>current(s,ticket,revision),done(){
+ return {s,ticket,revision,signal:control.signal,valid:()=>current(s,ticket,revision),done(){
+  if(s.control===control)s.control=null;
   if(!current(s,ticket,revision))return;
   s.renderedRevision=failed?null:revision;
   for(const id of ids){const node=$(id);if(node){node.inert=false;node.setAttribute('aria-busy','false');}}
@@ -178,13 +181,11 @@ async function changes(index=0,paging=false){
  if($('changesPercent').validity?.valid===false)return;
  if(emptyDatabase('changes'))return;
  changeLayout();const task=loading('changes',['changesResults','changesSummary','changesWarnings'],paging);$('changeDetails').hidden=true;
- task.s.control?.abort();
- const control=new AbortController();task.s.control=control;
  try{
   const captured=changeContext(),chosen=captured.options.metrics;
   // One 50-record SQL page expands to one 50-row display page per selected metric.
   const sqlIndex=Math.floor(index/chosen.length),first=(index%chosen.length)*RESULTS_PAGE_SIZE;
-  const result=await api.unifiedChangesPageAtPage(captured.request,captured.options,sqlIndex,control.signal);if(!task.valid())return;
+  const result=await api.unifiedChangesPageAtPage(captured.request,captured.options,sqlIndex,task.signal);if(!task.valid())return;
   const end=Math.min(first+RESULTS_PAGE_SIZE,result.rows.length*chosen.length);
   clear('changesResults','',false);clear('changesWarnings','',false);renderChangeSummary(result.summary,captured.options.metrics);
   const diagnostic=result.summary.totals;
@@ -212,7 +213,7 @@ async function changes(index=0,paging=false){
    if(!task.valid())throw Error('Параметры анализа изменились. Рассчитайте заново.');const path=await api.chooseCsvPath('izmeneniya-'+captured.scope.from+'-'+captured.scope.to+'.csv');if(!path)return;if(!task.valid())throw Error('Данные изменились. Рассчитайте заново.');await api.unifiedChangesCsv(captured.request,captured.options,path);
   }}});
   task.s.captured=captured;pager('changes',{count:rows.length,total_rows:result.total_rows*chosen.length},index);
- }catch(error){task.error(error);}finally{if(task.s.control===control)task.s.control=null;task.done();}
+ }catch(error){task.error(error);}finally{task.done();}
 }
 function referencePanel(id){return window.referenceDetail?.active===id;}
 function emptyDatabase(panel){
@@ -402,7 +403,7 @@ function organizationTotals(s,totals){
 }
 async function departmentComparison(task,index){
  const range=referencePanel('comparison')?scope:value('comparisonScope')==='range'?fieldsRange('comparisonRangeStart','comparisonRangeEnd'):fieldsRange('comparisonPeriod'),s=scopeFor(range),chosen=[...comparisonMetrics];let baseOrg=value('comparisonBaseOrg');
- const organizations=await api.nativeAnalysisOrganizations(s.revision,s.type,s.from,s.to,s.organizations,null,s.selectedNames);
+ const organizations=await api.nativeAnalysisOrganizations(s.revision,s.type,s.from,s.to,s.organizations,null,s.selectedNames,task.signal);
  if(!task.valid())return;
  const reference=referencePanel('comparison'),included=s.organizations.filter(org=>organizations.some(row=>row.org===org&&row.complete));
  const sample={included,excluded:s.organizations.filter(org=>!included.includes(org)),pages:[organizations]};
@@ -410,17 +411,14 @@ async function departmentComparison(task,index){
  if(reference){
   baseOrg=s.organizations.includes(baseOrg)?baseOrg:s.organizations[0];
  }
- const workPage=s.allNames===true?await api.unifiedOrganizationWorkWindow(request(s),index,50):null;
+ const all=s.allNames===true;
+ const names=all?[]:window.analysisSummary.topLevelWorkRows((s.nameRows||[]).filter(row=>s.selectedKeys.includes(row.key))).slice(0,50);
+ const workPage=all || names.length?await api.unifiedOrganizationWorkWindow(
+  request(all?s:{...s,selectedNames:names.map(row=>row.name)}),all?index:0,50,
+  all?null:names.map(row=>row.key),task.signal
+ ):null;
  if(!task.valid())return;
- const perName=workPage?workPage.rows:[];
- if(!workPage){
-  const names=window.analysisSummary.topLevelWorkRows((s.nameRows||[]).filter(row=>s.selectedKeys.includes(row.key))).slice(0,50);
-  for(let i=0;i<names.length;i+=4){
-   const batch=await Promise.all(names.slice(i,i+4).map(async entry=>({entry,rows:await api.nativeAnalysisOrganizations(s.revision,s.type,s.from,s.to,s.organizations,null,[entry.name])})));
-   if(!task.valid())return;
-   perName.push(...batch);
-  }
- }
+ const perName=workPage?.rows??[];
  reset();
  const coverage=$('comparisonCoverage'),warnings=[];
  if(organizations.some(org=>!org.complete))warnings.push('Сравнение по доступным отчётам. Разница и проценты требуют данных у обоих подразделений.');
@@ -447,8 +445,8 @@ async function departmentComparison(task,index){
   const make=(label,values)=>[label,...s.organizations.flatMap(org=>cells(org,values).map((n,i)=>i===0?fmt(n,metric):i===1?delta(n,metric):percent(n)))];
   const makeRaw=(label,values)=>[label,...s.organizations.flatMap(org=>cells(org,values))];
   rows.push(make('Итого по выбранным работам',organizations));raw.push(makeRaw('Итого по выбранным работам',organizations));
-  for(const item of perName){const button=workPage?itemButton(item.entry,historyScope,null,'analytics',item.entry.name):itemButton(item.entry,historyScope);
-   rows.push(make(button,item.rows));raw.push(makeRaw(workPage?item.entry.name:entryLabel(item.entry),item.rows));}
+  for(const item of perName){const button=all?itemButton(item.entry,historyScope,null,'analytics',item.entry.name):itemButton(item.entry,historyScope);
+   rows.push(make(button,item.rows));raw.push(makeRaw(all?item.entry.name:entryLabel(item.entry),item.rows));}
   const headers=['Работа / группа',...s.organizations.flatMap(org=>org===baseOrg?[org]:[org,org+' · разница',org+' · %'])];
   const table=$('comparisonTable'),dates=caption(range);
   UI.table(table,metric,dates,headers,rows,{csvRows:raw,csvContext:fullExport(task,request(s),'organizations',metric,{baseOrg})});
@@ -456,7 +454,7 @@ async function departmentComparison(task,index){
   const plot=UI.el('div',null,'metric-plot');$('comparisonCharts').append(UI.el('h3',titles[metric]+' · '+caption(range)),plot);
   UI.drawChart([{type:s.displayType,start:s.from,end:visibleEnd(s)}],new Set(s.organizations),metric,plot,{chart:'bar',seriesType:'organizations',categories:s.organizations,data:[totals],hideZeroRankingRows:false,rankingHint:!organizationRange()});
  }
- if(workPage){task.s.index=index;addBoundedPager($('comparisonTable'),task.s,perName,i=>comparison(i,true),workPage.total_rows);}
+ if(all&&workPage){task.s.index=index;addBoundedPager($('comparisonTable'),task.s,perName,i=>comparison(i,true),workPage.total_rows);}
  const singlePeriod=!organizationRange()&&s.from===s.to;
  await departmentDynamics(task,s,range,chosen,unknown,singlePeriod?byOrganization:null);
 }
@@ -785,7 +783,7 @@ function init(){if(initialized)return;initialized=true;explainSensitivity();desc
   $('advancedAnalytics').open=true;comparison();$('comparison').scrollIntoView?.({block:'start'});
  });
  UI.onScope(resetScope);UI.onSnapshot(snapshot=>{if(!snapshot){scope=null;clearExtended();}});
- UI.onView('changes',()=>{activeView='changes';if(scope)changes();});UI.onView('dashboard',()=>{activeView='dashboard';if(scope?.revision===UI.revision&&$('advancedAnalytics').open){comparison();if(compositionVisible())structure();}});for(const view of ['upload','groups','storage'])UI.onView(view,()=>{activeView=view;});
+ UI.onView('changes',()=>{activeView='changes';const saved=slot('changes');if(scope&&!(saved.renderedRevision===UI.revision&&saved.captured&&saved.page))changes();});UI.onView('dashboard',()=>{activeView='dashboard';if(scope?.revision===UI.revision&&$('advancedAnalytics').open){comparison();if(compositionVisible())structure();}});for(const view of ['upload','groups','storage'])UI.onView(view,()=>{activeView=view;});
 }
 function leaveDetail(){
  for(const key of ['analyticsHistory','comparison','contribution','structure','usual','regularity'])if(channels.has(key))invalidate(key);

@@ -342,6 +342,25 @@ fn department_work_pages_and_detail_csvs_keep_group_and_work_namesakes_separate(
         assert_eq!(cells,vec![("B",Some(b)),("A",Some(a)),("C",None)]);
     }
     assert!(store.organization_work_window(revision,&scope,&range,2,50).is_err());
+    let orgs = ["A".into(),"B".into(),"C".into()];
+    let names = ["Я".into(),"А00".into()];
+    let keys = ["group:g".into(),"work:А00".into()];
+    let revision_scope = store.with_temporary_analysis_scope(revision, "day", &orgs, &names, |analysis, scope| {
+        analysis.organization_work_window(revision, scope, &range, 0, 50, Some(&keys))
+    }).unwrap();
+    assert_eq!(revision_scope.total_rows, 2);
+    for (index, item) in revision_scope.rows.iter().enumerate() {
+        let single = store.with_temporary_analysis_scope(revision, "day", &orgs, &names[index..=index], |analysis, scope| {
+            analysis.analysis_organization_page(revision, scope, &range, None, 50)
+        }).unwrap();
+        assert_eq!(item.entry.key, keys[index]);
+        assert_eq!(json!(item.rows), json!(single), "batched values changed for {}", item.entry.key);
+    }
+    let invalid = store.with_temporary_analysis_scope(revision, "day", &orgs, &names, |analysis, scope| {
+        analysis.organization_work_window(revision, scope, &range, 0, 50, Some(&["work:unexpected".into()]))
+    });
+    assert!(matches!(invalid, Err(AnalysisReadError::InvalidFilter)));
+
     let spec = serde_json::from_value(json!({"section":"organizations","metric":"amount","baseOrg":"B"})).unwrap();
     let path = dir.path().join("organization.csv");
     store.reference_detail_csv(revision,&scope,&q,None,&spec,&path).unwrap();

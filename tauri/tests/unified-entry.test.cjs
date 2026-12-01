@@ -25,7 +25,10 @@ test('desktop keeps canonical controls and shared styles with the documented exc
  const html=prepareHtml(original),ids=text=>[...text.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
  const removed=new Set(['calendarType','calendarYearSelect','appearanceDesign']),built=ids(html);
  for(const id of ids(original))if(!removed.has(id))assert.equal(built.filter(x=>x===id).length,1,'missing or duplicate canonical control '+id);
- assert.equal(html.match(/<style>([\s\S]*?)<\/style>/)[1],original.match(/<style>([\s\S]*?)<\/style>/)[1]);
+ const {fonts}=require('../unified-build.cjs').buildUnified(original);
+ const desktopCss=html.match(/<style>([\s\S]*?)<\/style>/)[1]
+  .replace(/assets\/fonts\/embedded-\d+\.woff2/g,name=>'data:font/woff2;base64,'+fonts.get(name).toString('base64'));
+ assert.equal(desktopCss,original.match(/<style>([\s\S]*?)<\/style>/)[1]);
  assert.match(html,/<input[^>]*id="groupAuditFrom"[^>]*type="date"/);
  assert.match(html,/<input[^>]*id="rangeStart"[^>]*type="date"/);
  const groupToolbar=html.slice(html.indexOf('id="createGroup"'),html.indexOf('id="groupCoverage"'));
@@ -75,6 +78,14 @@ test('distribution contains every referenced script and dynamically loaded nativ
  try{prepare({output});const html=fs.readFileSync(path.join(output,'index.html'),'utf8');
   for(const [,src]of html.matchAll(/<script[^>]+src="([^"]+)"/g))assert.ok(fs.existsSync(path.join(output,src)),'missing referenced script '+src);
   for(const [,href]of html.matchAll(/<link[^>]+href="([^"]+)"/g))assert.ok(fs.existsSync(path.join(output,href)),'missing stylesheet '+href);
+  const originalFonts=[...original.matchAll(/data:font\/woff2;base64,([A-Za-z0-9+/=]+)/g)];
+  const shippedFonts=[...html.matchAll(/assets\/fonts\/embedded-\d+\.woff2/g)];
+  assert.equal(shippedFonts.length,originalFonts.length);
+  assert.doesNotMatch(html,/data:font\/woff2/);
+  for(const [index,[font]] of shippedFonts.entries()){
+   assert.deepEqual(fs.readFileSync(path.join(output,font)),Buffer.from(originalFonts[index][1],'base64'));
+  }
+
   assert.ok(fs.existsSync(path.join(output,'tauri-native-metric-kinds.js')),'additional metrics controller must ship');
   for(const name of ['native-folder-auto-import.js','native-folder-status.js'])assert.equal(fs.readFileSync(path.join(output,name),'utf8'),fs.readFileSync(path.resolve(__dirname,'..',name),'utf8'));
   assert.ok(html.indexOf('tauri-unified-app.js')<html.indexOf('tauri-updates.js'),'updates must await the installed appReady promise');
@@ -101,6 +112,8 @@ test('generated drawChart uses pointNotice at missing points as safe text and re
   append(...nodes){this.children.push(...nodes);}
   replaceChildren(...nodes){this.children=nodes;}
   contains(){return false;}
+  querySelectorAll(){return this.children.flatMap(n=>[...(n.dataset.chartTooltip&&n.attributes.tabindex!==undefined?[n]:[]),...n.querySelectorAll()]);}
+  addEventListener(){}
   setAttribute(key,value){this.attributes[key]=String(value);}
  }
  const document={activeElement:null,createElement:tag=>new Node(tag),createElementNS:(_,tag)=>new Node(tag)};
@@ -118,7 +131,7 @@ test('generated drawChart uses pointNotice at missing points as safe text and re
  assert.ok(root.children.indexOf(plot)<root.children.indexOf(legend));
  const markers=nodes.filter(n=>n.tagName==='text'&&n.dataset.chartTooltip);
  assert.equal(markers.length,2);
- assert.ok(markers.every(n=>n.textContent==='!'&&n.attributes.tabindex==='0'&&n.attributes['aria-label']===n.dataset.chartTooltip));
+ assert.ok(markers.every(n=>n.textContent==='!'&&n.attributes.tabindex==='-1'&&n.attributes['aria-label']===n.dataset.chartTooltip));
  const notes=all(nodes.find(n=>n.tagName==='details')).filter(n=>n.tagName==='li');
  assert.deepEqual(notes.map(n=>n.textContent),['2023 · '+message,'2024 · Нет отчёта']);
  assert.deepEqual(markers.map(n=>n.dataset.chartTooltip),notes.map(n=>n.textContent));

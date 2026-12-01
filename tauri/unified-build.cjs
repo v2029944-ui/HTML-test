@@ -3,6 +3,8 @@
 const fs=require('node:fs'),path=require('node:path');
 const referenceStyles=['reference-shell','reference-detail','figma-shell','figma-filters',
  'figma-analytics','figma-reports','figma-groups','figma-database','figma-settings'];
+const headScripts=['shared-workspace','bridge'];
+const bodyScripts=['unified-original','unified-horizontal-bars','native-errors','native-period-selection','app-status','analysis-summary','unified-base','sql-row-scroll','unified-coverage','unified-management','database-backups','unified-reports','native-metric-kinds','unified-extended','unified-analytics','reference-calendar','reference-detail','reference-results','reference-filters','reference-desktop','unified-app','updates'];
 const dateIds=['overviewPeriod','rangeStart','rangeEnd','basePeriod','currentPeriod','baseRangeStart','baseRangeEnd','currentRangeStart','currentRangeEnd','comparisonPeriod','comparisonRangeStart','comparisonRangeEnd','structureBase','structureCurrent','usualPeriod','groupAuditFrom','groupAuditTo','changesFrom','changesTo'];
 const rangeBoundaries={rangeStart:'start',rangeEnd:'end',baseRangeStart:'start',baseRangeEnd:'end',currentRangeStart:'start',currentRangeEnd:'end',comparisonRangeStart:'start',comparisonRangeEnd:'end',groupAuditFrom:'start',groupAuditTo:'end',changesFrom:'start'};
 function buildUnified(source){
@@ -104,6 +106,46 @@ function buildUnified(source){
  const horizontalMarker="  const data=options.data||periods.map(p=>reportHasOrganizations(p,orgs)?summary(p,orgs).by:null);\n  if(periods.length===1){";
  if(!script.includes(horizontalMarker))throw Error('Original chart geometry changed');
  script=script.replace(horizontalMarker,"  const data=options.data||periods.map(p=>reportHasOrganizations(p,orgs)?summary(p,orgs).by:null);\n  if(bar&&options.orientation==='horizontal'){\n    if(typeof window.unifiedHorizontalBars!=='function')throw Error('Не загружена горизонтальная диаграмма.');\n    window.unifiedHorizontalBars(periods,shown,data,metric,root,options,seriesColor,()=>drawChart(periods,orgs,metric,root,options),seriesNumbers);\n    return;\n  }\n  if(periods.length===1){");
+ // The portable renderer still accepts all dates. In Tauri long charts
+ // mount only one period page and keep an identical scale across pages.
+ const verticalStart="  if(periods.length===1){";
+ const verticalSection=script.indexOf(verticalStart,script.indexOf(horizontalMarker.split('\n')[0]));
+ if(verticalSection<0)throw Error('Missing vertical chart entry point');
+ script=script
+  .replace('function drawChart(periods,orgs,metric,root,options={}) {',
+   'function drawChart(allPeriods,orgs,metric,root,options={}) {\n  let periods=allPeriods;')
+  .replaceAll('drawChart(periods,orgs,metric,root,options)','drawChart(allPeriods,orgs,metric,root,options)')
+  .replace(horizontalMarker.split('\n')[0],horizontalMarker.split('\n')[0].replace('const data','let data'))
+  .replace(`    return;
+  }
+${verticalStart}`,`    return;
+  }
+  const scaleData=data;
+  let periodOffset=0, periodPager=null;
+  const pageSize=24;
+  if(!options.comparison&&periods.length>pageSize){
+    const total=periods.length,index=Math.min(Math.ceil(total/pageSize)-1,options.verticalPeriodPage||0);
+    periodOffset=index*pageSize;
+    periods=periods.slice(periodOffset,periodOffset+pageSize);
+    data=data.slice(periodOffset,periodOffset+pageSize);
+    periodPager={index,size:pageSize,count:periods.length,total,axis:'x',label:'Периоды графика',
+      go:page=>{options.verticalPeriodPage=page;drawChart(allPeriods,orgs,metric,root,options);}};
+  }
+  if(periods.length===1&&!periodPager){`)
+  .replace('const values=shown.flatMap(k=>data.filter(Boolean)', 'const values=shown.flatMap(k=>scaleData.filter(Boolean)')
+  .replace('chartPointNotice(data[i],shown,metric,options,i)', 'chartPointNotice(data[i],shown,metric,options,i+periodOffset)')
+  .replace('window.unifiedChartPlot(root,svg);\n  if(periodNotices.length)',
+   "window.unifiedChartPlot(root,svg);\n  if(periodPager)window.unifiedChartPager(root,'chart-vertical-periods',periodPager);\n  if(periodNotices.length)");
+ const multiPage="const pageSize=12,page=horizontal?Math.min(Math.floor((periods.length-1)/pageSize),options.page||0):0;";
+ if(!script.includes(multiPage)||!script.includes('if(periodPager)window.unifiedChartPager'))throw Error('Missing chart period pagination');
+ script=script
+  .replace(multiPage,'const pageSize=horizontal?12:24,page=Math.min(Math.floor((periods.length-1)/pageSize),options.page||0);')
+  .replace('shown=horizontal?periods.slice(start,start+pageSize):periods','shown=periods.slice(start,start+pageSize)')
+  .replace('if(horizontal&&periods.length>pageSize&&window.unifiedChartPager)','if(periods.length>pageSize&&window.unifiedChartPager)')
+  .replace("label:'Периоды горизонтальной диаграммы'", "label:'Периоды диаграммы подразделений'")
+  .replaceAll('periods.length*Math.max(84,bar?series.length*16:0)', 'shown.length*Math.max(84,bar?series.length*16:0)')
+  .replaceAll('periods.length*Math.max(90,bar?series.length*19:0)', 'shown.length*Math.max(90,bar?series.length*19:0)')
+  .replace('const step=usableW/periods.length,px=i=>left+step*(i+.5);\n  const svg=svgEl', 'const step=usableW/shown.length,px=i=>left+step*(i+.5);\n  const svg=svgEl');
  script+=`
 (function(){
  const original={periodEnd,periodTitle,periodScale,periodUnit,plotPeriodLabel,displayPeriod,shiftPeriod};
@@ -338,7 +380,7 @@ function buildUnified(source){
   html=html.slice(0,start)+section+html.slice(end);
  }
 
- html=html.replace('</head>','<meta name="analiz-unified-sql" content="true"><link rel="stylesheet" href="tauri-app-status.css"><link rel="stylesheet" href="tauri-unified.css"><link rel="stylesheet" href="tauri-sql-row-scroll.css"><script src="tauri-shared-workspace.js"></script><script src="tauri-bridge.js"></script></head>');
+ html=html.replace('</head>','<meta name="analiz-unified-sql" content="true"><link rel="stylesheet" href="tauri-app-status.css"><link rel="stylesheet" href="tauri-unified.css"><link rel="stylesheet" href="tauri-sql-row-scroll.css">'+headScripts.map(name=>'<script src="tauri-'+name+'.js"></script>').join('')+'</head>');
  // Derive option samples from the same theme tokens as the analytical charts.
  const paletteCss=Array.from(source.matchAll(/:root\[data-palette="([^"]+)"\]\[data-theme="([^"]+)"\]\{([^}]+)\}/g),([,palette,theme,tokens])=>{
   const colors=[0,1,2].map(i=>'--sample-'+i+':'+tokens.match(new RegExp('--plot-'+i+':(#[0-9a-f]+);','i'))[1]);
@@ -406,8 +448,17 @@ function buildUnified(source){
  html=html.slice(0,nativeStart)+startup+reference.replace('<div id="refNative"></div>',()=>'<div id="refNative">'+workspace+'</div>')+html.slice(nativeEnd);
  html=html.replace('</head>','<style>#refRoot[hidden],#startupStatus[hidden]{display:none!important}</style></head>');
  html=html.replace('</head>',referenceStyles.map(name=>'<link rel="stylesheet" href="tauri-'+name+'.css">').join('')+'</head>');
- const modules=['unified-original','unified-horizontal-bars','native-errors','native-period-selection','app-status','analysis-summary','unified-base','sql-row-scroll','unified-coverage','unified-management','database-backups','unified-reports','native-metric-kinds','unified-extended','unified-analytics','reference-calendar','reference-detail','reference-results','reference-filters','reference-desktop','unified-app','updates'];
- html=html.replace('</body>',modules.map(name=>'<script src="tauri-'+name+'.js"></script>').join('\n')+'\n</body>');
- return {html,script};
+
+ html=html.replace('</body>',bodyScripts.map(name=>'<script src="tauri-'+name+'.js"></script>').join('\n')+'\n</body>');
+ const fonts=new Map();
+ let fontIndex=0;
+ html=html.replace(/<style>[\s\S]*?<\/style>/g,css=>css.replace(/data:font\/woff2;base64,([A-Za-z0-9+/=]+)/g,(_uri,encoded)=>{
+  const font=Buffer.from(encoded,'base64');
+  if(font.toString('ascii',0,4)!=='wOF2')throw Error('Invalid embedded WOFF2 font');
+  const name='assets/fonts/embedded-'+(++fontIndex)+'.woff2';
+  fonts.set(name,font);
+  return name;
+ }));
+ return {html,script,fonts};
 }
-module.exports={buildUnified,referenceStyles};
+module.exports={buildUnified,referenceStyles,desktopScripts:[...headScripts,...bodyScripts]};

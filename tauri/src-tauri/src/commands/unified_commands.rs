@@ -320,25 +320,21 @@ pub async fn unified_comparison_window(
 #[tauri::command]
 pub async fn unified_organization_work_window(
     app: AppHandle,
+    webview: Webview,
     request: AdvancedRequest,
     page_index: usize,
     limit: usize,
+    selected_keys: Option<Vec<String>>,
     workspace_token: Option<String>,
-) -> Result<SqlPage<OrganizationWorkValues>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::CachedRead,
-            |store| {
-                request.with_range_scope(store, |analysis, revision, scope, range, _| {
-                    analysis.organization_work_window(revision, scope, range, page_index, limit)
-                })
-            },
-        )
+    control: Option<JavaScriptChannelId>,
+) -> Result<SqlPage<OrganizationWorkValues>, AnalysisReadError> {
+    cancellable_read(app, webview, control, workspace_token, move |store, control| {
+        request.with_range_scope(store, |analysis, revision, scope, range, _| {
+            analysis.with_read_control(control)
+                .organization_work_window(revision, scope, range, page_index, limit, selected_keys.as_deref())
+        })
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

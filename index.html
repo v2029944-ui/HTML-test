@@ -3496,9 +3496,14 @@ function selectedSummary(report,orgs) {
   result.by.forEach((value,key)=>{if(state.selectedCategories.has(key)){count+=value.count;amount=addAmount(amount,value.amount);}});
   return {...result,count,amount};
 }
-const chartRenders=new WeakMap();
-function redrawCharts(root=document){
-  for(const plot of root.querySelectorAll('.metric-plot'))if(plot.clientWidth>0)chartRenders.get(plot)?.();
+const chartRenders=new WeakMap(),chartViewports=new WeakMap();
+function chartViewport(plot){
+  return plot.clientWidth+':'+(window.matchMedia?.('(max-width:740px)').matches||false);
+}
+function redrawCharts(root=document,resizeOnly=false){
+  for(const plot of root.querySelectorAll('.metric-plot')){
+    if(plot.clientWidth>0&&(!resizeOnly||chartViewports.get(plot)!==chartViewport(plot)))chartRenders.get(plot)?.();
+  }
 }
 // Записи соседних точек могут относиться к несмежным дням, неделям или месяцам.
 // Разрыв нельзя изображать непрерывной линией (отсутствующий период не равен нулю).
@@ -3597,6 +3602,7 @@ function renderSinglePeriodRanking(root,period,shown,data,metric,options,seriesC
   root.append(list);
 }
 function drawChart(periods,orgs,metric,root,options={}) {
+  chartViewports.set(root,chartViewport(root));
   chartRenders.set(root,()=>drawChart(periods,orgs,metric,root,options));
   const restoreSeriesFocus=root.contains(document.activeElement)&&document.activeElement?.matches('.chart-series-control select');
   root.replaceChildren();
@@ -4475,6 +4481,7 @@ function departmentScaleMax(series){
 // Разные единицы не наносятся на одну абсолютную ось: каждый показатель
 // нормируется по своему максимальному по модулю значению; исходные числа сохраняются.
 function drawDepartmentMultiChart(periods,organizations,metrics,data,root,options={}){
+  chartViewports.set(root,chartViewport(root));
   chartRenders.set(root,()=>drawDepartmentMultiChart(periods,organizations,metrics,data,root,options));
   root.replaceChildren();
   const series=departmentMultiSeries(organizations,metrics,data);

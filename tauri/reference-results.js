@@ -249,10 +249,7 @@ async function refreshSummary(s,ticket){
   if(!current())return;
   if(!result?.summary?.after||!Array.isArray(result.divisions)||!Array.isArray(organizations))throw Error('Некорректный результат SQL-сводки.');
   const comparable=result.divisions.filter(r=>s.organizations.includes(r.organization)&&Number.isFinite(r.before?.count)&&Number.isFinite(r.after?.count)).map(r=>r.organization);
-  const rows=[];
-  for(let offset=0;offset<organizations.length;offset+=4){const part=await Promise.all(organizations.slice(offset,offset+4).map(async org=>{
-   if(org.available_total||org.complete)return {...org,observed:observed(org)};const partial=await api.nativeAnalysisRange(s.revision,s.type,s.from,s.to,[org.org]);return {...org,observed:partial.available_reports>0?partial.available_total:null};
-  }));if(!current())return;rows.push(...part);}
+  const rows=organizations.map(org=>({...org,observed:observed(org)}));
   const after=result.summary.after,available=observed(after);
   captions(s,['#s1']);shownSummaryRevision=s.revision;summaryData={scope:s,result,organizations:rows,observed:available,comparable};$('#s1 .data-card button').disabled=false;
   summaryCards(available,result,comparable.length,s.organizations.length);notice('#s1',s,comparable,result.summary);if(screen==='s2'&&changeData)notice('#s2',s,changeData.comparable,result.summary);summaryLeaders(result,s.metric);
@@ -519,6 +516,7 @@ function refresh(value){
  const tasks=emptyDatabase?[]:[refreshSummary(scope,generation)];if(screen==='s2')tasks.push(refreshChanges());return Promise.all(tasks);
 }
 function setScreen(id){
+ const reopening=screen!=='s2'&&id==='s2';
  if(screen!==id){
   printAbort?.abort();
   if(screen==='s2'){
@@ -527,7 +525,9 @@ function setScreen(id){
   }
  }
  screen=id==='s2'?'s2':'s1';$('#s1').hidden=screen!=='s1';$('#s2').hidden=screen!=='s2';
- return screen==='s2'?refreshChanges():Promise.resolve();
+ if(screen!=='s2')return Promise.resolve();
+ if(reopening&&usable(scope)&&changeRequest&&JSON.stringify(changeRequest)===JSON.stringify(request(scope)))return Promise.resolve();
+ return refreshChanges();
 }
 function resetSelection(){kind='significant';page=0;percent=30;minCount=5;minAmount=1000;clearTimeout(searchTimer);$('#s2 input[placeholder]').value='';$('#s2 [data-sort]').value='delta';sensitivityCaption();}
 window.referenceResults=Object.freeze({init,refresh,setScreen,resetSelection,beginScopeChange,failScopeChange});

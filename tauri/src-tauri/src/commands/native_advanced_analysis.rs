@@ -37,11 +37,11 @@ impl AdvancedRequest {
         )
     }
 
-    pub(crate) fn with_range_scope<T>(
+    pub(crate) fn with_range_scope<T, E: From<String>>(
         &self,
         store: &Storage,
-        action: impl FnOnce(&Analytics<'_>, i64, &AnalysisScope, &RangeQuery, Option<&str>) -> Result<T, String>,
-    ) -> Result<T, String> {
+        action: impl FnOnce(&Analytics<'_>, i64, &AnalysisScope, &RangeQuery, Option<&str>) -> Result<T, E>,
+    ) -> Result<T, E> {
         let range = self.range();
         self.with_scope(store, |analysis, revision, scope, _, grouping| {
             action(analysis, revision, scope, &range, grouping)

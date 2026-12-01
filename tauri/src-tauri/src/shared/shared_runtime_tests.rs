@@ -135,6 +135,27 @@ fn cached_analytics_can_overlap_and_write_still_refreshes_the_generation() {
 }
 
 #[test]
+fn first_cached_read_to_discover_a_publication_reports_workspace_changed() {
+    let (_reader_root, reader) = runtime_fixture();
+    let (_writer_root, writer) = runtime_fixture();
+    let network = tempfile::tempdir().unwrap();
+    let previous = connect(&reader, network.path());
+    let peer = connect(&writer, network.path());
+    writer.execute(Some(&peer.workspace_token), Access::Write, |store| {
+        store.save(data("new generation"))
+    }).unwrap();
+    reader.state.write().unwrap().last_read_check = None;
+
+    let result = reader.execute_cached_read::<()>(Some(&previous.workspace_token), None, |_| {
+        panic!("request must not read under an obsolete workspace identity");
+    });
+    assert_eq!(result.unwrap_err(), AnalysisReadError::WorkspaceChanged);
+    let status = reader.status().unwrap();
+    assert_ne!(status.workspace_token, previous.workspace_token);
+    assert_eq!(read(&reader, &status.workspace_token)["reports"][0]["id"], "new generation");
+}
+
+#[test]
 fn shared_checkout_survives_restart_with_prepared_analytics() {
     let (_writer_root, writer) = runtime_fixture();
     let (reader_root, reader) = runtime_fixture();

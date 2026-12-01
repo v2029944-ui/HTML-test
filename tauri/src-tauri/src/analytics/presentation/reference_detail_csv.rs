@@ -613,11 +613,7 @@ fn visit_all_organization_works(
         "SELECT key,label,kind FROM unified_names ORDER BY name COLLATE classic_ru,key LIMIT ?1 OFFSET ?2"
     ).map_err(err)?;
     let mut names = names.query(params![limit, offset]).map_err(err)?;
-    let mut amounts = tx.prepare(
-        "SELECT coalesce(v.count,0),CASE WHEN v.key IS NULL THEN 0 ELSE v.amount END,v.known_amount,CASE WHEN v.source_work IS NOT NULL THEN v.paired_count END,v.source_work
-         FROM analysis_filter_items f LEFT JOIN an_values v ON v.slot=1 AND v.org=f.item AND v.key=?2
-         WHERE f.id=?1 ORDER BY f.ordinal"
-    ).map_err(err)?;
+    let mut amounts = organization_work_statement(tx, false)?;
     while let Some(name) = names.next().map_err(err)? {
         let entry = UnifiedNameOption {
             key: name.get(0).map_err(err)?,
@@ -626,25 +622,56 @@ fn visit_all_organization_works(
             ancestor_keys: Vec::new(),
             has_children: false,
         };
-        let mut values = amounts.query(params![s.organizations, entry.key]).map_err(err)?;
-        let mut rows = Vec::with_capacity(organizations.len());
-        for org in organizations {
-            let row = values.next().map_err(err)?.ok_or("Missing selected organization")?;
-            let amount: Option<f64> = row.get(1).map_err(err)?;
-            rows.push(OrganizationSummary {
-                org: org.org.clone(),
-                average_source_work: row.get(4).map_err(err)?,
-                complete: org.complete,
-                missing: org.missing,
-                amount_missing_rows: amount.is_none(),
-                total: totals(row.get(0).map_err(err)?, amount, org.complete)?,
-                available_total: paired_observed_totals(row.get(0).map_err(err)?, amount,
-                    row.get(2).map_err(err)?, row.get(3).map_err(err)?, org.available_total.count.is_some())?,
-            });
-        }
-        visit(OrganizationWorkValues { entry, rows })?;
+        visit(organization_work_values(&mut amounts, s, organizations, entry, false)?)?;
     }
     Ok(total)
+}
+
+fn organization_work_statement(tx: &Connection, by_name: bool) -> Result<rusqlite::Statement<'_>, String> {
+    if by_name {
+        // The manual filter has always pooled equal names in the flat settings
+        // format. Preserve that behavior while avoiding one SQL snapshot per name.
+        return tx.prepare(
+            "SELECT coalesce(sum(v.count),0),
+                    CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,
+                    SUM(v.known_amount),SUM(v.paired_count),
+                    CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN MIN(v.source_work) END
+             FROM analysis_filter_items f LEFT JOIN an_values v ON v.slot=1 AND v.org=f.item AND v.name=?2
+             WHERE f.id=?1 GROUP BY f.ordinal,f.item ORDER BY f.ordinal"
+        ).map_err(err);
+    }
+    tx.prepare(
+        "SELECT coalesce(v.count,0),CASE WHEN v.key IS NULL THEN 0 ELSE v.amount END,v.known_amount,CASE WHEN v.source_work IS NOT NULL THEN v.paired_count END,v.source_work
+         FROM analysis_filter_items f LEFT JOIN an_values v ON v.slot=1 AND v.org=f.item AND v.key=?2
+         WHERE f.id=?1 ORDER BY f.ordinal"
+    ).map_err(err)
+}
+
+fn organization_work_values(
+    amounts: &mut rusqlite::Statement<'_>,
+    s: &AnalysisScope,
+    organizations: &[OrganizationSummary],
+    entry: UnifiedNameOption,
+    by_name: bool,
+) -> Result<OrganizationWorkValues, String> {
+    let lookup = if by_name { &entry.name } else { &entry.key };
+    let mut values = amounts.query(params![s.organizations, lookup]).map_err(err)?;
+    let mut rows = Vec::with_capacity(organizations.len());
+    for org in organizations {
+        let row = values.next().map_err(err)?.ok_or("Missing selected organization")?;
+        let amount: Option<f64> = row.get(1).map_err(err)?;
+        rows.push(OrganizationSummary {
+            org: org.org.clone(),
+            average_source_work: row.get(4).map_err(err)?,
+            complete: org.complete,
+            missing: org.missing,
+            amount_missing_rows: amount.is_none(),
+            total: totals(row.get(0).map_err(err)?, amount, org.complete)?,
+            available_total: paired_observed_totals(row.get(0).map_err(err)?, amount,
+                row.get(2).map_err(err)?, row.get(3).map_err(err)?, org.available_total.count.is_some())?,
+        });
+    }
+    Ok(OrganizationWorkValues { entry, rows })
 }
 
 impl Analytics<'_> {
@@ -655,21 +682,57 @@ impl Analytics<'_> {
         query: &RangeQuery,
         index: usize,
         size: usize,
-    ) -> Result<SqlPage<OrganizationWorkValues>, String> {
-        if scope.names.is_some() || !(1..=50).contains(&size) {
-            return Err("Select a page of 1..=50 rows from all works".into());
+        selected_keys: Option<&[String]>,
+    ) -> Result<SqlPage<OrganizationWorkValues>, AnalysisReadError> {
+        if !(1..=50).contains(&size) || scope.names.is_some() != selected_keys.is_some() {
+            return Err(AnalysisReadError::InvalidFilter);
         }
-        let mut conn = self.database.connect()?;
-        let tx = conn.transaction().map_err(err)?;
-        workspace(&tx, revision, scope)?;
-        fill_range(&tx, scope, query, 1)?;
-        let organizations = ordered_organization_totals(&tx, scope)?;
-        let mut rows = Vec::new();
-        let total_rows = visit_all_organization_works(&tx, scope, &organizations, Some((index, size)), |row| {
-            rows.push(row);
-            Ok(())
-        })?;
-        Ok(SqlPage { rows, total_rows })
+        if let Some(keys) = selected_keys {
+            if index != 0 || keys.is_empty() || keys.len() > size ||
+                keys.iter().collect::<std::collections::HashSet<_>>().len() != keys.len() {
+                return Err(AnalysisReadError::InvalidFilter);
+            }
+            for key in keys {
+                key_bound(key)?;
+            }
+        }
+        self.with_range_snapshot(revision, scope, query, |tx| {
+            let organizations = ordered_organization_totals(tx, scope)?;
+            let mut rows = Vec::new();
+            if let Some(keys) = selected_keys {
+                let mut amounts = organization_work_statement(tx, true)?;
+                let mut group_name = tx.prepare(
+                    "SELECT name FROM analysis_group_nodes WHERE key=?1
+                     UNION ALL SELECT name FROM analysis_groups WHERE key=?1 LIMIT 1"
+                )?;
+                let mut selected = tx.prepare(
+                    "SELECT EXISTS(SELECT 1 FROM analysis_filter_items WHERE id=?1 AND item=?2)"
+                )?;
+                for key in keys {
+                    let (name, kind) = if let Some(name) = key.strip_prefix("work:") {
+                        (name.to_owned(), "work")
+                    } else if key.starts_with("group:") {
+                        let name = group_name.query_row([key], |row| row.get::<_, String>(0))
+                            .optional()?.ok_or(AnalysisReadError::InvalidFilter)?;
+                        (name, "group")
+                    } else {
+                        return Err(AnalysisReadError::InvalidFilter);
+                    };
+                    if !selected.query_row(params![scope.names, name], |row| row.get::<_, bool>(0))? {
+                        return Err(AnalysisReadError::InvalidFilter);
+                    }
+                    rows.push(organization_work_values(&mut amounts, scope, &organizations, UnifiedNameOption {
+                        key: key.clone(), name, kind: kind.into(), ancestor_keys: Vec::new(), has_children: false,
+                    }, true)?);
+                }
+                return Ok(SqlPage { total_rows: rows.len() as i64, rows });
+            }
+            let total_rows = visit_all_organization_works(tx, scope, &organizations, Some((index, size)), |row| {
+                rows.push(row);
+                Ok(())
+            })?;
+            Ok(SqlPage { rows, total_rows })
+        })
     }
 }
 
@@ -682,7 +745,7 @@ impl Storage {
         index: usize,
         size: usize,
     ) -> Result<SqlPage<OrganizationWorkValues>, String> {
-        self.analysis().organization_work_window(revision, scope, query, index, size)
+        self.analysis().organization_work_window(revision, scope, query, index, size, None).map_err(Into::into)
     }
 }
 

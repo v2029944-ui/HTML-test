@@ -24,7 +24,20 @@ function chartPlot(root,svg,className='chart-plot-scroll'){
  wrap.className=className;
  wrap.tabIndex=0;
  wrap.setAttribute('role','region');
- wrap.setAttribute('aria-label','Область графика');
+ const marks=Array.from(svg.querySelectorAll('[data-chart-tooltip][tabindex]'));
+ wrap.setAttribute('aria-label',marks.length?'Область графика. Для выбора точки используйте стрелки, Home и End.':'Область графика');
+ for(const mark of marks)mark.setAttribute('tabindex','-1');
+ if(marks.length)wrap.addEventListener('keydown',event=>{
+  const index=marks.indexOf(event.target);
+  if(event.target!==wrap&&index<0)return;
+  const forward=event.key==='ArrowRight'||event.key==='ArrowDown';
+  const backward=event.key==='ArrowLeft'||event.key==='ArrowUp';
+  if(!forward&&!backward&&event.key!=='Home'&&event.key!=='End')return;
+  const next=event.key==='Home'?0:event.key==='End'?marks.length-1:
+   index<0?(forward?0:marks.length-1):Math.max(0,Math.min(marks.length-1,index+(forward?1:-1)));
+  event.preventDefault();
+  marks[next].focus();
+ });
  wrap.append(svg);root.append(wrap);
 }
 function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seriesNumbers){

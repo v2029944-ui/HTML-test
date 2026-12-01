@@ -656,7 +656,12 @@ impl Runtime {
             };
             Self::checked_workspace(&state, expected).map_err(|_| AnalysisReadError::WorkspaceChanged)?;
             if !Self::can_read_cached(&state) {
-                self.latest(&mut state)?;
+                if let Err(error) = self.latest(&mut state) {
+                    if state.available && expected != Some(state.token.as_str()) {
+                        return Err(AnalysisReadError::WorkspaceChanged);
+                    }
+                    return Err(error.into());
+                }
             }
         }
     }
