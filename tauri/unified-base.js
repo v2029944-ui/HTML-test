@@ -36,7 +36,7 @@ function activate(name){
  $('managementToggle').classList.toggle('active',name==='upload'||name==='groups'||name==='databases'||name==='storage');
  menu.open=false;if(returnFocus)$('managementToggle').focus();
  for(const fn of views.get(name)||[])Promise.resolve().then(()=>fn()).catch(error=>O.notice(error.message||String(error),true));
- O.redrawCharts();return name;
+ O.redrawCharts(document,true);return name;
 }
 function request(value,overrides={}){
  if(!value||value.revision!==revision)throw Error('Данные изменились. Повторите расчёт.');

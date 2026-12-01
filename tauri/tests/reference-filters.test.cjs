@@ -174,6 +174,19 @@ test('mixed work results mark only groups with a folder icon', async () => {
   assert.notEqual(findInDialog('Покраска').className,'work-group-option');
 });
 
+test('group-first results preserve selection of hidden works until the user clears it', async () => {
+  const {ui,one,findInDialog,checkboxInDialog,choices}=await fixture();
+  ui.api.unifiedWorkPickerAtPage=async()=>({rows:[choices[0]],total_rows:1});
+  one('[data-pick=works]').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  const group=checkboxInDialog('Ремонт (группа)');
+  assert.equal(group.checked,true);
+  assert.equal(group.disabled,true);
+  findInDialog('Снять выбор').onclick();
+  assert.equal(group.checked,false);
+  assert.equal(group.disabled,false);
+});
+
 test('an open work or organization picker cannot apply its draft to a replacement snapshot', async () => {
   const {controls,ui,one,findInDialog}=await fixture();
   for (const type of ['works','orgs']) {
@@ -488,6 +501,8 @@ test('work picker coalesces typing and invalidates outstanding reads before the 
   };
   one('[data-pick=works]').onclick();
   const search=findInDialog('Найти работу');
+  assert.equal(findInDialog('Загрузка списка…').attrs.role,'status');
+  assert.equal(findInDialog('Применить').disabled,true);
   assert.deepEqual(calls,[[1,'',0]]);
   for(const term of ['но','нов','новая']){
     search.value=term;
@@ -508,4 +523,34 @@ test('work picker coalesces typing and invalidates outstanding reads before the 
   assert.equal(pending.size,1);
   closeDialog();
   assert.equal(pending.size,0);
+});
+
+test('work picker offers reopening after a snapshot change and discards the old response',async()=>{
+  const {ui,one,findInDialog}=await fixture();
+  let release;
+  ui.api.unifiedWorkPickerAtPage=()=>new Promise(resolve=>{release=resolve;});
+  one('[data-pick=works]').onclick();
+  assert.ok(findInDialog('Загрузка списка…'));
+  await ui.configure(null);
+  assert.equal(findInDialog('Открыть список заново').disabled,true);
+  ui.revision=2;
+  await ui.configure({revision:2,org_names:['A']});
+  release({total_rows:1,rows:[{key:'work:old',kind:'work',name:'Старая работа'}]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(findInDialog('Старая работа'),undefined);
+  assert.equal(findInDialog('Применить').disabled,true);
+
+  const reopen=findInDialog('Открыть список заново');
+  assert.equal(reopen.disabled,false);
+  ui.api.unifiedWorkPickerAtPage=async revision=>{
+    assert.equal(revision,2);
+    throw Error('временный сбой');
+  };
+  reopen.onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(findInDialog('Не удалось открыть список. временный сбой'));
+  ui.api.unifiedWorkPickerAtPage=async()=>({total_rows:1,rows:[{key:'work:new',kind:'work',name:'Новая работа'}]});
+  await findInDialog('Повторить загрузку').onclick();
+  assert.ok(findInDialog('Новая работа'));
+  assert.equal(findInDialog('Применить').disabled,false);
 });

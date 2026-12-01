@@ -3,7 +3,7 @@
   'use strict';
   const raw = (name, args = {}) => window.__TAURI__.core.invoke(name, args);
   let state = null, bootstrap = null, ready = false, timer = null, busy = false;
-  let automaticCheck = null;
+  let automaticCheck = null, statusRefresh = null;
   let transfer = null, renderedTransferPage = null;
   const transferBatchLimit = 25;
   const selectedTransferIds = new Set();
@@ -25,10 +25,27 @@
     return bootstrap;
   }
 
+  function refreshChangedWorkspace(selected) {
+    if (statusRefresh || selected.workspace_token !== state?.workspace_token) return;
+    // The failed caller may itself be refreshing the UI. Let it unwind first.
+    statusRefresh = raw('shared_workspace_status')
+      .then(result => {
+        if (selected.workspace_token === state?.workspace_token) return apply(result);
+      })
+      .catch(error => render(statusMessage(error)))
+      .finally(() => { statusRefresh = null; });
+  }
+
   async function invoke(command, args) {
     const selected = state || await initial();
     if (!selected.available || selected.pending) throw Error(selected.error ? statusMessage(selected.error) : 'Общая база временно недоступна.');
-    const response = await raw(command, {...args, workspaceToken: selected.workspace_token});
+    let response;
+    try {
+      response = await raw(command, {...args, workspaceToken: selected.workspace_token});
+    } catch (error) {
+      if (error?.code === 'workspace_changed') refreshChangedWorkspace(selected);
+      throw error;
+    }
     if (selected.workspace_token !== state?.workspace_token) throw Error('Активная база изменилась. Повторите действие.');
     return response;
   }

@@ -166,19 +166,27 @@ pub struct Aggregate {
     pub weighted_average: Option<f64>,
 }
 
-pub(super) fn revision(conn: &Connection) -> Result<i64, String> {
+fn read_revision(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row(
         "SELECT revision FROM storage_revision WHERE singleton=1",
         [],
-        |r| r.get(0),
+        |row| row.get(0),
     )
-    .map_err(err)
 }
-pub(super) fn check_revision(conn: &Connection, expected: i64) -> Result<(), String> {
-    if revision(conn)? != expected {
-        return Err("Stale storage revision; refresh the selection.".into());
+
+pub(super) fn revision(conn: &Connection) -> Result<i64, String> {
+    read_revision(conn).map_err(err)
+}
+
+pub(super) fn check_analysis_revision(conn: &Connection, expected: i64) -> Result<(), AnalysisReadError> {
+    if read_revision(conn)? != expected {
+        return Err(AnalysisReadError::StaleRevision);
     }
     Ok(())
+}
+
+pub(super) fn check_revision(conn: &Connection, expected: i64) -> Result<(), String> {
+    check_analysis_revision(conn, expected).map_err(Into::into)
 }
 fn limit(limit: usize) -> Result<i64, String> {
     if !(1..=MAX_PAGE_ROWS).contains(&limit) {
@@ -478,10 +486,119 @@ pub(super) fn index_value(tx: &Transaction<'_>, id: &str, report: &Value) -> Res
     Ok(())
 }
 
+pub(super) fn index_raw_report_in(
+    tx: &Connection, id: &str, before_publish: impl FnOnce(),
+) -> Result<i64, String> {
+    if id.len() > MAX_TOKEN_BYTES {
+        return Err("Report id exceeds 64 KiB".into());
+    }
+    tx.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS row_stage(
+            row_index INTEGER PRIMARY KEY, organization TEXT NOT NULL, work TEXT NOT NULL,
+            count REAL NOT NULL, amount REAL
+         ); DELETE FROM temp.row_stage;",
+    ).map_err(err)?;
+    let (rowid, kind, start, end): (i64, String, String, String) = tx
+        .query_row(
+            "SELECT rowid,report_type,period_start,period_end FROM reports WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(err)?
+        .ok_or("Report not found")?;
+    if !REPORT_TYPES.contains(&kind.as_str()) || !valid_date(&start) || !valid_date(&end) {
+        return Err("Invalid report metadata".into());
+    }
+    let count = {
+        let blob = tx
+            .blob_open("main", "reports", "json", rowid, true)
+            .map_err(err)?;
+        let bounded = TokenBounded::new(blob);
+        let mut de =
+            serde_json::Deserializer::from_reader(BufReader::with_capacity(8192, bounded));
+        let count = ReportSeed {
+            conn: tx,
+            metadata: [id, &kind, &start, &end],
+        }
+        .deserialize(&mut de)
+        .map_err(err)?;
+        de.end().map_err(err)?;
+        count
+    };
+    before_publish();
+    // Upgrading a WAL snapshot after an external write fails SQLITE_BUSY_SNAPSHOT;
+    // the transaction rolls back rather than publishing rows for old JSON.
+    tx.execute("DELETE FROM report_rows WHERE report_id=?1", [id])
+        .map_err(err)?;
+    tx.execute("INSERT INTO report_rows SELECT ?1,row_index,organization,work,count,amount FROM temp.row_stage",[id]).map_err(err)?;
+    tx.execute("INSERT INTO report_row_index VALUES(?1,?2) ON CONFLICT(report_id) DO UPDATE SET row_count=excluded.row_count",params![id,count]).map_err(err)?;
+    Ok(count)
+}
+
+pub(super) fn read_report_page_in(
+    tx: &Connection,
+    filter: &ReadFilter,
+    after: Option<(&str, &str)>,
+    page_size: usize,
+    missing_projections_only: bool,
+) -> Result<Vec<ReportHeader>, String> {
+    let cap = limit(page_size)?;
+    let (predicate, mut values) = filters(filter)?;
+    let mut predicate =
+        format!("EXISTS(SELECT 1 FROM report_rows x WHERE x.report_id=r.id AND {predicate})");
+    // Include valid empty reports when no row predicates were requested.
+    if filter.organizations.is_empty() && filter.works.is_empty() {
+        let f = filters(filter)?;
+        predicate = f.0;
+        values = f.1;
+    }
+    if missing_projections_only {
+        predicate.push_str(" AND (
+            NOT EXISTS(SELECT 1 FROM analysis_reports WHERE report_id=r.id)
+            OR NOT EXISTS(SELECT 1 FROM report_row_index WHERE report_id=r.id)
+            OR NOT EXISTS(SELECT 1 FROM management_report_meta WHERE report_id=r.id)
+        )");
+    }
+    if let Some((date, id)) = after {
+        if date.len() > MAX_TOKEN_BYTES || id.len() > MAX_TOKEN_BYTES {
+            return Err("Cursor exceeds 64 KiB".into());
+        }
+        predicate.push_str(" AND (r.period_start,r.id)>(?,?)");
+        values.extend([date.to_string().into(), id.to_string().into()]);
+    }
+    values.push(cap.into());
+    // Headers without row predicates are available before backfilling.
+    if !filter.organizations.is_empty() || !filter.works.is_empty() {
+        check_index(tx, filter)?;
+    }
+    let mut stmt = tx
+        .prepare(&format!(
+            "SELECT r.id,r.report_type,r.period_start,r.period_end,r.source_name
+      FROM reports r WHERE {predicate} ORDER BY r.period_start,r.id LIMIT ?"
+        ))
+        .map_err(err)?;
+    let result = stmt
+        .query_map(rusqlite::params_from_iter(values), |r| {
+            Ok(ReportHeader {
+                id: r.get(0)?,
+                report_type: r.get(1)?,
+                period_start: r.get(2)?,
+                period_end: r.get(3)?,
+                source_name: r.get(4)?,
+            })
+        })
+        .map_err(err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)?;
+    Ok(result)
+}
+
 impl Storage {
     pub fn revision(&self) -> Result<i64, String> {
         let _guard = self.gate.lock().map_err(err)?;
-        revision(&self.connect()?)
+        let connection = self.connect_analysis()?;
+        revision(&connection)
     }
     /// Backfill ONE report, with an 8 KiB reader, <=64 KiB tokens, one row at a
     /// time, and a FILE temp table. No main-table writes occur before validation.
@@ -494,51 +611,12 @@ impl Storage {
         expected_revision: i64,
         before_publish: impl FnOnce(),
     ) -> Result<i64, String> {
-        if id.len() > MAX_TOKEN_BYTES {
-            return Err("Report id exceeds 64 KiB".into());
-        }
         let _guard = self.gate.lock().map_err(err)?;
         let mut conn = self.connect()?;
-        conn.execute_batch("CREATE TEMP TABLE row_stage(row_index INTEGER PRIMARY KEY, organization TEXT NOT NULL, work TEXT NOT NULL, count REAL NOT NULL, amount REAL);
-            PRAGMA temp.cache_size=-2048;") .map_err(err)?;
         let tx = conn.transaction().map_err(err)?;
         check_revision(&tx, expected_revision)?;
         check_metadata_bounds(&tx)?;
-        let (rowid, kind, start, end): (i64, String, String, String) = tx
-            .query_row(
-                "SELECT rowid,report_type,period_start,period_end FROM reports WHERE id=?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()
-            .map_err(err)?
-            .ok_or("Report not found")?;
-        if !REPORT_TYPES.contains(&kind.as_str()) || !valid_date(&start) || !valid_date(&end) {
-            return Err("Invalid report metadata".into());
-        }
-        let count = {
-            let blob = tx
-                .blob_open("main", "reports", "json", rowid, true)
-                .map_err(err)?;
-            let bounded = TokenBounded::new(blob);
-            let mut de =
-                serde_json::Deserializer::from_reader(BufReader::with_capacity(8192, bounded));
-            let count = ReportSeed {
-                conn: &tx,
-                metadata: [id, &kind, &start, &end],
-            }
-            .deserialize(&mut de)
-            .map_err(err)?;
-            de.end().map_err(err)?;
-            count
-        };
-        before_publish();
-        // Upgrading a WAL snapshot after an external write fails SQLITE_BUSY_SNAPSHOT;
-        // the transaction rolls back rather than publishing rows for old JSON.
-        tx.execute("DELETE FROM report_rows WHERE report_id=?1", [id])
-            .map_err(err)?;
-        tx.execute("INSERT INTO report_rows SELECT ?1,row_index,organization,work,count,amount FROM temp.row_stage",[id]).map_err(err)?;
-        tx.execute("INSERT INTO report_row_index VALUES(?1,?2) ON CONFLICT(report_id) DO UPDATE SET row_count=excluded.row_count",params![id,count]).map_err(err)?;
+        let count = index_raw_report_in(&tx, id, before_publish)?;
         tx.commit().map_err(err)?;
         Ok(count)
     }
@@ -561,7 +639,7 @@ impl Storage {
         }
         values.push(cap.into());
         let _guard = self.gate.lock().map_err(err)?;
-        let mut conn = self.connect()?;
+        let mut conn = self.connect_analysis()?;
         let tx = conn.transaction().map_err(err)?;
         check_revision(&tx, expected_revision)?;
         check_metadata_bounds(&tx)?;
@@ -614,60 +692,12 @@ impl Storage {
         page_size: usize,
         missing_projections_only: bool,
     ) -> Result<Vec<ReportHeader>, String> {
-        let cap = limit(page_size)?;
-        let (predicate, mut values) = filters(filter)?;
-        let mut predicate =
-            format!("EXISTS(SELECT 1 FROM report_rows x WHERE x.report_id=r.id AND {predicate})");
-        // Include valid empty reports when no row predicates were requested.
-        if filter.organizations.is_empty() && filter.works.is_empty() {
-            let f = filters(filter)?;
-            predicate = f.0;
-            values = f.1;
-        }
-        if missing_projections_only {
-            predicate.push_str(" AND (
-                NOT EXISTS(SELECT 1 FROM analysis_reports WHERE report_id=r.id)
-                OR NOT EXISTS(SELECT 1 FROM report_row_index WHERE report_id=r.id)
-                OR NOT EXISTS(SELECT 1 FROM management_report_meta WHERE report_id=r.id)
-            )");
-        }
-        if let Some((date, id)) = after {
-            if date.len() > MAX_TOKEN_BYTES || id.len() > MAX_TOKEN_BYTES {
-                return Err("Cursor exceeds 64 KiB".into());
-            }
-            predicate.push_str(" AND (r.period_start,r.id)>(?,?)");
-            values.extend([date.to_string().into(), id.to_string().into()]);
-        }
-        values.push(cap.into());
         let _guard = self.gate.lock().map_err(err)?;
-        let mut conn = self.connect()?;
+        let mut conn = self.connect_analysis()?;
         let tx = conn.transaction().map_err(err)?;
         check_revision(&tx, expected_revision)?;
         check_metadata_bounds(&tx)?;
-        // Headers without row predicates are available before backfilling.
-        if !filter.organizations.is_empty() || !filter.works.is_empty() {
-            check_index(&tx, filter)?;
-        }
-        let mut stmt = tx
-            .prepare(&format!(
-                "SELECT r.id,r.report_type,r.period_start,r.period_end,r.source_name
-          FROM reports r WHERE {predicate} ORDER BY r.period_start,r.id LIMIT ?"
-            ))
-            .map_err(err)?;
-        let result = stmt
-            .query_map(rusqlite::params_from_iter(values), |r| {
-                Ok(ReportHeader {
-                    id: r.get(0)?,
-                    report_type: r.get(1)?,
-                    period_start: r.get(2)?,
-                    period_end: r.get(3)?,
-                    source_name: r.get(4)?,
-                })
-            })
-            .map_err(err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(err)?;
-        Ok(result)
+        read_report_page_in(&tx, filter, after, page_size, missing_projections_only)
     }
     pub fn aggregate(
         &self,
@@ -676,7 +706,7 @@ impl Storage {
     ) -> Result<Aggregate, String> {
         let (predicate, values) = filters(filter)?;
         let _guard = self.gate.lock().map_err(err)?;
-        let mut conn = self.connect()?;
+        let mut conn = self.connect_analysis()?;
         let tx = conn.transaction().map_err(err)?;
         check_revision(&tx, expected_revision)?;
         check_metadata_bounds(&tx)?;

@@ -28,7 +28,7 @@ function fixture(overrides={}){
  const document={body,createElementNS:(_namespace,tag)=>new Node(tag),createElement:tag=>new Node(tag),querySelector:q=>body.querySelector(q),querySelectorAll:q=>body.querySelectorAll(q),getElementById:id=>body.querySelector('#'+id)};
  const window={sqlRowScroll:require('./scroll-window-fixture.cjs'),desktopAPI:api,referenceDesktop:{dialog:()=>{sheet.open=true;const content=new Node('div');content.append(new Node('h2'));sheet.replaceChildren(content);return content;},setDialogApply:action=>sheet.append(action),navigate:id=>window.referenceResults.setScreen(id),notice:text=>notices.push(text)},referenceFilters:{setMetric:m=>{scope.metric=m;window.referenceResults.refresh(scope);}},unifiedCoverage:{render:async()=>{}},print(){}};
  const scope={revision:1,type:'day',from:'2024-01-02',to:'2024-01-02',baseFrom:'2024-01-01',baseTo:'2024-01-01',organizations:['A'],metric:'amount',source:'daily',displayType:'day'};
- vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window});
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window,AbortController});
  const file=path.join(__dirname,'../reference-results.js');if(fs.existsSync(file))vm.runInNewContext(fs.readFileSync(file,'utf8'),{window,document,Intl,Number,Date,Set,Map,Promise,setTimeout,clearTimeout,console,Blob,TextEncoder,AbortController,URL:{createObjectURL:blob=>{downloads.push(blob);return 'blob:test';},revokeObjectURL(){}}});
  return {window,document,api,scope,s1,s2,calls,exports,notices,downloads,full,total};
 }
@@ -52,7 +52,7 @@ test('summary presents observed partial totals for all selected organizations',a
  const f=fixture();assert.ok(f.window.referenceResults,'SQL reference results controller must be present');
  const incomplete={...f.full,complete:false,missing:1,single_missing:{org:'B',start:'2024-01-02'},total:{count:null,amount:null,average:null},available_total:{count:7,amount:70,average:10}};
  f.api.nativeAnalysisCompare=async(...args)=>{f.calls.push(args);return {summary:{before:f.full,after:args[6].length===2?incomplete:f.full},divisions:args[6].map(organization=>({organization,before:f.total,after:organization==='B'?{count:null,amount:null,average:null}:f.total})),top_amount:[],top_count:[]};};
- f.api.nativeAnalysisOrganizations=async()=>[{org:'A',complete:true,missing:0,total:f.total},{org:'B',complete:false,missing:1,total:{count:null,amount:null,average:null}}];f.api.nativeAnalysisRange=async()=>incomplete;f.scope.organizations=['A','B'];
+ f.api.nativeAnalysisOrganizations=async()=>[{org:'A',complete:true,missing:0,total:f.total},{org:'B',complete:false,missing:1,total:{count:null,amount:null,average:null},available_total:incomplete.available_total}];f.scope.organizations=['A','B'];
  f.window.referenceResults.init();await f.window.referenceResults.refresh(f.scope);
  assert.match(f.s1.querySelector('.metric-value').textContent,/70/);assert.match(f.s1.querySelector('.quality-notice').textContent,/1 из 2/);assert.equal(f.calls.length,1);assert.deepEqual([...f.calls[0][6]],['A','B']);assert.doesNotMatch(f.s1.textContent,/₽|ед\./);
  assert.match(f.s1.querySelector('.quality-notice').textContent,/B · 02\.01\.2024: нет пригодного отчёта/);
@@ -207,7 +207,7 @@ test('summary print uses the same observed comparison as the cards',async()=>{
  const f=fixture();f.scope.organizations=['A','B'];
  const partial={...f.full,complete:false,missing:1,available_total:{count:15,amount:150,average:10},total:{count:null,amount:null,average:null}};
  f.api.nativeAnalysisCompare=async(...args)=>({summary:{before:f.full,after:partial,amount:{delta:50,percent:50}},divisions:args[6].map(organization=>({organization,before:f.total,after:organization==='B'?{count:null,amount:null,average:null}:f.total})),top_amount:[],top_count:[]});
- f.api.nativeAnalysisOrganizations=async()=>[{org:'A',complete:true,total:f.total},{org:'B',complete:false,total:{count:null,amount:null,average:null}}];f.api.nativeAnalysisRange=async()=>({...partial,available_total:{count:5,amount:50,average:10}});
+ f.api.nativeAnalysisOrganizations=async()=>[{org:'A',complete:true,total:f.total},{org:'B',complete:false,total:{count:null,amount:null,average:null},available_total:{count:5,amount:50,average:10}}];
  f.window.referenceResults.init();await f.window.referenceResults.refresh(f.scope);
  let proof;f.window.print=()=>{const root=f.document.getElementById('referencePrintDocument');proof={text:root.textContent,comparison:root.querySelector('.print-comparison tbody').textContent,observed:root.querySelector('.print-observed tbody').textContent};};
  const anchor=f.s1.querySelectorAll('button').find(n=>n.textContent==='Печать / PDF');await anchor.click();
@@ -309,9 +309,9 @@ test('bounds transition invalidates reads, choosers and controls through screen 
  const f=fixture(),r=f.window.referenceResults;r.init();await r.refresh(f.scope);await r.setScreen('s2');
  const chooser=deferred();f.api.chooseCsvPath=()=>chooser.promise;
  const exportPending=f.s2.querySelector('[data-export-changes]').click();
- const reply=deferred();let reads=0;f.api.referenceChanges=()=>{reads++;return reply.promise;};
+ const reply=deferred();let reads=0,signal;f.api.referenceChanges=(_request,control)=>{reads++;signal=control;return reply.promise;};
  const readPending=r.setScreen('s2'),oldRow=f.s2.querySelector('tbody tr'),caption=f.s2.querySelector('.report-range').textContent;
- r.beginScopeChange(f.scope.revision);
+ r.beginScopeChange(f.scope.revision);assert.equal(signal.aborted,true);
  chooser.resolve('/tmp/obsolete.csv');await exportPending;assert.equal(f.exports.length,0);
  await r.setScreen('s1');await r.setScreen('s2');
  await f.s2.querySelector('input').fire('input');await new Promise(resolve=>setTimeout(resolve,180));

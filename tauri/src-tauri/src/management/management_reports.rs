@@ -260,58 +260,126 @@ fn ready(c: &Connection, rev: i64, f: &ManagementReportFilter) -> Result<(), Str
         Ok(())
     }
 }
-impl Storage {
-    /// Analysis accepts legacy rows without a string organization, but their
-    /// organization-filtered projection cannot certify a complete raw index.
-    pub fn index_unified_startup_report(
-        &self,
-        header: &ReportHeader,
-        revision: i64,
-        job: &ManagementJob,
-    ) -> Result<(), String> {
-        let raw_rows_compatible = self.analysis_index_report_for_startup(&header.id, revision)?;
-        let raw_index_exists: bool = {
-            let conn = self.management_connect()?;
-            let tx = conn.unchecked_transaction().map_err(err)?;
-            check_revision(&tx, revision)?;
-            tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM report_row_index WHERE report_id=?1)",
-                [&header.id],
-                |row| row.get(0),
-            ).map_err(err)?
-        };
-        if !raw_index_exists {
-            if !raw_rows_compatible || !valid_date(&header.period_start) || !valid_date(&header.period_end) {
-                return Ok(());
-            }
-            // A restored report with well-formed raw rows can have invalid
-            // calendar bounds. Index its raw rows independently for management.
-            self.index_report(&header.id, revision)?;
+fn index_management_report_in(c: &Connection, id: &str, job: &ManagementJob) -> Result<(), String> {
+    label(id)?;
+    job.check()?;
+    c.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS management_org_stage(ordinal INTEGER PRIMARY KEY,org TEXT);
+         DELETE FROM temp.management_org_stage;",
+    ).map_err(err)?;
+    let indexed: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM report_row_index WHERE report_id=?1)", [id], |r| r.get(0),
+    ).map_err(err)?;
+    if !indexed {
+        return Err("Raw report index missing; run index_report before metadata indexing".into());
+    }
+    let rowid: i64 = c.query_row("SELECT rowid FROM reports WHERE id=?1", [id], |r| r.get(0)).map_err(err)?;
+    let (saved, warnings, shared) = {
+        let raw = c.blob_open("main", "reports", "json", rowid, true).map_err(err)?;
+        let bounded = read_model::TokenBounded::new(JobRead { inner: raw, job });
+        let mut deserialize = serde_json::Deserializer::from_reader(BufReader::with_capacity(8192, bounded));
+        let result = Meta { c, job }.deserialize(&mut deserialize).map_err(err)?;
+        deserialize.end().map_err(err)?;
+        result
+    };
+    let amount: Option<f64> = c.query_row(
+        "SELECT CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END
+         FROM report_rows WHERE report_id=?1", [id], |r| r.get(0),
+    ).map_err(err)?;
+    let amount = amount.map(num).transpose()?;
+    c.execute("DELETE FROM management_report_orgs WHERE report_id=?1", [id]).map_err(err)?;
+    c.execute("INSERT INTO management_report_orgs SELECT ?1,ordinal,org FROM temp.management_org_stage", [id]).map_err(err)?;
+    c.execute(
+        "INSERT INTO management_report_meta VALUES(?1,?2,?3,?4,?5) ON CONFLICT(report_id)
+         DO UPDATE SET amount=excluded.amount,saved_amount=excluded.saved_amount,
+         warnings=excluded.warnings,shared_source_artifact=excluded.shared_source_artifact",
+        params![id, amount, saved, warnings, shared],
+    ).map_err(err)?;
+    Ok(())
+}
+
+fn index_startup_report_in(c: &Connection, header: &ReportHeader, job: &ManagementJob) -> Result<(), String> {
+    job.check()?;
+    let raw_eligible = crate::storage::analytics::index_analysis_report_in(c, &header.id, || job.check())?;
+    let indexed: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM report_row_index WHERE report_id=?1)", [&header.id], |r| r.get(0),
+    ).map_err(err)?;
+    if !indexed {
+        // Preserve the distinction between an analysis quality finding and
+        // a complete raw index for browsing the restored report.
+        if !raw_eligible || !valid_date(&header.period_start) || !valid_date(&header.period_end) {
+            return Ok(());
         }
-        self.management_index_report(&header.id, revision, job)
+        read_model::index_raw_report_in(c, &header.id, || {})?;
+    }
+    index_management_report_in(c, &header.id, job)
+}
+
+impl Storage {
+    pub fn index_unified_startup_report(
+        &self, header: &ReportHeader, revision: i64, job: &ManagementJob,
+    ) -> Result<(), String> {
+        let _guard = self.gate.lock().map_err(err)?;
+        let c = self.connect()?;
+        job.run(&c, || {
+            let tx = c.unchecked_transaction().map_err(err)?;
+            check_revision(&tx, revision)?;
+            check_metadata_bounds(&tx)?;
+            index_startup_report_in(&tx, header, job)?;
+            job.finish(tx)
+        })
+    }
+
+    /// Build all projections for an IPC page with one SQLite transaction.
+    pub fn index_unified_startup_page(
+        &self,
+        revision: i64,
+        report_type: String,
+        after: Option<(&str, &str)>,
+        size: usize,
+        job: &ManagementJob,
+    ) -> Result<Vec<ReportHeader>, String> {
+        if !(1..=20).contains(&size) {
+            return Err("Analysis indexing batch must contain 1..=20 reports".into());
+        }
+        let filter = ReadFilter { report_type: Some(report_type), ..ReadFilter::default() };
+        let _guard = self.gate.lock().map_err(err)?;
+        let c = self.connect()?;
+        job.run(&c, || {
+            let tx = c.unchecked_transaction().map_err(err)?;
+            check_revision(&tx, revision)?;
+            check_metadata_bounds(&tx)?;
+            let headers = read_model::read_report_page_in(&tx, &filter, after, size, true)?;
+            for header in &headers {
+                index_startup_report_in(&tx, header, job)
+                    .map_err(|error| format!("Пакет индексации не сохранён (отчёт {}): {error}", header.id))?;
+            }
+            job.finish(tx)?;
+            Ok(headers)
+        })
     }
 
     pub fn management_index_report(
-        &self,
-        id: &str,
-        rev: i64,
-        job: &ManagementJob,
+        &self, id: &str, rev: i64, job: &ManagementJob,
     ) -> Result<(), String> {
         label(id)?;
         job.check()?;
         let c = self.management_connect()?;
-        c.execute_batch(
-            "CREATE TEMP TABLE management_org_stage(ordinal INTEGER PRIMARY KEY,org TEXT);",
-        )
-        .map_err(err)?;
-        job.run(&c,||{let tx=c.unchecked_transaction().map_err(err)?;check_revision(&tx,rev)?;check_metadata_bounds(&tx)?;let indexed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM report_row_index WHERE report_id=?1)",[id],|r|r.get(0)).map_err(err)?;if !indexed{return Err("Raw report index missing; run index_report before metadata indexing".into())}let rowid:i64=tx.query_row("SELECT rowid FROM reports WHERE id=?1",[id],|r|r.get(0)).map_err(err)?;let raw=tx.blob_open("main","reports","json",rowid,true).map_err(err)?;let bounded=read_model::TokenBounded::new(JobRead{inner:raw,job});let mut de=serde_json::Deserializer::from_reader(BufReader::with_capacity(8192,bounded));let(saved,warnings,shared)=Meta{c:&tx,job}.deserialize(&mut de).map_err(err)?;de.end().map_err(err)?;drop(de);let amount:Option<f64>=tx.query_row("SELECT CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END FROM report_rows WHERE report_id=?1",[id],|r|r.get(0)).map_err(err)?;let amount=amount.map(num).transpose()?;tx.execute("DELETE FROM management_report_orgs WHERE report_id=?1",[id]).map_err(err)?;tx.execute("INSERT INTO management_report_orgs SELECT ?1,ordinal,org FROM temp.management_org_stage",[id]).map_err(err)?;tx.execute("INSERT INTO management_report_meta VALUES(?1,?2,?3,?4,?5) ON CONFLICT(report_id) DO UPDATE SET amount=excluded.amount,saved_amount=excluded.saved_amount,warnings=excluded.warnings,shared_source_artifact=excluded.shared_source_artifact",params![id,amount,saved,warnings,shared]).map_err(err)?;job.finish(tx)})
+        job.run(&c, || {
+            let tx = c.unchecked_transaction().map_err(err)?;
+            check_revision(&tx, rev)?;
+            check_metadata_bounds(&tx)?;
+            index_management_report_in(&tx, id, job)?;
+            job.finish(tx)
+        })
     }
+
     pub fn management_report_summary(
         &self,
         rev: i64,
         f: &ManagementReportFilter,
     ) -> Result<ManagementReportSummary, String> {
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
         ready(&tx, rev, f)?;
         let (predicate, values) = report_filters(f);
@@ -356,7 +424,7 @@ impl Storage {
                 return Err("Invalid report cursor".into());
             }
         }
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
         ready(&tx, rev, f)?;
         Self::report_rows(&tx, f, after, size, 0)
@@ -370,7 +438,7 @@ impl Storage {
         size: usize,
     ) -> Result<SqlPage<ManagementReport>, String> {
         batch(size)?;
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
         ready(&tx, rev, f)?;
         let (predicate, values) = report_filters(f);
@@ -428,7 +496,7 @@ impl Storage {
         if after.is_some_and(|s| !valid_date(s)) {
             return Err("Invalid period cursor".into());
         }
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
         ready(&tx, rev, f)?;
         let (mut predicate, mut values) = report_filters(f);
@@ -468,7 +536,7 @@ impl Storage {
     ) -> Result<Vec<(i64, String)>, String> {
         batch(size)?;
         label(id)?;
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
         check_revision(&tx, rev)?;
         Self::check_report_org_index(&tx, id)?;
@@ -484,7 +552,7 @@ impl Storage {
     ) -> Result<SqlPage<(i64, String)>, String> {
         batch(size)?;
         label(id)?;
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
         check_revision(&tx, rev)?;
         Self::check_report_org_index(&tx, id)?;
@@ -508,7 +576,7 @@ impl Storage {
     ) -> Result<SqlPage<crate::storage::IndexedRow>, String> {
         batch(size)?;
         label(id)?;
-        let mut conn = self.management_connect()?;
+        let mut conn = self.management_read_connection()?;
         let tx = conn.transaction().map_err(err)?;
         check_revision(&tx, rev)?;
         let total_rows = tx.query_row(

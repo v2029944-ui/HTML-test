@@ -51,7 +51,7 @@ function fixture(initial=personal) {
       scenario.server={...scenario.server,generation:1};
       return {imported:args.selectedIds.length,revision:4,backupPath:'C:/local/transfer-backups/snapshot.sqlite3'};
     }
-    if(name==='native_read_revision')return scenario.read||7;
+    if(name==='native_read_revision'){if(scenario.readError)throw scenario.readError;return scenario.read||7;}
     throw Error('Unexpected IPC '+name);
   }},dialog:{open:async options=>{scenario.chooseCalls.push(options);return scenario.selected;}}},
     confirm:async message=>{scenario.confirmation=message;return scenario.accept;},unifiedUI:{snapshot:{revision:7},refreshWorkspace:async()=>refreshes.push(window.sharedWorkspace.state)},
@@ -358,4 +358,19 @@ test('repeated activation during one automatic poll switches once after positive
  finish(team);await Promise.all([poll,first,second]);
  assert.equal(f.calls.filter(c=>c.name==='shared_workspace_disconnect').length,1);
  assert.equal(f.window.sharedWorkspace.state.mode,'personal');
+});
+
+test('a typed workspace change refreshes status immediately and coalesces failed reads',async()=>{
+ const f=fixture(team);
+ await f.window.sharedWorkspace.init();
+ f.scenario.server={...team,generation:1,workspace_token:'team-1'};
+ f.scenario.readError={code:'workspace_changed',message:'Сменилась база'};
+ const reads=[f.window.desktopAPI.nativeRevision(),f.window.desktopAPI.nativeRevision()];
+ const results=await Promise.allSettled(reads);
+ assert.ok(results.every(result=>result.status==='rejected'&&result.reason.code==='workspace_changed'));
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(f.window.sharedWorkspace.state.workspace_token,'team-1');
+ assert.equal(f.refreshes.length,1);
+ assert.equal(f.calls.filter(call=>call.name==='shared_workspace_status').length,2);
+ assert.equal(f.calls.filter(call=>call.name==='native_read_revision').length,2);
 });

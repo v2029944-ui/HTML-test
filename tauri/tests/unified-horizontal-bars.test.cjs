@@ -7,6 +7,8 @@ class Element{
  constructor(name){this.tagName=name.toUpperCase();this.children=[];this.attributes={};this.dataset={};this.listeners={};this.style={minWidth:'',setProperty(){}};this.clientWidth=800;this._text='';}
  set textContent(v){this._text=String(v);this.children=[];}
  get textContent(){return this._text+this.children.map(c=>typeof c==='string'?c:c.textContent||'').join('');}
+ querySelectorAll(){return all(this).slice(1).filter(node=>node.dataset.chartTooltip&&node.attributes.tabindex!==undefined);}
+ focus(){this.focused=true;}
  setAttribute(k,v){this.attributes[k]=String(v);}
  append(...children){this.children.push(...children);}
  replaceChildren(...children){this.children=children;this._text='';}

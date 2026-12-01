@@ -193,6 +193,9 @@ fn prune(folder: &Path, generation: u64, expected: Option<&str>, mut policy: Pol
     }
     for &number in &generations[..remove] {
         fs::remove_file(path(folder, number)).map_err(err)?;
+        if blocks::remove_index(folder, number).is_err() {
+            eprintln!("Не удалось очистить индекс удалённого снимка общей базы.");
+        }
     }
     sync_directory(folder)
 }

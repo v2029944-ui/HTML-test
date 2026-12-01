@@ -4,6 +4,56 @@ use crate::storage::work_group_hierarchy::{validate_group_parents, GroupParent, 
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
+const GROUP_RECOVERY_KEEP: usize = 7;
+const GROUP_RECOVERY_PREFIX: &str = "groups-auto-v1-";
+const GROUP_RECOVERY_READY: &str = ".complete";
+
+fn rotate_group_recoveries(root: &Path, current: &Path) -> Result<(), String> {
+    let root = fs::canonicalize(root).map_err(err)?;
+    let current = fs::canonicalize(current).map_err(err)?;
+    let mut managed = Vec::new();
+    for entry in fs::read_dir(root).map_err(err)? {
+        let entry = entry.map_err(err)?;
+        let name = entry.file_name();
+        let Some((stamp, suffix)) = name.to_str()
+            .and_then(|name| name.strip_prefix(GROUP_RECOVERY_PREFIX))
+            .and_then(|name| name.split_once('-')) else {
+            continue;
+        };
+        if stamp.len() != 39 || !stamp.bytes().all(|byte| byte.is_ascii_digit())
+            || suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            || !entry.file_type().map_err(err)?.is_dir()
+        {
+            continue;
+        }
+        let directory = entry.path();
+        if fs::canonicalize(&directory).map_err(err)? != directory {
+            continue;
+        }
+        let files = fs::read_dir(&directory).map_err(err)?
+            .collect::<Result<Vec<_>, _>>().map_err(err)?;
+        if files.len() != 2 || !fs::symlink_metadata(directory.join(GROUP_RECOVERY_READY))
+            .is_ok_and(|file| file.file_type().is_file() && file.len() == 0)
+        {
+            continue;
+        }
+        if let Some(backup) = files.iter().find(|file| {
+            matches!(file.file_name().to_str(), Some("groups.json" | "before-group-import.sqlite3"))
+                && file.file_type().is_ok_and(|kind| kind.is_file())
+        }) {
+            managed.push((directory == current, name, directory, backup.path()));
+        }
+    }
+    // Keep the new verified file even if the system clock went backwards.
+    managed.sort_unstable_by(|a, b| (&b.0, &b.1).cmp(&(&a.0, &a.1)));
+    for (_, _, directory, backup) in managed.into_iter().skip(GROUP_RECOVERY_KEEP) {
+        fs::remove_file(backup).map_err(err)?;
+        fs::remove_file(directory.join(GROUP_RECOVERY_READY)).map_err(err)?;
+        fs::remove_dir(directory).map_err(err)?;
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct GroupsDocument {
     format: String,
@@ -553,6 +603,10 @@ const GROUP_FILE_MIB: usize = 64;
 const MAX_IMPORTED_WORKS: usize = 200_000;
 
 fn read_groups(source: &Path) -> Result<(GroupsDocument, String), String> {
+    read_groups_file(source, false)
+}
+
+fn read_groups_file(source: &Path, exact_recovery: bool) -> Result<(GroupsDocument, String), String> {
     let file = fs::File::open(source).map_err(err)?;
     if !file.metadata().map_err(err)?.is_file() {
         return Err("Выберите обычный файл JSON.".into());
@@ -586,12 +640,18 @@ fn read_groups(source: &Path) -> Result<(GroupsDocument, String), String> {
             return Err(format!("В группе допускается до {MAX_GROUP_WORKS} работ."));
         }
         let mut local = HashSet::new();
-        group.works = group
+        let works_normalized: Vec<_> = group
             .works
             .iter()
             .map(|s| s.trim().to_string())
             .filter(|s| local.insert(s.clone()))
             .collect();
+        if exact_recovery && (group.id.trim().is_empty()
+            || group.name != group.name.trim() || works_normalized != group.works)
+        {
+            return Err("Для точного восстановления этих групп требуется копия SQLite.".into());
+        }
+        group.works = works_normalized;
         for work in &group.works {
             count += 1;
             if count > MAX_IMPORTED_WORKS {
@@ -686,6 +746,76 @@ impl Storage {
         confirmed: bool,
         backup: Option<&Path>,
     ) -> Result<ManagementReceipt, String> {
+        self.replace_groups_checked(revision, source, hash, confirmed, || {
+            let path = backup.ok_or("Перед заменой групп создайте проверенную копию SQLite.")?;
+            if self.backup_sqlite_verified(path)? != revision {
+                return Err("База изменилась. Повторите проверку файла групп.".into());
+            }
+            Ok(())
+        })
+    }
+
+    pub fn unified_groups_import_with_recovery(
+        &self,
+        revision: i64,
+        source: &Path,
+        hash: &str,
+        confirmed: bool,
+        recovery_root: &Path,
+    ) -> Result<(ManagementReceipt, Option<PathBuf>), String> {
+        let mut recovery = None;
+        let mut receipt = self.replace_groups_checked(revision, source, hash, confirmed, || {
+            fs::create_dir_all(recovery_root).map_err(err)?;
+            crate::storage::shared_runtime::check_local_cache(recovery_root)?;
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map_err(err)?.as_nanos();
+            let directory = tempfile::Builder::new().prefix(&format!("{GROUP_RECOVERY_PREFIX}{stamp:039}-"))
+                .tempdir_in(recovery_root).map_err(err)?;
+            let json = directory.path().join("groups.json");
+            self.unified_groups_export(revision, &json)?;
+            let filename = if read_groups_file(&json, true).is_ok() {
+                "groups.json"
+            } else {
+                // Legacy groups can contain names or memberships rejected by the
+                // current importer. Preserve them in a restorable SQLite backup.
+                let sqlite = directory.path().join("before-group-import.sqlite3");
+                if self.backup_sqlite_verified(&sqlite)? != revision {
+                    return Err("База изменилась. Повторите проверку файла групп.".into());
+                }
+                fs::remove_file(json).map_err(err)?;
+                "before-group-import.sqlite3"
+            };
+            recovery = Some((directory, filename));
+            Ok(())
+        })?;
+        let backup = recovery.map(|(directory, filename)| {
+            let directory = directory.keep();
+            // Only completed copies created by this version take part in
+            // rotation. A cleanup failure never invalidates the import.
+            if let Err(error) = fs::OpenOptions::new().write(true).create_new(true)
+                .open(directory.join(GROUP_RECOVERY_READY)).map_err(err)
+                .and_then(|_| rotate_group_recoveries(recovery_root, &directory))
+            {
+                let warning = format!("Не удалось обновить список автоматических копий групп: {error}");
+                let cleanup = receipt.cleanup_error.get_or_insert_with(String::new);
+                if !cleanup.is_empty() {
+                    cleanup.push(' ');
+                }
+                cleanup.push_str(&warning);
+            }
+            directory.join(filename)
+        });
+        Ok((receipt, backup))
+    }
+
+    fn replace_groups_checked(
+        &self,
+        revision: i64,
+        source: &Path,
+        hash: &str,
+        confirmed: bool,
+        save_recovery: impl FnOnce() -> Result<(), String>,
+    ) -> Result<ManagementReceipt, String> {
         if !confirmed {
             return Err("Подтвердите замену групп.".into());
         }
@@ -698,12 +828,8 @@ impl Storage {
             256 * 1024 * 1024,
             Arc::new(ManagementJob::new()),
         )?;
-        let needs_backup = editor.replace_groups(doc, &actual)?;
-        if needs_backup {
-            let path = backup.ok_or("Перед заменой групп создайте проверенную копию SQLite.")?;
-            if self.backup_sqlite_verified(path)? != revision {
-                return Err("База изменилась. Повторите проверку файла групп.".into());
-            }
+        if editor.replace_groups(doc, &actual)? {
+            save_recovery()?;
         }
         self.management_commit_settings(editor)
     }
@@ -740,6 +866,97 @@ impl Storage {
 #[cfg(test)]
 mod group_tree_file_tests {
     use super::*;
+
+    #[test]
+    fn rotation_keeps_the_latest_seven_completed_automatic_copies() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("groups-oldmanual");
+        fs::create_dir(&legacy).unwrap();
+        fs::write(legacy.join("groups.json"), b"legacy").unwrap();
+        let unmarked = root.path().join(format!("{GROUP_RECOVERY_PREFIX}{:039}-partial", 1));
+        fs::create_dir(&unmarked).unwrap();
+        fs::write(unmarked.join("groups.json"), b"partial").unwrap();
+        let create = |stamp| {
+            let path = root.path().join(format!("{GROUP_RECOVERY_PREFIX}{stamp:039}-copy"));
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("groups.json"), b"backup").unwrap();
+            fs::File::create(path.join(GROUP_RECOVERY_READY)).unwrap();
+            path
+        };
+        let oldest = create(2);
+        let custom = create(3);
+        fs::write(custom.join("notes.txt"), b"keep").unwrap();
+        for stamp in 4..=10 {
+            create(stamp);
+        }
+        let current = create(0);
+        rotate_group_recoveries(root.path(), &current).unwrap();
+
+        assert!(current.join("groups.json").is_file());
+        assert!(!oldest.exists());
+        assert!(!root.path().join(format!("{GROUP_RECOVERY_PREFIX}{:039}-copy", 4)).exists());
+        assert!(root.path().join(format!("{GROUP_RECOVERY_PREFIX}{:039}-copy", 5)).is_dir());
+        assert!(legacy.join("groups.json").is_file());
+        assert!(unmarked.join("groups.json").is_file());
+        assert!(custom.join("notes.txt").is_file());
+    }
+
+    #[test]
+    fn group_import_recovers_old_definitions_and_refuses_to_replace_them_if_saving_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Storage::new(root.path().join("store")).unwrap();
+        store.save(serde_json::json!({
+            "reports":[{"id":"retained","type":"day","start":"2026-09-01","end":"2026-09-01","rows":[]}],
+            "settings":{"orgNames":["A","B","C","D"],"catalog":[],"groups":[
+                {"id":"old","name":"Old","works":["First"]}]}
+        })).unwrap();
+        let before = store.load().unwrap();
+        let revision = store.revision().unwrap();
+        store.management_index_settings(revision, &ManagementJob::new()).unwrap();
+        let source = root.path().join("new.json");
+        fs::write(&source, r#"{"format":"work-groups","version":1,"groups":[{"id":"new","name":"New","works":[]}]}"#).unwrap();
+        let review = store.unified_groups_preview(revision, &source).unwrap();
+        assert!(review.requires_backup);
+        assert!(store.unified_groups_import_with_recovery(revision, &source, &review.hash, true, &source).is_err());
+        assert_eq!(store.load().unwrap(), before);
+        assert_eq!(store.revision().unwrap(), revision);
+
+        let backups = root.path().join("recover");
+        let (receipt, backup) = store.unified_groups_import_with_recovery(
+            revision, &source, &review.hash, true, &backups,
+        ).unwrap();
+        let backup = backup.unwrap();
+        assert_eq!(backup.extension().unwrap(), "json");
+        assert_eq!(store.load().unwrap()["settings"]["groups"][0]["id"], "new");
+        let restore = store.unified_groups_preview(receipt.revision, &backup).unwrap();
+        store.unified_groups_import_with_recovery(receipt.revision, &backup, &restore.hash, true, &backups).unwrap();
+        assert_eq!(store.load().unwrap(), before);
+    }
+
+    #[test]
+    fn group_recovery_keeps_legacy_memberships_that_json_import_would_reject() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Storage::new(root.path().join("store")).unwrap();
+        store.save(serde_json::json!({"reports":[],"settings":{
+            "orgNames":["A","B","C","D"],"catalog":[],"groups":[
+                {"id":"first","name":"First","works":["Shared"]},
+                {"id":"second","name":"Second","works":["Shared"]}]
+        }})).unwrap();
+        let before = store.load().unwrap();
+        let revision = store.revision().unwrap();
+        store.management_index_settings(revision, &ManagementJob::new()).unwrap();
+        let source = root.path().join("new.json");
+        fs::write(&source, r#"{"format":"work-groups","version":1,"groups":[]}"#).unwrap();
+        let review = store.unified_groups_preview(revision, &source).unwrap();
+        let (_, backup) = store.unified_groups_import_with_recovery(
+            revision, &source, &review.hash, true, &root.path().join("recover"),
+        ).unwrap();
+        let backup = backup.unwrap();
+        assert_eq!(backup.extension().unwrap(), "sqlite3");
+        let connection = Connection::open_with_flags(backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let settings: String = connection.query_row("SELECT json FROM kv WHERE name='settings'", [], |row| row.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&settings).unwrap(), before["settings"]);
+    }
 
     fn review(groups: usize, parents: &str) -> Result<GroupsDocument, String> {
         let names: Vec<_> = (0..groups)

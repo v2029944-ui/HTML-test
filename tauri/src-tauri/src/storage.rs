@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, OnceLock, Weak},
+    sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex},
     time::UNIX_EPOCH,
 };
 
@@ -22,6 +22,10 @@ mod management_job;
 pub use management_job::ManagementJob;
 #[path = "management/management_tree.rs"]
 mod management_tree;
+
+#[path = "analytics/read_error.rs"]
+mod analysis_read_error;
+pub use analysis_read_error::AnalysisReadError;
 
 #[path = "analytics/analytics.rs"]
 mod analytics;
@@ -252,21 +256,12 @@ pub struct Storage {
     folder_import_serial: AtomicU64,
     root: PathBuf,
     gate: Mutex<()>,
-    analysis_filter_gate: Arc<Mutex<()>>,
+    local_connections: Arc<analysis_connection::LocalConnections>,
 }
 
-// Each live database has one queue for filter writes and settings index publication. Weak
-// entries avoid retaining paths for databases which are no longer in use.
-fn analysis_filter_gate(root: &Path) -> Result<Arc<Mutex<()>>, String> {
-    static GATES: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
-    let key = fs::canonicalize(root).map_err(err)?;
-    let mut gates = GATES.get_or_init(|| Mutex::new(HashMap::new())).lock().map_err(err)?;
-    gates.retain(|_, gate| gate.strong_count() > 0);
-    if let Some(gate) = gates.get(&key).and_then(Weak::upgrade) { return Ok(gate); }
-    let gate = Arc::new(Mutex::new(()));
-    gates.insert(key, Arc::downgrade(&gate));
-    Ok(gate)
-}
+#[path = "database/analysis_connection.rs"]
+mod analysis_connection;
+pub use analysis_connection::{AnalysisCacheDiagnostics, AnalysisReadControl};
 
 fn valid_date(input: &str) -> bool {
     input.len() == 10
@@ -577,11 +572,11 @@ fn opened_file_path(_file: &fs::File) -> Result<PathBuf, String> {
 impl Storage {
     pub fn new(root: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&root).map_err(err)?;
-        let analysis_filter_gate = analysis_filter_gate(&root)?;
+        let local_connections = analysis_connection::for_database(&root)?;
         Ok(Self {
             root,
             gate: Mutex::new(()),
-            analysis_filter_gate,
+            local_connections,
             folder_import: Arc::new(Mutex::new(None)),
             folder_import_serial: AtomicU64::new(0),
         })
@@ -593,7 +588,7 @@ impl Storage {
 
     fn connect(&self) -> Result<Connection, String> {
         let mut conn = new_connection(&self.db_path())?;
-        self.migrate_legacy(&mut conn)?;
+        self.local_connections.migrate_once(|| self.migrate_legacy(&mut conn))?;
         Ok(conn)
     }
 

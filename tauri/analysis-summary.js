@@ -10,10 +10,17 @@
     if (current?.key === key && (!includeWorkLeaders || current.includeWorkLeaders)) return current.result;
     // These two dashboards both show totals over all works. The work selection
     // is still part of the identity so different filter actions cannot share a pending result.
-    const result = Promise.all([api.nativeAnalysisCompare(revision,type,baseFrom,baseTo,from,to,organizations,null,null,includeWorkLeaders),
-      api.nativeAnalysisOrganizations(revision,type,from,to,organizations,null,null)])
-      .finally(() => { if (current?.result === result) current = null; });
-    current = {key,result,includeWorkLeaders};
+    if (current?.key !== key) {
+      current?.control.abort();
+      current = {key, control:new AbortController(), pending:0};
+    }
+    const read = current, signal = read.control.signal;
+    read.pending++;
+    const result = Promise.all([api.nativeAnalysisCompare(revision,type,baseFrom,baseTo,from,to,organizations,null,null,includeWorkLeaders,signal),
+      api.nativeAnalysisOrganizations(revision,type,from,to,organizations,null,null,signal)])
+      .finally(() => { if (--read.pending === 0 && current === read) current = null; });
+    read.result = result;
+    read.includeWorkLeaders = includeWorkLeaders;
     return result;
   }
   function displayedChange(delta,metric,format){

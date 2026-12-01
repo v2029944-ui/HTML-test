@@ -7,20 +7,23 @@
   const invoke=(command,args)=>window.sharedWorkspace
     ?window.sharedWorkspace.invoke(command,args||{}):tauri.core.invoke(command,args||{});
   const operations=window.tauriOperations={saves:0,reads:0,updating:false};
+  const activeCommands=new Set();
   function reportOperation(command){
     // Activity observers must never interrupt IPC or hide its original error.
     try{
       if(typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function')
         window.dispatchEvent(new CustomEvent('tauri-operation-change',{
-          detail:{reads:operations.reads,saves:operations.saves,command}
+          detail:{reads:operations.reads,saves:operations.saves,command,activeCommands:[...activeCommands].map(operation=>operation.command)}
         }));
     }catch{}
   }
   async function tracked(command,args,kind){
     if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
+    const operation={command};
+    activeCommands.add(operation);
     operations[kind]++;
     reportOperation(command);
-    try{return await invoke(command,args);}finally{operations[kind]--;reportOperation(command);}
+    try{return await invoke(command,args);}finally{activeCommands.delete(operation);operations[kind]--;reportOperation(command);}
   }
   /**
    * @param {import('./ipc-name-options').UnifiedNameOptionsArgs} args
@@ -161,6 +164,29 @@
       return comparable;
     }finally{signal?.removeEventListener('abort',abort);}
   }
+  async function cancellableRead(command,args,signal){
+    if(signal?.aborted)throw signal.reason;
+    if(!signal)return tracked(command,args,'reads');
+    const control=new tauri.core.Channel();
+    let eventName=null;
+    const abort=()=>{if(eventName)void tauri.event.emit(eventName).catch(()=>{});};
+    control.onmessage=name=>{
+      eventName=name;
+      if(signal.aborted)abort();
+    };
+    signal.addEventListener('abort',abort,{once:true});
+    try{
+      return await tracked(command,{...args,control},'reads');
+    }finally{
+      signal.removeEventListener('abort',abort);
+      control.onmessage=()=>{};
+    }
+  }
+  function workTimelines(revision,reportType,from,to,organizations,keys,grouping=null,selectedNames=null,signal){
+    if(signal?.aborted)return Promise.resolve([]);
+    return cancellableRead('native_analysis_work_timelines',
+      {revision,reportType,from,to,organizations,keys,grouping,selectedNames},signal);
+  }
   function applyImport(command,args,onProgress){
     if(operations.updating||typeof onProgress!=='function'||typeof tauri.core.Channel!=='function')
       return tracked(command,args,'saves');
@@ -170,7 +196,7 @@
   window.desktopAPI=Object.freeze({
     load:()=>invoke('load_data'),
     referenceChangesPrint,
-    referenceChanges:request=>tracked('reference_changes',{request},'reads'),
+    referenceChanges:(request,signal)=>cancellableRead('reference_changes',{request},signal),
     referenceChangesCsv:(request,destination)=>tracked('reference_changes_csv',{request,destination},'saves'),
     referenceSummaryCsv:(request,destination)=>tracked('reference_summary_csv',{request,destination},'saves'),
     unifiedQualityCsv:(revision,filter,destination)=>tracked('unified_quality_csv',{revision,filter,destination},'saves'),
@@ -191,15 +217,17 @@
       const args={revision,search,after:null,limit,pageIndex};
       return allSeries?nameOptions({...args,allSeries:true}):nameOptions(args);
     },
-    unifiedChangesPage:(request,options,after=null)=>tracked('unified_changes_page',{request,options,after},'reads'),
-    unifiedChangesPageAtPage:(request,options,pageIndex=0)=>tracked('unified_changes_page',{request,options,after:null,pageIndex},'reads'),
+    unifiedChangesPage:(request,options,after=null,signal)=>cancellableRead('unified_changes_page',{request,options,after},signal),
+    unifiedChangesPageAtPage:(request,options,pageIndex=0,signal)=>cancellableRead('unified_changes_page',{request,options,after:null,pageIndex},signal),
+    analysisCacheDiagnostics:()=>tracked('analysis_cache_diagnostics',{},'reads'),
     unifiedChangesCsv:(request,options,destination)=>tracked('unified_changes_csv',{request,options,destination},'saves'),
     referenceTrendCsv:(request,options,destination)=>tracked('reference_trend_csv',{request,options,destination},'saves'),
     referenceDetailCsv:(payload,destination)=>tracked('reference_detail_csv',{payload,destination},'saves'),
     unifiedPatternPage:(request,mode,windowSize,options,after=null)=>tracked('unified_pattern_page',{request,mode,windowSize,options,after},'reads'),
     unifiedPatternPageAtPage:(request,mode,windowSize,options,pageIndex=0)=>tracked('unified_pattern_page',{request,mode,windowSize,options,after:null,pageIndex},'reads'),
     unifiedComparisonPage:(request,before,organization=null,after=null,limit=50)=>tracked('unified_comparison_page',{request,before,organization,after,limit},'reads'),
-    unifiedOrganizationWorkWindow:(request,pageIndex=0,limit=50)=>tracked('unified_organization_work_window',{request,pageIndex,limit},'reads'),
+    unifiedOrganizationWorkWindow:(request,pageIndex=0,limit=50,selectedKeys=null,signal)=>cancellableRead(
+      'unified_organization_work_window',{request,pageIndex,limit,...(selectedKeys?{selectedKeys}:{})},signal),
     unifiedComparisonWindow:(request,before,organization=null,pageIndex=0,limit=50)=>tracked('unified_comparison_window',{request,before,organization,pageIndex,limit},'reads'),
     unifiedGroupAuditPage:(request,mode,search='',offset=0,limit=50)=>tracked('unified_group_audit_page',{request,mode,search,offset,limit},'reads'),
     unifiedManagementPage:(revision,kind,query='',group=null,offset=0,limit=50)=>tracked('unified_management_page',{revision,kind,query,group,offset,limit},'reads'),
@@ -209,7 +237,7 @@
     unifiedWorksAssign:(revision,works,group)=>tracked('unified_works_assign',{revision,works,group},'saves'),
     unifiedWorkAssign:(revision,work,group)=>tracked('unified_work_assign',{revision,work,group},'saves'),
     unifiedGroupsPreview:(revision,source)=>tracked('unified_groups_preview',{revision,source},'reads'),
-    unifiedGroupsImport:(revision,source,hash,confirmed,backup)=>tracked('unified_groups_import',{revision,source,hash,confirmed,...(backup?{backup}:{})},'saves'),
+    unifiedGroupsImport:(revision,source,hash,confirmed)=>tracked('unified_groups_import',{revision,source,hash,confirmed},'saves'),
     unifiedGroupsDelete:(revision,handles,confirmedCount,backup)=>tracked('unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:true},'saves'),
     unifiedGroupsExport:(revision,destination)=>tracked('unified_groups_export',{revision,destination},'saves'),
     unifiedCatalogPreview:(revision,source)=>tracked('unified_catalog_preview',{revision,source},'reads'),
@@ -265,8 +293,8 @@
       'native_analysis_name_options',{revision,search,limit},'reads'),
     nativeAnalysisIndexSettings:revision=>tracked(
       'native_analysis_index_settings',{revision},'reads'),
-    nativeAnalysisRange:(revision,reportType,from,to,organizations,selectedName=null,selectedNames=null)=>tracked(
-      'native_analysis_range',{revision,reportType,from,to,organizations,selectedName,selectedNames},'reads'),
+    nativeAnalysisRange:(revision,reportType,from,to,organizations,selectedName=null,selectedNames=null,signal)=>cancellableRead(
+      'native_analysis_range',{revision,reportType,from,to,organizations,selectedName,selectedNames},signal),
     nativeAnalysisTimeline:(revision,reportType,from,to,organizations,selectedName=null,grouping=null,selectedNames=null)=>tracked(
       'native_analysis_timeline',{revision,reportType,from,to,organizations,selectedName,grouping,selectedNames},'reads'),
     nativeOrganizationTrends:(revision,reportType,from,to,organizations,selectedName=null,grouping=null,selectedNames=null)=>tracked(
@@ -278,14 +306,15 @@
     nativeCompositionPage:(request,before,mode,metric,after,structureLimit=null)=>tracked('native_composition_page',{request,before,mode,metric,after,structureLimit},'reads'),
     nativeCompositionPageAtPage:(request,before,mode,metric,pageIndex=0,structureLimit=null)=>tracked('native_composition_page',{request,before,mode,metric,after:null,structureLimit,pageIndex},'reads'),
     nativePatternPage:(request,mode,windowSize,after)=>tracked('native_pattern_page',{request,mode,windowSize,after},'reads'),
-    nativeAnalysisCompare:(revision,reportType,beforeFrom,beforeTo,from,to,organizations,selectedName=null,selectedNames=null,includeWorkLeaders=false)=>tracked(
-      'native_analysis_compare',{revision,reportType,beforeFrom,beforeTo,from,to,organizations,selectedName,selectedNames,includeWorkLeaders},'reads'),
+    nativeAnalysisCompare:(revision,reportType,beforeFrom,beforeTo,from,to,organizations,selectedName=null,selectedNames=null,includeWorkLeaders=false,signal)=>cancellableRead(
+      'native_analysis_compare',{revision,reportType,beforeFrom,beforeTo,from,to,organizations,selectedName,selectedNames,includeWorkLeaders},signal),
     nativeWorkTimeline:(revision,reportType,from,to,organizations,organization,key,selectedName=null,grouping=null,selectedNames=null)=>tracked(
       'native_analysis_work_timeline',{revision,reportType,from,to,organizations,organization,key,selectedName,grouping,selectedNames},'reads'),
+    nativeWorkTimelines:workTimelines,
     nativeAnalysisRanking:(revision,reportType,from,to,organizations,organization,metric,category,selectedName=null,selectedNames=null)=>tracked(
       'native_analysis_ranking',{revision,reportType,from,to,organizations,organization,metric,category,selectedName,selectedNames},'reads'),
-    nativeAnalysisOrganizations:(revision,reportType,from,to,organizations,selectedName=null,selectedNames=null)=>tracked(
-      'native_analysis_organizations',{revision,reportType,from,to,organizations,selectedName,selectedNames},'reads'),
+    nativeAnalysisOrganizations:(revision,reportType,from,to,organizations,selectedName=null,selectedNames=null,signal)=>cancellableRead(
+      'native_analysis_organizations',{revision,reportType,from,to,organizations,selectedName,selectedNames},signal),
     nativeAnalysisRangePage:(revision,reportType,from,to,organizations,organization=null,after=null,limit=50,selectedName=null,selectedNames=null)=>tracked(
       'native_analysis_range_page',{revision,reportType,from,to,organizations,organization,after,limit,selectedName,selectedNames},'reads'),
     chooseCsvPath:async defaultPath=>{

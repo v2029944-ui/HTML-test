@@ -20,6 +20,257 @@ fn read(runtime: &Runtime, token: &str) -> serde_json::Value {
 }
 
 #[test]
+fn nested_workspace_action_fails_without_locking_the_runtime_again() {
+    let (_root, runtime) = runtime_fixture();
+    let status = runtime.status().unwrap();
+    let token = Some(status.workspace_token.as_str());
+    let result = runtime.execute(token, Access::CachedRead, |_| {
+        runtime.execute(token, Access::CachedRead, |_| Ok(()))
+    });
+    assert!(result.unwrap_err().contains("Вложенный вызов"));
+    runtime.execute(token, Access::CachedRead, |_| Ok(())).unwrap();
+}
+
+#[test]
+fn cancelled_workspace_read_never_waits_for_an_active_writer() {
+    use std::sync::mpsc;
+
+    let (_root, runtime) = runtime_fixture();
+    let status = runtime.status().unwrap();
+    let token = Some(status.workspace_token.as_str());
+    let control = AnalysisReadControl::default();
+    let (started, ready) = mpsc::channel();
+    let (finished, result) = mpsc::channel();
+    std::thread::scope(|threads| {
+        let writer = runtime.state.write().unwrap();
+        threads.spawn(|| {
+            started.send(()).unwrap();
+            let result = runtime.execute_cached_read(token, Some(&control), |_| {
+                panic!("cancelled read must not enter the workspace")
+            });
+            finished.send(result).unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        control.cancel();
+        let result: Result<(), AnalysisReadError> = result.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(result.unwrap_err(), AnalysisReadError::Cancelled);
+        drop(writer);
+    });
+}
+
+#[test]
+fn cached_analytics_rechecks_after_expiry_and_never_uses_an_unavailable_share_for_writes() {
+    let (_root, runtime) = runtime_fixture();
+    let network = tempfile::tempdir().unwrap();
+    let folder = network.path().join("team");
+    fs::create_dir(&folder).unwrap();
+    let selected = connect(&runtime, &folder);
+    runtime.execute(Some(&selected.workspace_token), Access::Write, |store| {
+        store.save(data("confirmed"))
+    }).unwrap();
+    runtime.sync().unwrap();
+    let checked = runtime.state.read().unwrap().last_read_check.unwrap();
+    let away = network.path().join("offline");
+    fs::rename(&folder, &away).unwrap();
+    for _ in 0..15 {
+        let revision = runtime.execute(Some(&selected.workspace_token), Access::CachedRead, |store| store.revision()).unwrap();
+        assert!(revision > 0);
+    }
+    assert_eq!(runtime.state.read().unwrap().last_read_check, Some(checked));
+    runtime.state.write().unwrap().last_read_check = checked.checked_sub(READ_CHECK_INTERVAL);
+    assert!(runtime.execute::<()>(Some(&selected.workspace_token), Access::CachedRead, |_| {
+        panic!("expired verification must check the share before reading")
+    }).is_err());
+    assert!(!runtime.status().unwrap().available);
+    fs::rename(away, folder).unwrap();
+    let reconnected = runtime.sync().unwrap();
+    assert!(reconnected.available);
+    assert_eq!(read(&runtime, &reconnected.workspace_token)["reports"][0]["id"], "confirmed");
+}
+
+#[test]
+fn cached_analytics_can_overlap_and_write_still_refreshes_the_generation() {
+    use std::sync::mpsc;
+
+    let (_root, runtime) = runtime_fixture();
+    let (_peer_root, peer) = runtime_fixture();
+    let network = tempfile::tempdir().unwrap();
+    let selected = connect(&runtime, network.path());
+    let peer_status = connect(&peer, network.path());
+    let (entered, entered_rx) = mpsc::channel();
+    let (release_a, release_a_rx) = mpsc::channel();
+    let (release_b, release_b_rx) = mpsc::channel();
+    let token = &selected.workspace_token;
+    std::thread::scope(|threads| {
+        for release in [release_a_rx, release_b_rx] {
+            let entered = entered.clone();
+            let runtime = &runtime;
+            threads.spawn(move || {
+                runtime.execute(Some(token), Access::CachedRead, |store| {
+                    entered.send(store.db_path()).unwrap();
+                    release.recv_timeout(Duration::from_secs(30)).unwrap();
+                    assert!(store.db_path().is_file());
+                    Ok(())
+                }).unwrap();
+            });
+        }
+        let first = entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let second = entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(first, second);
+        release_a.send(()).unwrap();
+        release_b.send(()).unwrap();
+    });
+
+    // Keep a fresh positive check while a peer publishes a newer generation.
+    runtime.sync().unwrap();
+    peer.execute(Some(&peer_status.workspace_token), Access::Write, |store| {
+        store.save(data("peer"))
+    }).unwrap();
+    assert!(runtime.execute::<()>(Some(token), Access::Write, |_| {
+        panic!("a write must validate the generation even during the read interval")
+    }).is_err());
+    let current = runtime.status().unwrap();
+    assert_ne!(current.workspace_token, *token);
+    assert_eq!(read(&runtime, &current.workspace_token)["reports"][0]["id"], "peer");
+}
+
+#[test]
+fn first_cached_read_to_discover_a_publication_reports_workspace_changed() {
+    let (_reader_root, reader) = runtime_fixture();
+    let (_writer_root, writer) = runtime_fixture();
+    let network = tempfile::tempdir().unwrap();
+    let previous = connect(&reader, network.path());
+    let peer = connect(&writer, network.path());
+    writer.execute(Some(&peer.workspace_token), Access::Write, |store| {
+        store.save(data("new generation"))
+    }).unwrap();
+    reader.state.write().unwrap().last_read_check = None;
+
+    let result = reader.execute_cached_read::<()>(Some(&previous.workspace_token), None, |_| {
+        panic!("request must not read under an obsolete workspace identity");
+    });
+    assert_eq!(result.unwrap_err(), AnalysisReadError::WorkspaceChanged);
+    let status = reader.status().unwrap();
+    assert_ne!(status.workspace_token, previous.workspace_token);
+    assert_eq!(read(&reader, &status.workspace_token)["reports"][0]["id"], "new generation");
+}
+
+#[test]
+fn shared_checkout_survives_restart_with_prepared_analytics() {
+    let (_writer_root, writer) = runtime_fixture();
+    let (reader_root, reader) = runtime_fixture();
+    let folder = tempfile::tempdir().unwrap();
+    let selected = connect(&writer, folder.path());
+    writer.execute(Some(&selected.workspace_token), Access::Write, |store| {
+        store.save(data("retained"))
+    }).unwrap();
+
+    let selected = connect(&reader, folder.path());
+    let prepared = |runtime: &Runtime, status: &WorkspaceStatus, index: bool| {
+        runtime.execute(Some(&status.workspace_token), Access::Read, |store| {
+            let revision = store.revision()?;
+            if index {
+                let headers = store.startup_report_page(revision, "day".into(), None, 20)?;
+                assert_eq!(headers.len(), 1);
+                store.index_unified_startup_report(&headers[0], revision, &super::super::ManagementJob::new())?;
+            }
+            assert!(store.startup_report_page(revision, "day".into(), None, 20)?.is_empty());
+            Ok(store.db_path())
+        }).unwrap()
+    };
+    let previous = prepared(&reader, &selected, true);
+    drop(reader);
+    assert!(previous.is_file());
+
+    let reader = Runtime::new(reader_root.path().to_owned()).unwrap();
+    let selected = reader.status().unwrap();
+    assert_eq!(selected.generation, Some(1));
+    assert_eq!(prepared(&reader, &selected, false), previous);
+    assert_eq!(read(&reader, &selected.workspace_token)["reports"][0]["id"], "retained");
+}
+
+#[test]
+fn corrupt_cached_report_page_is_rebuilt_from_the_verified_generation() {
+    use std::io::{Seek, SeekFrom};
+
+    let (reader_root, reader) = runtime_fixture();
+    let folder = tempfile::tempdir().unwrap();
+    let selected = connect(&reader, folder.path());
+    reader.execute(Some(&selected.workspace_token), Access::Write, |store| {
+        store.save(data("verified"))
+    }).unwrap();
+    let previous = reader.execute(Some(&selected.workspace_token), Access::Read, |store| {
+        Ok(store.db_path())
+    }).unwrap();
+    drop(reader);
+    let connection = rusqlite::Connection::open(&previous).unwrap();
+    connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    let page: u64 = connection.query_row(
+        "SELECT rootpage FROM sqlite_schema WHERE name='reports'", [], |row| row.get(0),
+    ).unwrap();
+    let page_size: u64 = connection
+        .pragma_query_value(None, "page_size", |row| row.get(0)).unwrap();
+    assert!(page > 1);
+    let revision = crate::storage::read_model::revision(&connection).unwrap();
+    drop(connection);
+
+    // Damage only the report table in the disposable local copy.
+    let mut file = fs::OpenOptions::new().write(true).open(&previous).unwrap();
+    file.seek(SeekFrom::Start((page - 1) * page_size)).unwrap();
+    file.write_all(&[0]).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    let connection = rusqlite::Connection::open(&previous).unwrap();
+    assert_eq!(crate::storage::read_model::revision(&connection).unwrap(), revision);
+    let integrity: String = connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0)).unwrap();
+    assert_ne!(integrity, "ok");
+    drop(connection);
+
+    let reopened = Runtime::new(reader_root.path().to_owned()).unwrap();
+    let status = reopened.status().unwrap();
+    assert!(status.available);
+    assert_eq!(status.generation, Some(1));
+    let current = reopened.execute(Some(&status.workspace_token), Access::Read, |store| {
+        assert_eq!(store.load()?["reports"][0]["id"], "verified");
+        Ok(store.db_path())
+    }).unwrap();
+    assert_ne!(current, previous);
+}
+
+#[test]
+fn invalid_update_leaves_persistent_shared_checkout_intact_and_retry_works() {
+    let (_writer_root, writer) = runtime_fixture();
+    let (reader_root, reader) = runtime_fixture();
+    let folder = tempfile::tempdir().unwrap();
+    let selected = connect(&writer, folder.path());
+    let write = |name| writer.execute(Some(&selected.workspace_token), Access::Write, |store| store.save(data(name)));
+    write("original").unwrap();
+    let selected = connect(&reader, folder.path());
+    let original = reader.execute(Some(&selected.workspace_token), Access::Read, |store| Ok(store.db_path())).unwrap();
+    drop(reader);
+
+    write("updated").unwrap();
+    let snapshot = folder.path().join("analiz-generation-00000000000000000002.snapshot");
+    let index = snapshot.with_extension("blocks");
+    assert!(index.is_file());
+    let bytes = fs::read(&snapshot).unwrap();
+    let mut corrupt = bytes.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    fs::write(&snapshot, corrupt).unwrap();
+    let reader = Runtime::new(reader_root.path().to_owned()).unwrap();
+    assert!(!reader.status().unwrap().available);
+    assert!(original.is_file());
+
+    fs::remove_file(index).unwrap(); // Previous clients publish a snapshot alone.
+    fs::write(&snapshot, bytes).unwrap();
+    let ready = reader.sync().unwrap();
+    assert!(ready.available);
+    assert_eq!(ready.generation, Some(2));
+    assert_eq!(read(&reader, &ready.workspace_token)["reports"][0]["id"], "updated");
+    assert!(!original.exists());
+}
+
+#[test]
 fn personal_and_empty_team_are_independent_and_stale_tokens_cannot_cross_modes() {
     let (_root, runtime) = runtime_fixture();
     let personal = runtime.status().unwrap();
@@ -593,8 +844,8 @@ fn durable_pending_retries_after_restart_without_reapplying_the_mutation() {
         read(&restarted, &synced.workspace_token)["reports"][0]["id"],
         "once"
     );
-    // The publication lock is retained; no temporary or duplicate payload remains.
-    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    // Exactly one snapshot, its index, and the publication lock remain.
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
     assert_eq!(shared_folder::head(&folder).unwrap(), 1);
 }
 
@@ -670,14 +921,14 @@ fn competing_publication_is_not_success_and_explicit_discard_keeps_remote_winner
         read(&a, &refreshed.workspace_token)["reports"][0]["id"],
         "winner"
     );
-    let state = a.state.lock().unwrap();
+    let state = a.state.write().unwrap();
     let cache = a.cache_dir(&state).unwrap();
     assert!(fs::read_dir(cache).unwrap().any(|entry| entry
         .unwrap()
         .file_name()
         .to_string_lossy()
         .starts_with("abandoned-")));
-    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 3);
     assert_eq!(shared_folder::head(folder.path()).unwrap(), 1);
 }
 
@@ -913,7 +1164,7 @@ fn personal_transfer_keeps_linked_wide_records_together_and_rebuilds_rows() {
         ],"settings":{"orgNames":["A","B","C","D"],"groups":[],"catalog":[]}
     }))).unwrap();
     {
-        let state=runtime.state.lock().unwrap();
+        let state=runtime.state.write().unwrap();
         state.personal.connect().unwrap().execute(
             "INSERT INTO report_source_diagnostic_links(report_id,anchor_id) VALUES('wide-child','wide-parent')",[]
         ).unwrap();
@@ -931,7 +1182,7 @@ fn personal_transfer_keeps_linked_wide_records_together_and_rebuilds_rows() {
         Some(&shared.workspace_token),preview.source_revision,preview.target_revision,
         vec!["wide-child".into(),"wide-parent".into()]
     ).unwrap();
-    let state=runtime.state.lock().unwrap();
+    let state=runtime.state.write().unwrap();
     let conn=state.checkout.as_ref().unwrap().storage.connect().unwrap();
     let n:i64=conn.query_row("SELECT COUNT(*) FROM report_rows WHERE report_id IN ('wide-child','wide-parent')",[],|r|r.get(0)).unwrap();
     assert_eq!(n,2);
@@ -1043,7 +1294,7 @@ fn personal_wide_source_anchor_can_be_moved_before_linked_followup_batch() {
         ],"settings":{"orgNames":["A","B","C","D"],"groups":[],"catalog":[]}
     }))).unwrap();
     {
-        let state=runtime.state.lock().unwrap();
+        let state=runtime.state.write().unwrap();
         state.personal.connect().unwrap().execute(
             "INSERT INTO report_source_diagnostic_links(report_id,anchor_id) VALUES('linked-day','source-anchor')",[]
         ).unwrap();
@@ -1061,7 +1312,7 @@ fn personal_wide_source_anchor_can_be_moved_before_linked_followup_batch() {
         Some(&team.workspace_token),second.source_revision,second.target_revision,
         vec!["linked-day".into()]
     ).unwrap();
-    let state=runtime.state.lock().unwrap();
+    let state=runtime.state.write().unwrap();
     let connection=state.checkout.as_ref().unwrap().storage.connect().unwrap();
     let refs:i64=connection.query_row(
         "SELECT count(*) FROM report_source_diagnostic_links WHERE report_id='linked-day' AND anchor_id='source-anchor'",

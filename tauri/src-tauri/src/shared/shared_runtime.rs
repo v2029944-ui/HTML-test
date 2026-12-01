@@ -1,6 +1,6 @@
 //! One checked-out data workspace per desktop process. Network files are transport only.
 use super::shared_folder::{self, Checkout, Publication};
-use super::{err, Config, Storage, TransferDirection, TransferPeriod, TransferPreview, TransferReceipt};
+use super::{err, AnalysisReadControl, AnalysisReadError, Config, Storage, TransferDirection, TransferPeriod, TransferPreview, TransferReceipt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,14 +9,20 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex,
+        Mutex, RwLock,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+const READ_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     Read,
+    /// Read-only analytics against the same checked-out generation.
+    CachedRead,
+    /// Preparation of derived indexes in the local working copy.
+    CachedIndex,
     Write,
     Local,
     PersonalOnly,
@@ -66,12 +72,43 @@ struct State {
     retention_warning: Option<String>,
     token: String,
     grants: Vec<PathBuf>,
+    last_read_check: Option<Instant>,
 }
 pub struct Runtime {
     root: PathBuf,
     sessions: Mutex<super::FolderImportCancellation>,
-    state: Mutex<State>,
+    state: RwLock<State>,
 }
+// Database actions run while a workspace generation is pinned. Re-entering
+// execute from an action can deadlock even on a second read if a writer waits.
+thread_local! {
+    static WORKSPACE_ACTIONS: std::cell::RefCell<Vec<*const Runtime>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
+struct WorkspaceAction;
+
+impl WorkspaceAction {
+    fn enter(runtime: &Runtime) -> Result<Self, String> {
+        WORKSPACE_ACTIONS.with(|actions| {
+            let mut active = actions.borrow_mut();
+            let current = std::ptr::from_ref(runtime);
+            if active.contains(&current) {
+                return Err("Вложенный вызов рабочей базы недопустим.".into());
+            }
+            active.push(current);
+            Ok(Self)
+        })
+    }
+}
+
+impl Drop for WorkspaceAction {
+    fn drop(&mut self) {
+        WORKSPACE_ACTIONS.with(|actions| actions.borrow_mut().pop());
+    }
+}
+
 fn token() -> String {
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     let entropy = format!(
@@ -127,7 +164,7 @@ impl Runtime {
         let runtime = Self {
             root,
             sessions,
-            state: Mutex::new(State {
+            state: RwLock::new(State {
                 personal,
                 selection,
                 checkout: None,
@@ -137,10 +174,11 @@ impl Runtime {
                 retention_warning: None,
                 token: token(),
                 grants: Vec::new(),
+                last_read_check: None,
             }),
         };
         {
-            let mut state = runtime.state.lock().map_err(err)?;
+            let mut state = runtime.state.write().map_err(err)?;
             if state.selection.folder.is_some() {
                 let pending = runtime.pending_dir(&state)?;
                 if pending.exists() {
@@ -251,7 +289,7 @@ impl Runtime {
             .as_ref()
             .ok_or("Общая папка не выбрана.")?;
         Self::check_trust(&state.selection)?;
-        let checkout = Checkout::open(folder, &self.cache_dir(state)?)?;
+        let mut checkout = Checkout::open(folder, &self.cache_dir(state)?)?;
         Self::check_trust(&state.selection)?;
         Self::check_generation(&state.selection, checkout.snapshot.generation())?;
         state.selection.highest_generation = checkout.snapshot.generation();
@@ -261,9 +299,12 @@ impl Runtime {
             checkout.storage.install_local_config(config)?;
         }
         *self.sessions.lock().map_err(err)? = checkout.storage.folder_import_cancellation();
+        drop(state.checkout.take());
+        checkout.retain(None);
         state.checkout = Some(checkout);
         state.available = true;
         state.error = None;
+        state.last_read_check = Some(Instant::now());
         Ok(())
     }
     fn snapshot(state: &State) -> WorkspaceStatus {
@@ -293,7 +334,7 @@ impl Runtime {
         }
     }
     pub fn status(&self) -> Result<WorkspaceStatus, String> {
-        let state = self.state.lock().map_err(err)?;
+        let state = self.state.read().map_err(err)?;
         Ok(Self::snapshot(&state))
     }
     /// Only the native OS folder picker grants paths; peers and JS paths cannot.
@@ -302,12 +343,12 @@ impl Runtime {
         if !folder.is_dir() {
             return Err("Выберите существующую общую папку.".into());
         }
-        self.state.lock().map_err(err)?.grants.push(folder);
+        self.state.write().map_err(err)?.grants.push(folder);
         Ok(())
     }
     pub fn connect(&self, folder: &Path) -> Result<WorkspaceStatus, String> {
         let folder = fs::canonicalize(folder).map_err(err)?;
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if state.pending.is_some() {
             return Err("Сначала подтвердите подготовленную публикацию общей базы.".into());
         }
@@ -343,7 +384,7 @@ impl Runtime {
             return Err("В этой папке осталась неподтверждённая публикация. Перезапустите приложение с прежним подключением.".into());
         }
         Self::check_trust(&selection)?;
-        let checkout = Checkout::open(&folder, &cache)?;
+        let mut checkout = Checkout::open(&folder, &cache)?;
         Self::check_trust(&selection)?;
         Self::check_generation(&selection, checkout.snapshot.generation())?;
         selection.highest_generation = checkout.snapshot.generation();
@@ -356,14 +397,17 @@ impl Runtime {
         state.selection = selection;
         state.retention_warning = None;
         *self.sessions.lock().map_err(err)? = checkout.storage.folder_import_cancellation();
+        drop(state.checkout.take());
+        checkout.retain(None);
         state.checkout = Some(checkout);
         state.available = true;
         state.error = None;
+        state.last_read_check = Some(Instant::now());
         state.token = token();
         Ok(Self::snapshot(&state))
     }
     pub fn disconnect(&self, expected: Option<&str>) -> Result<WorkspaceStatus, String> {
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if Some(state.token.as_str()) != expected {
             return Err("Выбранная база изменилась. Повторите переключение.".into());
         }
@@ -375,12 +419,14 @@ impl Runtime {
         state.retention_warning = None;
         *self.sessions.lock().map_err(err)? = state.personal.folder_import_cancellation();
         state.checkout = None;
+        state.last_read_check = None;
         state.available = true;
         state.error = None;
         state.token = token();
         Ok(Self::snapshot(&state))
     }
     fn unavailable(state: &mut State, error: String) {
+        state.last_read_check = None;
         if state.available {
             state.token = token();
         }
@@ -388,6 +434,7 @@ impl Runtime {
         state.error = Some(error);
     }
     fn latest(&self, state: &mut State) -> Result<(), String> {
+        state.last_read_check = None;
         if state.selection.folder.is_none() {
             return Ok(());
         }
@@ -415,10 +462,11 @@ impl Runtime {
                 "Общая база обновилась. Обновите данные и повторите выбор или предпросмотр.".into(),
             );
         }
+        state.last_read_check = Some(Instant::now());
         Ok(())
     }
     pub fn sync(&self) -> Result<WorkspaceStatus, String> {
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if state.selection.folder.is_none() {
             return Ok(Self::snapshot(&state));
         }
@@ -439,7 +487,7 @@ impl Runtime {
         &self,
         workspace_token: Option<&str>,
     ) -> Result<WorkspaceStatus, String> {
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if workspace_token != Some(state.token.as_str()) {
             return Err("Выбранная база изменилась. Повторите проверку состояния.".into());
         }
@@ -489,11 +537,11 @@ impl Runtime {
         })
     }
     pub fn preview_reset(&self, expected_token: &str) -> Result<WorkspaceResetPreview, String> {
-        let state = self.state.lock().map_err(err)?;
+        let state = self.state.read().map_err(err)?;
         Self::describe_reset(&state, expected_token)
     }
     pub fn set_snapshot_retention(&self, expected_token: &str, enabled: bool) -> Result<WorkspaceStatus, String> {
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if state.token != expected_token {
             return Err("Выбранная база изменилась. Откройте настройки повторно.".into());
         }
@@ -506,7 +554,7 @@ impl Runtime {
         Ok(Self::snapshot(&state))
     }
     pub fn reset_shared(&self, expected_token: &str, expected: &WorkspaceResetPreview) -> Result<WorkspaceStatus, String> {
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if Self::describe_reset(&state, expected_token)? != *expected {
             return Err("Состояние общей папки изменилось. Повторите подтверждение сброса.".into());
         }
@@ -546,8 +594,11 @@ impl Runtime {
             state.selection.highest_digest = Some(pending.publication.as_ref().unwrap().digest());
         }
         if let Some(mut candidate) = pending.candidate.take() {
-            candidate.snapshot.confirm_publication(generation, pending.publication.as_ref().unwrap())?;
+            let publication = pending.publication.as_ref().unwrap();
+            candidate.snapshot.confirm_publication(generation, publication)?;
             *self.sessions.lock().map_err(err)? = candidate.storage.folder_import_cancellation();
+            drop(state.checkout.take());
+            candidate.retain(Some(publication));
             state.checkout = Some(candidate);
         } else {
             self.pull(state)?;
@@ -556,6 +607,7 @@ impl Runtime {
         // Remove only this runtime's private publication journal after confirmation.
         fs::remove_dir_all(&directory).map_err(err)?;
         state.pending = None;
+        state.last_read_check = None;
         state.available = true;
         state.error = None;
         let folder = state.selection.folder.as_deref().ok_or("Общая папка не выбрана.")?;
@@ -563,17 +615,73 @@ impl Runtime {
             state.selection.highest_digest.as_deref()).err();
         Ok(())
     }
+    fn checked_workspace(state: &State, expected: Option<&str>) -> Result<(), String> {
+        if expected != Some(state.token.as_str()) {
+            return Err("Выбранная база изменилась. Обновите данные и повторите действие.".into());
+        }
+        Ok(())
+    }
+
+    fn can_read_cached(state: &State) -> bool {
+        state.available && state.pending.is_none()
+            && state.last_read_check.is_some_and(|checked| checked.elapsed() < READ_CHECK_INTERVAL)
+    }
+
+    pub(crate) fn execute_cached_read<T>(
+        &self,
+        expected: Option<&str>,
+        control: Option<&AnalysisReadControl>,
+        action: impl FnOnce(&Storage) -> Result<T, AnalysisReadError>,
+    ) -> Result<T, AnalysisReadError> {
+        let _action = WorkspaceAction::enter(self)?;
+        loop {
+            let state = match control {
+                Some(control) => control.wait_for_lock(|| self.state.try_read())?,
+                None => self.state.read().map_err(err)?,
+            };
+            Self::checked_workspace(&state, expected).map_err(|_| AnalysisReadError::WorkspaceChanged)?;
+            if state.selection.folder.is_none() {
+                return action(&state.personal);
+            }
+            if Self::can_read_cached(&state) {
+                let checkout = state.checkout.as_ref().ok_or("Общая база недоступна.")?;
+                // Concurrent queries share this generation. The read guard
+                // pins its working directory until their SQLite handles close.
+                return action(&checkout.storage);
+            }
+            drop(state);
+            let mut state = match control {
+                Some(control) => control.wait_for_lock(|| self.state.try_write())?,
+                None => self.state.write().map_err(err)?,
+            };
+            Self::checked_workspace(&state, expected).map_err(|_| AnalysisReadError::WorkspaceChanged)?;
+            if !Self::can_read_cached(&state) {
+                if let Err(error) = self.latest(&mut state) {
+                    if state.available && expected != Some(state.token.as_str()) {
+                        return Err(AnalysisReadError::WorkspaceChanged);
+                    }
+                    return Err(error.into());
+                }
+            }
+        }
+    }
+
     pub fn execute<T>(
         &self,
         workspace_token: Option<&str>,
         access: Access,
         action: impl FnOnce(&Storage) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut state = self.state.lock().map_err(err)?;
-        if workspace_token != Some(state.token.as_str()) {
-            return Err("Выбранная база изменилась. Обновите данные и повторите действие.".into());
+        if access == Access::CachedRead {
+            return self.execute_cached_read(workspace_token, None, |store| Ok(action(store)?))
+                .map_err(Into::into);
         }
-        self.latest(&mut state)?;
+        let _action = WorkspaceAction::enter(self)?;
+        let mut state = self.state.write().map_err(err)?;
+        Self::checked_workspace(&state, workspace_token)?;
+        if access != Access::CachedIndex || !Self::can_read_cached(&state) {
+            self.latest(&mut state)?;
+        }
         if !state.available {
             return Err(state
                 .error
@@ -615,7 +723,7 @@ impl Runtime {
         &self, workspace_token: Option<&str>, enabled: Option<bool>,
     ) -> Result<super::ScheduledBackupStatus, String> {
         let key = {
-            let state = self.state.lock().map_err(err)?;
+            let state = self.state.read().map_err(err)?;
             if workspace_token != Some(state.token.as_str()) {
                 return Err("Выбранная база изменилась. Обновите данные и повторите действие.".into());
             }
@@ -633,7 +741,7 @@ impl Runtime {
         &self, workspace_token: Option<&str>,
         action: impl FnOnce(&Storage, &Storage) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if workspace_token != Some(state.token.as_str()) {
             return Err("Выбранная база изменилась. Повторите предпросмотр.".into());
         }
@@ -683,7 +791,7 @@ impl Runtime {
             });
         }
         let personal_root = {
-            let state = self.state.lock().map_err(err)?;
+            let state = self.state.read().map_err(err)?;
             if state.selection.folder.is_none() {
                 return Err("Перенос доступен только при подключённой общей базе.".into());
             }
@@ -712,7 +820,10 @@ impl Storage {
     fn install_local_config(&self, config: &Config) -> Result<(), String> {
         let mut connection = self.connect()?;
         let tx = connection.transaction().map_err(err)?;
-        super::insert_key(&tx, "config", &serde_json::to_string(config).map_err(err)?)?;
+        let config = serde_json::to_string(config).map_err(err)?;
+        if super::read_key(&tx, "config")?.as_deref() != Some(&config) {
+            super::insert_key(&tx, "config", &config)?;
+        }
         tx.commit().map_err(err)
     }
 }

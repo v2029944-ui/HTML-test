@@ -203,50 +203,48 @@ impl Analytics<'_> {
     ) -> Result<TimelineSummary, String> {
         self.analysis_timeline_grouped(expected, s, q, None)
     }
-    pub(super) fn analysis_timeline_grouped(
+    pub(crate) fn analysis_timeline_grouped(
         &self,
         expected: i64,
         s: &AnalysisScope,
         q: &RangeQuery,
         grouping: Option<&str>,
     ) -> Result<TimelineSummary, String> {
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        fill_range(&tx, s, q, 1)?;
-        let period_count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
-            [], |r| r.get(0),
-        ).map_err(err)?;
-        let (mode, granularity) = timeline_grouping(s,q,grouping,period_count)?;
-        let organizations = selected_organization_count(&tx, s)?;
-        let mut stmt = tx.prepare(TIMELINE_BUCKET_TOTALS).map_err(err)?;
-        let mut rows = stmt.query(params![mode, &s.organizations, &s.names]).map_err(err)?;
-        let mut points = Vec::new();
-        while let Some(row) = rows.next().map_err(err)? {
-            if points.len() >= 124 {
-                return Err("Analysis timeline exceeds 124 points".into());
+        self.with_range_snapshot(expected, s, q, |tx| {
+            let period_count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
+                [], |r| r.get(0),
+            ).map_err(err)?;
+            let (mode, granularity) = timeline_grouping(s,q,grouping,period_count)?;
+            let organizations = selected_organization_count(&tx, s)?;
+            let mut stmt = tx.prepare(TIMELINE_BUCKET_TOTALS).map_err(err)?;
+            let mut rows = stmt.query(params![mode, &s.organizations, &s.names]).map_err(err)?;
+            let mut points = Vec::new();
+            while let Some(row) = rows.next().map_err(err)? {
+                if points.len() >= 124 {
+                    return Err("Analysis timeline exceeds 124 points".into());
+                }
+                let missing: i64 = row.get(2).map_err(err)?;
+                let periods: i64 = row.get(1).map_err(err)?;
+                points.push(TimelinePoint {
+                    first_start: row.get(6).map_err(err)?,
+                    last_start: row.get(7).map_err(err)?,
+                    has_activity: row.get(5).map_err(err)?,
+                    start: row.get(0).map_err(err)?,
+                    periods: row.get(1).map_err(err)?,
+                    missing,
+                    total: totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?, missing == 0)?,
+                    available_total: paired_observed_totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?,
+                        row.get(8).map_err(err)?, row.get(9).map_err(err)?, missing < periods * organizations)?,
+                });
             }
-            let missing: i64 = row.get(2).map_err(err)?;
-            let periods: i64 = row.get(1).map_err(err)?;
-            points.push(TimelinePoint {
-                first_start: row.get(6).map_err(err)?,
-                last_start: row.get(7).map_err(err)?,
-                has_activity: row.get(5).map_err(err)?,
-                start: row.get(0).map_err(err)?,
-                periods: row.get(1).map_err(err)?,
-                missing,
-                total: totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?, missing == 0)?,
-                available_total: paired_observed_totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?,
-                    row.get(8).map_err(err)?, row.get(9).map_err(err)?, missing < periods * organizations)?,
-            });
-        }
-        let zero_buckets_with_nonzero_works = zero_buckets_with_nonzero_works(&tx, mode, s, &points)?;
-        Ok(TimelineSummary {
-            granularity: granularity.into(),
-            points,
-            zero_buckets_with_nonzero_works,
-            buckets_with_reports: timeline_report_buckets(&tx, mode, s)?,
+            let zero_buckets_with_nonzero_works = zero_buckets_with_nonzero_works(&tx, mode, s, &points)?;
+            Ok(TimelineSummary {
+                granularity: granularity.into(),
+                points,
+                zero_buckets_with_nonzero_works,
+                buckets_with_reports: timeline_report_buckets(&tx, mode, s)?,
+            })
         })
     }
     pub(super) fn analysis_organization_trends(
@@ -257,7 +255,7 @@ impl Analytics<'_> {
     ) -> Result<OrganizationTrends, String> {
         self.analysis_organization_trends_grouped(expected, s, q, None)
     }
-    pub(super) fn analysis_organization_trends_grouped(
+    pub(crate) fn analysis_organization_trends_grouped(
         &self,
         expected: i64,
         s: &AnalysisScope,
@@ -371,7 +369,7 @@ impl Analytics<'_> {
             buckets_with_reports: timeline_report_buckets(&tx, mode, s)?,
         })
     }
-    pub(super) fn analysis_daily_rollup(
+    pub(crate) fn analysis_daily_rollup(
         &self,
         expected: i64,
         s: &AnalysisScope,
@@ -492,7 +490,7 @@ impl Analytics<'_> {
     ) -> Result<WorkTrendSummary, String> {
         self.analysis_work_timeline_grouped(expected, s, q, organization, key, None)
     }
-    pub(super) fn analysis_work_timeline_grouped(
+    pub(crate) fn analysis_work_timeline_grouped(
         &self,
         expected: i64,
         s: &AnalysisScope,
@@ -502,19 +500,83 @@ impl Analytics<'_> {
         grouping: Option<&str>,
     ) -> Result<WorkTrendSummary, String> {
         key_bound(key)?;
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        org_check(&tx, s, organization)?;
-        super::workspace::fill_periods(&tx, s, q, 1)?;
+        self.with_work_timelines(expected, s, q, organization, grouping, |read| read.timeline(key)).map_err(Into::into)
+    }
+
+    pub(crate) fn analysis_work_timelines_grouped(
+        &self,
+        expected: i64,
+        s: &AnalysisScope,
+        q: &RangeQuery,
+        organization: Option<&str>,
+        keys: &[String],
+        grouping: Option<&str>,
+    ) -> Result<Vec<WorkTrendSummary>, AnalysisReadError> {
+        if !(1..=50).contains(&keys.len()) {
+            return Err("Select 1..=50 works or groups for timelines".into());
+        }
+        for key in keys {
+            key_bound(key)?;
+        }
+        self.check_read_control()?;
+        self.with_work_timelines(expected, s, q, organization, grouping, |read| {
+            keys.iter().map(|key| {
+                self.check_read_control()?;
+                read.timeline(key)
+            }).collect()
+        })
+    }
+
+    fn with_work_timelines<T>(
+        &self,
+        expected: i64,
+        scope: &AnalysisScope,
+        range: &RangeQuery,
+        organization: Option<&str>,
+        grouping: Option<&str>,
+        read: impl FnOnce(&WorkTimelineQuery<'_>) -> Result<T, AnalysisReadError>,
+    ) -> Result<T, AnalysisReadError> {
+        self.with_cached_snapshot(
+            expected, scope, json!(["work-timeline-periods", range]),
+            super::snapshot_cache::SnapshotSize::range("SELECT 1"),
+            |connection| super::workspace::fill_periods(connection, scope, range, 1),
+            |connection| {
+                org_check(connection, scope, organization)?;
+                let hierarchy = connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM analysis_group_nodes)", [], |row| row.get(0),
+                )?;
+                let periods = connection.query_row(
+                    "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1", [], |row| row.get(0),
+                )?;
+                let (mode, granularity) = timeline_grouping(scope, range, grouping, periods)?;
+                let organizations = if organization.is_some() { 1 } else { selected_organization_count(connection, scope)? };
+                read(&WorkTimelineQuery {
+                    connection, names: scope.names.as_deref(), organization, organizations,
+                    hierarchy, mode, granularity,
+                })
+            },
+        )
+    }
+}
+
+struct WorkTimelineQuery<'a> {
+    connection: &'a Connection,
+    names: Option<&'a str>,
+    organization: Option<&'a str>,
+    organizations: i64,
+    hierarchy: bool,
+    mode: i64,
+    granularity: &'static str,
+}
+
+impl WorkTimelineQuery<'_> {
+    fn timeline(&self, key: &str) -> Result<WorkTrendSummary, AnalysisReadError> {
+        let Self { connection: tx, names, organization, organizations, hierarchy, mode, granularity } = *self;
         // The paged picker covers globally known identities, including works
         // absent throughout this range. Resolve identity independently of its
         // activity; coverage below decides whether absence is zero or unknown.
         // A fabricated key and a key outside an explicit name selection still
         // fail instead of becoming a made-up zero-valued service.
-        let hierarchy: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM analysis_group_nodes)", [], |row| row.get(0),
-        ).map_err(err)?;
         let raw_work = key.strip_prefix("work:");
         let descriptor: Option<(String, String)> = if let Some(work) = raw_work {
             tx.query_row(
@@ -523,22 +585,22 @@ impl Analytics<'_> {
                     OR (EXISTS(SELECT 1 FROM report_rows WHERE work=?1)
                         AND NOT EXISTS(SELECT 1 FROM analysis_groups WHERE work=?1))",
                 params![work,hierarchy], |row| Ok((row.get(0)?,row.get(1)?)),
-            ).optional().map_err(err)?
+            ).optional()?
         } else if key.starts_with("group:") && hierarchy {
             tx.query_row(
                 "SELECT name,'group' FROM analysis_group_nodes WHERE key=?1", [key],
                 |row| Ok((row.get(0)?,row.get(1)?)),
-            ).optional().map_err(err)?
+            ).optional()?
         } else if key.starts_with("group:") {
             tx.query_row(
                 "SELECT name,'group' FROM analysis_groups WHERE key=?1 GROUP BY name LIMIT 1",
                 [key], |row| Ok((row.get(0)?,row.get(1)?)),
-            ).optional().map_err(err)?
+            ).optional()?
         } else {
             None
         };
         let (name, kind) = descriptor.ok_or("Selected work/group not found in analysis scope")?;
-        if let Some(filter) = s.names.as_deref() {
+        if let Some(filter) = names {
             let selected: bool = tx.query_row(
                 "SELECT EXISTS(
                     SELECT 1 FROM analysis_filter_items f WHERE f.id=?1 AND
@@ -553,16 +615,11 @@ impl Analytics<'_> {
                     )))
                 )",
                 params![filter,name,hierarchy,raw_work,key], |row| row.get(0),
-            ).map_err(err)?;
+            )?;
             if !selected {
                 return Err("Selected work/group not found in analysis scope".into());
             }
         }
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
-            [], |row| row.get(0),
-        ).map_err(err)?;
-        let (mode, granularity) = timeline_grouping(s,q,grouping,count)?;
         let sql = r#"
             WITH buckets AS (
                 SELECT CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
@@ -597,24 +654,23 @@ impl Analytics<'_> {
             LEFT JOIN aggregates a ON a.label=b.label
             ORDER BY b.label
         "#;
-        let organizations = if organization.is_some() { 1 } else { selected_organization_count(&tx, s)? };
-        let mut stmt = tx.prepare(sql).map_err(err)?;
-        let mut rows = stmt.query(params![mode,organization,key,hierarchy,raw_work]).map_err(err)?;
+        let mut stmt = tx.prepare_cached(sql)?;
+        let mut rows = stmt.query(params![mode,organization,key,hierarchy,raw_work])?;
         let mut points=Vec::new();
-        while let Some(row)=rows.next().map_err(err)? {
+        while let Some(row)=rows.next()? {
             if points.len()>=124 {return Err("Work timeline exceeds 124 points".into());}
-            let missing:i64=row.get(2).map_err(err)?;
-            let periods:i64=row.get(1).map_err(err)?;
+            let missing:i64=row.get(2)?;
+            let periods:i64=row.get(1)?;
             points.push(TimelinePoint{
-                first_start: row.get(6).map_err(err)?,
-                last_start: row.get(7).map_err(err)?,
-                has_activity: row.get(5).map_err(err)?,
-                start:row.get(0).map_err(err)?,
-                periods:row.get(1).map_err(err)?,
+                first_start: row.get(6)?,
+                last_start: row.get(7)?,
+                has_activity: row.get(5)?,
+                start:row.get(0)?,
+                periods:row.get(1)?,
                 missing,
-                total:totals(row.get(3).map_err(err)?,row.get(4).map_err(err)?,missing==0)?,
-                available_total:paired_observed_totals(row.get(3).map_err(err)?,row.get(4).map_err(err)?,
-                    row.get(8).map_err(err)?,row.get(9).map_err(err)?,missing < periods * organizations)?,
+                total:totals(row.get(3)?,row.get(4)?,missing==0)?,
+                available_total:paired_observed_totals(row.get(3)?,row.get(4)?,
+                    row.get(8)?,row.get(9)?,missing < periods * organizations)?,
             });
         }
         Ok(WorkTrendSummary {
@@ -711,4 +767,34 @@ impl Storage {
     ) -> Result<WorkTrendSummary, String> {
         self.analysis().analysis_work_timeline_grouped(expected, s, q, organization, key, grouping)
     }
+
+    /// Read up to 50 series for the same range and revision in request order.
+    pub fn analysis_work_timelines_grouped(
+        &self,
+        expected: i64,
+        scope: &AnalysisScope,
+        range: &RangeQuery,
+        organization: Option<&str>,
+        keys: &[String],
+        grouping: Option<&str>,
+    ) -> Result<Vec<WorkTrendSummary>, String> {
+        self.analysis().analysis_work_timelines_grouped(expected, scope, range, organization, keys, grouping).map_err(Into::into)
+    }
+
+    /// Cancel obsolete work before the next row or while SQLite is executing.
+    pub fn analysis_work_timelines_cancellable(
+        &self,
+        expected: i64,
+        scope: &AnalysisScope,
+        range: &RangeQuery,
+        organization: Option<&str>,
+        keys: &[String],
+        grouping: Option<&str>,
+        control: &AnalysisReadControl,
+    ) -> Result<Vec<WorkTrendSummary>, AnalysisReadError> {
+        self.analysis().with_read_control(Some(control)).analysis_work_timelines_grouped(
+            expected, scope, range, organization, keys, grouping,
+        )
+    }
+
 }

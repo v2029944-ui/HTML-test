@@ -216,7 +216,7 @@ fn range_rows(
 }
 
 impl Analytics<'_> {
-    pub(super) fn analysis_ranking(
+    pub(crate) fn analysis_ranking(
         &self,
         expected: i64,
         s: &AnalysisScope,
@@ -231,75 +231,70 @@ impl Analytics<'_> {
         if !matches!(category, "all" | "work" | "group" | "selectable" | "chart") {
             return Err("Unknown ranking category".into());
         }
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        org_check(&tx, s, org)?;
-        fill_range(&tx, s, q, 1)?;
-        let complete = complete(&tx, 1, org)?;
-        // The manual work filter accepts unique names of at most 512 UTF-8 bytes.
-        // Apply the appropriate catalog before limiting the manual filter or the chart’s top-level series.
-        let names_filter = if matches!(category, "selectable" | "chart") {
-            create_name_catalog(&tx, category == "chart")?;
-            "AND key IN (SELECT key FROM unified_names)"
-        } else {
-            ""
-        };
-        let (table, division) = if org.is_some() {
-            ("temp.an_values", "org=?3")
-        } else {
-            ("temp.an_combined", "?3 IS NULL")
-        };
-        let value = "CASE ?2
-            WHEN 'count' THEN count
-            WHEN 'average' THEN CASE
-                WHEN amount IS NOT NULL AND count>0 THEN amount/count
-                WHEN amount IS NULL AND source_work IS NOT NULL AND paired_count>0 THEN known_amount/paired_count
-            END
-            ELSE coalesce(amount,known_amount) END";
-        let (rank, limit, nonzero) = if category == "chart" {
-            (value.to_string(), 10, format!("AND ({value}) <> 0"))
-        } else {
-            (format!("ABS({value})"), 12, String::new())
-        };
-        let sql = format!(
-            "SELECT key,name,kind,count,amount,active,known_amount,
-                    CASE WHEN source_work IS NOT NULL THEN paired_count END
-             FROM {table}
-             WHERE slot=1 AND {division} AND (?1 IN ('all','selectable','chart') OR kind=?1) {names_filter}
-               AND (?2='count' OR coalesce(amount,known_amount) IS NOT NULL) {nonzero}
-             ORDER BY {rank} DESC, key ASC LIMIT {limit}"
-        );
-        let mut stmt = tx.prepare(&sql).map_err(err)?;
-        let mut cursor = stmt.query(params![category, metric, org]).map_err(err)?;
-        let mut rows = Vec::new();
-        while let Some(r) = cursor.next().map_err(err)? {
-            let t = paired_observed_totals(r.get(3).map_err(err)?, r.get(4).map_err(err)?,
-                r.get(6).map_err(err)?, r.get(7).map_err(err)?, true)?;
-            rows.push(RangeValue {
-                key: r.get(0).map_err(err)?,
-                name: r.get(1).map_err(err)?,
-                kind: r.get(2).map_err(err)?,
-                count: t.count,
-                amount: t.amount,
-                average: t.average,
-                active: r.get(5).map_err(err)?,
-            });
-        }
-        Ok(RankingSummary { complete, rows })
+        self.with_range_snapshot(expected, s, q, |tx| {
+            org_check(tx, s, org)?;
+            let complete = complete(&tx, 1, org)?;
+            // The manual work filter accepts unique names of at most 512 UTF-8 bytes.
+            // Apply the appropriate catalog before limiting the manual filter or the chart’s top-level series.
+            let names_filter = if matches!(category, "selectable" | "chart") {
+                create_name_catalog(&tx, category == "chart")?;
+                "AND key IN (SELECT key FROM unified_names)"
+            } else {
+                ""
+            };
+            let (table, division) = if org.is_some() {
+                ("temp.an_values", "org=?3")
+            } else {
+                ("temp.an_combined", "?3 IS NULL")
+            };
+            let value = "CASE ?2
+                WHEN 'count' THEN count
+                WHEN 'average' THEN CASE
+                    WHEN amount IS NOT NULL AND count>0 THEN amount/count
+                    WHEN amount IS NULL AND source_work IS NOT NULL AND paired_count>0 THEN known_amount/paired_count
+                END
+                ELSE coalesce(amount,known_amount) END";
+            let (rank, limit, nonzero) = if category == "chart" {
+                (value.to_string(), 10, format!("AND ({value}) <> 0"))
+            } else {
+                (format!("ABS({value})"), 12, String::new())
+            };
+            let sql = format!(
+                "SELECT key,name,kind,count,amount,active,known_amount,
+                        CASE WHEN source_work IS NOT NULL THEN paired_count END
+                 FROM {table}
+                 WHERE slot=1 AND {division} AND (?1 IN ('all','selectable','chart') OR kind=?1) {names_filter}
+                   AND (?2='count' OR coalesce(amount,known_amount) IS NOT NULL) {nonzero}
+                 ORDER BY {rank} DESC, key ASC LIMIT {limit}"
+            );
+            let mut stmt = tx.prepare(&sql).map_err(err)?;
+            let mut cursor = stmt.query(params![category, metric, org]).map_err(err)?;
+            let mut rows = Vec::new();
+            while let Some(r) = cursor.next().map_err(err)? {
+                let t = paired_observed_totals(r.get(3).map_err(err)?, r.get(4).map_err(err)?,
+                    r.get(6).map_err(err)?, r.get(7).map_err(err)?, true)?;
+                rows.push(RangeValue {
+                    key: r.get(0).map_err(err)?,
+                    name: r.get(1).map_err(err)?,
+                    kind: r.get(2).map_err(err)?,
+                    count: t.count,
+                    amount: t.amount,
+                    average: t.average,
+                    active: r.get(5).map_err(err)?,
+                });
+            }
+            Ok(RankingSummary { complete, rows })
+        })
     }
-    pub(super) fn analysis_range_summary(
+    pub(crate) fn analysis_range_summary(
         &self,
         expected: i64,
         s: &AnalysisScope,
         q: &RangeQuery,
-    ) -> Result<RangeSummary, String> {
-        self.with_snapshot(expected, s, |tx| {
-            fill_range(tx, s, q, 1)?;
-            range_summary(tx, s, 1)
-        })
+    ) -> Result<RangeSummary, AnalysisReadError> {
+        self.with_range_snapshot(expected, s, q, |tx| Ok(range_summary(tx, s, 1)?))
     }
-    pub(super) fn analysis_range_page(
+    pub(crate) fn analysis_range_page(
         &self,
         expected: i64,
         s: &AnalysisScope,
@@ -309,9 +304,8 @@ impl Analytics<'_> {
         size: usize,
     ) -> Result<Vec<RangeValue>, String> {
         let n = cap(size)?;
-        self.with_snapshot(expected, s, |tx| {
+        self.with_range_snapshot(expected, s, q, |tx| {
             org_check(tx, s, org)?;
-            fill_range(tx, s, q, 1)?;
             range_rows(tx, 1, org, after, n)
         })
     }
@@ -327,60 +321,56 @@ impl Analytics<'_> {
         let (org, start) = after.unwrap_or(("", ""));
         bounded(org)?;
         bounded(start)?;
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        fill_range(&tx, s, q, 1)?;
-        let mut stmt=tx.prepare("SELECT org,start FROM temp.an_missing WHERE slot=1 AND (org,start)>(?1,?2) ORDER BY org,start LIMIT ?3").map_err(err)?;
-        let result = stmt
-            .query_map(params![org, start, n], |r| {
-                Ok(MissingPeriod {
-                    org: r.get(0)?,
-                    start: r.get(1)?,
+        self.with_range_snapshot(expected, s, q, |tx| {
+            let mut stmt=tx.prepare("SELECT org,start FROM temp.an_missing WHERE slot=1 AND (org,start)>(?1,?2) ORDER BY org,start LIMIT ?3").map_err(err)?;
+            let result = stmt
+                .query_map(params![org, start, n], |r| {
+                    Ok(MissingPeriod {
+                        org: r.get(0)?,
+                        start: r.get(1)?,
+                    })
                 })
-            })
-            .map_err(err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(err)?;
-        Ok(result)
+                .map_err(err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(err)?;
+            Ok(result)
+        })
     }
-    pub(super) fn analysis_organization_page(
+    pub(crate) fn analysis_organization_page(
         &self,
         expected: i64,
         s: &AnalysisScope,
         q: &RangeQuery,
         after: Option<&str>,
         size: usize,
-    ) -> Result<Vec<OrganizationSummary>, String> {
+    ) -> Result<Vec<OrganizationSummary>, AnalysisReadError> {
         let n = cap(size)?;
         if let Some(a) = after {
             bounded(a)?;
         }
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        fill_range(&tx, s, q, 1)?;
-        let mut stmt=tx.prepare("SELECT f.item,(SELECT COUNT(*) FROM temp.an_missing m WHERE slot=1 AND m.org=f.item),COALESCE(SUM(v.count),0),CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,SUM(v.known_amount),SUM(v.paired_count),CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN MIN(v.source_work) END FROM analysis_filter_items f LEFT JOIN temp.an_values v ON v.slot=1 AND v.org=f.item WHERE f.id=?1 AND (?2 IS NULL OR f.item>?2) GROUP BY f.item ORDER BY f.item LIMIT ?3").map_err(err)?;
-        let mut rows = stmt
-            .query(params![s.organizations, after, n])
-            .map_err(err)?;
-        let periods = count_sql(&tx, "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1")?;
-        let mut out = Vec::new();
-        while let Some(r) = rows.next().map_err(err)? {
-            let missing: i64 = r.get(1).map_err(err)?;
-            let amount: Option<f64> = r.get(3).map_err(err)?;
-            out.push(OrganizationSummary {
-                org: r.get(0).map_err(err)?,
-                average_source_work: r.get(6).map_err(err)?,
-                complete: missing == 0,
-                missing,
-                amount_missing_rows: amount.is_none(),
-                total: totals(r.get(2).map_err(err)?, amount, missing == 0)?,
-                available_total: paired_observed_totals(r.get(2).map_err(err)?, amount,
-                    r.get(4).map_err(err)?, r.get(5).map_err(err)?, missing < periods)?,
-            })
-        }
-        Ok(out)
+        self.with_range_snapshot(expected, s, q, |tx| {
+            let mut stmt=tx.prepare("SELECT f.item,(SELECT COUNT(*) FROM temp.an_missing m WHERE slot=1 AND m.org=f.item),COALESCE(SUM(v.count),0),CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,SUM(v.known_amount),SUM(v.paired_count),CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN MIN(v.source_work) END FROM analysis_filter_items f LEFT JOIN temp.an_values v ON v.slot=1 AND v.org=f.item WHERE f.id=?1 AND (?2 IS NULL OR f.item>?2) GROUP BY f.item ORDER BY f.item LIMIT ?3")?;
+            let mut rows = stmt
+                .query(params![s.organizations, after, n])
+                ?;
+            let periods = count_sql(&tx, "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1")?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                let missing: i64 = r.get(1)?;
+                let amount: Option<f64> = r.get(3)?;
+                out.push(OrganizationSummary {
+                    org: r.get(0)?,
+                    average_source_work: r.get(6)?,
+                    complete: missing == 0,
+                    missing,
+                    amount_missing_rows: amount.is_none(),
+                    total: totals(r.get(2)?, amount, missing == 0)?,
+                    available_total: paired_observed_totals(r.get(2)?, amount,
+                        r.get(4)?, r.get(5)?, missing < periods)?,
+                })
+            }
+            Ok(out)
+        })
     }
     pub(super) fn analysis_issue_page(
         &self,
@@ -453,7 +443,7 @@ impl Storage {
         s: &AnalysisScope,
         q: &RangeQuery,
     ) -> Result<RangeSummary, String> {
-        self.analysis().analysis_range_summary(expected, s, q)
+        self.analysis().analysis_range_summary(expected, s, q).map_err(Into::into)
     }
 
     pub fn analysis_range_page(
@@ -487,7 +477,7 @@ impl Storage {
         after: Option<&str>,
         size: usize,
     ) -> Result<Vec<OrganizationSummary>, String> {
-        self.analysis().analysis_organization_page(expected, s, q, after, size)
+        self.analysis().analysis_organization_page(expected, s, q, after, size).map_err(Into::into)
     }
 
     pub fn analysis_issue_page(

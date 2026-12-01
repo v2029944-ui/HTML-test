@@ -994,6 +994,8 @@ fn main() {
             native_analysis_ranking,
             native_analysis_organization_trends,
             native_analysis_work_timeline,
+            native_analysis_work_timelines,
+            analysis_cache_diagnostics,
             native_analysis_compare,
             native_daily_rollup,
             native_changes_page,

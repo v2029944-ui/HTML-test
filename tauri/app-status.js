@@ -72,6 +72,12 @@
     regularityPanel:['regularityResults','Рассчитываем частоту…'],
     changes:['changesResults','Загружаем историю соседних периодов…']
   };
+  const readStages=[
+    ['native_analysis_index_page','Подготавливаем отчёты для анализа…'],
+    ['native_analysis_index_settings','Подготавливаем справочник работ…'],
+    ['native_settings_bootstrap','Открываем SQLite…'],
+    ['unified_name_options','Загружаем работы и группы…']
+  ];
   const isBusy=id=>$(id)?.getAttribute?.('aria-busy')==='true';
   const activePanel=()=>$('refNative')?.dataset?.panel;
   function reportActivity(){
@@ -99,7 +105,11 @@
     }
     if(activity)activity.hidden=!busy||activityDismissed||(!saves&&!readVisible);
     if(main)main.setAttribute('aria-busy',String(busy));
-    const message=saves>0?'Сохранение данных…':report||(reads>0?'Загрузка данных…':'');
+    const commands=operations?.activeCommands||[];
+    const stage=readStages.find(([command])=>commands.includes(command))?.[1];
+    const message=saves>0
+      ?commands.includes('unified_groups_import')?'Импортируем группы…':'Сохранение данных…'
+      :stage||report||(reads>0?'Загрузка данных…':'');
     if(activityText&&activityText.textContent!==message)activityText.textContent=message;
   }
   if(typeof MutationObserver==='function'){

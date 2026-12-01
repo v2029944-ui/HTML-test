@@ -27,11 +27,21 @@ function fixture(overrides={}){
  for(const [id,value]of Object.entries(defaults))nodes.get(id).value=value;
  const hooks={scope:[],snapshot:[],views:{}},tables=[],calls=[];
  const methods={...overrides};
+ // Fixtures that provide department values can also serve the batched window.
+ if(!methods.unifiedOrganizationWorkWindow&&methods.nativeAnalysisOrganizations)methods.unifiedOrganizationWorkWindow=async(req,_index,_size,keys)=>{
+  const rows=await Promise.all((keys||[]).map(async(key,i)=>({
+   entry:{key,name:req.selectedNames[i],kind:key.startsWith('group:')?'group':'work'},
+   rows:await methods.nativeAnalysisOrganizations(req.revision,req.source==='daily'?'day':req.displayType,
+    req.query.from,req.query.to,req.organizations,null,[req.selectedNames[i]])
+  })));
+  return {rows,total_rows:rows.length};
+ };
+
  for(const [direct,legacy,convert]of [['unifiedChangesPageAtPage','unifiedChangesPage',a=>[a[0],a[1],null]],['unifiedPatternPageAtPage','unifiedPatternPage',a=>[...a.slice(0,4),null]],['nativeCompositionPageAtPage','nativeCompositionPage',a=>[...a.slice(0,4),null,a[5]]],['unifiedNameOptionsAtPage','unifiedNameOptions',a=>[a[0],a[1],null,a[3]]]])if(!methods[direct]&&methods[legacy])methods[direct]=(...args)=>methods[legacy](...convert(args));
  if(!methods.unifiedComparisonWindow&&methods.unifiedComparisonPage)methods.unifiedComparisonWindow=async(...args)=>{const rows=await methods.unifiedComparisonPage(...args.slice(0,3),null,args[4]);return {rows,total_rows:rows.length};};
  const api=new Proxy(methods,{get(target,key){if(key in target)return target[key];if(key==='load'||key==='save')throw Error('Forbidden full history API');return (...args)=>{calls.push({key,args});return Promise.reject(Error('Unexpected API '+key));};}});
  const UI={api,revision:1,snapshot:{org_names:['A','B','C','D']},state:{selectedMetrics:new Set(['count','amount'])},$:id=>nodes.get(id),el:(tag,text,cls)=>{const node=new Element(tag,text);node.className=cls;return node;},fmt:n=>Number.isFinite(n)?String(n):'—',table:(root,metric,caption,headers,rows,options)=>{tables.push({root:root.id,metric,caption,headers,rows,options});root.append(new Element('table',rows.map(row=>row.map(c=>c?.textContent??String(c??'—')).join('|')).join('\n')));},setPeriodInput:(id,kind,date)=>{nodes.get(id).value=date;},range:(kind,from,to,source)=>/^\d{4}-\d{2}-\d{2}$/.test(from)&&from<=to?{type:source==='daily'?'day':kind,displayType:kind,source,from,to}:null,request:(scope,overrides={})=>({revision:scope.revision,source:scope.source,displayType:scope.displayType,organizations:scope.organizations,selectedNames:scope.selectedNames,query:{method:'previous',from:scope.from,to:scope.to,percent:30,min_count:5,min_amount:1000,...overrides}}),onScope:cb=>hooks.scope.push(cb),onSnapshot:cb=>hooks.snapshot.push(cb),onView:(name,cb)=>(hooks.views[name]??=[]).push(cb),drawChart(){},notice(){}};
- const window={unifiedUI:UI};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window});vm.runInNewContext(script,{window,setTimeout,clearTimeout,console,Date,Map,Set});window.unifiedExtended.init();
+ const window={unifiedUI:UI};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window,AbortController});vm.runInNewContext(script,{window,setTimeout,clearTimeout,console,Date,Map,Set,AbortController});window.unifiedExtended.init();
  const scope={revision:1,source:'daily',displayType:'day',type:'day',from:'2024-01-01',to:'2024-01-02',organizations:['A'],selectedNames:['Work'],selectedKeys:['work:Work'],nameRows:[{name:'Work',key:'work:Work',kind:'work'}],allNames:false};
  return {UI,nodes,tables,calls,window,publish:patch=>{if(patch===null){UI.scope=null;hooks.scope.forEach(cb=>cb(null));return;}Object.assign(scope,patch);UI.scope={...scope};hooks.scope.forEach(cb=>cb(UI.scope));},view:name=>hooks.views[name]?.forEach(cb=>cb()),snapshot:()=>hooks.snapshot.forEach(cb=>cb(null))};
 }
@@ -904,4 +914,40 @@ test('period comparison plots the SQL values for both intervals without turning 
   assert.equal(options.data[0].get('total')[metric],complete.available_total[metric]);
   assert.equal(options.data[1].get('total')[metric],partial.available_total[metric]);
  }
+});
+
+test('comparison fetches selected works once and cancels that window on a new scope',async()=>{
+ const names=Array.from({length:50},(_,i)=>'Работа '+i),keys=names.map(name=>'work:'+name);
+ const orgs=[{org:'A',complete:true,missing:0,total:{count:1,amount:10}}];
+ const batches=[],ready=deferred(),reply=deferred();
+ let totals=0;
+ const f=fixture({
+  nativeAnalysisOrganizations:async()=>{totals++;return orgs;},
+  unifiedOrganizationWorkWindow:async(req,index,limit,selectedKeys,signal)=>{
+   batches.push({req,index,limit,selectedKeys,signal});ready.resolve();return reply.promise;
+  }
+ });
+ f.window.referenceDetail={active:'comparison'};
+ f.publish({selectedNames:names,selectedKeys:keys,nameRows:names.map((name,i)=>({name,key:keys[i],kind:'work'}))});
+ f.nodes.get('comparisonMode').value='organizations';
+ const first=f.window.unifiedExtended.openComparison();await ready.promise;
+ assert.equal(totals,1);
+ assert.equal(batches.length,1);
+ assert.deepEqual(Array.from(batches[0].selectedKeys),keys);
+ assert.equal(batches[0].limit,50);
+ f.publish(null);
+ assert.equal(batches[0].signal.aborted,true);
+ reply.resolve({rows:[],total_rows:0});await first;
+});
+
+test('returning to changes reuses the rendered page until an analytical filter changes',async()=>{
+ let calls=0;
+ const f=fixture({unifiedChangesPageAtPage:async()=>{calls++;return page();}});
+ f.publish();f.view('changes');await settle();
+ f.view('dashboard');f.view('changes');await settle();
+ assert.equal(calls,1);
+ f.nodes.get('changesDirection').value='down';
+ f.nodes.get('changesDirection').dispatch('change');
+ await settle();
+ assert.equal(calls,2);
 });

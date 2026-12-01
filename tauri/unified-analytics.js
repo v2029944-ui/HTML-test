@@ -7,6 +7,7 @@ const partialChartNote=' Частичные значения рассчитан�
 const UI=window.unifiedUI,O=window.unifiedOriginal,api=UI.api,$=UI.$;
 const titles=window.analysisSummary.titles;
 let initialized=false,scope=null,ticket=0,nameTicket=0,selectionTicket=0,chartTicket=0,selectionReady=false,allNames=false,totalNames=0;
+let chartRequest=null;
 let displayedOverviewScope=null,displayedChart=null,lastReferenceMetric=null,workTotal=null,workCountTicket=0;
 const overviewResults=['overviewKpis','overviewInsights','overviewOrganizations','overviewAlerts'];
 const chartResults=['chartsContainer','dataTable','chartOrgTotals'];
@@ -29,8 +30,12 @@ function clearChart(){
  clear('chartHelp');
  chartBusy(false);
 }
+function invalidateChart(){
+ chartRequest?.abort();chartRequest=null;
+ return ++chartTicket;
+}
 function invalidateScope(){
- scope=null;printCapture=null;displayedOverviewScope=null;chartTicket++;clearChart();
+ scope=null;printCapture=null;displayedOverviewScope=null;invalidateChart();clearChart();
  for(const id of overviewResults){clear(id);$(id).inert=false;$(id).setAttribute('aria-busy','false');}
  clear('overviewPeriodText');$('printSummary').disabled=true;UI.publishScope(null);
 }
@@ -221,7 +226,7 @@ function drawOverview(result,organizations,s,before){
 }
 async function calculate(shared=null){
  const mine=++ticket,revision=UI.revision;
- printCapture=null;chartTicket++;$('printSummary').disabled=true;
+ printCapture=null;invalidateChart();$('printSummary').disabled=true;
  if(displayedChart){
   if(displayedChart.scope.revision!==revision)clearChart();
   else chartBusy(true);
@@ -273,11 +278,14 @@ function chartExport(scope,isCurrent,table,metrics){
   await api.referenceTrendCsv(req,options,path);
  }};
 }
-async function readWorkSeries(s,rows,current){
- const series=[];
- for(let i=0;i<rows.length&&current();i+=4){
-  series.push(...await Promise.all(rows.slice(i,i+4).map(row=>api.nativeWorkTimeline(
-   s.revision,s.type,s.from,s.to,s.organizations,null,row.key,null,s.source==='daily'?s.displayType:null,s.selectedNames))));
+async function readWorkSeries(s,rows,current,signal){
+ if(!rows.length||!current())return [];
+ const keys=rows.map(row=>row.key);
+ const series=await api.nativeWorkTimelines(s.revision,s.type,s.from,s.to,s.organizations,keys,
+  s.source==='daily'?s.displayType:null,s.selectedNames,signal);
+ if(!current())return [];
+ if(!Array.isArray(series)||series.length!==keys.length||series.some((item,i)=>item?.key!==keys[i])){
+  throw Error('Несовпадающий набор рядов графика.');
  }
  return series;
 }
@@ -293,13 +301,16 @@ function treeWorkLabel(row,depth,render){
  if(!row.has_children)return label;
  label.type='button';
  label.setAttribute('aria-expanded','false');
- let expanded=false,ticket=0,rows=[];
+ let expanded=false,ticket=0,rows=[],request=null;
  function clearRows(){for(const tr of rows){tr.firstElementChild?.firstElementChild?.clearTree?.();tr.remove();}rows=[];}
  function collapse(){
-  expanded=false;ticket++;label.setAttribute('aria-expanded','false');clearRows();
+  expanded=false;ticket++;request?.abort();request=null;label.setAttribute('aria-expanded','false');clearRows();
  }
  async function open(index,restoreFocus){
   expanded=true;label.setAttribute('aria-expanded','true');clearRows();
+  request?.abort();
+  const active=new AbortController();request=active;
+  const signal=AbortSignal.any([render.signal,active.signal]);
   const mine=++ticket,anchor=label.closest('tr');
   const current=()=>mine===ticket&&expanded&&label.isConnected&&render.current();
   function append(tr){
@@ -314,7 +325,7 @@ function treeWorkLabel(row,depth,render){
   try{
    const page=await api.unifiedGroupChildrenAtPage(render.scope.revision,row.key,index);
    if(!current())return;
-   const series=await readWorkSeries(render.scope,page.rows,current);
+   const series=await readWorkSeries(render.scope,page.rows,current,signal);
    if(!current())return;
    validateWorkSeries(series,render.totals);clearRows();
    for(const [i,entry] of page.rows.entries()){
@@ -335,6 +346,7 @@ function treeWorkLabel(row,depth,render){
     if(restoreFocus)(pager?.querySelector('[data-page-action=choose]')||label).focus({preventScroll:true});
    }
   }catch(error){if(current()){clearRows();status('Не удалось открыть группу. '+errorText(error));if(restoreFocus)label.focus({preventScroll:true});}}
+  finally{if(request===active)request=null;}
  }
  label.addEventListener('click',()=>{if(expanded)collapse();else void open(0);});
  label.clearTree=collapse;
@@ -361,13 +373,14 @@ function printWorkTree(section,interval){
  section.append(button);
 }
 async function renderCharts(index=seriesIndex,paging=false){
- const mine=++chartTicket;
+ const mine=invalidateChart();
  layout();
  if(UI.snapshot?.reports===0&&window.referenceDetail?.setEmpty?.('chartPanel','database'))return;
  if(window.referenceDetail?.active&&window.referenceDetail.active!=='chartPanel')return;
  if(value('workViewMode')==='composition'||!scope||scope.revision!==UI.revision)return;const s={...scope,organizations:orgs(),selectedNames:allNames?[]:[...selectedRows.values()].map(r=>r.name),allNames},revision=s.revision;
  // The reference detail charts daily observations even when the shell selects a whole week or month.
  if(window.referenceDetail?.active==='chartPanel'&&s.source==='daily')s.displayType='day';
+ const signal=(chartRequest=new AbortController()).signal;
  const isCurrent=()=>chartTicket===mine&&UI.revision===revision;
  const requestedScope=scope;
  if(displayedChart?.scope.revision!==revision)for(const id of chartResults)clear(id,'Загрузка…',!paging);
@@ -395,7 +408,7 @@ async function renderCharts(index=seriesIndex,paging=false){
   if(!rows.length){commitView();if(window.referenceDetail?.setEmpty?.('chartPanel','range'))return;clear('chartsContainer','Нет работ для графика.');clear('dataTable','Нет работ для таблицы.');clear('chartOrgTotals');return;}
   const [totals,series]=await Promise.all([
    api.nativeAnalysisTimeline(revision,s.type,s.from,s.to,s.organizations,null,s.source==='daily'?s.displayType:null,s.selectedNames),
-   readWorkSeries(s,rows,isCurrent)
+   readWorkSeries(s,rows,isCurrent,signal)
   ]);
   if(!isCurrent())return;
   validateWorkSeries(series,totals);
@@ -419,7 +432,7 @@ async function renderCharts(index=seriesIndex,paging=false){
     return {row,values,zero:values.length>0&&values.every(n=>n===0)};
    }).sort((a,b)=>Number(a.zero)-Number(b.zero));
    const total=['Итого по выбранным работам',...points.map(p=>observed(p)?.[metric]??null)];
-   const detail={scope:s,metric,totals,indices,columns:periods.length+1,current:isCurrent};
+   const detail={scope:s,metric,totals,indices,columns:periods.length+1,current:isCurrent,signal};
    const raw=[total,...visible.map(({row,values})=>[row.name,...values])];
    const contents=[[total[0],...total.slice(1).map(n=>fmt(n,metric))],
     ...visible.map(({row,values})=>[treeWorkLabel(row,0,detail),...values.map(n=>fmt(n,metric))])];

@@ -704,51 +704,48 @@ fn management_bounds_corruption_no_partial_settings_and_session_limit() {
 }
 #[test]
 fn management_concurrent_writer_and_mid_parse_cancel_never_publish_old_settings() {
-    use std::{
-        thread,
-        time::{Duration, Instant},
-    };
+    use std::{sync::mpsc, thread, time::Duration};
+
     let dir = tempdir().unwrap();
     let s = Storage::new(dir.path().into()).unwrap();
     let mut data = management_data();
-    data["settings"]["largeUnknown"] = json!((0..40000).collect::<Vec<_>>());
+    data["settings"]["largeUnknown"] = json!((0..200).collect::<Vec<_>>());
     s.save(data.clone()).unwrap();
     let c = s.connect().unwrap();
+
+    let run_during_parse = |rev, during_parse: &dyn Fn(&ManagementJob)| {
+        let job = Arc::new(ManagementJob::new());
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        job.on_record(100, move || {
+            entered_tx.send(()).unwrap();
+            let _ = resume_rx.recv();
+        });
+        let worker_job = Arc::clone(&job);
+        let root = dir.path().to_path_buf();
+        let worker = thread::spawn(move || {
+            Storage::new(root).unwrap().management_index_settings(rev, &worker_job)
+        });
+        if let Err(wait) = entered_rx.recv_timeout(Duration::from_secs(30)) {
+            drop(resume_tx);
+            panic!("The parser did not reach record 100 ({wait}): {:?}", worker.join().unwrap().err());
+        }
+        during_parse(&job);
+        resume_tx.send(()).unwrap();
+        worker.join().unwrap().unwrap_err()
+    };
+
     let rev = s.revision().unwrap();
-    let job = Arc::new(ManagementJob::new());
-    let worker_job = job.clone();
-    let root = dir.path().to_path_buf();
-    let worker = thread::spawn(move || {
-        Storage::new(root)
-            .unwrap()
-            .management_index_settings(rev, &worker_job)
+    let conflict = run_during_parse(rev, &|_| {
+        c.execute("UPDATE kv SET json=json WHERE name='settings'", []).unwrap();
     });
-    let start = Instant::now();
-    while job.records_processed() < 100 {
-        assert!(start.elapsed() < Duration::from_secs(10));
-        thread::yield_now();
-    }
-    c.execute("UPDATE kv SET json=json WHERE name='settings'", [])
-        .unwrap();
-    assert!(worker.join().unwrap().is_err());
+    assert!(conflict.contains("Stale storage revision"), "{conflict}");
     let rev = s.revision().unwrap();
     assert!(s.management_bootstrap(rev).is_err());
     assert_eq!(s.load().unwrap()["settings"], data["settings"]);
-    let job = Arc::new(ManagementJob::new());
-    let worker_job = job.clone();
-    let root = dir.path().to_path_buf();
-    let worker = thread::spawn(move || {
-        Storage::new(root)
-            .unwrap()
-            .management_index_settings(rev, &worker_job)
-    });
-    let start = Instant::now();
-    while job.records_processed() < 100 {
-        assert!(start.elapsed() < Duration::from_secs(10));
-        thread::yield_now();
-    }
-    assert!(job.cancel());
-    assert!(worker.join().unwrap().is_err());
+
+    let cancelled = run_during_parse(rev, &|job| assert!(job.cancel()));
+    assert!(cancelled.contains("cancelled"), "{cancelled}");
     assert_eq!(s.revision().unwrap(), rev);
     assert!(s.management_bootstrap(rev).is_err());
     assert_eq!(s.management_cleanup_sessions().unwrap(), (0, 0));
@@ -1189,9 +1186,9 @@ fn management_settings_index_stages_before_entering_filter_writer_queue() {
 
     // Deny admission deterministically, without relying on a thread winning
     // a scheduling race or waiting for SQLite's busy timeout.
-    let gate = storage.analysis_filter_gate.clone();
+    let connections = storage.local_connections.clone();
     let poisoned = std::thread::spawn(move || {
-        let _writer = gate.lock().unwrap();
+        let _writer = connections.lock_filter_writer().unwrap();
         panic!("simulate an unavailable filter writer queue");
     });
     assert!(poisoned.join().is_err());

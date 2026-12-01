@@ -44,6 +44,53 @@ test('worksheet metadata discovery is a tracked read with the original source pa
  assert.equal(m.events.at(-1).detail.reads,0);
 });
 test('unified reads retain bounded cursors and complete server filters',async()=>{const m=mount(),request={revision:7,source:'daily'},options={search:'строка',direction:'down',sort:'amountDesc'};await m.api.unifiedChangesPage(request,options,'opaque');await m.api.unifiedNameOptions(7,'Ёж','next',50);await m.api.managementReportPage(7,{organization:'А'},null,50);assert.deepEqual(JSON.parse(JSON.stringify(m.calls)),[{command:'unified_changes_page',args:{request,options,after:'opaque'}},{command:'unified_name_options',args:{revision:7,search:'Ёж',after:'next',limit:50}},{command:'unified_report_page',args:{revision:7,filter:{organization:'А'},after:null,limit:50}}]);assert.equal(m.events.at(-1).detail.reads,0);});
+
+test('cache diagnostics read native counters and preserve a cancellation code',async()=>{
+ const counters={snapshot:{hits:9,queuedReads:1},catalog:{hits:3},processRetainedTempBytes:16384};
+ const cancelled={code:'cancelled',message:'Чтение аналитики отменено.'};
+ const m=mount(async command=>{
+  if(command==='analysis_cache_diagnostics')return counters;
+  throw cancelled;
+ });
+ assert.equal(await m.api.analysisCacheDiagnostics(),counters);
+ await assert.rejects(m.api.referenceChanges({revision:7}),error=>error.code==='cancelled');
+ assert.equal(m.events.at(-1).detail.reads,0);
+});
+
+test('work timelines send the ordered keys and scope in one read',async()=>{
+ const m=mount(),keys=['group:g','work:Шины'],selectedNames=['Ремонт','Шины'];
+ await m.api.nativeWorkTimelines(7,'day','2024-01-01','2024-01-07',['A'],keys,'week',selectedNames);
+ assert.deepEqual(JSON.parse(JSON.stringify(m.calls)),[{
+  command:'native_analysis_work_timelines',args:{revision:7,reportType:'day',from:'2024-01-01',to:'2024-01-07',
+   organizations:['A'],keys,grouping:'week',selectedNames}
+ }]);
+ assert.equal(m.events.at(-1).detail.reads,0);
+});
+test('work timeline cancellation is delivered even before SQLite reports readiness',async()=>{
+ const pending=[];
+ const sent=[];
+ const window={
+  __TAURI__:{
+   core:{Channel:class{},invoke:(command,args)=>new Promise(resolve=>pending.push({command,args,resolve}))},
+   dialog:{open:async()=>null},
+   event:{emit:async name=>{sent.push(name);}}
+  }
+ };
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../bridge.js'),'utf8'),{window});
+ const controller=new AbortController();
+ const series=window.desktopAPI.nativeWorkTimelines(
+  7,'day','2024-01-01','2024-01-07',['A'],['work:Шины'],null,null,controller.signal
+ );
+ assert.equal(pending[0].command,'native_analysis_work_timelines');
+ controller.abort();
+ assert.deepEqual(sent,[]);
+ pending[0].args.control.onmessage('work-timelines-cancel-7');
+ assert.deepEqual(sent,['work-timelines-cancel-7']);
+ pending[0].resolve([]);
+ await series;
+ pending[0].args.control.onmessage('work-timelines-cancel-obsolete');
+ assert.deepEqual(sent,['work-timelines-cancel-7']);
+});
 test('direct pages carry absolute indices and exact server filters without invented cursors',async()=>{
  const m=mount(),request={revision:7,source:'daily'},options={search:'Работа'},before={from:'2024-01-01',to:'2024-01-31'};
  await m.api.unifiedNameOptionsAtPage(7,'Ёж',6,10);

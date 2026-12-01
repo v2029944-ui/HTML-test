@@ -2,7 +2,7 @@
 use super::*;
 
 const REFERENCE_CHANGES_PAGE_SIZE: i64 = 50;
-use std::{collections::BTreeSet, sync::atomic::AtomicBool};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -114,7 +114,6 @@ fn prepare_reference_values(
     q: &ReferenceChangesRequest,
     s: &AnalysisScope,
 ) -> Result<(), String> {
-    workspace(c, q.revision, s)?;
     analysis_presentation::presentation_functions(c)?;
     periods(c, s, &q.baseline(), 1)?;
     periods(c, s, &q.current(), 2)?;
@@ -226,7 +225,7 @@ fn comparable_organizations(c: &Connection, scope: &AnalysisScope) -> Result<Vec
 }
 
 fn filtered_rows_sql(q: &ReferenceChangesRequest) -> String {
-    format!("SELECT name,org,before,after,delta,percent FROM ref_changes WHERE {CHANGE_KIND_FILTER} AND instr(classic_normalized(name),?2)>0 ORDER BY {}", order(q))
+    format!("SELECT name,org,before,after,delta,percent FROM ref_changes WHERE {CHANGE_KIND_FILTER} AND (?2='' OR instr(classic_normalized(name),?2)>0) ORDER BY {}", order(q))
 }
 
 fn comparison_csv_context(
@@ -279,83 +278,71 @@ fn comparison_csv_context(
     Ok((before, after))
 }
 impl Analytics<'_> {
-    fn reference_scope<T>(
+    pub(crate) fn reference_changes(
         &self,
         q: &ReferenceChangesRequest,
-        run: impl FnOnce(&AnalysisScope) -> Result<T, String>,
-    ) -> Result<T, String> {
-        q.validate()?;
-        let id = self.database.create_organization_filter(q.revision, &q.organizations)?;
-        let result = run(&AnalysisScope {
-            report_type: q.report_type.clone(),
-            organizations: id.clone(),
-            names: None,
-        });
-        let cleanup = self.database.delete_filter(&id);
-        match (result, cleanup) {
-            (Ok(value), Ok(())) => Ok(value),
-            (Err(e), _) | (_, Err(e)) => Err(e),
-        }
+        scope: &AnalysisScope,
+    ) -> Result<ReferenceChangesPage, AnalysisReadError> {
+        self.with_cached_snapshot(
+            q.revision, scope,
+            json!(["reference-changes", q.from, q.to, q.base_from, q.base_to,
+                q.metric, q.percent, q.min_count, q.min_amount]),
+            super::snapshot_cache::SnapshotSize::range("SELECT COUNT(DISTINCT name) FROM temp.ref_values"),
+            |tx| prepare_reference(tx, q, scope),
+            |tx| {
+                let counts=tx.query_row("SELECT coalesce(sum(kind='up'),0),coalesce(sum(kind='down'),0),coalesce(sum(kind='new'),0),coalesce(sum(kind='gone'),0) FROM ref_changes",[],|r|Ok(ReferenceChangeCounts {up:r.get(0)?,down:r.get(1)?,new:r.get(2)?,gone:r.get(3)?}))?;
+                let leader=tx.query_row("SELECT name,org,before,after,delta,percent FROM ref_changes WHERE delta IS NOT NULL ORDER BY abs(delta) DESC,name COLLATE classic_ru,org COLLATE classic_ru,name,org LIMIT 1",[],change_row).optional()?;
+                let comparable=comparable_organizations(&tx,scope)?;
+                let search=analysis_presentation::normalized(&q.search);
+                let (total,searched,significant)=tx.query_row(
+                    &format!("SELECT count(*) FILTER (WHERE {CHANGE_KIND_FILTER}),
+                            count(*), count(*) FILTER (WHERE kind<>'')
+                     FROM ref_changes WHERE ?2='' OR instr(classic_normalized(name),?2)>0"),
+                    params![q.kind,search],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+                )?;
+                let rows=tx.prepare(&(filtered_rows_sql(q)+" LIMIT ?3 OFFSET ?4"))?.query_map(params![q.kind,search,REFERENCE_CHANGES_PAGE_SIZE,i64::from(q.page)*REFERENCE_CHANGES_PAGE_SIZE],change_row)?.collect::<Result<Vec<_>,_>>()?;
+                Ok(ReferenceChangesPage {rows,total,searched,significant,counts,leader,comparable,partial_fallback:q.kind=="significant"&&total>significant})
+            },
+        )
     }
-    pub(super) fn reference_changes(
+    pub(crate) fn reference_changes_print(
         &self,
         q: &ReferenceChangesRequest,
-    ) -> Result<ReferenceChangesPage, String> {
-        self.reference_scope(q,|scope| {
-            let mut conn=self.database.connect()?;let tx=conn.transaction().map_err(err)?;
-            prepare_reference(&tx,q,scope)?;
-            let counts=tx.query_row("SELECT coalesce(sum(kind='up'),0),coalesce(sum(kind='down'),0),coalesce(sum(kind='new'),0),coalesce(sum(kind='gone'),0) FROM ref_changes",[],|r|Ok(ReferenceChangeCounts {up:r.get(0)?,down:r.get(1)?,new:r.get(2)?,gone:r.get(3)?})).map_err(err)?;
-            let leader=tx.query_row("SELECT name,org,before,after,delta,percent FROM ref_changes WHERE delta IS NOT NULL ORDER BY abs(delta) DESC,name COLLATE classic_ru,org COLLATE classic_ru,name,org LIMIT 1",[],change_row).optional().map_err(err)?;
-            let comparable=comparable_organizations(&tx,scope)?;
-            let search=analysis_presentation::normalized(&q.search);
-            let (total,searched,significant)=tx.query_row(
-                &format!("SELECT count(*) FILTER (WHERE {CHANGE_KIND_FILTER}),
-                        count(*), count(*) FILTER (WHERE kind<>'')
-                 FROM ref_changes WHERE instr(classic_normalized(name),?2)>0"),
-                params![q.kind,search],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
-            ).map_err(err)?;
-            let rows=tx.prepare(&(filtered_rows_sql(q)+" LIMIT ?3 OFFSET ?4")).map_err(err)?.query_map(params![q.kind,search,REFERENCE_CHANGES_PAGE_SIZE,i64::from(q.page)*REFERENCE_CHANGES_PAGE_SIZE],change_row).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
-            Ok(ReferenceChangesPage {rows,total,searched,significant,counts,leader,comparable,partial_fallback:q.kind=="significant"&&total>significant})
-        })
-    }
-    pub(super) fn reference_changes_print(
-        &self,
-        q: &ReferenceChangesRequest,
-        cancelled: Arc<AtomicBool>,
+        scope: &AnalysisScope,
+        control: &AnalysisReadControl,
         mut send: impl FnMut(Vec<ReferenceChangeRow>) -> Result<(), String>,
     ) -> Result<Vec<String>, String> {
         const BATCH_SIZE: usize = 128;
-        if cancelled.load(Ordering::Acquire) {
+        if control.is_cancelled() {
             return Err("Печать отменена.".into());
         }
-        self.reference_scope(q, |scope| {
-            let mut conn = self.database.connect()?;
-            let stop = Arc::clone(&cancelled);
-            conn.progress_handler(1000, Some(move || stop.load(Ordering::Acquire)));
-            let tx = conn.transaction().map_err(err)?;
-            prepare_reference(&tx, q, scope)?;
-            let mut stmt = tx.prepare(&filtered_rows_sql(q)).map_err(err)?;
-            let mut rows = stmt.query(params![q.kind, analysis_presentation::normalized(&q.search)]).map_err(err)?;
-            let mut batch = Vec::with_capacity(BATCH_SIZE);
-            while let Some(row) = rows.next().map_err(err)? {
-                if cancelled.load(Ordering::Acquire) {
-                    return Err("Печать отменена.".into());
-                }
-                batch.push(change_row(row).map_err(err)?);
-                if batch.len() == BATCH_SIZE {
-                    send(std::mem::replace(&mut batch, Vec::with_capacity(BATCH_SIZE)))?;
-                }
+        let mut conn = self.database.connect()?;
+        control.install(&conn);
+        let tx = conn.transaction().map_err(err)?;
+        workspace(&tx, q.revision, scope)?;
+        prepare_reference(&tx, q, scope)?;
+        let mut stmt = tx.prepare(&filtered_rows_sql(q)).map_err(err)?;
+        let mut rows = stmt.query(params![q.kind, analysis_presentation::normalized(&q.search)]).map_err(err)?;
+        let mut batch = Vec::with_capacity(BATCH_SIZE);
+        while let Some(row) = rows.next().map_err(err)? {
+            if control.is_cancelled() {
+                return Err("Печать отменена.".into());
             }
-            if !batch.is_empty() {
-                send(batch)?;
+            batch.push(change_row(row).map_err(err)?);
+            if batch.len() == BATCH_SIZE {
+                send(std::mem::replace(&mut batch, Vec::with_capacity(BATCH_SIZE)))?;
             }
-            comparable_organizations(&tx, scope)
-        })
+        }
+        if !batch.is_empty() {
+            send(batch)?;
+        }
+        comparable_organizations(&tx, scope)
     }
 
-    pub(super) fn reference_changes_csv(
+    pub(crate) fn reference_changes_csv(
         &self,
         q: &ReferenceChangesRequest,
+        scope: &AnalysisScope,
         destination: &Path,
     ) -> Result<(), String> {
         if !destination.is_absolute()
@@ -367,34 +354,34 @@ impl Analytics<'_> {
         {
             return Err("Choose an absolute CSV file path".into());
         }
-        self.reference_scope(q,|scope| {
-            let mut conn=self.database.connect()?;let tx=conn.transaction().map_err(err)?;
-            prepare_reference(&tx,q,scope)?;
-            export(destination,|writer| {
-                comparison_csv_context(writer,&tx,q,scope,"Анализируемый период")?;
-                csv_record(writer,&[Cell::Text("Качество данных"),Cell::Text("Изменения в таблице рассчитываются по доступным отчётам, если данные есть за оба интервала. Пропуски не считаются нулём.")])?;
-                csv_record(writer,&[Cell::Text("Показатель строк"),Cell::Text(if q.metric=="amount"{"Сумма"}else{"Количество"})])?;
-                csv_record(writer,&[Cell::Text("Фильтр позиций"),Cell::Text(&q.kind)])?;
-                csv_record(writer,&[Cell::Text("Поиск работ"),Cell::Text(&q.search)])?;
-                csv_record(writer,&[Cell::Text("Сортировка"),Cell::Text(&q.sort)])?;
-                csv_record(writer,&[Cell::Text("Порог изменения, %"),Cell::Number(Some(q.percent))])?;
-                csv_record(writer,&[Cell::Text("Минимальное количество"),Cell::Number(Some(q.min_count))])?;
-                csv_record(writer,&[Cell::Text("Минимальная сумма"),Cell::Number(Some(q.min_amount))])?;
-                csv_record(writer,&[])?;
-                csv_record(writer,&[Cell::Text("Работа"),Cell::Text("Подразделение"),Cell::Text("Было"),Cell::Text("Стало"),Cell::Text("Изменение"),Cell::Text("%")])?;
-                let mut stmt=tx.prepare(&filtered_rows_sql(q)).map_err(err)?;
-                let mut rows=stmt.query(params![q.kind,analysis_presentation::normalized(&q.search)]).map_err(err)?;
-                while let Some(row)=rows.next().map_err(err)? {
-                    let value=change_row(row).map_err(err)?;
-                    csv_record(writer,&[Cell::Text(&value.name),Cell::Text(&value.org),Cell::Number(value.before),Cell::Number(value.after),Cell::Number(value.delta),Cell::Number(value.percent)])?;
-                }
-                Ok(())
-            })
+        let mut conn=self.database.connect()?;let tx=conn.transaction().map_err(err)?;
+        workspace(&tx, q.revision, scope)?;
+        prepare_reference(&tx,q,scope)?;
+        export(destination,|writer| {
+            comparison_csv_context(writer,&tx,q,scope,"Анализируемый период")?;
+            csv_record(writer,&[Cell::Text("Качество данных"),Cell::Text("Изменения в таблице рассчитываются по доступным отчётам, если данные есть за оба интервала. Пропуски не считаются нулём.")])?;
+            csv_record(writer,&[Cell::Text("Показатель строк"),Cell::Text(if q.metric=="amount"{"Сумма"}else{"Количество"})])?;
+            csv_record(writer,&[Cell::Text("Фильтр позиций"),Cell::Text(&q.kind)])?;
+            csv_record(writer,&[Cell::Text("Поиск работ"),Cell::Text(&q.search)])?;
+            csv_record(writer,&[Cell::Text("Сортировка"),Cell::Text(&q.sort)])?;
+            csv_record(writer,&[Cell::Text("Порог изменения, %"),Cell::Number(Some(q.percent))])?;
+            csv_record(writer,&[Cell::Text("Минимальное количество"),Cell::Number(Some(q.min_count))])?;
+            csv_record(writer,&[Cell::Text("Минимальная сумма"),Cell::Number(Some(q.min_amount))])?;
+            csv_record(writer,&[])?;
+            csv_record(writer,&[Cell::Text("Работа"),Cell::Text("Подразделение"),Cell::Text("Было"),Cell::Text("Стало"),Cell::Text("Изменение"),Cell::Text("%")])?;
+            let mut stmt=tx.prepare(&filtered_rows_sql(q)).map_err(err)?;
+            let mut rows=stmt.query(params![q.kind,analysis_presentation::normalized(&q.search)]).map_err(err)?;
+            while let Some(row)=rows.next().map_err(err)? {
+                let value=change_row(row).map_err(err)?;
+                csv_record(writer,&[Cell::Text(&value.name),Cell::Text(&value.org),Cell::Number(value.before),Cell::Number(value.after),Cell::Number(value.delta),Cell::Number(value.percent)])?;
+            }
+            Ok(())
         })
     }
-    pub(super) fn reference_summary_csv(
+    pub(crate) fn reference_summary_csv(
         &self,
         q: &ReferenceChangesRequest,
+        scope: &AnalysisScope,
         destination: &Path,
     ) -> Result<(), String> {
         if !destination.is_absolute()
@@ -406,63 +393,94 @@ impl Analytics<'_> {
         {
             return Err("Choose an absolute CSV file path".into());
         }
-        self.reference_scope(q,|scope| {
-            let mut conn=self.database.connect()?;let tx=conn.transaction().map_err(err)?;
-            prepare_reference_values(&tx,q,scope)?;
-            export(destination,|writer| {
-                let (before,after)=comparison_csv_context(writer,&tx,q,scope,"Сводка доступных данных")?;
-                csv_record(writer,&[Cell::Text("Наблюдаемые итоги анализируемого интервала"),Cell::Text("Все выбранные подразделения"),Cell::Text("Доли от суммы заполненных ячеек")])?;
-                csv_record(writer,&[Cell::Text("Подразделение"),Cell::Text("Сумма"),Cell::Text("Количество"),Cell::Text("Доля суммы, %"),Cell::Text("Сумма / количество"),Cell::Text("Состояние"),Cell::Text(if q.metric=="count" {"Изменение · Количество"} else {"Изменение · Сумма"})])?;
-                let mut statement=tx.prepare("WITH observed AS (
-                    SELECT p.slot,v.org,count(DISTINCT v.report_id) reports,coalesce(sum(x.count),0.0) count,CASE WHEN COUNT(x.row_index)=0 THEN 0 WHEN COUNT(x.amount)=COUNT(x.row_index) THEN SUM(x.amount) END amount,SUM(x.amount) known_amount,
-                           SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) paired_count
-                    FROM an_valid v JOIN an_periods p ON p.start=v.start
-                    LEFT JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org GROUP BY p.slot,v.org)
-                    SELECT f.item,coalesce(o.reports,0),o.count,o.amount,
-                    NOT EXISTS(SELECT 1 FROM an_missing m WHERE m.slot=2 AND m.org=f.item),
-                    (SELECT SUM(coalesce(amount,known_amount)) FROM observed WHERE slot=2),o.known_amount,o.paired_count,
-                    CASE WHEN ?2='count' THEN o.count-b.count
-                         ELSE coalesce(o.amount,o.known_amount)-coalesce(b.amount,b.known_amount) END
-                    FROM analysis_filter_items f LEFT JOIN observed o ON o.org=f.item AND o.slot=2
-                    LEFT JOIN observed b ON b.org=f.item AND b.slot=1 WHERE f.id=?1
-                    ORDER BY (coalesce(o.amount,o.known_amount) IS NULL),coalesce(o.amount,o.known_amount) DESC,f.item COLLATE classic_ru,f.item").map_err(err)?;
-                let mut rows=statement.query(params![scope.organizations,q.metric]).map_err(err)?;
-                while let Some(row)=rows.next().map_err(err)? {
-                    let org:String=row.get(0).map_err(err)?;let available:i64=row.get(1).map_err(err)?;
-                    let strict_amount:Option<f64>=row.get(3).map_err(err)?;
-                    let totals=paired_observed_totals(row.get::<_,Option<f64>>(2).map_err(err)?.unwrap_or(0.),
-                        strict_amount,row.get(6).map_err(err)?,row.get(7).map_err(err)?,available>0)?;
-                    let total=row.get::<_,Option<f64>>(5).map_err(err)?.map(finite).transpose()?;
-                    let share=match (totals.amount,total) {(Some(a),Some(t)) if t>0.=>Some(finite(a/t*100.)?),_=>None};
-                    let complete:bool=row.get(4).map_err(err)?;
-                    let state=if available==0 {"нет данных"} else if strict_amount.is_none() {"частичные данные, есть строки без суммы"} else if complete {"полные периоды"} else {"частичные данные"};
-                    csv_record(writer,&[Cell::Text(&org),Cell::Number(totals.amount),Cell::Number(totals.count),Cell::Number(share),Cell::Number(totals.average),Cell::Text(state),Cell::Number(row.get::<_,Option<f64>>(8).map_err(err)?.map(finite).transpose()?)])?;
-                }
-                let (old,new)=if q.metric=="count" {(before.count,after.count)} else {(before.amount,after.amount)};
-                let delta=old.zip(new).map(|(b,a)|finite(a-b)).transpose()?;
-                csv_record(writer,&[Cell::Text("Итого"),Cell::Number(after.amount),Cell::Number(after.count),
-                    Cell::Number(after.amount.filter(|a|*a>0.).map(|_|100.)),Cell::Number(after.average),Cell::Text(""),Cell::Number(delta)])
-            })
+        let mut conn=self.database.connect()?;let tx=conn.transaction().map_err(err)?;
+        workspace(&tx, q.revision, scope)?;
+        prepare_reference_values(&tx,q,scope)?;
+        export(destination,|writer| {
+            let (before,after)=comparison_csv_context(writer,&tx,q,scope,"Сводка доступных данных")?;
+            csv_record(writer,&[Cell::Text("Наблюдаемые итоги анализируемого интервала"),Cell::Text("Все выбранные подразделения"),Cell::Text("Доли от суммы заполненных ячеек")])?;
+            csv_record(writer,&[Cell::Text("Подразделение"),Cell::Text("Сумма"),Cell::Text("Количество"),Cell::Text("Доля суммы, %"),Cell::Text("Сумма / количество"),Cell::Text("Состояние"),Cell::Text(if q.metric=="count" {"Изменение · Количество"} else {"Изменение · Сумма"})])?;
+            let mut statement=tx.prepare("WITH observed AS (
+                SELECT p.slot,v.org,count(DISTINCT v.report_id) reports,coalesce(sum(x.count),0.0) count,CASE WHEN COUNT(x.row_index)=0 THEN 0 WHEN COUNT(x.amount)=COUNT(x.row_index) THEN SUM(x.amount) END amount,SUM(x.amount) known_amount,
+                       SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) paired_count
+                FROM an_valid v JOIN an_periods p ON p.start=v.start
+                LEFT JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org GROUP BY p.slot,v.org)
+                SELECT f.item,coalesce(o.reports,0),o.count,o.amount,
+                NOT EXISTS(SELECT 1 FROM an_missing m WHERE m.slot=2 AND m.org=f.item),
+                (SELECT SUM(coalesce(amount,known_amount)) FROM observed WHERE slot=2),o.known_amount,o.paired_count,
+                CASE WHEN ?2='count' THEN o.count-b.count
+                     ELSE coalesce(o.amount,o.known_amount)-coalesce(b.amount,b.known_amount) END
+                FROM analysis_filter_items f LEFT JOIN observed o ON o.org=f.item AND o.slot=2
+                LEFT JOIN observed b ON b.org=f.item AND b.slot=1 WHERE f.id=?1
+                ORDER BY (coalesce(o.amount,o.known_amount) IS NULL),coalesce(o.amount,o.known_amount) DESC,f.item COLLATE classic_ru,f.item").map_err(err)?;
+            let mut rows=statement.query(params![scope.organizations,q.metric]).map_err(err)?;
+            while let Some(row)=rows.next().map_err(err)? {
+                let org:String=row.get(0).map_err(err)?;let available:i64=row.get(1).map_err(err)?;
+                let strict_amount:Option<f64>=row.get(3).map_err(err)?;
+                let totals=paired_observed_totals(row.get::<_,Option<f64>>(2).map_err(err)?.unwrap_or(0.),
+                    strict_amount,row.get(6).map_err(err)?,row.get(7).map_err(err)?,available>0)?;
+                let total=row.get::<_,Option<f64>>(5).map_err(err)?.map(finite).transpose()?;
+                let share=match (totals.amount,total) {(Some(a),Some(t)) if t>0.=>Some(finite(a/t*100.)?),_=>None};
+                let complete:bool=row.get(4).map_err(err)?;
+                let state=if available==0 {"нет данных"} else if strict_amount.is_none() {"частичные данные, есть строки без суммы"} else if complete {"полные периоды"} else {"частичные данные"};
+                csv_record(writer,&[Cell::Text(&org),Cell::Number(totals.amount),Cell::Number(totals.count),Cell::Number(share),Cell::Number(totals.average),Cell::Text(state),Cell::Number(row.get::<_,Option<f64>>(8).map_err(err)?.map(finite).transpose()?)])?;
+            }
+            let (old,new)=if q.metric=="count" {(before.count,after.count)} else {(before.amount,after.amount)};
+            let delta=old.zip(new).map(|(b,a)|finite(a-b)).transpose()?;
+            csv_record(writer,&[Cell::Text("Итого"),Cell::Number(after.amount),Cell::Number(after.count),
+                Cell::Number(after.amount.filter(|a|*a>0.).map(|_|100.)),Cell::Number(after.average),Cell::Text(""),Cell::Number(delta)])
         })
     }
 }
 
 impl Storage {
+    pub(crate) fn with_reference_analysis<T, E: From<String>>(
+        &self,
+        q: &ReferenceChangesRequest,
+        run: impl FnOnce(&Analytics<'_>, &AnalysisScope) -> Result<T, E>,
+    ) -> Result<T, E> {
+        q.validate()?;
+        self.with_temporary_analysis_scope(q.revision, &q.report_type, &q.organizations, &[], run)
+    }
+
+    fn with_persistent_reference_scope<T>(
+        &self,
+        q: &ReferenceChangesRequest,
+        run: impl FnOnce(&AnalysisScope) -> Result<T, String>,
+    ) -> Result<T, String> {
+        q.validate()?;
+        let id = self.analysis_filter_create(q.revision, "organizations")?;
+        let result = (|| {
+            self.analysis_filter_append(q.revision, &id, &q.organizations)?;
+            self.analysis_filter_seal(q.revision, &id)?;
+            run(&AnalysisScope {
+                report_type: q.report_type.clone(),
+                organizations: id.clone(),
+                names: None,
+            })
+        })();
+        let cleanup = self.analysis_filter_delete(&id);
+        match (result, cleanup) {
+            (Ok(value), Ok(())) => Ok(value),
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        }
+    }
+
     pub fn reference_changes(
         &self,
         q: &ReferenceChangesRequest,
     ) -> Result<ReferenceChangesPage, String> {
-        self.analysis().reference_changes(q)
+        self.with_persistent_reference_scope(q, |scope| Ok(self.analysis().reference_changes(q, scope)?))
     }
 
     /// Print all matching rows from one snapshot without sending an unbounded IPC response.
     pub fn reference_changes_print(
         &self,
         q: &ReferenceChangesRequest,
-        cancelled: Arc<AtomicBool>,
+        control: &AnalysisReadControl,
         send: impl FnMut(Vec<ReferenceChangeRow>) -> Result<(), String>,
     ) -> Result<Vec<String>, String> {
-        self.analysis().reference_changes_print(q, cancelled, send)
+        self.with_persistent_reference_scope(q, |scope| self.analysis().reference_changes_print(q, scope, control, send))
     }
 
     pub fn reference_changes_csv(
@@ -470,7 +488,7 @@ impl Storage {
         q: &ReferenceChangesRequest,
         destination: &Path,
     ) -> Result<(), String> {
-        self.analysis().reference_changes_csv(q, destination)
+        self.with_persistent_reference_scope(q, |scope| self.analysis().reference_changes_csv(q, scope, destination))
     }
 
     pub fn reference_summary_csv(
@@ -478,7 +496,7 @@ impl Storage {
         q: &ReferenceChangesRequest,
         destination: &Path,
     ) -> Result<(), String> {
-        self.analysis().reference_summary_csv(q, destination)
+        self.with_persistent_reference_scope(q, |scope| self.analysis().reference_summary_csv(q, scope, destination))
     }
 }
 #[cfg(test)]

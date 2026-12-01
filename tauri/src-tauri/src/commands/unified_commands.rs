@@ -1,8 +1,9 @@
 //! Bounded IPC adapters for the canonical interface. Domain methods retain
 //! revision checks, streaming, transaction and source-integrity ownership.
+use crate::native_analysis_queries::cancellable_read;
 use crate::{native_advanced_analysis::AdvancedRequest, storage::*};
 use std::path::Path;
-use tauri::AppHandle;
+use tauri::{ipc::JavaScriptChannelId, AppHandle, Webview};
 
 #[tauri::command]
 pub async fn unified_period_options(
@@ -19,7 +20,7 @@ pub async fn unified_period_options(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 routed_storage.unified_period_options(
                     revision,
@@ -54,7 +55,7 @@ pub async fn unified_name_options(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 let store = routed_storage;
                 if work_picker == Some(true) {
@@ -104,47 +105,42 @@ pub async fn unified_name_options(
 #[tauri::command]
 pub async fn unified_changes_page(
     app: AppHandle,
+    webview: Webview,
     request: AdvancedRequest,
     options: UnifiedChangeOptions,
     after: Option<String>,
     page_index: Option<usize>,
     workspace_token: Option<String>,
-) -> Result<UnifiedChangesPage, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
-            |routed_storage| {
-                if page_index.is_some() && after.is_some() {
-                    return Err("Do not combine a cursor and a page index".into());
-                }
-                let store = routed_storage;
-                request.with_scope(&store, |revision, scope, query, grouping| {
-                    if let Some(index) = page_index {
-                        return store.unified_changes_page_at_page(
-                            revision,
-                            scope,
-                            query,
-                            grouping,
-                            &options,
-                            index,
-                        );
-                    }
-                    store.unified_changes_page(
-                        revision,
-                        scope,
-                        query,
-                        grouping,
-                        &options,
-                        after.as_deref(),
-                    )
-                })
-            },
-        )
+    control: Option<JavaScriptChannelId>,
+) -> Result<UnifiedChangesPage, AnalysisReadError> {
+    cancellable_read(app, webview, control, workspace_token, move |routed_storage, control| {
+        if page_index.is_some() && after.is_some() {
+            return Err("Do not combine a cursor and a page index".into());
+        }
+        let store = routed_storage;
+        request.with_scope(store, |analysis, revision, scope, query, grouping| {
+            let analysis = analysis.with_read_control(control);
+            if let Some(index) = page_index {
+                return analysis.unified_changes_page_at_page(
+                    revision,
+                    scope,
+                    query,
+                    grouping,
+                    &options,
+                    index,
+                );
+            }
+            analysis.unified_changes_page(
+                revision,
+                scope,
+                query,
+                grouping,
+                &options,
+                after.as_deref(),
+            )
+        })
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -172,8 +168,8 @@ pub async fn unified_changes_csv(
                     return Err("Choose an absolute CSV file path".into());
                 }
                 let store = routed_storage;
-                request.with_scope(&store, |revision, scope, query, grouping| {
-                    store.unified_changes_csv(revision, scope, query, grouping, &options, path)
+                request.with_scope(&store, |analysis, revision, scope, query, grouping| {
+                    analysis.unified_changes_csv(revision, scope, query, grouping, &options, path)
                 })
             },
         )
@@ -197,15 +193,15 @@ pub async fn unified_pattern_page(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if page_index.is_some() && after.is_some() {
                     return Err("Do not combine a cursor and a page index".into());
                 }
                 let store = routed_storage;
-                request.with_scope(&store, |revision, scope, query, grouping| {
+                request.with_scope(&store, |analysis, revision, scope, query, grouping| {
                     if let Some(index) = page_index {
-                        return store.unified_pattern_page_at_page(
+                        return analysis.unified_pattern_page_at_page(
                             revision,
                             scope,
                             query,
@@ -216,7 +212,7 @@ pub async fn unified_pattern_page(
                             index,
                         );
                     }
-                    store.unified_pattern_page(
+                    analysis.unified_pattern_page(
                         revision,
                         scope,
                         query,
@@ -248,7 +244,7 @@ pub async fn unified_comparison_page(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if !(1..=50).contains(&limit) {
                     return Err("Comparison page must contain 1..=50 rows".into());
@@ -259,8 +255,8 @@ pub async fn unified_comparison_page(
                     store,
                     before,
                     organization,
-                    |revision, scope, query| {
-                        store.analysis_comparison_page(
+                    |analysis, revision, scope, query| {
+                        analysis.analysis_comparison_page(
                             revision,
                             scope,
                             query,
@@ -292,7 +288,7 @@ pub async fn unified_comparison_window(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if !(1..=50).contains(&limit) {
                     return Err("Comparison page must contain 1..=50 rows".into());
@@ -303,8 +299,8 @@ pub async fn unified_comparison_window(
                     store,
                     before,
                     organization,
-                    |revision, scope, query| {
-                        store.analysis_comparison_window(
+                    |analysis, revision, scope, query| {
+                        analysis.analysis_comparison_window(
                             revision,
                             scope,
                             query,
@@ -324,25 +320,21 @@ pub async fn unified_comparison_window(
 #[tauri::command]
 pub async fn unified_organization_work_window(
     app: AppHandle,
+    webview: Webview,
     request: AdvancedRequest,
     page_index: usize,
     limit: usize,
+    selected_keys: Option<Vec<String>>,
     workspace_token: Option<String>,
-) -> Result<SqlPage<OrganizationWorkValues>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
-            |store| {
-                request.with_range_scope(store, |revision, scope, range, _| {
-                    store.organization_work_window(revision, scope, range, page_index, limit)
-                })
-            },
-        )
+    control: Option<JavaScriptChannelId>,
+) -> Result<SqlPage<OrganizationWorkValues>, AnalysisReadError> {
+    cancellable_read(app, webview, control, workspace_token, move |store, control| {
+        request.with_range_scope(store, |analysis, revision, scope, range, _| {
+            analysis.with_read_control(control)
+                .organization_work_window(revision, scope, range, page_index, limit, selected_keys.as_deref())
+        })
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -359,11 +351,11 @@ pub async fn unified_group_audit_page(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 let store = routed_storage;
-                request.with_range_scope(store, |revision, scope, range, _| {
-                    store.unified_group_audit_page(
+                request.with_range_scope(store, |analysis, revision, scope, range, _| {
+                    analysis.unified_group_audit_page(
                         revision, scope, range, &mode, &search, offset, limit,
                     )
                 })
@@ -561,7 +553,7 @@ pub async fn unified_calendar(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| routed_storage.unified_calendar(revision, year),
         )
     })
@@ -607,8 +599,8 @@ pub async fn unified_group_audit_csv(
             crate::storage::shared_runtime::Access::Read,
             |routed_storage| {
                 let store = routed_storage;
-                request.with_range_scope(store, |revision, scope, range, _| {
-                    store.unified_group_audit_csv(
+                request.with_range_scope(store, |analysis, revision, scope, range, _| {
+                    analysis.unified_group_audit_csv(
                         revision,
                         scope,
                         range,

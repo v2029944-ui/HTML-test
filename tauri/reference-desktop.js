@@ -224,7 +224,7 @@
     let plotWidth = 0;
     new ResizeObserver(([entry]) => {
       const width = entry.contentRect.width;
-      if (width > 0 && width !== plotWidth) window.unifiedOriginal.redrawCharts(native);
+      if (width > 0 && width !== plotWidth) window.unifiedOriginal.redrawCharts(native,true);
       plotWidth = width;
     }).observe(native);
     const sheet = byId('sheet'), header = byId('sharedHeader');

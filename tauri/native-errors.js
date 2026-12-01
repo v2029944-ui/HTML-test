@@ -25,7 +25,15 @@ const rules=[
  [/^no such file or directory\b/i,'Файл не найден. Проверьте, что он не был перемещён или удалён.']
 ];
 const fallback='Операция не выполнена. Проверьте исходные данные и повторите действие.';
+const analysisErrors=Object.freeze({
+ cancelled:'Чтение аналитики отменено.',
+ workspace_changed:'Выбранная база изменилась. Обновите данные и повторите действие.',
+ stale_revision:'Данные изменились. Обновите выбор и повторите действие.',
+ busy:'База данных занята другой операцией. Повторите попытку.',
+ invalid_filter:'Фильтр устарел. Обновите выбор и повторите действие.'
+});
 function userError(error){
+ if(Object.hasOwn(analysisErrors,error?.code))return analysisErrors[error.code];
  const value=typeof error==='string'?error:typeof error?.message==='string'?error.message:'';
  const raw=value.trim().replace(/^(?:Error:\s*)+/i,'');
  for(const [pattern,message] of rules){

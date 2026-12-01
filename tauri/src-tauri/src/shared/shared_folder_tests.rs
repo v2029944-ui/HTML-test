@@ -12,6 +12,82 @@ fn exchange_folder() -> TempDir {
 }
 
 #[test]
+fn measures_a_burst_of_analytics_reads_on_the_windows_smb_runner() {
+    use crate::storage::shared_runtime::{Access, Runtime};
+    use std::time::Instant;
+
+    if std::env::var_os("ANALIZ_TEST_SMB_PARENT").is_none() {
+        return;
+    }
+    let remote = exchange_folder();
+    let local = tempfile::tempdir().unwrap();
+    let checkout = Checkout::open(remote.path(), local.path()).unwrap();
+    checkout.storage.save(json!({
+        "reports": [{"id":"smb-metrics", "type":"day", "start":"2024-02-29", "end":"2024-02-29", "rows":[]}],
+        "settings":{"orgNames":["A","B","C","D"],"groups":[],"catalog":[]}
+    })).unwrap();
+    assert_eq!(checkout.commit().unwrap(), 1);
+    let client = tempfile::tempdir().unwrap();
+    let runtime = Runtime::new(client.path().to_owned()).unwrap();
+    runtime.grant(remote.path().to_owned()).unwrap();
+    let status = runtime.connect(remote.path()).unwrap();
+    let token = Some(status.workspace_token.as_str());
+    let revision = runtime.execute(token, Access::Read, |store| store.revision()).unwrap();
+    let burst = |access| {
+        let started = Instant::now();
+        for _ in 0..15 {
+            assert_eq!(runtime.execute(token, access, |store| store.revision()).unwrap(), revision);
+        }
+        started.elapsed().as_secs_f64() * 1_000.0
+    };
+    let mut strict = Vec::new();
+    let mut cached = Vec::new();
+    for _ in 0..5 {
+        strict.push(burst(Access::Read));
+        cached.push(burst(Access::CachedRead));
+    }
+    strict.sort_by(f64::total_cmp);
+    cached.sort_by(f64::total_cmp);
+    // Write directly so the metric is visible even with libtest capturing
+    // print macros in the existing Windows SMB workflow.
+    writeln!(
+        std::io::stdout(),
+        "SMB_ANALYTICS_READS=15 TRIALS=5 STRICT_MEDIAN_MS={:.3} CACHED_MEDIAN_MS={:.3}",
+        strict[2], cached[2],
+    ).unwrap();
+}
+
+#[test]
+fn cached_checkout_syncs_over_the_shared_folder_and_recovers_from_a_bad_index() {
+    let remote = exchange_folder();
+    let writer = tempfile::tempdir().unwrap();
+    let reader = tempfile::tempdir().unwrap();
+    let publish = |id| {
+        let checkout = Checkout::open(remote.path(), writer.path()).unwrap();
+        checkout.storage.save(json!({
+            "reports": [{"id":id, "type":"day", "start":"2024-02-29", "end":"2024-02-29", "rows":[]}],
+            "settings":{"orgNames":["A","B","C","D"],"groups":[],"catalog":[]}
+        })).unwrap();
+        checkout.commit().unwrap()
+    };
+    for (number, name) in [(1, "first"), (2, "second"), (3, "third")] {
+        assert_eq!(publish(name), number);
+        let index = path(remote.path(), number).with_extension("blocks");
+        assert!(index.is_file());
+        if number == 3 {
+            // The bad block is treated as an optimization failure; the full
+            // snapshot digest must still agree before the update is installed.
+            let mut index_bytes = fs::read(&index).unwrap();
+            index_bytes[0] ^= 1;
+            fs::write(&index, index_bytes).unwrap();
+        }
+        let mut checkout = Checkout::open(remote.path(), reader.path()).unwrap();
+        assert_eq!(checkout.storage.load().unwrap()["reports"][0]["id"], name);
+        checkout.retain(None);
+    }
+}
+
+#[test]
 fn nested_group_edits_sync_between_clients_without_changing_reports() {
     let share = exchange_folder();
     super::super::shared_runtime::tests::verify_nested_group_edits_between_clients(share.path());

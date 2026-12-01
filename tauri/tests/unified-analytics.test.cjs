@@ -40,13 +40,16 @@ function fixture(overrides={}){
  const points=[{start:'2024-01-01',periods:1,missing:0,total:totals},{start:'2024-01-02',periods:1,missing:0,total:totals}];
  const defaults={nativeQualityMatrixPage:async(...args)=>matrixPage(...args),unifiedPeriodOptions:async()=>({rows:[{start:'2024-01-01',end:'2024-01-01'}],min:'2024-01-01',max:'2024-01-02',total_rows:2,next:null}),unifiedNameOptions:async()=>({rows:[{key:'work:W',name:'W',kind:'work'}],next:null,total_rows:1}),nativeAnalysisCompare:async()=>({summary:{before:summary,after:summary},top_count:[],top_amount:[]}),nativeAnalysisOrganizations:async()=>[{org:'A',complete:true,missing:0,total:totals}],nativeAnalysisRanking:async()=>({complete:true,rows:[{key:'work:W',name:'W',kind:'work'}]}),nativeAnalysisTimeline:async()=>({granularity:'period',points}),nativeWorkTimeline:async()=>({key:'work:W',name:'W',kind:'work',granularity:'period',points})};
  const methods={...defaults,...overrides};methods.unifiedNameOptionsAtPage??=(revision,term,index,limit)=>methods.unifiedNameOptions(revision,term,null,limit);
+ // Let existing fixtures describe mock values per key while the chart uses a single IPC.
+ methods.nativeWorkTimelines??=(revision,type,from,to,orgs,keys,grouping,selectedNames)=>Promise.all(
+  keys.map(async key=>({...await methods.nativeWorkTimeline(revision,type,from,to,orgs,null,key,null,grouping,selectedNames),key})));
  const api=new Proxy(methods,{get(target,key){if(key==='load'||key==='save')throw Error('Forbidden full history');if(!(key in target))throw Error('Unexpected API '+key);return (...args)=>{calls.push({key,args});return target[key](...args);};}});
  const originalHelpers={displayDay:date=>date,departmentChartTitle:(n,m)=>n+' / '+m,periodEnd:(start,kind)=>{const d=new Date(start+'T00:00:00Z');if(kind==='week')d.setUTCDate(d.getUTCDate()+6);else if(kind==='month'){d.setUTCMonth(d.getUTCMonth()+1);d.setUTCDate(0);}return d.toISOString().slice(0,10);},displayPeriod:p=>p.start,renderMultiFilter:(id,items,selected,callback)=>multi.set(id,{items,selected,callback})};
  const UI={api,revision:1,snapshot:{revision:1,org_names:['A','B','C','D']},state:{selectedOrganizations:new Set(['A']),selectedMetrics:new Set(['amount','count']),chartMetrics:new Set(['amount','count']),chart:'bar'},$:id=>nodes.get(id),el:(tag,text,cls)=>{const n=new Element(tag,text);n.className=cls;return n;},fmt:n=>Number.isFinite(n)?String(n):'—',notice:(...args)=>notices.push(args),table:(root,metric,caption,headers,rows,options)=>{tables.push({root:root.id,metric,caption,rows,options});root.append(new Element('table',rows.map(r=>r.join('|')).join('\n')));},drawChart:(...args)=>draws.push(args),drawDepartments:(...args)=>draws.push(args),setPeriodInput:(id,kind,date)=>{const node=nodes.get(id);node.dataset.periodType=kind;if(date!==undefined)node.value=date;},range:(kind,from,to,source)=>from&&from<=to?{type:source==='daily'?'day':kind,displayType:kind,source,from,to}:null,publishScope:s=>published.push(s),onSnapshot:fn=>snapshotHook=fn,onView:(view,fn)=>viewHook=fn};
  const window={unifiedUI:UI,unifiedOriginal:originalHelpers,nativePeriodSelection:{fromIsoDate:date=>date,normalize:(_kind,date)=>date},print:()=>prints++};
- vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window});
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window,AbortController});
  vm.runInNewContext(coverageScript,{window,Date,Map,Set});
- vm.runInNewContext(script,{window,document:{querySelectorAll:selector=>selector==='[data-chart]'?buttons:[]},Date,Map,Set,setTimeout,clearTimeout});window.unifiedAnalytics.init();
+ vm.runInNewContext(script,{window,document:{querySelectorAll:selector=>selector==='[data-chart]'?buttons:[]},Date,Map,Set,AbortController,AbortSignal,setTimeout,clearTimeout});window.unifiedAnalytics.init();
  return {UI,window,nodes,buttons,draws,tables,published,multi,calls,notices,get prints(){return prints;},bootstrap:async()=>{await snapshotHook(UI.snapshot);await settle();},invalidate:()=>snapshotHook(null)};
 }
 test('dashboard uses bounded aggregates, publishes exact selected names, and prints the captured SQL summary',async()=>{
@@ -146,7 +149,7 @@ test('bounded selected chart rows can seek by offset without fetching intermedia
  await f.bootstrap();await f.window.unifiedAnalytics.applyReferenceScope({...f.published.at(-1),metric:'amount',overviewMode:'single',allNames:false,nameRows:entries});
  f.nodes.get('advancedAnalytics').open=true;f.nodes.get('advancedAnalytics').dispatch('toggle');await settle();
  const entry=attached.findLast(x=>x.root.id==='chartsContainer');assert.ok(entry);assert.equal(entry.options.direct,true);assert.equal(entry.options.size,8);assert.equal(entry.options.total,24);
- const before=f.calls.length;await entry.options.go(2);assert.deepEqual(f.calls.slice(before).filter(c=>c.key==='nativeWorkTimeline').map(c=>c.args[6]),entries.slice(16).map(r=>r.key));assert.equal(attached.at(-1).options.index,2);
+ const before=f.calls.length;await entry.options.go(2);assert.deepEqual(f.calls.slice(before).filter(c=>c.key==='nativeWorkTimelines').map(c=>Array.from(c.args[5])),[entries.slice(16).map(r=>r.key)]);assert.equal(attached.at(-1).options.index,2);
 });
 test('incomplete coverage remains visible and opens a missing-org/day matrix',async()=>{
  const complete={complete:true,periods:1,missing:0,total:{count:2,amount:20,average:10},available_reports:1,available_total:{count:2,amount:20,average:10},invalid_reports:0,duplicate_issues:0,overlap_issues:0,import_warning_reports:0};
@@ -660,6 +663,27 @@ test('all-work dynamics requests identities for both namesakes and itemizes the 
  assert.deepEqual(Array.from(table.rows,row=>Array.from(row)),[
   ['Итого по выбранным работам','150'],['Ремонт (группа)','100'],['Ремонт (работа)','40'],['Уборка','10'],
  ]);
+});
+
+test('a chart table with ten works sends one ordered batch per page', async()=>{
+ const entries=Array.from({length:10},(_,i)=>({key:'work:W'+i,name:'W'+i,kind:'work'}));
+ const points=[{start:'2024-01-02',missing:0,has_activity:true,total:{count:1,amount:10,average:10}}];
+ const timeline={granularity:'period',points};
+ const f=fixture({
+  unifiedNameOptionsAtPage:async()=>({rows:entries,total_rows:entries.length}),
+  nativeAnalysisTimeline:async()=>timeline,
+  nativeWorkTimelines:async(_revision,_type,_from,_to,_organizations,keys)=>keys.map(key=>({...timeline,key})),
+ });
+ await f.bootstrap();
+ await f.window.unifiedAnalytics.applyReferenceScope({...f.published.at(-1),allNames:true,nameRows:[],metric:'amount'});
+ const start=f.calls.length;
+ f.buttons.find(button=>button.dataset.chart==='table').dispatch('click');
+ await settle();
+ const reads=f.calls.slice(start).filter(call=>['nativeWorkTimelines','nativeWorkTimeline'].includes(call.key));
+ assert.equal(reads.length,1);
+ assert.equal(reads[0].key,'nativeWorkTimelines');
+ assert.deepEqual(Array.from(reads[0].args[5]),entries.map(entry=>entry.key));
+ assert.equal(f.tables.findLast(entry=>entry.root==='dataTable').rows.length,11);
 });
 test('detailed overview distinguishes namesakes and neutralizes sub-precision changes on screen and in print',async()=>{
  const period=amount=>({complete:true,periods:1,missing:0,total:{amount,count:1,average:amount}});

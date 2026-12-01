@@ -68,7 +68,7 @@ fn partial_date_ranges_compare_loaded_reports_in_tables_and_csv() {
         let work = &changes.rows[0];
         assert_eq!((work.before, work.after, work.delta, work.percent), (Some(20.), Some(30.), Some(10.), Some(50.)), "{label}");
         let query = ComparisonQuery { before:q.baseline(), after:q.current(), percent:0., min_count:0., min_amount:0. };
-        store.analysis().reference_scope(&q, |scope| {
+        store.with_persistent_reference_scope(&q, |scope| {
             let dashboard = store.analysis_comparison_dashboard(revision, scope, &query)?;
             assert_eq!(dashboard.summary.amount.as_ref().map(|value| value.delta), Some(10.), "{label}");
             assert_eq!(dashboard.top_amount[0].amount.as_ref().map(|value| value.delta), Some(10.), "{label}");
@@ -214,8 +214,7 @@ fn independent_unequal_intervals_keep_partial_changes_and_real_works() {
     let q = request(revision);
     let result = store.reference_changes(&q).unwrap();
     let (current, baseline) = store
-        .analysis()
-        .reference_scope(&q, |scope| {
+        .with_persistent_reference_scope(&q, |scope| {
             Ok((
                 store.analysis_range_summary(revision, scope, &q.current())?,
                 store.analysis_range_summary(revision, scope, &q.baseline())?,
@@ -510,7 +509,7 @@ fn comparable_sample_and_totals_match_overview_changes_comparison_and_exports() 
         let after = if missing_current { 10000. } else { 20000. };
         assert_eq!((incomplete.before,incomplete.after,incomplete.delta),(Some(before),Some(after),Some(after-before)));
         let query=ComparisonQuery{before:q.baseline(),after:q.current(),percent:0.,min_count:0.,min_amount:0.};
-        store.analysis().reference_scope(&q,|scope| {
+        store.with_persistent_reference_scope(&q,|scope| {
             let overview=store.analysis_comparison_dashboard(revision,scope,&query)?;
             let before=store.analysis_organization_page(revision,scope,&q.baseline(),None,50)?;
             let after=store.analysis_organization_page(revision,scope,&q.current(),None,50)?;
@@ -522,7 +521,7 @@ fn comparable_sample_and_totals_match_overview_changes_comparison_and_exports() 
             Ok(())
         }).unwrap();
         let mut sample=q.clone();sample.organizations=changes.comparable.clone();
-        store.analysis().reference_scope(&sample,|scope| {
+        store.with_persistent_reference_scope(&sample,|scope| {
             let comparison=store.analysis_comparison_dashboard(revision,scope,&query)?;
             let window=store.analysis_comparison_window(revision,scope,&query,None,0,50)?;
             let before=if zero_base{0.}else{90.};
@@ -551,7 +550,7 @@ fn disjoint_organizations_keep_aggregate_comparison_without_per_organization_del
     let dir=tempdir().unwrap();let store=Storage::new(dir.path().into()).unwrap();
     let revision=prepare(&store,vec![json!({"id":"base","type":"day","start":"2024-01-01","end":"2024-01-01","organizations":["A","B"],"rows":[row("A","Work",1.,10.),row("B","Work",2.,20.)]}),json!({"id":"current","type":"day","start":"2024-01-10","end":"2024-01-10","organizations":["Empty","D"],"rows":[row("Empty","Work",3.,30.),row("D","Work",4.,40.)]})]);
     let mut q=request(revision);q.to=q.from.clone();q.organizations=vec!["A".into(),"B".into(),"Empty".into(),"D".into()];
-    store.analysis().reference_scope(&q, |scope| {
+    store.with_persistent_reference_scope(&q, |scope| {
         let ranges = ComparisonQuery {before:q.baseline(), after:q.current(), percent:0., min_count:0., min_amount:0.};
         let summary = store.analysis_comparison_dashboard_with_leaders(revision, scope, &ranges, true)?;
         for leaders in [&summary.amount_leaders, &summary.count_leaders] {
@@ -573,7 +572,7 @@ fn all_work_summary_and_changes_are_explicitly_separate_from_selected_detail_gro
     let revision=prepare(&store,vec![report("base","2024-01-01",json!([row("A","Work",1.,10.),row("A","Other",9.,90.),row("A","Independent",100.,1000.)])),report("now","2024-01-10",json!([row("A","Work",2.,20.),row("A","Other",18.,180.),row("A","Independent",200.,2000.)]))]);
     let mut q=request(revision);q.to=q.from.clone();q.organizations=vec!["A".into()];
     let changes=store.reference_changes(&q).unwrap();assert_eq!(changes.rows.iter().map(|row|row.before.unwrap()).sum::<f64>(),1100.);assert_eq!(changes.rows.iter().map(|row|row.after.unwrap()).sum::<f64>(),2200.);
-    store.analysis().reference_scope(&q,|scope| {
+    store.with_persistent_reference_scope(&q,|scope| {
         let filter=store.analysis_filter_create(revision,"names")?;store.analysis_filter_append(revision,&filter,&["Combined".into()])?;store.analysis_filter_seal(revision,&filter)?;
         let selected=AnalysisScope{report_type:scope.report_type.clone(),organizations:scope.organizations.clone(),names:Some(filter.clone())};
         let query=ComparisonQuery{before:q.baseline(),after:q.current(),percent:0.,min_count:0.,min_amount:0.};
@@ -615,10 +614,10 @@ fn print_streams_the_complete_sorted_filter_from_one_snapshot_in_bounded_batches
     q.sort = "delta".into();
     q.search = "позиц".into();
 
-    let cancelled = Arc::new(AtomicBool::new(false));
+    let control = AnalysisReadControl::default();
     let mut names = Vec::new();
     let mut sizes = Vec::new();
-    let sample = store.reference_changes_print(&q, Arc::clone(&cancelled), |rows| {
+    let sample = store.reference_changes_print(&q, &control, |rows| {
         sizes.push(rows.len());
         names.extend(rows.into_iter().map(|r| r.name));
         Ok(())
@@ -627,21 +626,21 @@ fn print_streams_the_complete_sorted_filter_from_one_snapshot_in_bounded_batches
     assert_eq!(sizes, [128, 128, 128, 128, 128, 128, 128, 128, 128, 49]);
     assert_eq!(names, (0..1201).rev().map(|i| format!("Позиция {i:04}")).collect::<Vec<_>>());
 
-    let error = store.reference_changes_print(&q, Arc::clone(&cancelled), |_| Err("Channel closed".into())).unwrap_err();
+    let error = store.reference_changes_print(&q, &control, |_| Err("Channel closed".into())).unwrap_err();
     assert_eq!(error, "Channel closed");
     let c = store.connect().unwrap();
     assert_eq!(c.query_row("SELECT count(*) FROM analysis_filters", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     assert_eq!(store.revision().unwrap(), revision);
     let mut received = 0;
-    assert!(store.reference_changes_print(&q, Arc::clone(&cancelled), |rows| {
+    assert!(store.reference_changes_print(&q, &control, |rows| {
         received += rows.len();
-        cancelled.store(true, Ordering::Release);
+        control.cancel();
         Ok(())
     }).is_err());
     assert_eq!(received, 128);
-    cancelled.store(false, Ordering::Release);
+    let control = AnalysisReadControl::default();
     q.revision -= 1;
-    assert!(store.reference_changes_print(&q, Arc::clone(&cancelled), |_| panic!("stale revision emitted rows")).is_err());
+    assert!(store.reference_changes_print(&q, &control, |_| panic!("stale revision emitted rows")).is_err());
 }
 
 #[test]
@@ -724,7 +723,7 @@ fn incomplete_intervals_do_not_certify_new_or_gone_works() {
     let csv = fs::read_to_string(csv).unwrap();
     assert!(csv.contains(r#""New";"A";"";"30";"";"""#), "{csv}");
     let mut printed = Vec::new();
-    store.reference_changes_print(&q, std::sync::Arc::new(AtomicBool::new(false)), |rows| {
+    store.reference_changes_print(&q, &AnalysisReadControl::default(), |rows| {
         printed.extend(rows);
         Ok(())
     }).unwrap();

@@ -2,7 +2,7 @@
 use crate::storage::{
     GroupTreeEdit, ManagementReceipt, UnifiedCatalogReceipt, UnifiedManagementPage, UnifiedSettingsReview,
 };
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 fn group_handle(value: Option<String>) -> Result<Option<i64>, String> {
     value
@@ -242,27 +242,35 @@ pub async fn unified_groups_import(
     source: String,
     hash: String,
     confirmed: bool,
-    backup: Option<String>,
     workspace_token: Option<String>,
-) -> Result<ManagementReceipt, String> {
+) -> Result<GroupsImportReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let recovery_root = app.path().app_local_data_dir().map_err(|error| error.to_string())?
+            .join("group-import-backups");
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
             crate::storage::shared_runtime::Access::Write,
             |routed_storage| {
-                routed_storage.unified_groups_import_with_backup(
+                let (receipt, recovery_path) = routed_storage.unified_groups_import_with_recovery(
                     revision,
                     std::path::Path::new(&source),
                     &hash,
                     confirmed,
-                    backup.as_deref().map(std::path::Path::new),
-                )
+                    &recovery_root,
+                )?;
+                Ok(GroupsImportReceipt { receipt, recovery_path })
             },
         )
     })
     .await
     .map_err(|e| e.to_string())?
+}
+#[derive(serde::Serialize)]
+pub struct GroupsImportReceipt {
+    #[serde(flatten)]
+    receipt: ManagementReceipt,
+    recovery_path: Option<std::path::PathBuf>,
 }
 #[tauri::command]
 pub async fn unified_groups_export(
