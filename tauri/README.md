@@ -2,13 +2,13 @@
 
 Основная платформа — Windows x64, Tauri 2 и системный WebView2. Личные данные хранятся в SQLite в папке «Документы/Анализ работ». При подключении к общей папке компьютеры обмениваются проверенными снимками отчётов. Корневой [`index.html`](../index.html) используется при подготовке интерфейса Tauri.
 
-## Выпуск 1.13.4 для Windows x64
+## Выпуск 1.13.5 для Windows x64
 
-[Скачать установщик](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.4/Analiz-rabot-Tauri-Windows-x64-setup.exe) · [Подпись](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.4/Analiz-rabot-Tauri-Windows-x64-setup.exe.sig) · [Изменения в версии 1.13.4](https://github.com/v2029944-ui/HTML-test/releases/tag/tauri-v1.13.4)
+[Скачать установщик](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.5/Analiz-rabot-Tauri-Windows-x64-setup.exe) · [Подпись](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.5/Analiz-rabot-Tauri-Windows-x64-setup.exe.sig) · [Изменения в версии 1.13.5](https://github.com/v2029944-ui/HTML-test/releases/tag/tauri-v1.13.5)
 
-Перед обновлением сохраните резервную копию SQLite в настройках установленной версии. Если у сотрудников общая база, обновите приложение на каждом компьютере. Обновление до 1.13.4 доступно через «Настройки → Проверить обновления». [План разработки и оставшиеся задачи](https://github.com/v2029944-ui/HTML-test/issues/79).
+Перед обновлением сделайте резервную копию SQLite. Если используется общая база, обновите приложение на каждом компьютере. Обновление до 1.13.5 доступно через «Настройки → Проверить обновления». [План разработки и оставшиеся задачи](https://github.com/v2029944-ui/HTML-test/issues/79).
 
-При открытии базы 1.13.4 пропускает уже проиндексированные отчёты. Исправлены расчёты по неполным данным, добавлены раскрываемые группы в фильтре, а подробная аналитика доступна внизу «Сводки». [Полное описание изменений](release-notes/1.13.4.md).
+Структуру Excel выбирают по двум таблицам-примерам. При сохранении из Excel отображается прогресс. Поиск работ и страницы длинных отчётов загружаются быстрее. [Полное описание изменений](release-notes/1.13.5.md).
 
 ## Общая база сотрудников
 
@@ -76,6 +76,6 @@ npm --prefix tauri run build:windows -- -- --locked
 - Workflow [`Tauri signed Windows release`](../.github/workflows/tauri-signed-release.yml) сначала проверяет ключи без публикации; новый релиз требует отдельного ручного `workflow_dispatch`, новой версии, заметок и успешного Windows CI точного SHA. [Инструкция](../docs/SIGNED_UPDATES.md).
 - Используйте отдельный уникальный тег для каждого выпуска. [Порядок выпуска](../docs/RELEASE_POLICY.md).
 
-## Проверка версии 1.13.4
+## Проверка версии 1.13.5
 
-[Windows CI на коммите выпуска](https://github.com/v2029944-ui/HTML-test/actions/runs/46417656110) и [подписанный релизный workflow](https://github.com/v2029944-ui/HTML-test/actions/runs/46423332389) проверили установленное приложение с WebView2, импорт синтетического Excel, SQLite и обмен через Windows SMB. Рабочие книги и сетевой сервер пользователей требуют отдельной приёмки. [Открытые задачи](https://github.com/v2029944-ui/HTML-test/issues/79) · [Все выпуски](https://github.com/v2029944-ui/HTML-test/releases).
+Windows CI на синтетических книгах и изолированных базах проверил Excel, SQLite, SMB и установленный WebView2. Подписанный релизный прогон проверил подпись, манифест и запуск именно опубликованного установщика. [Windows CI](https://github.com/v2029944-ui/HTML-test/actions/runs/46578411699) · [Подписанный выпуск](https://github.com/v2029944-ui/HTML-test/actions/runs/46582791136) · [Все выпуски](https://github.com/v2029944-ui/HTML-test/releases).
