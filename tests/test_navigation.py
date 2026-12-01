@@ -57,6 +57,37 @@ class Navigation(unittest.TestCase):
                         for node in self.page.locator(selector).all():
                             b=node.bounding_box();self.assertGreaterEqual(b['x'],0);self.assertLessEqual(b['x']+b['width'],width+1)
                     self.page.locator('#managementNav').evaluate('(node)=>node.open=false')
+    def test_chart_redraw_depends_on_width(self):
+        self.page.evaluate('window.appReady')
+        self.page.evaluate("""() => {
+            const plot = document.createElement('div');
+            plot.className = 'metric-plot';
+            plot.id = 'resizeTestChart';
+            plot.style.width = '80vw';
+            document.body.append(plot);
+            const periods = rangePeriods('day', '2026-10-12', '2026-10-13');
+            drawChart(periods, new Set(['A']), 'count', plot, {
+                categories: ['Работа'], chart: 'line',
+                data: periods.map(() => new Map([['Работа', {count: 2}]]))
+            });
+        }""")
+        original_plot = self.page.locator('#resizeTestChart svg').element_handle()
+
+        def resize(width, height):
+            self.page.evaluate("""() => {
+                window.chartResizeSettled = new Promise(resolve => {
+                    window.addEventListener('resize', () => setTimeout(resolve, 150), {once: true});
+                });
+            }""")
+            self.page.set_viewport_size({'width': width, 'height': height})
+            self.page.evaluate('window.chartResizeSettled')
+
+        resize(390, 720)
+        self.assertTrue(original_plot.evaluate('node => node.isConnected'))
+        resize(430, 720)
+        self.assertFalse(original_plot.evaluate('node => node.isConnected'))
+        self.assertEqual(self.page.locator('#resizeTestChart svg').count(), 1)
+
     def test_unavailable_navigation_storage_does_not_block_views(self):
         self.page.evaluate("()=>{Storage.prototype.setItem=()=>{throw Error('blocked')};Storage.prototype.getItem=()=>{throw Error('blocked')}}")
         open_view(self.page,'storage');self.assertEqual(self.page.locator('.view.active').get_attribute('id'),'storage')
