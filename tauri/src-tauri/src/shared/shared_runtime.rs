@@ -363,11 +363,12 @@ impl Runtime {
             checkout.storage.install_local_config(config)?;
         }
         self.save_selection(&selection)?;
-        checkout.retain(None);
         state.grants.remove(grant);
         state.selection = selection;
         state.retention_warning = None;
         *self.sessions.lock().map_err(err)? = checkout.storage.folder_import_cancellation();
+        drop(state.checkout.take());
+        checkout.retain(None);
         state.checkout = Some(checkout);
         state.available = true;
         state.error = None;
