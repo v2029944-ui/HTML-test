@@ -109,6 +109,18 @@ test('a completed short read never flashes a notification',async()=>{
  assert.equal(ui.ids.appActivity.hidden,true);assert.equal(ui.main.attributes['aria-busy'],'false');
 });
 
+test('the indicator names the active stage and removes it when that request finishes',async()=>{
+ const ui=setup();ui.loadBridge();ui.loadStatus();
+ const prepare=ui.window.desktopAPI.nativeAnalysisIndexPage(1,'day');
+ const picker=ui.window.desktopAPI.unifiedWorkPickerAtPage(1,'',0);
+ ui.runTimers();
+ assert.equal(ui.ids.appActivityText.textContent,'Подготавливаем отчёты для анализа…');
+ ui.pending[0].resolve({});await prepare;
+ assert.equal(ui.ids.appActivityText.textContent,'Загружаем работы и группы…');
+ ui.pending[1].resolve({});await picker;
+ assert.equal(ui.ids.appActivity.hidden,true);
+});
+
 test('the active report describes the work and stays busy after IPC until rendering finishes',async()=>{
  const ui=setup();
  for(const id of ['refNative','chartsContainer','regularityResults'])ui.ids[id]=ui.document.createElement('div');

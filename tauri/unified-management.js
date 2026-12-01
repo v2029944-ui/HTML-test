@@ -60,7 +60,14 @@ function init(){
  function lock(){for(const n of controls){if(n.isConnected===false){controls.delete(n);continue;}n.disabled=busy||revision===null||n.dataset.needsSelection==='true';}for(const p of pages){p.prev.disabled=busy||revision===null||p.loading||!p.offset;p.next.disabled=busy||revision===null||p.loading||p.offset+LIMIT>=p.total;}updateRemovalControls();$('saveOrganizations').disabled=busy||revision===null||!organizationDirty;}
  function bind(id,run,event='click'){const n=$(id);if(!n)return;controls.add(n);n.addEventListener(event,run);}
  function guard(run){return async()=>{if(busy||!valid(revision))return;busy=true;lock();try{await run(revision);}catch(e){fail(e);}finally{busy=false;lock();}};}
- async function mutate(expected,run,message){if(!valid(expected))throw Error('База изменилась. Обновите данные.');const result=await run();resetEditor(false);revision=null;for(const p of pages)clear(p);try{await U.refresh();}catch(e){U.notice(message+' Не удалось обновить рабочую область. '+(e?.message||String(e)),true);return result;}U.notice(message+((result?.cleanup_warning||result?.cleanup_error)?' Не удалось удалить временные данные редактора.':''));return result;}
+ async function mutate(expected,run,message){
+  if(!valid(expected))throw Error('База изменилась. Обновите данные.');
+  const result=await run(),completed=typeof message==='function'?message(result):message;
+  resetEditor(false);revision=null;for(const p of pages)clear(p);
+  try{await U.refresh();}catch(e){U.notice(completed+' Не удалось обновить рабочую область. '+(e?.message||String(e)),true);return result;}
+  U.notice(completed+((result?.cleanup_warning||result?.cleanup_error)?' Не удалось удалить временные данные редактора.':''));
+  return result;
+ }
  function pager(root,prefix){const bar=el('div',null,'change-pagination'),prev=button('← Предыдущая',()=>load(p,p.offset-LIMIT)),label=el('span','','muted small'),next=button('Следующая →',()=>load(p,p.offset+LIMIT));bar.append(prev,label,next);window.sqlRowScroll?.retire(prev,next);root.append(bar);const p={prefix,root:null,prev,next,label,offset:0,total:0,ticket:0,loading:false,query:()=>'',kind:'works',group:()=>null,render:()=>{}};pages.add(p);return p;}
  function existingPager(prefix,root){const p={prefix,root,prev:$(prefix+'Prev'),next:$(prefix+'Next'),label:$(prefix+'Page'),offset:0,total:0,ticket:0,loading:false,query:()=>'',kind:'works',group:()=>null,render:()=>{}};window.sqlRowScroll?.retire(p.prev,p.next);p.prev.addEventListener('click',()=>load(p,p.offset-LIMIT));p.next.addEventListener('click',()=>load(p,p.offset+LIMIT));pages.add(p);return p;}
  const auditError=$('groupAuditError');
@@ -745,9 +752,20 @@ function init(){
  };
  catalogPanel.addEventListener('toggle',()=>{if(catalogPanel.open)void load(catalog,catalog.offset);});
  function file(id,run){const n=$(id);if(!n)return;controls.add(n);n.addEventListener('click',event=>{event.preventDefault();return guard(run)();});}
- file('importGroups',async expected=>{const source=await api.chooseGroupsImport();if(!source)return;const review=await api.unifiedGroupsPreview(expected,source);if(!valid(expected))throw Error('База изменилась. Повторите импорт.');const question='Заменить текущие группы? Групп: '+review.groups+', работ: '+review.works+'.'+(review.requires_backup?' Сначала будет создана проверенная копия SQLite.':'');if(!await confirmAction(expected,question,{
-  title:'Заменить текущие группы?',filename:source.split(/[\\/]/).pop(),description:'В файле групп: '+review.groups+', работ: '+review.works+'. Текущий список групп будет заменён.'+(review.requires_backup?' Сначала будет создана проверенная копия SQLite.':''),primary:'Заменить группы',danger:true
- }))return;let backup;if(review.requires_backup){backup=await api.chooseSqliteBackupPath('analiz-before-group-import.sqlite3');if(!backup)return;}await mutate(expected,()=>review.requires_backup?api.unifiedGroupsImport(expected,source,review.hash,true,backup):api.unifiedGroupsImport(expected,source,review.hash,true),'Группы импортированы.');});
+ file('importGroups',async expected=>{
+  const source=await api.chooseGroupsImport();if(!source)return;
+  const review=await api.unifiedGroupsPreview(expected,source);
+  if(!valid(expected))throw Error('База изменилась. Повторите импорт.');
+  const recovery=review.requires_backup?' Приложение автоматически сохранит данные для восстановления.':'';
+  const question='Заменить текущие группы? Групп: '+review.groups+', работ: '+review.works+'.'+recovery;
+  if(!await confirmAction(expected,question,{
+   title:'Заменить текущие группы?',filename:source.split(/[\\/]/).pop(),
+   description:'В файле групп '+review.groups+', работ '+review.works+'. Текущий список групп будет заменён.'+recovery,
+   primary:'Заменить группы',danger:true
+  }))return;
+  await mutate(expected,()=>api.unifiedGroupsImport(expected,source,review.hash,true),
+   result=>'Группы импортированы.'+(result?.recovery_path?' Файл для восстановления — '+result.recovery_path:''));
+ });
  bind('exportGroups',guard(async expected=>{const destination=await api.chooseGroupsExport();if(!destination)return;if(!valid(expected))throw Error('База изменилась. Повторите экспорт.');await api.unifiedGroupsExport(expected,destination);U.notice('Группы сохранены.');}));
  file('catalogFile',async expected=>{const source=await api.chooseXlsx();if(!source)return;const review=await api.unifiedCatalogPreview(expected,source);if(!valid(expected))throw Error('База изменилась. Повторите импорт.');if(!await confirmAction(expected,'Добавить услуги из Excel? Найдено: '+review.catalog+'.'))return;await mutate(expected,()=>api.unifiedCatalogApply(expected,source,review.hash,true),'Справочник добавлен.');});
  function organizationDraftChanged(){

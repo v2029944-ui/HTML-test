@@ -515,16 +515,20 @@ test('removing the sole root subtree uses the confirmed choice without opening a
  assert.deepEqual(m.writes,[[7,{kind:'delete',group:'r',delete_descendants:true,confirmed:true}]]);
 });
 
-test('import replacement requires a chosen SQLite backup when the preview requests it', async()=>{
+test('import replacement keeps confirmation and uses automatic recovery without a backup picker', async()=>{
  const m=mount();m.snapshot(7);m.setSource('/new-groups.json');
  m.api.unifiedGroupsPreview=async()=>({hash:'hash',groups:3,works:5,requires_backup:true});
+ const importGroups=m.api.unifiedGroupsImport;
+ m.api.unifiedGroupsImport=async(...args)=>({...await importGroups(...args),recovery_path:'/private/groups.json'});
+ m.setConfirm(false);
  await m.nodes.importGroups.fire();
- assert.match(m.questions.at(-1),/проверенная копия SQLite/);
- assert.deepEqual(m.pickers,['backup']);
+ assert.match(m.questions.at(-1),/автоматически сохранит данные для восстановления/);
  assert.equal(m.writes.length,0);
- m.setBackup('/before.sqlite3');
+ m.setConfirm(true);
  await m.nodes.importGroups.fire();
- assert.deepEqual(m.writes,[['import',7,'/new-groups.json','hash',true,'/before.sqlite3']]);
+ assert.deepEqual(m.pickers,[]);
+ assert.deepEqual(m.writes,[['import',7,'/new-groups.json','hash',true]]);
+ assert.match(m.messages.at(-1)[0],/Группы импортированы.+private\/groups\.json/);
 });
 
 test('identical service names expose only scoped edit and deletion of a single exact catalog record',async()=>{
