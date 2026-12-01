@@ -20,6 +20,7 @@ function rangeCaption(lo,hi,includeYear=true){
 const duration=(lo,hi)=>{const n=size(lo,hi);return n+' '+({one:'день',few:'дня',many:'дней',other:'дня'}[plural.select(n)])+' · дата «По» включительно';};
 const today=()=>{const d=new Date();return C.dateAt(d.getFullYear(),d.getMonth(),d.getDate());};
 let initialized=false,scope=null,revision=null,snapshot=null,latestDay=null,lastTicket=0,latestType=null,userDates=false,syncFields=null;
+let refreshOpenWorkPicker=null;
 let workspaceKey=null;
 let orgs=new Set(),orgNames=[],allOrgs=true,allNames=true,nameRows=new Map(),nameCount=0,metric='amount',workCounts=null;
 let workCountTicket=0,workCountNotice='';
@@ -311,12 +312,16 @@ function chooseWorks(anchor){
  const limit=50,entries=new WeakMap(),omission=make('p');
  let branchId=0,searchTimer=null;
  const dialog=box.closest('dialog');
- const current=()=>box.isConnected&&dialog?.open!==false&&opened===snapshot;
+ const open=()=>box.isConnected&&dialog?.open!==false;
+ const current=()=>open()&&opened===snapshot;
  function cancelSearch(){
   ++ticket;
   if(searchTimer!==null){clearTimeout(searchTimer);searchTimer=null;}
  }
- dialog?.addEventListener?.('close',cancelSearch,{once:true});
+ dialog?.addEventListener?.('close',()=>{
+  cancelSearch();
+  if(refreshOpenWorkPicker===onSnapshotChange)refreshOpenWorkPicker=null;
+ },{once:true});
  let countTicket=0;
  const update=()=>{
   const mine=++countTicket;
@@ -336,6 +341,30 @@ function chooseWorks(anchor){
  const clear=button('Снять выбор',()=>{if(query.value.trim()&&!everything){for(const row of rows)selected.delete(row.key);}else{everything=false;selected.clear();}updateSelection();});
  actions.append(all,clear);
  const apply=button('Применить',()=>{if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}close(box);setWorks(everything,selected,false,true);});window.referenceDesktop.setDialogApply(apply);
+ function statusLine(text){
+  const message=make('p',text);
+  message.setAttribute('role','status');
+  return message;
+ }
+ function showStatus(text,action){
+  window.sqlRowScroll.reset(list);
+  list.replaceChildren(statusLine(text));
+  if(action)list.append(action);
+ }
+ function showLoading(keepPage=false){
+  all.disabled=clear.disabled=apply.disabled=true;
+  if(keepPage)list.append(statusLine('Загрузка списка…'));
+  else showStatus('Загрузка списка…');
+ }
+ function onSnapshotChange(){
+  if(!open()||opened===snapshot)return;
+  cancelSearch();
+  all.disabled=clear.disabled=apply.disabled=query.disabled=true;
+  const reopen=button('Открыть список заново',()=>chooseWorks(anchor));
+  reopen.disabled=!snapshot||boundsPending||boundsFailed;
+  showStatus('Данные изменились. Откройте список заново.',reopen);
+ }
+ refreshOpenWorkPicker=onSnapshotChange;
  function updateSelection(){
   const search=Boolean(query.value.trim());
   const explicitOnly=search||nameCount>limit||hasUnselectable||Boolean(workCounts);
@@ -430,22 +459,25 @@ function chooseWorks(anchor){
   if(!rows.length)list.append(make('p',search?'Совпадений нет.':'Нет позиций для индивидуального выбора.'));
   window.sqlRowScroll.attach(list,{index,size:limit,count:rows.length,total:matchingTotal,footer:pages,label:'Страницы списка работ',go:i=>{
    if(!current())return false;
-   return load(i);
+   return load(i,true);
   }});
  }
- async function load(requested){
-  const mine=++ticket;all.disabled=clear.disabled=true;
+ async function load(requested,keepPage=false){
+  const mine=++ticket;showLoading(keepPage);
   try{
    const page=!opened?{rows:[],total_rows:0}:await UI.api.unifiedWorkPickerAtPage(opened.revision,query.value.trim(),requested);
    if(mine!==ticket||!current())return;
-   rows=page.rows;matchingTotal=page.total_rows;hasUnselectable=page.has_omitted_names===true;index=requested;clear.disabled=false;draw();
-  }catch(error){if(mine===ticket&&current()){window.sqlRowScroll.reset(list);list.replaceChildren(make('p','Не удалось открыть список. '+(window.analizUserError?.(error)||error.message)));}}
+   rows=page.rows;matchingTotal=page.total_rows;hasUnselectable=page.has_omitted_names===true;index=requested;clear.disabled=apply.disabled=false;draw();
+  }catch(error){
+   if(mine===ticket&&current()){
+    showStatus('Не удалось открыть список. '+(window.analizUserError?.(error)||error.message),
+     button('Повторить загрузку',()=>load(requested)));
+   }
+  }
  }
  query.oninput=()=>{
   cancelSearch();
-  all.disabled=clear.disabled=true;
-  window.sqlRowScroll.reset(list);
-  list.replaceChildren(make('p','Загрузка…'));
+  showLoading();
   searchTimer=setTimeout(()=>{
    searchTimer=null;
    if(current())void load(0);
@@ -507,6 +539,7 @@ function setBoundsPending(busy){
  for(const id of [...detailPanels,'analyticsDetails','changeDetails']){
   const node=document.getElementById(id);if(node)node.inert=busy;
  }
+ refreshOpenWorkPicker?.();
 }
 function configure(snap){
  discardDraft();

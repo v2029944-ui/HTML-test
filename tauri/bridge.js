@@ -7,20 +7,23 @@
   const invoke=(command,args)=>window.sharedWorkspace
     ?window.sharedWorkspace.invoke(command,args||{}):tauri.core.invoke(command,args||{});
   const operations=window.tauriOperations={saves:0,reads:0,updating:false};
+  const activeCommands=new Set();
   function reportOperation(command){
     // Activity observers must never interrupt IPC or hide its original error.
     try{
       if(typeof window.dispatchEvent==='function'&&typeof CustomEvent==='function')
         window.dispatchEvent(new CustomEvent('tauri-operation-change',{
-          detail:{reads:operations.reads,saves:operations.saves,command}
+          detail:{reads:operations.reads,saves:operations.saves,command,activeCommands:[...activeCommands].map(operation=>operation.command)}
         }));
     }catch{}
   }
   async function tracked(command,args,kind){
     if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
+    const operation={command};
+    activeCommands.add(operation);
     operations[kind]++;
     reportOperation(command);
-    try{return await invoke(command,args);}finally{operations[kind]--;reportOperation(command);}
+    try{return await invoke(command,args);}finally{activeCommands.delete(operation);operations[kind]--;reportOperation(command);}
   }
   /**
    * @param {import('./ipc-name-options').UnifiedNameOptionsArgs} args
@@ -209,7 +212,7 @@
     unifiedWorksAssign:(revision,works,group)=>tracked('unified_works_assign',{revision,works,group},'saves'),
     unifiedWorkAssign:(revision,work,group)=>tracked('unified_work_assign',{revision,work,group},'saves'),
     unifiedGroupsPreview:(revision,source)=>tracked('unified_groups_preview',{revision,source},'reads'),
-    unifiedGroupsImport:(revision,source,hash,confirmed,backup)=>tracked('unified_groups_import',{revision,source,hash,confirmed,...(backup?{backup}:{})},'saves'),
+    unifiedGroupsImport:(revision,source,hash,confirmed)=>tracked('unified_groups_import',{revision,source,hash,confirmed},'saves'),
     unifiedGroupsDelete:(revision,handles,confirmedCount,backup)=>tracked('unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:true},'saves'),
     unifiedGroupsExport:(revision,destination)=>tracked('unified_groups_export',{revision,destination},'saves'),
     unifiedCatalogPreview:(revision,source)=>tracked('unified_catalog_preview',{revision,source},'reads'),
