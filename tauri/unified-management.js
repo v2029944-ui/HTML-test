@@ -756,7 +756,7 @@ function init(){
   const source=await api.chooseGroupsImport();if(!source)return;
   const review=await api.unifiedGroupsPreview(expected,source);
   if(!valid(expected))throw Error('База изменилась. Повторите импорт.');
-  const recovery=review.requires_backup?' Приложение автоматически сохранит данные для восстановления.':'';
+  const recovery=review.requires_backup?' Приложение автоматически сохранит данные для восстановления. Останутся семь последних автоматических копий групп.':'';
   const question='Заменить текущие группы? Групп: '+review.groups+', работ: '+review.works+'.'+recovery;
   if(!await confirmAction(expected,question,{
    title:'Заменить текущие группы?',filename:source.split(/[\\/]/).pop(),
