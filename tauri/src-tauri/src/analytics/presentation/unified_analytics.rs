@@ -204,7 +204,10 @@ fn prepare_unified(
       ALTER TABLE unified_values ADD COLUMN normal INTEGER; ALTER TABLE unified_values ADD COLUMN small INTEGER; UPDATE unified_values SET normal=coalesce({normal},0),small=NOT coalesce({normal},0) AND coalesce({small},0);
       DELETE FROM an_changes WHERE NOT EXISTS(SELECT 1 FROM unified_values u WHERE (u.start,u.org,u.key)=(an_changes.start,an_changes.org,an_changes.key));
       CREATE TEMP TABLE unified_visible AS SELECT * FROM unified_values WHERE {}",if o.mode=="strong" {"normal OR small"}else{"1"})).map_err(err)?;
-    let order = if !normalized(&o.search).is_empty() {
+    Ok(unified_change_order(o))
+}
+fn unified_change_order(o: &UnifiedChangeOptions) -> String {
+    if !normalized(&o.search).is_empty() {
         "(instr(normalized_name,?1)<>1),name COLLATE classic_ru,start,org COLLATE classic_ru,key"
             .into()
     } else {
@@ -231,8 +234,7 @@ fn prepare_unified(
             )
         };
         format!("{section},{main},org COLLATE classic_ru,key,start")
-    };
-    Ok(order)
+    }
 }
 const COLS: &str = "start,base,org,key,name,kind,bc,ba,cc,ca,bamount,camount,bavg,cavg,average_comparable,base_observed,current_observed";
 
@@ -552,84 +554,93 @@ impl Analytics<'_> {
         self.changes_window(revision,s,q,grouping,options,None,Some(page_index))
     }
     fn changes_window(&self,revision:i64,s:&AnalysisScope,q:&ChangeQuery,grouping:Option<&str>,options:&UnifiedChangeOptions,after:Option<&str>,page_index:Option<usize>)->Result<UnifiedChangesPage,String> {
-        let mut conn = self.database.connect()?;
-        let tx = conn.transaction().map_err(err)?;
-        workspace(&tx, revision, s)?;
-        let order = prepare_unified(&tx, s, q, grouping, options)?;
-        let fingerprint = fingerprint(&tx, revision, s, json!([q, grouping, options]))?;
-        let cursor_offset = page_offset(after, &fingerprint)?;
-        let totals = changes_summary(&tx, q)?;
-        let unique = |pred: &str| {
-            count_sql(&tx,&format!("SELECT count(*) FROM (SELECT org,key FROM unified_values WHERE {pred} GROUP BY org,key)"))
-        };
-        let summary = UnifiedChangeSummary {
-            rows: totals.rows,
-            grown: unique(&significant_direction(options, ">"))?,
-            fallen: unique(&significant_direction(options, "<"))?,
-            new: unique("is_new")?,
-            gone: unique("is_gone")?,
-            top_count: top(&tx, q, "count")?,
-            top_amount: top(&tx, q, "amount")?,
-            top_average: if options.metrics.iter().any(|metric| metric == "average") {
-                top(&tx, q, "average")?
-            } else {
-                None
+        validate_options(options)?;
+        let order = unified_change_order(options);
+        self.with_cached_snapshot(
+            revision, s, json!(["unified-changes", q, grouping, options]),
+            super::snapshot_cache::SnapshotSize {
+                periods: "SELECT COUNT(*) FROM (SELECT start FROM temp.an_currents UNION SELECT base FROM temp.an_currents)",
+                works: "SELECT COUNT(DISTINCT key) FROM temp.an_period_values",
+                range_slots: false,
             },
-            rows_with_missing_amount: count_sql(&tx, "SELECT COUNT(*) FROM unified_visible WHERE ba IS NULL OR ca IS NULL")?,
-            totals,
-        };
-        let total_rows = count_sql(&tx, "SELECT count(*) FROM unified_visible")?;
-        let offset=match page_index {Some(index)=>crate::storage::direct_page_offset(index,50,total_rows)?,None=>cursor_offset};
-        if offset % 50 != 0 || (offset > 0 && offset >= total_rows) {
-            return Err("Invalid change page cursor".into());
-        }
-        let mut stmt = tx
-            .prepare(&format!(
-                "SELECT {COLS} FROM unified_visible ORDER BY {order} LIMIT 51 OFFSET ?2"
-            ))
-            .map_err(err)?;
-        let mut result = stmt
-            .query(params![normalized(&options.search), offset])
-            .map_err(err)?;
-        let mut rows = Vec::new();
-        while let Some(r) = result.next().map_err(err)? {
-            rows.push(unified_change_value(r, q)?)
-        }
-        let next = if rows.len() > 50 {
-            rows.pop();
-            Some(next_cursor(&fingerprint, offset + 50)?)
-        } else {
-            None
-        };
-        let (first_base, last_current) = tx
-            .query_row("SELECT min(base),max(start) FROM an_currents", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .map_err(err)?;
-        let mut stmt=tx.prepare("SELECT start,base,org,base_id IS NULL,current_id IS NULL,warned<>0 FROM an_pairs WHERE base_id IS NULL OR current_id IS NULL ORDER BY start,org LIMIT 5").map_err(err)?;
-        let missing_examples = stmt
-            .query_map([], |r| {
-                Ok(ChangePair {
-                    current_start: r.get(0)?,
-                    base_start: r.get(1)?,
-                    org: r.get(2)?,
-                    missing_base: r.get(3)?,
-                    missing_current: r.get(4)?,
-                    import_warning: r.get(5)?,
+            |tx| prepare_unified(tx, s, q, grouping, options).map(|_| ()),
+            |tx| {
+                let fingerprint = fingerprint(&tx, revision, s, json!([q, grouping, options]))?;
+                let cursor_offset = page_offset(after, &fingerprint)?;
+                let totals = changes_summary(&tx, q)?;
+                let unique = |pred: &str| {
+                    count_sql(&tx,&format!("SELECT count(*) FROM (SELECT org,key FROM unified_values WHERE {pred} GROUP BY org,key)"))
+                };
+                let summary = UnifiedChangeSummary {
+                    rows: totals.rows,
+                    grown: unique(&significant_direction(options, ">"))?,
+                    fallen: unique(&significant_direction(options, "<"))?,
+                    new: unique("is_new")?,
+                    gone: unique("is_gone")?,
+                    top_count: top(&tx, q, "count")?,
+                    top_amount: top(&tx, q, "amount")?,
+                    top_average: if options.metrics.iter().any(|metric| metric == "average") {
+                        top(&tx, q, "average")?
+                    } else {
+                        None
+                    },
+                    rows_with_missing_amount: count_sql(&tx, "SELECT COUNT(*) FROM unified_visible WHERE ba IS NULL OR ca IS NULL")?,
+                    totals,
+                };
+                let total_rows = count_sql(&tx, "SELECT count(*) FROM unified_visible")?;
+                let offset=match page_index {Some(index)=>crate::storage::direct_page_offset(index,50,total_rows)?,None=>cursor_offset};
+                if offset % 50 != 0 || (offset > 0 && offset >= total_rows) {
+                    return Err("Invalid change page cursor".into());
+                }
+                let mut stmt = tx
+                    .prepare(&format!(
+                        "SELECT {COLS} FROM unified_visible ORDER BY {order} LIMIT 51 OFFSET ?2"
+                    ))
+                    .map_err(err)?;
+                let mut result = stmt
+                    .query(params![normalized(&options.search), offset])
+                    .map_err(err)?;
+                let mut rows = Vec::new();
+                while let Some(r) = result.next().map_err(err)? {
+                    rows.push(unified_change_value(r, q)?)
+                }
+                let next = if rows.len() > 50 {
+                    rows.pop();
+                    Some(next_cursor(&fingerprint, offset + 50)?)
+                } else {
+                    None
+                };
+                let (first_base, last_current) = tx
+                    .query_row("SELECT min(base),max(start) FROM an_currents", [], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .map_err(err)?;
+                let mut stmt=tx.prepare("SELECT start,base,org,base_id IS NULL,current_id IS NULL,warned<>0 FROM an_pairs WHERE base_id IS NULL OR current_id IS NULL ORDER BY start,org LIMIT 5").map_err(err)?;
+                let missing_examples = stmt
+                    .query_map([], |r| {
+                        Ok(ChangePair {
+                            current_start: r.get(0)?,
+                            base_start: r.get(1)?,
+                            org: r.get(2)?,
+                            missing_base: r.get(3)?,
+                            missing_current: r.get(4)?,
+                            import_warning: r.get(5)?,
+                        })
+                    })
+                    .map_err(err)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(err)?;
+                Ok(UnifiedChangesPage {
+                    rows,
+                    next,
+                    total_rows,
+                    summary,
+                    missing_examples,
+                    first_base,
+                    last_current,
                 })
-            })
-            .map_err(err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(err)?;
-        Ok(UnifiedChangesPage {
-            rows,
-            next,
-            total_rows,
-            summary,
-            missing_examples,
-            first_base,
-            last_current,
-        })
+            },
+        )
     }
     pub(super) fn unified_changes_csv(
         &self,

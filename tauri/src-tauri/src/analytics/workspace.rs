@@ -73,7 +73,6 @@ pub(super) fn workspace(c: &Connection, expected: i64, s: &AnalysisScope) -> Res
     if !settings {
         return Err("Analysis settings unindexed; backfill settings".into());
     }
-    c.execute_batch("PRAGMA temp_store=FILE;PRAGMA temp.cache_size=-2048;").map_err(err)?;
     group_scope(c, s.names.as_deref())?;
     c.execute_batch("CREATE TEMP TABLE an_candidates(org TEXT,start TEXT,end TEXT,report_id TEXT,warned INTEGER,PRIMARY KEY(org,start,report_id)) WITHOUT ROWID;
  CREATE TEMP TABLE an_issues(report_id TEXT,org TEXT,kind TEXT,other_report_id TEXT,PRIMARY KEY(report_id,org,kind,other_report_id)) WITHOUT ROWID;

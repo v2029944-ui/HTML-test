@@ -785,7 +785,9 @@ impl Storage {
             let code = match &failure { rusqlite::Error::SqliteFailure(code, _) => code.extended_code, _ => 0 };
             stage_error(stage, format!("{} [SQLite {code}]", failure))
         };
-        let mut c = self.connect().map_err(|e| stage_error("connect", e))?;
+        // Filter bookkeeping does not change the report/group projections. Use
+        // the snapshot session so its SQLite data_version is unaffected.
+        let mut c = self.connect_analysis_snapshot().map_err(|e| stage_error("connect", e))?;
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| sql_error("begin", e))?;
         check_revision(&tx, expected).map_err(|e| stage_error("revision", e))?;
         let id: String = tx
@@ -811,7 +813,7 @@ impl Storage {
             bounded(s)?;
         }
         let _filter_writer = self.analysis_filter_gate.lock().map_err(err)?;
-        let mut c = self.connect()?;
+        let mut c = self.connect_analysis_snapshot()?;
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
         check_revision(&tx, expected)?;
         let open:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM analysis_filters WHERE id=?1 AND revision=?2 AND sealed=0)",params![id,expected],|r|r.get(0)).map_err(err)?;
@@ -838,7 +840,7 @@ impl Storage {
     pub fn analysis_filter_seal(&self, expected: i64, id: &str) -> Result<(), String> {
         bounded(id)?;
         let _filter_writer = self.analysis_filter_gate.lock().map_err(err)?;
-        let mut c = self.connect()?;
+        let mut c = self.connect_analysis_snapshot()?;
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
         check_revision(&tx, expected)?;
         if tx
@@ -856,7 +858,7 @@ impl Storage {
     pub fn analysis_filter_delete(&self, id: &str) -> Result<(), String> {
         bounded(id)?;
         let _filter_writer = self.analysis_filter_gate.lock().map_err(err)?;
-        let mut c = self.connect()?;
+        let mut c = self.connect_analysis_snapshot()?;
         let tx = c.transaction().map_err(err)?;
         tx.execute("DELETE FROM analysis_filter_items WHERE id=?1", [id])
             .map_err(err)?;

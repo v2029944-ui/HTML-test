@@ -210,43 +210,41 @@ impl Analytics<'_> {
         q: &RangeQuery,
         grouping: Option<&str>,
     ) -> Result<TimelineSummary, String> {
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        fill_range(&tx, s, q, 1)?;
-        let period_count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
-            [], |r| r.get(0),
-        ).map_err(err)?;
-        let (mode, granularity) = timeline_grouping(s,q,grouping,period_count)?;
-        let organizations = selected_organization_count(&tx, s)?;
-        let mut stmt = tx.prepare(TIMELINE_BUCKET_TOTALS).map_err(err)?;
-        let mut rows = stmt.query(params![mode, &s.organizations, &s.names]).map_err(err)?;
-        let mut points = Vec::new();
-        while let Some(row) = rows.next().map_err(err)? {
-            if points.len() >= 124 {
-                return Err("Analysis timeline exceeds 124 points".into());
+        self.with_range_snapshot(expected, s, q, |tx| {
+            let period_count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
+                [], |r| r.get(0),
+            ).map_err(err)?;
+            let (mode, granularity) = timeline_grouping(s,q,grouping,period_count)?;
+            let organizations = selected_organization_count(&tx, s)?;
+            let mut stmt = tx.prepare(TIMELINE_BUCKET_TOTALS).map_err(err)?;
+            let mut rows = stmt.query(params![mode, &s.organizations, &s.names]).map_err(err)?;
+            let mut points = Vec::new();
+            while let Some(row) = rows.next().map_err(err)? {
+                if points.len() >= 124 {
+                    return Err("Analysis timeline exceeds 124 points".into());
+                }
+                let missing: i64 = row.get(2).map_err(err)?;
+                let periods: i64 = row.get(1).map_err(err)?;
+                points.push(TimelinePoint {
+                    first_start: row.get(6).map_err(err)?,
+                    last_start: row.get(7).map_err(err)?,
+                    has_activity: row.get(5).map_err(err)?,
+                    start: row.get(0).map_err(err)?,
+                    periods: row.get(1).map_err(err)?,
+                    missing,
+                    total: totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?, missing == 0)?,
+                    available_total: paired_observed_totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?,
+                        row.get(8).map_err(err)?, row.get(9).map_err(err)?, missing < periods * organizations)?,
+                });
             }
-            let missing: i64 = row.get(2).map_err(err)?;
-            let periods: i64 = row.get(1).map_err(err)?;
-            points.push(TimelinePoint {
-                first_start: row.get(6).map_err(err)?,
-                last_start: row.get(7).map_err(err)?,
-                has_activity: row.get(5).map_err(err)?,
-                start: row.get(0).map_err(err)?,
-                periods: row.get(1).map_err(err)?,
-                missing,
-                total: totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?, missing == 0)?,
-                available_total: paired_observed_totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?,
-                    row.get(8).map_err(err)?, row.get(9).map_err(err)?, missing < periods * organizations)?,
-            });
-        }
-        let zero_buckets_with_nonzero_works = zero_buckets_with_nonzero_works(&tx, mode, s, &points)?;
-        Ok(TimelineSummary {
-            granularity: granularity.into(),
-            points,
-            zero_buckets_with_nonzero_works,
-            buckets_with_reports: timeline_report_buckets(&tx, mode, s)?,
+            let zero_buckets_with_nonzero_works = zero_buckets_with_nonzero_works(&tx, mode, s, &points)?;
+            Ok(TimelineSummary {
+                granularity: granularity.into(),
+                points,
+                zero_buckets_with_nonzero_works,
+                buckets_with_reports: timeline_report_buckets(&tx, mode, s)?,
+            })
         })
     }
     pub(super) fn analysis_organization_trends(
@@ -534,22 +532,26 @@ impl Analytics<'_> {
         grouping: Option<&str>,
         read: impl FnOnce(&WorkTimelineQuery<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.with_snapshot(expected, scope, |connection| {
-            org_check(connection, scope, organization)?;
-            super::workspace::fill_periods(connection, scope, range, 1)?;
-            let hierarchy = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM analysis_group_nodes)", [], |row| row.get(0),
-            ).map_err(err)?;
-            let periods = connection.query_row(
-                "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1", [], |row| row.get(0),
-            ).map_err(err)?;
-            let (mode, granularity) = timeline_grouping(scope, range, grouping, periods)?;
-            let organizations = if organization.is_some() { 1 } else { selected_organization_count(connection, scope)? };
-            read(&WorkTimelineQuery {
-                connection, names: scope.names.as_deref(), organization, organizations,
-                hierarchy, mode, granularity,
-            })
-        })
+        self.with_cached_snapshot(
+            expected, scope, json!(["work-timeline-periods", range]),
+            super::snapshot_cache::SnapshotSize::range("SELECT 1"),
+            |connection| super::workspace::fill_periods(connection, scope, range, 1),
+            |connection| {
+                org_check(connection, scope, organization)?;
+                let hierarchy = connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM analysis_group_nodes)", [], |row| row.get(0),
+                ).map_err(err)?;
+                let periods = connection.query_row(
+                    "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1", [], |row| row.get(0),
+                ).map_err(err)?;
+                let (mode, granularity) = timeline_grouping(scope, range, grouping, periods)?;
+                let organizations = if organization.is_some() { 1 } else { selected_organization_count(connection, scope)? };
+                read(&WorkTimelineQuery {
+                    connection, names: scope.names.as_deref(), organization, organizations,
+                    hierarchy, mode, granularity,
+                })
+            },
+        )
     }
 }
 

@@ -1,5 +1,6 @@
 //! Bounded analysis API; no GUI commands. See storage-core/ANALYTICS.md.
 use super::csv_export::{csv_record, export, Cell};
+use super::analysis_connection::AnalysisConnection;
 use super::read_model::{check_metadata_bounds, check_revision, ReportPeriodIndex};
 use super::*;
 use chrono::{Datelike, Duration, Months};
@@ -34,6 +35,11 @@ mod index;
 pub(super) use index::index_analysis_report_in;
 #[path = "workspace.rs"]
 mod workspace;
+#[path = "snapshot_cache.rs"]
+mod snapshot_cache;
+#[cfg(test)]
+#[path = "tests/snapshot_cache.rs"]
+mod snapshot_cache_tests;
 #[path = "ranges.rs"]
 mod ranges;
 #[path = "trends.rs"]
@@ -89,7 +95,8 @@ struct Analytics<'a> {
 }
 
 trait AnalysisDatabase {
-    fn connect(&self) -> Result<Connection, String>;
+    fn connect(&self) -> Result<AnalysisConnection<'_>, String>;
+    fn connect_snapshot(&self) -> Result<AnalysisConnection<'_>, String>;
     fn create_organization_filter(
         &self,
         revision: i64,
@@ -99,8 +106,12 @@ trait AnalysisDatabase {
 }
 
 impl AnalysisDatabase for Storage {
-    fn connect(&self) -> Result<Connection, String> {
-        Storage::connect(self)
+    fn connect(&self) -> Result<AnalysisConnection<'_>, String> {
+        self.connect_analysis()
+    }
+
+    fn connect_snapshot(&self) -> Result<AnalysisConnection<'_>, String> {
+        self.connect_analysis_snapshot()
     }
 
     fn create_organization_filter(

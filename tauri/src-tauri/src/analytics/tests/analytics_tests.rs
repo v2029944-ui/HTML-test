@@ -13,7 +13,7 @@ use super::*;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use tempfile::tempdir;
-fn fixture() -> Value {
+pub(super) fn fixture() -> Value {
     let row = |org: &str, work: &str, count: f64, amount: f64| json!({"organization":org,"work":work,"count":count,"amount":amount});
     let reports = vec![
         json!({"id":"a","type":"day","start":"2024-02-28","end":"2024-02-28","organizations":["A","B"],"rows":[row("A","one",2.,20.),row("A","two",-3.,30.),row("A","zero",0.,9.),row("A","gone",1.,10.)]}),
@@ -57,7 +57,7 @@ fn golden(
     assert!(result.status.success());
     normalized(serde_json::from_slice(&result.stdout).unwrap())
 }
-fn scope(
+pub(super) fn scope(
     store: &Storage,
     rev: i64,
     kind: &str,
@@ -81,7 +81,7 @@ fn scope(
         names: names.map(|n| filter(store, rev, "names", n)),
     }
 }
-fn prepare(store: &Storage, data: &Value) -> i64 {
+pub(super) fn prepare(store: &Storage, data: &Value) -> i64 {
     store.save(data.clone()).unwrap();
     let rev = store.revision().unwrap();
     for report in data["reports"].as_array().unwrap() {
@@ -93,7 +93,7 @@ fn prepare(store: &Storage, data: &Value) -> i64 {
     rev
 }
 
-fn query(from: &str, to: &str) -> RangeQuery {
+pub(super) fn query(from: &str, to: &str) -> RangeQuery {
     RangeQuery {
         from: from.into(),
         to: to.into(),
