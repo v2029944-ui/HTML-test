@@ -1,5 +1,7 @@
 //! Calendar bucket queries for timelines and daily rollups.
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 #[derive(Debug, Serialize)]
 pub struct DailyRollupPoint {
@@ -502,7 +504,7 @@ impl Analytics<'_> {
         grouping: Option<&str>,
     ) -> Result<WorkTrendSummary, String> {
         key_bound(key)?;
-        self.with_work_timelines(expected, s, q, organization, grouping, |read| read.timeline(key))
+        self.with_work_timelines(expected, s, q, organization, grouping, None, |read| read.timeline(key))
     }
 
     fn analysis_work_timelines_grouped(
@@ -513,6 +515,7 @@ impl Analytics<'_> {
         organization: Option<&str>,
         keys: &[String],
         grouping: Option<&str>,
+        cancelled: Option<&Arc<AtomicBool>>,
     ) -> Result<Vec<WorkTrendSummary>, String> {
         if !(1..=50).contains(&keys.len()) {
             return Err("Select 1..=50 works or groups for timelines".into());
@@ -520,8 +523,12 @@ impl Analytics<'_> {
         for key in keys {
             key_bound(key)?;
         }
-        self.with_work_timelines(expected, s, q, organization, grouping, |read| {
-            keys.iter().map(|key| read.timeline(key)).collect()
+        check_timeline_cancelled(cancelled)?;
+        self.with_work_timelines(expected, s, q, organization, grouping, cancelled, |read| {
+            keys.iter().map(|key| {
+                check_timeline_cancelled(cancelled)?;
+                read.timeline(key)
+            }).collect()
         })
     }
 
@@ -532,25 +539,39 @@ impl Analytics<'_> {
         range: &RangeQuery,
         organization: Option<&str>,
         grouping: Option<&str>,
+        cancelled: Option<&Arc<AtomicBool>>,
         read: impl FnOnce(&WorkTimelineQuery<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.with_snapshot(expected, scope, |connection| {
-            org_check(connection, scope, organization)?;
-            super::workspace::fill_periods(connection, scope, range, 1)?;
-            let hierarchy = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM analysis_group_nodes)", [], |row| row.get(0),
-            ).map_err(err)?;
-            let periods = connection.query_row(
-                "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1", [], |row| row.get(0),
-            ).map_err(err)?;
-            let (mode, granularity) = timeline_grouping(scope, range, grouping, periods)?;
-            let organizations = if organization.is_some() { 1 } else { selected_organization_count(connection, scope)? };
-            read(&WorkTimelineQuery {
-                connection, names: scope.names.as_deref(), organization, organizations,
-                hierarchy, mode, granularity,
-            })
+        let mut connection = self.database.connect()?;
+        if let Some(cancelled) = cancelled {
+            let cancelled = Arc::clone(cancelled);
+            connection.progress_handler(1000, Some(move || cancelled.load(Ordering::Acquire)));
+        }
+        let tx = connection.transaction().map_err(err)?;
+        workspace(&tx, expected, scope)?;
+        let connection = &*tx;
+        org_check(connection, scope, organization)?;
+        super::workspace::fill_periods(connection, scope, range, 1)?;
+        let hierarchy = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM analysis_group_nodes)", [], |row| row.get(0),
+        ).map_err(err)?;
+        let periods = connection.query_row(
+            "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1", [], |row| row.get(0),
+        ).map_err(err)?;
+        let (mode, granularity) = timeline_grouping(scope, range, grouping, periods)?;
+        let organizations = if organization.is_some() { 1 } else { selected_organization_count(connection, scope)? };
+        read(&WorkTimelineQuery {
+            connection, names: scope.names.as_deref(), organization, organizations,
+            hierarchy, mode, granularity,
         })
     }
+}
+
+fn check_timeline_cancelled(cancelled: Option<&Arc<AtomicBool>>) -> Result<(), String> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err("Построение графика отменено.".into());
+    }
+    Ok(())
 }
 
 struct WorkTimelineQuery<'a> {
@@ -772,6 +793,23 @@ impl Storage {
         keys: &[String],
         grouping: Option<&str>,
     ) -> Result<Vec<WorkTrendSummary>, String> {
-        self.analysis().analysis_work_timelines_grouped(expected, scope, range, organization, keys, grouping)
+        self.analysis().analysis_work_timelines_grouped(expected, scope, range, organization, keys, grouping, None)
     }
+
+    /// Cancel obsolete work before the next row or while SQLite is executing.
+    pub fn analysis_work_timelines_cancellable(
+        &self,
+        expected: i64,
+        scope: &AnalysisScope,
+        range: &RangeQuery,
+        organization: Option<&str>,
+        keys: &[String],
+        grouping: Option<&str>,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Vec<WorkTrendSummary>, String> {
+        self.analysis().analysis_work_timelines_grouped(
+            expected, scope, range, organization, keys, grouping, Some(cancelled),
+        )
+    }
+
 }

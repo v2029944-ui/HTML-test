@@ -161,6 +161,25 @@
       return comparable;
     }finally{signal?.removeEventListener('abort',abort);}
   }
+  async function workTimelines(revision,reportType,from,to,organizations,keys,grouping=null,selectedNames=null,signal){
+    const args={revision,reportType,from,to,organizations,keys,grouping,selectedNames};
+    if(signal?.aborted)return [];
+    if(!signal)return tracked('native_analysis_work_timelines',args,'reads');
+    const control=new tauri.core.Channel();
+    let eventName=null;
+    const abort=()=>{if(eventName)void tauri.event.emit(eventName).catch(()=>{});};
+    control.onmessage=name=>{
+      eventName=name;
+      if(signal.aborted)abort();
+    };
+    signal.addEventListener('abort',abort,{once:true});
+    try{
+      return await tracked('native_analysis_work_timelines',{...args,control},'reads');
+    }finally{
+      signal.removeEventListener('abort',abort);
+      control.onmessage=()=>{};
+    }
+  }
   function applyImport(command,args,onProgress){
     if(operations.updating||typeof onProgress!=='function'||typeof tauri.core.Channel!=='function')
       return tracked(command,args,'saves');
@@ -282,8 +301,7 @@
       'native_analysis_compare',{revision,reportType,beforeFrom,beforeTo,from,to,organizations,selectedName,selectedNames,includeWorkLeaders},'reads'),
     nativeWorkTimeline:(revision,reportType,from,to,organizations,organization,key,selectedName=null,grouping=null,selectedNames=null)=>tracked(
       'native_analysis_work_timeline',{revision,reportType,from,to,organizations,organization,key,selectedName,grouping,selectedNames},'reads'),
-    nativeWorkTimelines:(revision,reportType,from,to,organizations,keys,grouping=null,selectedNames=null)=>tracked(
-      'native_analysis_work_timelines',{revision,reportType,from,to,organizations,keys,grouping,selectedNames},'reads'),
+    nativeWorkTimelines:workTimelines,
     nativeAnalysisRanking:(revision,reportType,from,to,organizations,organization,metric,category,selectedName=null,selectedNames=null)=>tracked(
       'native_analysis_ranking',{revision,reportType,from,to,organizations,organization,metric,category,selectedName,selectedNames},'reads'),
     nativeAnalysisOrganizations:(revision,reportType,from,to,organizations,selectedName=null,selectedNames=null)=>tracked(

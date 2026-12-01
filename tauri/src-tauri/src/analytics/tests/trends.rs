@@ -252,6 +252,27 @@ fn work_timeline_batch_matches_single_reads_in_order_and_rejects_bad_requests() 
 }
 
 #[test]
+fn cancelled_work_timeline_batch_can_be_retried() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let revision = prepare(&store, &fixture());
+    let selected = scope(&store, revision, "day", &["A", "B"], Some(&["Group", "zero"]));
+    let range = query("2024-02-28", "2024-03-01");
+    let keys = ["group:g".into(), "work:zero".into()];
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let error = store.analysis_work_timelines_cancellable(
+        revision, &selected, &range, None, &keys, None, &cancelled,
+    ).unwrap_err();
+    assert!(error.contains("отменено"), "{error}");
+
+    cancelled.store(false, std::sync::atomic::Ordering::Release);
+    let rows = store.analysis_work_timelines_cancellable(
+        revision, &selected, &range, None, &keys, None, &cancelled,
+    ).unwrap();
+    assert_eq!(rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["group:g", "work:zero"]);
+}
+
+#[test]
 fn work_timeline_returns_same_results_without_period_index() {
     let dir = tempdir().unwrap();
     let store = Storage::new(dir.path().into()).unwrap();
