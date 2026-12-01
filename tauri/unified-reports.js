@@ -114,6 +114,7 @@ function init(){
   const body=el('tbody');for(const row of rows){const tr=el('tr');for(const value of row){const td=el('td');if(value&&typeof value==='object'&&value.nodeType)td.append(value);else td.textContent=show(value);tr.append(td);}body.append(tr);}table.append(body);wrap.append(table);
   if(help){const section=el('section');section.append(wrap);root.append(section);UI.tableHelp(section,table,headers,help);}
   else root.append(wrap);
+  return {wrap,body};
  }
  function reportFilter(extra={}){return {report_type:null,organization:null,from:null,to:null,...extra};}
  const reportPager=el('div',undefined,'reports-page-footer'),reportPageStatus=el('span','');
@@ -291,6 +292,38 @@ function init(){
    else window.sqlRowScroll.reset(root);
   }catch(error){if(current()){window.sqlRowScroll.reset(root);root.replaceChildren(el(itemTag,'Не удалось прочитать подразделения: '+String(error.message||error)));}}
  }
+ function enableReportCellNavigation(tableBody){
+  const cells=Array.from(tableBody.children,row=>Array.from(row.children));
+  let active=cells[0][0];
+  for(const row of cells)for(const cell of row)cell.tabIndex=cell===active?0:-1;
+  function activate(cell){
+   if(active===cell)return;
+   active.tabIndex=-1;
+   active=cell;active.tabIndex=0;
+  }
+  tableBody.addEventListener('focusin',event=>{
+   if(event.target.parentElement?.parentElement===tableBody)activate(event.target);
+  });
+  tableBody.addEventListener('keydown',event=>{
+   const cell=event.target;
+   if(event.defaultPrevented||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||
+      cell.parentElement?.parentElement!==tableBody)return;
+   let row=Array.prototype.indexOf.call(tableBody.children,cell.parentElement);
+   let column=cells[row].indexOf(cell);
+   switch(event.key){
+    case 'ArrowUp':row=Math.max(0,row-1);break;
+    case 'ArrowDown':row=Math.min(cells.length-1,row+1);break;
+    case 'ArrowLeft':column=Math.max(0,column-1);break;
+    case 'ArrowRight':column=Math.min(cells[row].length-1,column+1);break;
+    case 'Home':column=0;break;
+    case 'End':column=cells[row].length-1;break;
+    default:return;
+   }
+   event.preventDefault();
+   const next=cells[row][column];
+   if(next!==cell){activate(next);next.focus();}
+  });
+ }
  function reportRows(report, rev, current, remarks) {
   const section=el('section',undefined,'report-work-rows');
   const status=el('p','','muted'),body=el('div');
@@ -318,13 +351,15 @@ function init(){
     index=requested;
     body.replaceChildren();
     if(rows.length){
-     page(body,'Работы выбранного отчёта',['Работа','Подразделение','Количество','Сумма','Статус'],
+     const {wrap:scroll,body:tableBody}=page(body,'Работы выбранного отчёта',['Работа','Подразделение','Количество','Сумма','Статус'],
       rows.map(row=>[
        workLabel(row.work),row.organization,UI.fmt(row.count,'count'),UI.fmt(row.amount,'amount'),
        row.amount===null?el('span','Сумма отсутствует','warn'):'—',
       ]));
-     const scroll=body.querySelector('.table-scroll');
-     if(scroll){scroll.tabIndex=0;scroll.setAttribute('role','region');scroll.setAttribute('aria-labelledby',title.id);}
+     scroll.setAttribute('role','region');
+     scroll.setAttribute('aria-labelledby',title.id);
+     scroll.setAttribute('aria-description','Стрелки перемещают фокус по ячейкам. Home и End переходят к началу и концу строки.');
+     enableReportCellNavigation(tableBody);
      status.textContent=total>LIMIT?'Строки '+(index*LIMIT+1)+'–'+(index*LIMIT+rows.length)+' из '+total:'';
      note.hidden=!rows.some(row=>row.amount===null);
     }else status.textContent='В отчёте нет строк работ.';
