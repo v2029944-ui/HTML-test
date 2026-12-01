@@ -210,9 +210,9 @@ impl Stage {
             quota,
         })
     }
-    fn index_settings(
+    fn index_settings<'a>(
         root: &Path,
-        filter_gate: &Mutex<()>,
+        lock_writer: impl FnOnce() -> Result<std::sync::MutexGuard<'a, ()>, String>,
         rev: i64,
         job: &ManagementJob,
         connect: impl FnOnce() -> Result<Connection, String>,
@@ -232,7 +232,7 @@ impl Stage {
         tx.commit().map_err(err)?;
         job.check()?;
         // Join live filter writers only after the private stage is complete.
-        let writer = filter_gate.lock().map_err(err)?;
+        let writer = lock_writer()?;
         job.check()?;
         stage.attach(&src)?;
         let tx = src.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -463,9 +463,13 @@ impl Storage {
         rev: i64,
         job: &ManagementJob,
     ) -> Result<ManagementReceipt, String> {
-        Stage::index_settings(&self.root, &self.local_connections.filter_writer, rev, job, || {
-            self.management_connect()
-        })
+        Stage::index_settings(
+            &self.root,
+            || self.local_connections.lock_filter_writer(),
+            rev,
+            job,
+            || self.management_connect(),
+        )
     }
     pub fn management_bootstrap(&self, rev: i64) -> Result<ManagementBootstrap, String> {
         let mut c = self.management_read_connection()?;

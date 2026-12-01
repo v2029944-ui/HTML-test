@@ -62,12 +62,6 @@ pub struct UnifiedNameOptions {
     pub work_counts: Option<UnifiedWorkCounts>,
 }
 
-fn open_name_catalog(storage: &Storage) -> Result<NameCatalog, String> {
-    let connection = storage.connect()?;
-    presentation_functions(&connection)?;
-    Ok(NameCatalog { connection, stamp: None })
-}
-
 #[cfg(test)]
 #[path = "../tests/name_catalog.rs"]
 mod name_catalog_tests;
@@ -259,6 +253,12 @@ fn top(c: &Connection, q: &ChangeQuery, m: &str) -> Result<Option<ChangeValue>, 
         .transpose()
 }
 impl Storage {
+    fn open_name_catalog(&self) -> Result<NameCatalog, String> {
+        let connection = self.connect()?;
+        presentation_functions(&connection)?;
+        Ok(NameCatalog { connection, stamp: None })
+    }
+
     fn name_options_window(&self, revision:i64, search:&str, after:Option<&str>, limit:usize, page_index:Option<usize>, selected_keys:Option<&[String]>, all_series:bool, parent:Option<&str>, work_picker:bool) -> Result<UnifiedNameOptions,String> {
         if !(1..=50).contains(&limit) || search.len() > 512 {
             return Err("Invalid name option query".into());
@@ -267,17 +267,17 @@ impl Storage {
         // connection per database. Group pages and chart series use their own
         // projections and never replace that catalog.
         let cacheable = parent.is_none() && !all_series;
-        let stats = &self.local_connections.catalog_metrics;
+        let stats = self.local_connections.catalog_metrics();
         let mut cached;
         let mut transient;
         let catalog = if cacheable {
-            cached = stats.lock(&self.local_connections.name_catalog)?;
+            cached = self.local_connections.lock_name_catalog()?;
             if cached.is_none() {
-                *cached = Some(open_name_catalog(self)?);
+                *cached = Some(self.open_name_catalog()?);
             }
             cached.as_mut().expect("name catalog initialized")
         } else {
-            transient = open_name_catalog(self)?;
+            transient = self.open_name_catalog()?;
             &mut transient
         };
         let tx = catalog.connection.transaction().map_err(err)?;

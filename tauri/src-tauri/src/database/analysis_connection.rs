@@ -149,7 +149,7 @@ impl CacheMetrics {
         self.queued_micros.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
     }
 
-    pub(super) fn lock<'a, T>(&self, slot: &'a Mutex<T>) -> Result<MutexGuard<'a, T>, String> {
+    fn lock<'a, T>(&self, slot: &'a Mutex<T>) -> Result<MutexGuard<'a, T>, String> {
         match slot.try_lock() {
             Ok(guard) => return Ok(guard),
             Err(TryLockError::Poisoned(error)) => return Err(err(error)),
@@ -204,13 +204,43 @@ struct SnapshotSlot {
 pub(super) struct LocalConnections {
     analysis: Mutex<Option<Connection>>,
     snapshots: [SnapshotSlot; 2],
-    pub(super) migrated: Mutex<bool>,
-    pub(super) filter_writer: Mutex<()>,
-    pub(super) name_catalog: Mutex<Option<NameCatalog>>,
-    pub(super) catalog_metrics: CacheMetrics,
+    migrated: Mutex<bool>,
+    filter_writer: Mutex<()>,
+    name_catalog: Mutex<Option<NameCatalog>>,
+    catalog_metrics: CacheMetrics,
 }
 
 impl LocalConnections {
+    pub(super) fn migrate_once(&self, migrate: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let mut migrated = self.migrated.lock().map_err(err)?;
+        if !*migrated {
+            migrate()?;
+            *migrated = true;
+        }
+        Ok(())
+    }
+
+    pub(super) fn lock_filter_writer(&self) -> Result<MutexGuard<'_, ()>, String> {
+        self.filter_writer.lock().map_err(err)
+    }
+
+    #[cfg(test)]
+    pub(super) fn try_lock_filter_writer(&self) -> std::sync::TryLockResult<MutexGuard<'_, ()>> {
+        self.filter_writer.try_lock()
+    }
+
+    pub(super) fn lock_name_catalog(&self) -> Result<MutexGuard<'_, Option<NameCatalog>>, String> {
+        self.catalog_metrics.lock(&self.name_catalog)
+    }
+
+    pub(super) fn catalog_metrics(&self) -> &CacheMetrics {
+        &self.catalog_metrics
+    }
+
+    fn ordinary_slot(&self) -> Result<MutexGuard<'_, Option<Connection>>, String> {
+        self.analysis.lock().map_err(err)
+    }
+
     fn snapshot_stats(&self) -> AnalysisCacheStats {
         let [first, second] = self.snapshots.each_ref().map(|slot| slot.metrics.read());
         AnalysisCacheStats {
@@ -284,7 +314,7 @@ impl Storage {
             process_retained_temp_bytes: PROCESS_RETAINED_TEMP_BYTES.load(Ordering::Relaxed),
             process_retained_temp_limit_bytes: MAX_PROCESS_RETAINED_TEMP_BYTES,
             snapshot: self.local_connections.snapshot_stats(),
-            catalog: self.local_connections.catalog_metrics.read(),
+            catalog: self.local_connections.catalog_metrics().read(),
             retained_temp_limit_bytes: MAX_RETAINED_TEMP_BYTES,
         }
     }
@@ -297,7 +327,7 @@ impl Storage {
         &self,
         open: impl FnOnce() -> Result<Connection, String>,
     ) -> Result<AnalysisConnection<'_>, String> {
-        let slot = self.local_connections.analysis.lock().map_err(err)?;
+        let slot = self.local_connections.ordinary_slot()?;
         self.analysis_session(slot, None, None, || {
             // Preserve each caller's initialization rules before converting
             // the long-lived connection into a read-only SQLite handle.

@@ -588,11 +588,7 @@ impl Storage {
 
     fn connect(&self) -> Result<Connection, String> {
         let mut conn = new_connection(&self.db_path())?;
-        let mut migrated = self.local_connections.migrated.lock().map_err(err)?;
-        if !*migrated {
-            self.migrate_legacy(&mut conn)?;
-            *migrated = true;
-        }
+        self.local_connections.migrate_once(|| self.migrate_legacy(&mut conn))?;
         Ok(conn)
     }
 

@@ -1188,7 +1188,7 @@ fn management_settings_index_stages_before_entering_filter_writer_queue() {
     // a scheduling race or waiting for SQLite's busy timeout.
     let connections = storage.local_connections.clone();
     let poisoned = std::thread::spawn(move || {
-        let _writer = connections.filter_writer.lock().unwrap();
+        let _writer = connections.lock_filter_writer().unwrap();
         panic!("simulate an unavailable filter writer queue");
     });
     assert!(poisoned.join().is_err());
