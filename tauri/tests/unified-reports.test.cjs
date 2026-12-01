@@ -1171,36 +1171,6 @@ test('one complete report group opens its existing issue details from the qualit
  assert.match(groups[1].children[0].textContent,/24 ноября 2026/);
 });
 
-test('report rows load lazily and render missing amounts separately from zero',async()=>{
- const calls=[];
- const report={id:'r1',start:'2031-02-12',end:'2031-02-12',report_type:'day',rows:2,warnings:1,organizations:1};
- const ui=mount({
-  managementReportWindow:async()=>({rows:[report],total_rows:1}),
-  managementReportSummary:async()=>({reports:1}),
-  managementReportRowsWindow:async(...args)=>{
-   calls.push(args);
-   return {total_rows:2,rows:[
-    {work:'Гарантийная проверка',organization:'АВТО',count:1,amount:0},
-    {work:'Обслуживание',organization:'АВТО',count:6,amount:null},
-   ]};
-  },
- });
- await ui.window.unifiedReports.openView('list');
- assert.equal(calls.length,0);
- const open=ui.nodes.reports.querySelectorAll('button').find(node=>node.textContent==='Открыть');
- await open.click();
- assert.deepEqual(calls,[[1,'r1',0,50]]);
- assert.equal(ui.nodes.unifiedSavedReports.hidden,true);
- const workRows=ui.nodes.unifiedReportRows.querySelectorAll('*').filter(node=>node.tag==='tr').slice(1);
- assert.match(text(workRows[0]),/Гарантийная проверка.* 0 —/);
- assert.match(text(workRows[1]),/Обслуживание.* 6 —\s+Сумма отсутствует/);
- assert.equal(ui.window.unifiedReports.closeReportRows(),true);
- assert.equal(ui.nodes.unifiedSavedReports.hidden,false);
- assert.equal(ui.nodes.unifiedReportRows.hidden,true);
- assert.equal(open.focused,true);
- assert.equal(calls.length,1);
-});
-
 test('keyboard focus moves through report cells with one table tab stop',async()=>{
  const report={id:'r1',start:'2031-02-12',end:'2031-02-12',report_type:'day',rows:2,warnings:0,organizations:1};
  const row={work:'Work',organization:'A',count:1,amount:0};
@@ -1233,4 +1203,34 @@ test('keyboard focus moves through report cells with one table tab stop',async()
  assert.equal(prevented,false);
  await body.fire('focusin',{target:second[4]});
  assert.deepEqual(tabStops(),[second[4]]);
+});
+
+test('report rows load lazily and render missing amounts separately from zero',async()=>{
+ const calls=[];
+ const report={id:'r1',start:'2031-02-12',end:'2031-02-12',report_type:'day',rows:2,warnings:1,organizations:1};
+ const ui=mount({
+  managementReportWindow:async()=>({rows:[report],total_rows:1}),
+  managementReportSummary:async()=>({reports:1}),
+  managementReportRowsWindow:async(...args)=>{
+   calls.push(args);
+   return {total_rows:2,rows:[
+    {work:'Гарантийная проверка',organization:'АВТО',count:1,amount:0},
+    {work:'Обслуживание',organization:'АВТО',count:6,amount:null},
+   ]};
+  },
+ });
+ await ui.window.unifiedReports.openView('list');
+ assert.equal(calls.length,0);
+ const open=ui.nodes.reports.querySelectorAll('button').find(node=>node.textContent==='Открыть');
+ await open.click();
+ assert.deepEqual(calls,[[1,'r1',0,50]]);
+ assert.equal(ui.nodes.unifiedSavedReports.hidden,true);
+ const workRows=ui.nodes.unifiedReportRows.querySelectorAll('*').filter(node=>node.tag==='tr').slice(1);
+ assert.match(text(workRows[0]),/Гарантийная проверка.* 0 —/);
+ assert.match(text(workRows[1]),/Обслуживание.* 6 —\s+Сумма отсутствует/);
+ assert.equal(ui.window.unifiedReports.closeReportRows(),true);
+ assert.equal(ui.nodes.unifiedSavedReports.hidden,false);
+ assert.equal(ui.nodes.unifiedReportRows.hidden,true);
+ assert.equal(open.focused,true);
+ assert.equal(calls.length,1);
 });
