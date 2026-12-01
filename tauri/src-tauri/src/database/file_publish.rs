@@ -50,4 +50,18 @@ mod tests {
         assert_eq!(result.unwrap_err(), "injected failure");
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
     }
+
+    #[test]
+    fn publication_refuses_a_destination_created_while_the_export_is_staged() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("groups.json");
+        let result = write_new_file_before(
+            &destination,
+            |out| out.write_all(b"new export").map_err(err),
+            || fs::write(&destination, b"existing file").unwrap(),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"existing file");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
 }

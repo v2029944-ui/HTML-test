@@ -215,3 +215,24 @@ test('workspace change clears a scheduled file retry',async()=>{
  assert.equal(timers.size,0);
  assert.equal(x.requests('preview').length,1);
 });
+
+test('a workbook unlocked before the retry is imported exactly once',async()=>{
+ let locked=true,now=1000,retry;
+ const x=mount({
+  Date:{now:()=>now},
+  setTimeout:(run,delay)=>{assert.equal(delay,3000);retry=run;return 1;},
+  clearTimeout:()=>{retry=null;},
+  preview:(request,review)=>{
+   if(locked)throw Error('Файл Excel занят другой программой.');
+   return review;
+  }
+ });
+ await x.toggle(true);
+ assert.deepEqual(x.requests('apply'),[]);
+ assert.equal(typeof retry,'function');
+ locked=false;now+=3000;
+ await retry();
+ await x.auto.updateSnapshot(x.snapshot);
+ assert.deepEqual(x.requests('apply').map(request=>request.name),['one.xlsx']);
+ assert.equal(x.auto.fileStatus(x.snapshot.folder,x.snapshot.files[0],x.snapshot.rules['one.xlsx']),'imported');
+});
