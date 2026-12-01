@@ -18,6 +18,10 @@ pub(super) mod retention;
 #[path = "shared_folder_wire.rs"]
 mod wire;
 use wire::{export_wire, import_wire};
+#[path = "shared_folder_blocks.rs"]
+mod blocks;
+#[path = "shared_folder_cache.rs"]
+mod cache;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ResetAnchor {
@@ -150,14 +154,19 @@ fn transfer(source: &mut File, output: &mut impl Write) -> Result<[u8; 32], Stri
     transfer_snapshot(source, output, None)
 }
 
-fn transfer_snapshot(source: &mut File, output: &mut impl Write, reset: Option<ResetAnchor>) -> Result<[u8; 32], String> {
-    let bytes = remaining(source)?;
+fn snapshot_hasher(reset: Option<ResetAnchor>) -> Sha256 {
     let mut hash = Sha256::new();
     if let Some(anchor) = reset {
         hash.update(RESET_MAGIC);
         hash.update(anchor.generation.to_le_bytes());
         hash.update(anchor.digest);
     }
+    hash
+}
+
+fn transfer_snapshot(source: &mut File, output: &mut impl Write, reset: Option<ResetAnchor>) -> Result<[u8; 32], String> {
+    let bytes = remaining(source)?;
+    let mut hash = snapshot_hasher(reset);
     let mut reader = source.take(bytes);
     let mut buffer = [0; 64 * 1024];
     while reader.limit() > 0 {
@@ -264,7 +273,7 @@ pub struct Checkout {
 
 pub(super) struct LocalSnapshot {
     folder: PathBuf,
-    local: TempDir,
+    local: cache::LocalDirectory,
     generation: u64,
     digest: Option<[u8; 32]>,
     reset_missing: bool,
@@ -276,23 +285,47 @@ impl Checkout {
         let parent = directory(local_parent)?;
         separate(&folder, &parent)?;
         let generation = head(&folder)?;
-        let local = tempfile::tempdir_in(&parent).map_err(err)?;
-        let storage = Storage::new(local.path().to_owned())?;
-        let digest = if generation > 0 {
+        let remote = if generation == 0 {
+            None
+        } else {
             let mut input = open_regular(&path(&folder, generation))?;
             let (digest, reset) = snapshot_header(&mut input, generation)?;
-            check_space(&parent, remaining(&mut input)?)?;
-            let mut wire = NamedTempFile::new_in(local.path()).map_err(err)?;
-            if transfer_snapshot(&mut input, wire.as_file_mut(), reset)? != digest {
-                return Err("Неполная или повреждённая копия общей базы.".into());
+            Some((input, digest, reset))
+        };
+        let digest = remote.as_ref().map(|(_, digest, _)| *digest);
+        let previous = cache::SavedCheckout::read(&parent, &folder);
+        if let Some(checkout) = previous.as_ref().and_then(|record| record.reopen(&folder, generation, digest)) {
+            return Ok(checkout);
+        }
+        let local = cache::LocalDirectory::new(&parent)?;
+        let storage = Storage::new(local.path().to_owned())?;
+        if let Some((mut input, digest, reset)) = remote {
+            let payload_bytes = remaining(&mut input)?;
+            check_space(&parent, payload_bytes)?;
+            let mut wire_file = NamedTempFile::new_in(local.path()).map_err(err)?;
+            let offset = input.stream_position().map_err(err)?;
+            let cached_payload = previous.and_then(|record| record.open_wire().ok());
+            let reused = cached_payload.is_some_and(|mut prior| {
+                let Ok(index) = blocks::BlockIndex::read(&folder, generation, &digest, payload_bytes) else {
+                    return false;
+                };
+                index.reconstruct(&mut prior, &mut input, wire_file.as_file_mut(), reset)
+                    .is_ok_and(|reconstructed| reconstructed == digest)
+            });
+            if !reused {
+                input.seek(SeekFrom::Start(offset)).map_err(err)?;
+                wire_file.as_file_mut().set_len(0).map_err(err)?;
+                wire_file.as_file_mut().rewind().map_err(err)?;
+                if transfer_snapshot(&mut input, wire_file.as_file_mut(), reset)? != digest {
+                    return Err("Неполная или повреждённая копия общей базы.".into());
+                }
             }
             // Close the writer before SQLite opens the private file.
-            let wire = wire.into_temp_path();
+            wire_file.as_file().sync_all().map_err(err)?;
+            let wire = local.path().join(cache::WIRE);
+            wire_file.into_temp_path().persist(&wire).map_err(err)?;
             import_wire(&storage, &wire)?;
-            Some(digest)
-        } else {
-            None
-        };
+        }
         storage.revision()?;
         Ok(Self {
             storage,
@@ -317,7 +350,7 @@ impl Checkout {
         if (generation == 0) != digest.is_none() || (reset_missing && generation == 0) {
             return Err(invalid.into());
         }
-        let local = tempfile::tempdir_in(&parent).map_err(err)?;
+        let local = cache::LocalDirectory::new(&parent)?;
         let storage = Storage::new(local.path().to_owned())?;
         Ok(Self {
             storage,
@@ -345,7 +378,7 @@ impl LocalSnapshot {
         self.check_local_storage(source)?;
         let parent = directory(local_parent)?;
         separate(&self.folder, &parent)?;
-        let local = tempfile::tempdir_in(parent).map_err(err)?;
+        let local = cache::LocalDirectory::new(&parent)?;
         let storage = Storage::new(local.path().to_owned())?;
         source.backup_sqlite_verified(&storage.db_path())?;
         Ok(Checkout {
@@ -607,6 +640,10 @@ impl Publication {
         self.copy(staged.as_file_mut())?;
         staged.as_file().sync_all().map_err(err)?;
         self.check_base()?;
+        // A missing index only disables the download optimization for this generation.
+        if blocks::publish_index(self).is_err() {
+            eprintln!("Не удалось сохранить индекс блоков общей базы.");
+        }
         let persistence = staged.into_temp_path().persist_noclobber(&target);
         if !self.confirmed(&target)? {
             return Err(match persistence {

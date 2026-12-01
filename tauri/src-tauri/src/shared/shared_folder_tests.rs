@@ -12,6 +12,36 @@ fn exchange_folder() -> TempDir {
 }
 
 #[test]
+fn cached_checkout_syncs_over_the_shared_folder_and_recovers_from_a_bad_index() {
+    let remote = exchange_folder();
+    let writer = tempfile::tempdir().unwrap();
+    let reader = tempfile::tempdir().unwrap();
+    let publish = |id| {
+        let checkout = Checkout::open(remote.path(), writer.path()).unwrap();
+        checkout.storage.save(json!({
+            "reports": [{"id":id, "type":"day", "start":"2024-02-29", "end":"2024-02-29", "rows":[]}],
+            "settings":{"orgNames":["A","B","C","D"],"groups":[],"catalog":[]}
+        })).unwrap();
+        checkout.commit().unwrap()
+    };
+    for (number, name) in [(1, "first"), (2, "second"), (3, "third")] {
+        assert_eq!(publish(name), number);
+        let index = path(remote.path(), number).with_extension("blocks");
+        assert!(index.is_file());
+        if number == 3 {
+            // The bad block is treated as an optimization failure; the full
+            // snapshot digest must still agree before the update is installed.
+            let mut index_bytes = fs::read(&index).unwrap();
+            index_bytes[0] ^= 1;
+            fs::write(&index, index_bytes).unwrap();
+        }
+        let mut checkout = Checkout::open(remote.path(), reader.path()).unwrap();
+        assert_eq!(checkout.storage.load().unwrap()["reports"][0]["id"], name);
+        checkout.retain(None);
+    }
+}
+
+#[test]
 fn nested_group_edits_sync_between_clients_without_changing_reports() {
     let share = exchange_folder();
     super::super::shared_runtime::tests::verify_nested_group_edits_between_clients(share.path());

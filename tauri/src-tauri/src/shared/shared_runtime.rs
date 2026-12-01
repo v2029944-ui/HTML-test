@@ -251,7 +251,7 @@ impl Runtime {
             .as_ref()
             .ok_or("Общая папка не выбрана.")?;
         Self::check_trust(&state.selection)?;
-        let checkout = Checkout::open(folder, &self.cache_dir(state)?)?;
+        let mut checkout = Checkout::open(folder, &self.cache_dir(state)?)?;
         Self::check_trust(&state.selection)?;
         Self::check_generation(&state.selection, checkout.snapshot.generation())?;
         state.selection.highest_generation = checkout.snapshot.generation();
@@ -260,6 +260,7 @@ impl Runtime {
         if let Some(config) = &state.selection.config {
             checkout.storage.install_local_config(config)?;
         }
+        checkout.retain(None);
         *self.sessions.lock().map_err(err)? = checkout.storage.folder_import_cancellation();
         state.checkout = Some(checkout);
         state.available = true;
@@ -343,7 +344,7 @@ impl Runtime {
             return Err("В этой папке осталась неподтверждённая публикация. Перезапустите приложение с прежним подключением.".into());
         }
         Self::check_trust(&selection)?;
-        let checkout = Checkout::open(&folder, &cache)?;
+        let mut checkout = Checkout::open(&folder, &cache)?;
         Self::check_trust(&selection)?;
         Self::check_generation(&selection, checkout.snapshot.generation())?;
         selection.highest_generation = checkout.snapshot.generation();
@@ -352,6 +353,7 @@ impl Runtime {
             checkout.storage.install_local_config(config)?;
         }
         self.save_selection(&selection)?;
+        checkout.retain(None);
         state.grants.remove(grant);
         state.selection = selection;
         state.retention_warning = None;
@@ -546,7 +548,9 @@ impl Runtime {
             state.selection.highest_digest = Some(pending.publication.as_ref().unwrap().digest());
         }
         if let Some(mut candidate) = pending.candidate.take() {
-            candidate.snapshot.confirm_publication(generation, pending.publication.as_ref().unwrap())?;
+            let publication = pending.publication.as_ref().unwrap();
+            candidate.snapshot.confirm_publication(generation, publication)?;
+            candidate.retain(Some(publication));
             *self.sessions.lock().map_err(err)? = candidate.storage.folder_import_cancellation();
             state.checkout = Some(candidate);
         } else {
@@ -712,7 +716,10 @@ impl Storage {
     fn install_local_config(&self, config: &Config) -> Result<(), String> {
         let mut connection = self.connect()?;
         let tx = connection.transaction().map_err(err)?;
-        super::insert_key(&tx, "config", &serde_json::to_string(config).map_err(err)?)?;
+        let config = serde_json::to_string(config).map_err(err)?;
+        if super::read_key(&tx, "config")?.as_deref() != Some(&config) {
+            super::insert_key(&tx, "config", &config)?;
+        }
         tx.commit().map_err(err)
     }
 }

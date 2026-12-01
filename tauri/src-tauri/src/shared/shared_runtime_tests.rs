@@ -20,6 +20,73 @@ fn read(runtime: &Runtime, token: &str) -> serde_json::Value {
 }
 
 #[test]
+fn shared_checkout_survives_restart_with_prepared_analytics() {
+    let (_writer_root, writer) = runtime_fixture();
+    let (reader_root, reader) = runtime_fixture();
+    let folder = tempfile::tempdir().unwrap();
+    let selected = connect(&writer, folder.path());
+    writer.execute(Some(&selected.workspace_token), Access::Write, |store| {
+        store.save(data("retained"))
+    }).unwrap();
+
+    let selected = connect(&reader, folder.path());
+    let prepared = |runtime: &Runtime, status: &WorkspaceStatus, index: bool| {
+        runtime.execute(Some(&status.workspace_token), Access::Read, |store| {
+            let revision = store.revision()?;
+            if index {
+                let headers = store.startup_report_page(revision, "day".into(), None, 20)?;
+                assert_eq!(headers.len(), 1);
+                store.index_unified_startup_report(&headers[0], revision, &super::super::ManagementJob::new())?;
+            }
+            assert!(store.startup_report_page(revision, "day".into(), None, 20)?.is_empty());
+            Ok(store.db_path())
+        }).unwrap()
+    };
+    let previous = prepared(&reader, &selected, true);
+    drop(reader);
+    assert!(previous.is_file());
+
+    let reader = Runtime::new(reader_root.path().to_owned()).unwrap();
+    let selected = reader.status().unwrap();
+    assert_eq!(selected.generation, Some(1));
+    assert_eq!(prepared(&reader, &selected, false), previous);
+    assert_eq!(read(&reader, &selected.workspace_token)["reports"][0]["id"], "retained");
+}
+
+#[test]
+fn invalid_update_leaves_persistent_shared_checkout_intact_and_retry_works() {
+    let (_writer_root, writer) = runtime_fixture();
+    let (reader_root, reader) = runtime_fixture();
+    let folder = tempfile::tempdir().unwrap();
+    let selected = connect(&writer, folder.path());
+    let write = |name| writer.execute(Some(&selected.workspace_token), Access::Write, |store| store.save(data(name)));
+    write("original").unwrap();
+    let selected = connect(&reader, folder.path());
+    let original = reader.execute(Some(&selected.workspace_token), Access::Read, |store| Ok(store.db_path())).unwrap();
+    drop(reader);
+
+    write("updated").unwrap();
+    let snapshot = folder.path().join("analiz-generation-00000000000000000002.snapshot");
+    let index = snapshot.with_extension("blocks");
+    assert!(index.is_file());
+    let bytes = fs::read(&snapshot).unwrap();
+    let mut corrupt = bytes.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    fs::write(&snapshot, corrupt).unwrap();
+    let reader = Runtime::new(reader_root.path().to_owned()).unwrap();
+    assert!(!reader.status().unwrap().available);
+    assert!(original.is_file());
+
+    fs::remove_file(index).unwrap(); // Previous clients publish a snapshot alone.
+    fs::write(&snapshot, bytes).unwrap();
+    let ready = reader.sync().unwrap();
+    assert!(ready.available);
+    assert_eq!(ready.generation, Some(2));
+    assert_eq!(read(&reader, &ready.workspace_token)["reports"][0]["id"], "updated");
+    assert!(!original.exists());
+}
+
+#[test]
 fn personal_and_empty_team_are_independent_and_stale_tokens_cannot_cross_modes() {
     let (_root, runtime) = runtime_fixture();
     let personal = runtime.status().unwrap();
@@ -593,8 +660,8 @@ fn durable_pending_retries_after_restart_without_reapplying_the_mutation() {
         read(&restarted, &synced.workspace_token)["reports"][0]["id"],
         "once"
     );
-    // The publication lock is retained; no temporary or duplicate payload remains.
-    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    // Exactly one snapshot, its index, and the publication lock remain.
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
     assert_eq!(shared_folder::head(&folder).unwrap(), 1);
 }
 
@@ -677,7 +744,7 @@ fn competing_publication_is_not_success_and_explicit_discard_keeps_remote_winner
         .file_name()
         .to_string_lossy()
         .starts_with("abandoned-")));
-    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 3);
     assert_eq!(shared_folder::head(folder.path()).unwrap(), 1);
 }
 
