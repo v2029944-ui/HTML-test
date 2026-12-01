@@ -410,40 +410,50 @@ fn cleanup(root: &Path) -> Result<(i64, i64), String> {
     Ok((removed, active))
 }
 impl Storage {
-    fn management_connect(&self) -> Result<Connection, String> {
-        let mut c = new_connection(&self.db_path())?;
-        let marker: Option<i64> = c
-            .query_row(
-                "SELECT octet_length(json) FROM kv WHERE name='migration_v1'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(err)?;
-        if marker.is_some_and(|n| n > 65536) {
+    fn has_management_migration(&self, c: &Connection) -> Result<bool, String> {
+        let marker: Option<i64> = c.query_row(
+            "SELECT octet_length(json) FROM kv WHERE name='migration_v1'",
+            [],
+            |row| row.get(0),
+        ).optional().map_err(err)?;
+        if marker.is_some_and(|size| size > 65536) {
             return Err("Unsupported oversized migration marker".into());
         }
-        if marker.is_none() {
-            if self.root.join("reports.json").exists()
-                || self.root.join("desktop-config.json").exists()
-            {
-                return Err(
-                    "Legacy files require an explicit migration before bounded management APIs"
-                        .into(),
-                );
-            }
+        if marker.is_none()
+            && (self.root.join("reports.json").exists() || self.root.join("desktop-config.json").exists())
+        {
+            return Err("Legacy files require an explicit migration before bounded management APIs".into());
+        }
+        Ok(marker.is_some())
+    }
+
+    fn management_connect(&self) -> Result<Connection, String> {
+        let mut c = new_connection(&self.db_path())?;
+        if !self.has_management_migration(&c)? {
             let tx = c.transaction().map_err(err)?;
             tx.execute(
-                "INSERT OR IGNORE INTO kv VALUES('migration_v1','\"complete\"')",
-                [],
-            )
-            .map_err(err)?;
+                "INSERT OR IGNORE INTO kv VALUES('migration_v1','\"complete\"')", [],
+            ).map_err(err)?;
             tx.commit().map_err(err)?;
         }
         Ok(c)
     }
+
+    fn management_read_connection(&self) -> Result<super::analysis_connection::AnalysisConnection<'_>, String> {
+        let connection = self.connect_analysis_with(|| self.management_connect())?;
+        if self.has_management_migration(&connection)? {
+            return Ok(connection);
+        }
+        // A separate maintenance connection may have removed the marker.
+        // Repeat the normal initialization before serving bounded reads.
+        drop(connection);
+        self.management_connect()?;
+        self.connect_analysis()
+    }
+
     pub fn management_revision(&self) -> Result<i64, String> {
-        read_model::revision(&self.management_connect()?)
+        let connection = self.management_read_connection()?;
+        read_model::revision(&connection)
     }
     pub fn management_cleanup_sessions(&self) -> Result<(i64, i64), String> {
         Stage::reap(&self.root)
@@ -458,7 +468,7 @@ impl Storage {
         })
     }
     pub fn management_bootstrap(&self, rev: i64) -> Result<ManagementBootstrap, String> {
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = settings_snapshot(&mut c, rev)?;
         let mut stmt = tx
             .prepare("SELECT name FROM management_orgs ORDER BY ordinal LIMIT 101")
@@ -482,7 +492,7 @@ impl Storage {
     ) -> Result<Vec<ManagementGroup>, String> {
         batch(size)?;
         search(query)?;
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = settings_snapshot(&mut c, rev)?;
         let mut stmt=tx.prepare("SELECT handle,ordinal,id,name,members,unique_members FROM management_groups WHERE instr(name,?1)>0 AND (?2 IS NULL OR handle>?2) ORDER BY handle LIMIT ?3").map_err(err)?;
         let out = stmt
@@ -509,7 +519,7 @@ impl Storage {
         size: usize,
     ) -> Result<Vec<ManagementMember>, String> {
         batch(size)?;
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = settings_snapshot(&mut c, rev)?;
         let exists: bool = tx
             .query_row(
@@ -548,7 +558,7 @@ impl Storage {
         if let Some(o) = org {
             label(o)?;
         }
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = settings_snapshot(&mut c, rev)?;
         let mut stmt=tx.prepare("SELECT handle,ordinal,work,organization FROM management_catalog WHERE instr(work,?1)>0 AND (?2 IS NULL OR organization=?2) AND (?3 IS NULL OR handle>?3) ORDER BY handle LIMIT ?4").map_err(err)?;
         let out = stmt
@@ -573,7 +583,7 @@ impl Storage {
         size: usize,
     ) -> Result<Vec<ManagementNode>, String> {
         batch(size)?;
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = settings_snapshot(&mut c, rev)?;
         let (ord, id) = after.unwrap_or((-1, -1));
         let mut stmt=tx.prepare("SELECT n.handle,n.parent,n.ordinal,n.field,n.kind,n.value,(SELECT COUNT(*) FROM management_nodes x WHERE x.parent=n.handle) FROM management_nodes n WHERE n.parent IS ?1 AND (n.ordinal,n.handle)>(?2,?3) ORDER BY n.ordinal,n.handle LIMIT ?4").map_err(err)?;
@@ -607,7 +617,7 @@ impl Storage {
         if let Some(o) = org {
             label(o)?;
         }
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = settings_snapshot(&mut c, rev)?;
         ensure_rows(&tx)?;
         let(total,grouped):(i64,i64)=tx.query_row(&format!("{WORKS} SELECT COUNT(*),COALESCE(SUM(EXISTS(SELECT 1 FROM management_members m WHERE m.work=works.work)),0) FROM works WHERE instr(work,?2)>0"),params![org,query],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
@@ -633,7 +643,7 @@ impl Storage {
         if let Some(a) = after {
             label(a)?;
         }
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = settings_snapshot(&mut c, rev)?;
         ensure_rows(&tx)?;
         let mut stmt=tx.prepare(&format!("{WORKS} SELECT work FROM works WHERE instr(work,?2)>0 AND (?3 IS NULL OR work>?3) ORDER BY work LIMIT ?4")).map_err(err)?;

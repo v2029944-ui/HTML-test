@@ -1,4 +1,4 @@
-//! A bounded SQLite session for analytics and its short-lived filter operations.
+//! A bounded SQLite session for analytics, reports and management reads.
 use super::{err, Storage, STORAGE_SCHEMA_VERSION};
 use rusqlite::{Connection, OpenFlags};
 use std::{
@@ -43,29 +43,49 @@ pub(super) struct AnalysisConnection<'a> {
 
 impl Storage {
     pub(super) fn connect_analysis(&self) -> Result<AnalysisConnection<'_>, String> {
-        self.analysis_session(&self.local_connections.analysis, false)
+        self.connect_analysis_with(|| self.connect())
+    }
+
+    pub(super) fn connect_analysis_with(
+        &self,
+        open: impl FnOnce() -> Result<Connection, String>,
+    ) -> Result<AnalysisConnection<'_>, String> {
+        self.analysis_session(&self.local_connections.analysis, false, || {
+            // Preserve each caller's initialization rules before converting
+            // the long-lived connection into a read-only SQLite handle.
+            drop(open()?);
+            self.open_analysis_reader()
+        })
     }
 
     pub(super) fn connect_analysis_snapshot(&self) -> Result<AnalysisConnection<'_>, String> {
-        self.analysis_session(&self.local_connections.snapshots, true)
+        self.analysis_session(&self.local_connections.snapshots, true, || {
+            self.open_analysis_reader()
+        })
+    }
+
+    fn open_analysis_reader(&self) -> Result<Connection, String> {
+        let connection =
+            Connection::open_with_flags(self.db_path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(err)?;
+        let version: i64 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(err)?;
+        if version > STORAGE_SCHEMA_VERSION {
+            return Err("Версия схемы SQLite новее поддерживаемой программой.".into());
+        }
+        Ok(connection)
     }
 
     fn analysis_session<'a>(
         &self,
         connection: &'a Mutex<Option<Connection>>,
         keep_snapshot: bool,
+        open: impl FnOnce() -> Result<Connection, String>,
     ) -> Result<AnalysisConnection<'a>, String> {
         let mut slot = connection.lock().map_err(err)?;
         if slot.is_none() {
-            let connection =
-                Connection::open_with_flags(self.db_path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
-                    .map_err(err)?;
-            let version: i64 = connection
-                .pragma_query_value(None, "user_version", |row| row.get(0))
-                .map_err(err)?;
-            if version > STORAGE_SCHEMA_VERSION {
-                return Err("Версия схемы SQLite новее поддерживаемой программой.".into());
-            }
+            let connection = open()?;
             connection.execute_batch(SESSION_PRAGMAS).map_err(err)?;
             *slot = Some(connection);
         }
@@ -101,7 +121,6 @@ impl Drop for AnalysisConnection<'_> {
 
 fn reset(connection: &Connection, keep_snapshot: bool) -> rusqlite::Result<()> {
     connection.progress_handler(0, None::<fn() -> bool>);
-    connection.flush_prepared_statement_cache();
     if !connection.is_autocommit() {
         connection.execute_batch("ROLLBACK")?;
     }
@@ -131,11 +150,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn report_reads_warm_the_same_session_used_by_analytics() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Storage::new(root.path().to_owned()).unwrap();
+        let revision = crate::storage::read_model::revision(&store.connect().unwrap()).unwrap();
+        assert!(store
+            .report_page(revision, &crate::storage::ReadFilter::default(), None, 10)
+            .unwrap()
+            .is_empty());
+        assert_eq!(store.management_revision().unwrap(), revision);
+        let connection = store
+            .connect_analysis_with(|| panic!("read connection was not retained"))
+            .unwrap();
+        assert_eq!(
+            connection
+                .pragma_query_value(Some("main"), "cache_size", |r| r.get::<_, i64>(0))
+                .unwrap(),
+            -32768
+        );
+    }
+
+    #[test]
     fn analytics_reuses_a_session_for_the_same_database_and_resets_it_on_error() {
         let root = tempfile::tempdir().unwrap();
         let first = Storage::new(root.path().to_owned()).unwrap();
         let second = Storage::new(root.path().join(".")).unwrap();
-        first.revision().unwrap();
         assert!(Arc::ptr_eq(
             &first.local_connections,
             &second.local_connections
