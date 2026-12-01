@@ -553,9 +553,7 @@ def import_year(page, workbook, confirmations):
     page.locator('#sourceFolderRows tr').filter(has_text=workbook.name).get_by_role('button',name='Открыть для проверки '+workbook.name,exact=True).click()
     wait_for_text(page,'#excelFileStatus',workbook.name)
     page.locator('#importType').select_option('day')
-    if page.locator('#editImportLayout').is_visible():
-        page.locator('#editImportLayout').click()
-    page.locator('#importFormat').select_option('daily-wide')
+    page.locator('#importLayoutChoices [data-layout="daily-wide"]').click()
     set_calendar_field(page, 'dailyYear', '2024')
     metadata=api(page,'nativeImportSheets',str(workbook))
     assert [sheet['name'] for sheet in metadata]==['Q1','Q2','Q3','Q4'],metadata
@@ -1910,12 +1908,17 @@ def check_folder_rule_and_revocation(page, workbook, confirmations):
     assert api(page,'nativeSettingsBootstrap')['reports']==366
     expect(sync_status).to_contain_text('ещё не было')
 
-    toggle.click()
-    prompt='Разрешить в этом сеансе автоматически добавлять новые отчёты из настроенной папки?'
-    dialog,owner=confirmations.find_dialog(prompt)
-    confirmations.answer(dialog,owner,prompt,1)
     file_rows=page.locator('#sourceFolderRows tr')
-    expect(file_rows.filter(has_text=auto_probe.name)).to_contain_text('Отчёты добавлены автоимпортом',timeout=90_000)
+    probe_row=file_rows.filter(has_text=auto_probe.name)
+    # A writable handle is incompatible with the native importer's read-only share mode.
+    with auto_probe.open('r+b'):
+        toggle.click()
+        prompt='Разрешить в этом сеансе автоматически добавлять новые отчёты из настроенной папки?'
+        dialog,owner=confirmations.find_dialog(prompt)
+        confirmations.answer(dialog,owner,prompt,1)
+        expect(probe_row).to_contain_text('Файл занят, ожидается повторная проверка',timeout=90_000)
+        assert api(page,'nativeSettingsBootstrap')['reports']==366
+    expect(probe_row).to_contain_text('Отчёты добавлены автоимпортом',timeout=90_000)
     expect(row).to_contain_text('Требует ручной проверки',timeout=90_000)
     expect(sync_status).to_contain_text('Последний успешный автоимпорт из папки:')
     sync_time=sync_status.inner_text()
@@ -2248,7 +2251,7 @@ def run():
                 confirmations=NativeConfirmations(pid,Path(api(page,'info')['dataFile']))
                 assert api(page,'list')['folder']
                 check_folder_rule_and_revocation(page,workbook,confirmations)
-                report['checks'].append('Normal restart preserves native SQLite; folder autoimport shows the last success, records six new reports and blocks an existing source, a duplicate, an overlap and a revoked session')
+                report['checks'].append('Normal restart preserves native SQLite; folder autoimport retries a locked workbook, records six new reports after release and blocks an existing source, a duplicate, an overlap and a revoked session')
                 data_file=Path(api(page,'info')['dataFile'])
                 safety_before=set(data_file.parent.glob('.analiz-restore-safety-*.sqlite3'))
                 reviewed=api(page,'nativeRestorePreview',str(snapshot))

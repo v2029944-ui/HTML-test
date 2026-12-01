@@ -192,9 +192,18 @@ def check_filter_placement(page, record):
         page.set_viewport_size({'width':2160,'height':650})
         appearance(scale='standard')
         expect(sidebar).to_have_css('--filter-at-side','1')
-        page.set_viewport_size({'width':720,'height':650})
-        page.evaluate(settle)
-        assert not page.evaluate('window.referenceFilters.atSide()')
+        side_box = fold.bounding_box()
+        report_box = page.locator('#s1 .title-row').bounding_box()
+        assert side_box['x'] + side_box['width'] <= report_box['x'] + 2, (side_box,report_box)
+        # The Figma widths exercise the current fallback: the wide report
+        # leaves insufficient space at 2000 px for the minimum sidebar width.
+        for width in (2000, 800, 720):
+            page.set_viewport_size({'width':width,'height':650})
+            page.evaluate(settle)
+            assert not page.evaluate('window.referenceFilters.atSide()'), width
+            assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1'), width
+            if width != 720:
+                record(f'18-filter-top-{width}', fold, scroll=False)
         assert placement.is_checked()
         assert page.evaluate('JSON.stringify(window.referenceFilters.scope)') == scope
     finally:

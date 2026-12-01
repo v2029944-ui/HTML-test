@@ -436,12 +436,14 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         expect(page.locator('#saveImport')).to_be_disabled()
         expect(page.locator('#excelFile')).to_be_attached()
         if page.locator('#uploadParameterCard').is_visible():
-            layout = page.locator('#importFormat')
-            if page.locator('#editImportLayout').is_visible():
-                page.locator('#editImportLayout').click()
-            if not layout.input_value():
+            layouts = page.locator('#importLayoutChoices')
+            shared_names = layouts.locator('[data-layout="daily-wide"]')
+            repeated_names = layouts.locator('[data-layout="legacy"]')
+            expect(layouts.get_by_role('button')).to_have_count(2)
+            expect(page.locator('#importFormat')).to_be_hidden()
+            if not page.locator('#importFormat').input_value():
                 expect(page.locator('#importAdvanced')).to_be_hidden()
-            layout.select_option('legacy')
+            repeated_names.click()
             expect(page.locator('#importAdvanced')).to_be_visible()
             mapping = page.locator('#importMappingMode')
             mapping_summary = page.locator('#importAdvanced > summary')
@@ -456,14 +458,15 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             expect(page.locator('#importColumnMappings').get_by_role('button', name='Удалить набор', exact=True)).to_have_count(1)
             mapping.select_option('auto')
             expect(page.locator('#importManualWrap')).not_to_be_visible()
-            page.locator('#importFormat').select_option('daily-wide')
+            shared_names.press('Space')
+            expect(shared_names).to_have_attribute('aria-pressed', 'true')
             expect(page.locator('#dailyWideOptions')).to_be_visible()
             year_trigger = page.locator('#dailyYear + .ref-calendar-field')
             calendar(year_trigger, '05-wide-year', 'years')
-            layout.select_option('legacy')
+            repeated_names.click()
             for kind in ('week', 'month', 'day'):
                 page.locator('#importType').select_option(kind)
-                expect(layout.locator('option[value="legacy"]')).to_have_text('Свои для каждого периода')
+                expect(repeated_names).to_have_attribute('aria-pressed', 'true')
             date_trigger = page.locator('#importWeek + .ref-calendar-field')
             calendar(date_trigger, '06-import-day', 'days')
         else:
@@ -696,6 +699,12 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         expect(page.locator('#backBtn')).to_have_accessible_name('Вернуться в раздел «Динамика»')
         page.locator('input[name="appearanceThemeChoice"][value="light"]').check()
         page.locator('input[name="appearanceSizeChoice"][value="90"]').check()
+        assert page.locator('.placement-setting').evaluate("""setting => {
+          const previous = setting.previousElementSibling.getBoundingClientRect();
+          const current = setting.getBoundingClientRect();
+          const next = document.querySelector('#organizationFields').parentElement.getBoundingClientRect();
+          return Math.abs((current.top - previous.bottom) - (next.top - current.bottom)) <= 2;
+        }"""), 'Filter placement must have equal gaps above and below'
         update_notes = page.locator('#appUpdateWhatsNew')
         available_notes = bool(update_notes.count() and update_notes.is_visible() and update_notes.is_enabled())
         inventory.append({'step': '09-update-notes-availability', 'available': available_notes,
@@ -897,7 +906,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             focused(works)
 
         # Layout checks include classic Windows scrollbars (clientWidth, not innerWidth).
-        for width, height in [(1440, 1000), (768, 1024), (390, 844), (320, 568)]:
+        for width, height in [(1440, 1000), (800, 1000), (768, 1024), (390, 844), (320, 568)]:
             page.set_viewport_size({'width': width, 'height': height})
             assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1'), width
             record(f'17-summary-{width}', page.locator('#s1'))

@@ -74,7 +74,7 @@ test('all HTML-test reporting period types are supported by native Tauri SQLite'
 
 test('watched-folder importer suggests correct dates for daily, weekly and monthly Excel',()=>{
   const root=path.resolve(__dirname,'../..');
-  const renderer=fs.readFileSync(path.join(root,'tauri/folder-importer.js'),'utf8');
+  const renderer=fs.readFileSync(path.join(root,'tests/fixtures/folder-importer.js'),'utf8');
   for(const source of [renderer.replace(/\r\n/g,'\n'),renderer.replace(/\r?\n/g,'\r\n')]){
     const fn=source.match(/function suggestedRule\(name\)\{([\s\S]*?)\r?\n  \}\r?\n  function dateInput/);
     assert.ok(fn,'Cannot find the shared importer date guess');

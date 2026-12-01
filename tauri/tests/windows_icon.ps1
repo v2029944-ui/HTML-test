@@ -1,5 +1,9 @@
 ﻿# Runs on an isolated hosted Windows runner, using only its temporary test install.
-param([Parameter(Mandatory=$true)][string]$Candidate,[Parameter(Mandatory=$true)][string]$OutputDirectory)
+param(
+    [Parameter(Mandatory=$true)][string]$Candidate,
+    [Parameter(Mandatory=$true)][string]$OutputDirectory,
+    [switch]$LaunchOnly
+)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or !$env:RUNNER_TEMP) {
@@ -429,6 +433,14 @@ $custom=Join-Path $pinDir ("audit-custom-"+$fixtureId+".lnk")
 $other=Join-Path $pinDir ("audit-other-"+$fixtureId+".lnk")
 $exe=$null
 try{
+    if($LaunchOnly){
+        $exe=Run-Setup $Candidate
+        $hwnd=Main-Window $exe
+        $result.clean.installerSha256=(Get-FileHash -LiteralPath $Candidate -Algorithm SHA256).Hash
+        $result.clean.launch='Installed production executable opened its WebView2 document'
+        $result.clean.window=[AnalizIcon]::WindowClass($hwnd)
+        return
+    }
     try{
         Check-Bitmap ([AnalizIcon]::FromFile($Candidate)) 'installer';$result.clean.installer='verified'
         $exe=Run-Setup $Candidate

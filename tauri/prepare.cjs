@@ -12,7 +12,12 @@ function prepare(options={}){
  fs.mkdirSync(output,{recursive:true});
  const assets=new Map([['index.html',unified.html],['tauri-unified-original.js',unified.script]]);
  for(const name of scripts)assets.set('tauri-'+name+'.js',fs.readFileSync(path.join(__dirname,name+'.js')));
- for(const name of styles)assets.set('tauri-'+name+'.css',fs.readFileSync(path.join(__dirname,name+'.css')));
+ for(const name of styles){
+  const css=fs.readFileSync(path.join(__dirname,name+'.css'));
+  assets.set('tauri-'+name+'.css',name==='reference-shell'
+   ?Buffer.concat([css,fs.readFileSync(path.join(__dirname,'reference-shell-controls.css'))])
+   :css);
+ }
  // These are loaded after the native folder controls have been created.
  for(const name of ['native-folder-auto-import','native-folder-status'])assets.set(name+'.js',fs.readFileSync(path.join(__dirname,name+'.js')));
  const retired=/^(?:startup\.html|native-workspace\.html|tauri-(?:native-[\w-]+|startup(?:-preference)?|folder-importer|appearance)\.js|tauri-(?:classic|native-skin)\.css)$/;

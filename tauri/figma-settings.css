@@ -9,6 +9,7 @@
 #refNative #storage .panel[aria-labelledby="appearanceHeading"] {
  padding:0;
 }
+#refNative[data-panel="storage"] #storage.active {gap:var(--settings-gap)}
 #refNative #storage #appearanceHeading + p {
  margin:0;
  font-size:16px;
@@ -17,7 +18,7 @@
 }
 #refNative #storage .appearance-categories {
  gap:var(--settings-gap);
- margin:20px 0 var(--settings-gap);
+ margin:20px 0 0;
 }
 #refNative #storage :is(.appearance-category,.placement-setting,.panel:has(> #organizationFields)) {
  min-inline-size:0;
@@ -175,7 +176,7 @@
  #refNative #storage #saveOrganizations {justify-self:start}
 }
 @container (max-width:640px) {
- #refNative #storage .appearance-categories {grid-template-columns:minmax(0,1fr);gap:16px}
+ #refNative #storage .appearance-categories {grid-template-columns:minmax(0,1fr)}
  #refNative #storage .appearance-category,
  #refNative #storage .placement-setting,
  #refNative #storage .panel:has(> #organizationFields) {padding-inline:15px}

@@ -332,9 +332,7 @@ def preview_xlsx(client, workbook, *, year=2024, report_count=366):
     native_select(client, workbook, 'xlsx', 'xlsx-' + client.name)
     wait_for_text(page, '#excelFileStatus', workbook.name)
     page.locator('#importType').select_option('day')
-    if page.locator('#editImportLayout').is_visible():
-        page.locator('#editImportLayout').click()
-    page.locator('#importFormat').select_option('daily-wide')
+    page.locator('#importLayoutChoices [data-layout="daily-wide"]').click()
     set_calendar_field(page, 'dailyYear', str(year))
     page.locator('#inspectFile').click()
     wait_for_text(page, '#unifiedImportStatus', 'Проверка завершена', 120_000)

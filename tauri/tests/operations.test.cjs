@@ -162,6 +162,25 @@ test('native XLSX preview and apply use tracked reads/writes and OS filter dialo
  assert.equal(window.tauriOperations.saves,0);
 });
 
+test('both manual import formats route progress without turning it into a commit receipt',async()=>{
+ const received=[],calls=[];
+ class Channel{constructor(onmessage){this.onmessage=onmessage;}}
+ const window={__TAURI__:{core:{Channel,invoke:async(command,args)=>{
+  calls.push({command,args});
+  args.progress.onmessage({phase:'before_commit',reports:2});
+  return {revision:8,reports:2};
+ }},dialog:{open(){}}}};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../bridge.js'),'utf8'),{window});
+ for(const kind of ['Wide','Legacy']){
+  const result=await window.desktopAPI['native'+kind+'ImportApply']('book.xlsx',{},'token',{},value=>received.push(value));
+  assert.equal(result.revision,8);
+  assert.equal(calls.at(-1).command,'native_'+kind.toLowerCase()+'_import_apply');
+  calls.at(-1).args.progress.onmessage({phase:'late'});
+ }
+ assert.deepEqual(received.map(value=>value.phase),['before_commit','before_commit']);
+ assert.equal(window.tauriOperations.saves,0);
+});
+
 test('native online backup is only launched after Save dialog',async()=>{
  const calls=[],pending=[],window={__TAURI__:{
   core:{invoke:(command,args)=>{calls.push({command,args});return new Promise((resolve,reject)=>pending.push({resolve,reject}));}},

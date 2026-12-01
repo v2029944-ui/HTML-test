@@ -1069,9 +1069,17 @@ test('ambiguous or mixed Excel layouts require an explicit choice and allow manu
    nativeImportSheets:async()=>layouts.map((layout,i)=>({name:'Лист '+i,component:'sheet'+i,layout}))});
   await ui.nodes.excelFile.click();
   assert.equal(ui.nodes.importFormat.value,'');assert.equal(ui.nodes.inspectFile.disabled,true);
-  await changeImportField(ui,'importFormat','legacy');
+  const [sharedNames,repeatedNames]=ui.nodes.importLayoutChoices.children;
+  assert.equal(sharedNames.attrs['aria-pressed'],'false');
+  await repeatedNames.click();
+  assert.equal(repeatedNames.attrs['aria-pressed'],'true');
   assert.equal(ui.nodes.inspectFile.disabled,false);
   await ui.nodes.inspectFile.click();assert.equal(ui.nodes.saveImport.disabled,false);
+  await repeatedNames.click();assert.equal(ui.nodes.saveImport.disabled,false);
+  await sharedNames.click();
+  assert.equal(repeatedNames.attrs['aria-pressed'],'false');
+  assert.equal(sharedNames.attrs['aria-pressed'],'true');
+  assert.equal(ui.nodes.saveImport.disabled,true);
  }
 });
 
@@ -1171,6 +1179,40 @@ test('one complete report group opens its existing issue details from the qualit
  assert.match(groups[1].children[0].textContent,/24 ноября 2026/);
 });
 
+test('keyboard focus moves through report cells with one table tab stop',async()=>{
+ const report={id:'r1',start:'2031-02-12',end:'2031-02-12',report_type:'day',rows:2,warnings:0,organizations:1};
+ const row={work:'Work',organization:'A',count:1,amount:0};
+ const ui=mount({
+  managementReportWindow:async()=>({rows:[report],total_rows:1}),
+  managementReportSummary:async()=>({reports:1}),
+  managementReportRowsWindow:async()=>({rows:[row,row],total_rows:2})
+ });
+ await ui.window.unifiedReports.openView('list');
+ await ui.nodes.reports.querySelectorAll('button').find(node=>node.textContent==='Открыть').click();
+ const body=ui.nodes.unifiedReportRows.querySelectorAll('*').find(node=>node.tag==='tbody');
+ const [first,second]=body.children.map(item=>item.children);
+ const tabStops=()=>[...first,...second].filter(cell=>cell.tabIndex===0);
+ assert.deepEqual(tabStops(),[first[0]]);
+ for(const [target,key,next] of [
+  [first[0],'ArrowRight',first[1]],
+  [first[1],'ArrowDown',second[1]],
+  [second[1],'End',second[4]],
+  [second[4],'Home',second[0]],
+  [second[0],'ArrowUp',first[0]]
+ ]){
+  let prevented=false;
+  await body.fire('keydown',{target,key,preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);
+  assert.equal(next.focused,true);
+  assert.deepEqual(tabStops(),[next]);
+ }
+ let prevented=false;
+ await body.fire('keydown',{target:first[0],key:'Tab',preventDefault(){prevented=true;}});
+ assert.equal(prevented,false);
+ await body.fire('focusin',{target:second[4]});
+ assert.deepEqual(tabStops(),[second[4]]);
+});
+
 test('report rows load lazily and render missing amounts separately from zero',async()=>{
  const calls=[];
  const report={id:'r1',start:'2031-02-12',end:'2031-02-12',report_type:'day',rows:2,warnings:1,organizations:1};
@@ -1199,4 +1241,32 @@ test('report rows load lazily and render missing amounts separately from zero',a
  assert.equal(ui.nodes.unifiedReportRows.hidden,true);
  assert.equal(open.focused,true);
  assert.equal(calls.length,1);
+});
+
+test('report details seek from the last or first row of the visible neighboring page',async()=>{
+ const calls=[];
+ const report={id:'r1',start:'2031-02-12',end:'2031-02-12',report_type:'day',rows:101,warnings:0,organizations:1};
+ const ui=mount({
+  managementReportWindow:async()=>({rows:[report],total_rows:1}),
+  managementReportSummary:async()=>({reports:1}),
+  managementReportRowsWindow:async(...args)=>{
+   calls.push(JSON.parse(JSON.stringify(args)));
+   const offset=args[2]*50;
+   const count=Math.min(50,101-offset);
+   return {total_rows:101,rows:Array.from({length:count},(_,index)=>({
+    row_index:(offset+index)*2,work:'Work',organization:'A',count:1,amount:0
+   }))};
+  },
+ });
+ await ui.window.unifiedReports.openView('list');
+ await ui.nodes.reports.querySelectorAll('button').find(node=>node.textContent==='Открыть').click();
+ const button=label=>ui.nodes.unifiedReportRows.querySelectorAll('button').find(node=>node.textContent===label);
+ await button('Следующая →').click();
+ await button('Следующая →').click();
+ await button('← Предыдущая').click();
+ await button('← Предыдущая').click();
+ assert.deepEqual(calls,[
+  [1,'r1',0,50],[1,'r1',1,50,{after:98}],[1,'r1',2,50,{after:198}],
+  [1,'r1',1,50,{before:200}],[1,'r1',0,50,{before:100}]
+ ]);
 });

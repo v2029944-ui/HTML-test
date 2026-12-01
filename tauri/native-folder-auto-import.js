@@ -5,8 +5,11 @@ const $=id=>document.getElementById(id),api=window.desktopAPI;
 const control=$('sourceAutoImport');
 const status=text=>{$('sourceAutoStatus').textContent=text;};
 const batchSize=25;
+const busyRetryDelay=3000;
+const busyRetries=2;
+const busyFileMessage='Файл Excel занят другой программой.';
 let session=null,latest=null,fingerprint=null,running=null,transition=Promise.resolve(),toggleVersion=0;
-let activeFolder=null,lastImport=null,workspaceVersion=0;
+let activeFolder=null,lastImport=null,workspaceVersion=0,busyTimer=null;
 const handled=new Map();
 const notifyStatus=()=>window.dispatchEvent?.(new Event('native-folder-import-status'));
 const zero=x=>Number.isSafeInteger(x)&&x===0;
@@ -45,7 +48,19 @@ function fileKey(file,rule){
 function fileStatus(folder,file,rule){
  const result=handled.get(file.name);
  if(!folder||folder!==activeFolder||result?.key!==fileKey(file,rule))return null;
- return result.manual?'manual':'imported';
+ return result.retryAt?'busy':result.manual?'manual':'imported';
+}
+function clearBusyTimer(){
+ if(busyTimer!==null){clearTimeout(busyTimer);busyTimer=null;}
+}
+function scheduleBusyRetry(){
+ clearBusyTimer();
+ if(!session||!latest)return;
+ let next=Infinity;
+ for(const result of handled.values())if(result.retryAt)next=Math.min(next,result.retryAt);
+ if(Number.isFinite(next)){
+  busyTimer=setTimeout(()=>{busyTimer=null;return pump();},Math.max(0,next-Date.now()));
+ }
 }
 async function drain(){
  let imported=0,refreshFailed=false;
@@ -60,7 +75,10 @@ async function drain(){
      if(!file||typeof file.name!=='string')continue;
      const rule=Object.hasOwn(current.rules??{},file.name)?current.rules[file.name]:null;
      const key=fileKey(file,rule);
-     if(handled.get(file.name)?.key===key)continue;
+     const previous=handled.get(file.name);
+     const sameFile=previous?.key===key;
+     if(sameFile&&(!previous.retryAt||Date.now()<previous.retryAt))continue;
+     const retries=sameFile?previous.retries??0:0;
      let manual=true;
      if(file.nativeSignature&&!(file.nativeTooLarge??file.tooLarge)&&rule){
       const request={session:lease,folder:current.folder,revision,name:file.name,signature:file.nativeSignature};
@@ -77,7 +95,12 @@ async function drain(){
        }
       }catch(error){
        if(session!==lease||latest!==current)break;
-       if(/stale storage revision/i.test(String(error?.message??error))){
+       const message=String(error?.message??error);
+       if(message===busyFileMessage&&retries<busyRetries){
+        handled.set(file.name,{key,retries:retries+1,retryAt:Date.now()+busyRetryDelay});
+        continue;
+       }
+       if(/stale storage revision/i.test(message)){
         try{remember(await api.list());}catch{/* Quarantine this attempt if metadata is unavailable. */}
         if(latest!==current)break;
        }
@@ -102,9 +125,11 @@ async function drain(){
   }
   if(session){
    const manual=[...handled].filter(([,result])=>result.manual);
+   const busy=[...handled.values()].filter(result=>result.retryAt).length;
    const names=manual.slice(0,5).map(([name])=>name).join(', ');
    status('Автоимпорт: добавлено отчётов '+imported+'. Требуют ручной проверки файлов: '+manual.length+
     (names?' ('+names+(manual.length>5?', …':'')+')':'')+'.'+
+    (busy?' Ожидают освобождения: '+busy+'.':'')+
     ' Замены, пересечения и файлы с замечаниями требуют ручной проверки.'+
     (refreshFailed?' Нажмите «Обновить данные», чтобы увидеть сохранённые отчёты.':''));
   }else if(refreshFailed){
@@ -118,6 +143,7 @@ function pump(){
   const snapshot=latest;
   running=drain().finally(()=>{
    running=null;
+   scheduleBusyRetry();
    // The SQL refresh in drain can yield to another folder notification.
    if(session&&latest&&(latest.folder!==snapshot.folder||latest.files!==snapshot.files)&&
       latest.files.some(file=>file&&handled.get(file.name)?.key!==fileKey(file,
@@ -128,10 +154,12 @@ function pump(){
 }
 function updateSnapshot(snapshot){
  remember(snapshot);
+ if(!latest)clearBusyTimer();
  return pump();
 }
 function stop(){
  session=null;
+ clearBusyTimer();
  toggleVersion++;
  transition=transition.catch(()=>{}).then(()=>api.nativeFolderImportSession(false));
  return transition;
@@ -186,6 +214,7 @@ async function stopForWorkspaceChange(){
  clearWorkspaceStatus();
 }
 function clearWorkspaceStatus(){
+ clearBusyTimer();
  workspaceVersion++;
  latest=null;fingerprint=null;activeFolder=null;lastImport=null;handled.clear();
  notifyStatus();

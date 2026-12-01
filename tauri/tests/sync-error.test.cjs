@@ -6,7 +6,7 @@ const path=require('node:path');
 const vm=require('node:vm');
 
 function scheduleHarness(failAt){
-  const source=fs.readFileSync(path.join(__dirname,'../folder-importer.js'),'utf8');
+  const source=fs.readFileSync(path.join(__dirname,'../../tests/fixtures/folder-importer.js'),'utf8');
   const start=source.indexOf('  function scheduleSync(){');
   assert.ok(start>=0,'Folder watcher scheduling function must exist');
   const end=source.indexOf('\n  }',start);

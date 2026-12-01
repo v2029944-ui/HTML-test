@@ -1,6 +1,6 @@
 # SQL-аналитика основного интерфейса Tauri
 
-SQLite используется при обычном запуске приложения. Интерфейс собирается из `index.html` через [prepare.cjs](../tauri/prepare.cjs) и [unified-build.cjs](../tauri/unified-build.cjs); его контроллеры `unified-*` и `reference-*` получают агрегаты и страницы из Rust. Прежний `load_data` полной истории отключён в [unified-base.js](../tauri/unified-base.js). История перехода сохранена в [SQL_PRIMARY_WORKSPACE.md](SQL_PRIMARY_WORKSPACE.md), актуальные задачи — в [issue #79](https://github.com/v2029944-ui/HTML-test/issues/79).
+SQLite используется при обычном запуске приложения. Интерфейс собирается из `index.html` через [prepare.cjs](../tauri/prepare.cjs) и [unified-build.cjs](../tauri/unified-build.cjs); его контроллеры `unified-*` и `reference-*` получают агрегаты и страницы из Rust. Прежний `load_data` полной истории отключён в [unified-base.js](../tauri/unified-base.js). История перехода сохранена в [SQL_PRIMARY_WORKSPACE.md](archive/SQL_PRIMARY_WORKSPACE.md), актуальные задачи — в [issue #79](https://github.com/v2029944-ui/HTML-test/issues/79).
 
 ## Подготовка данных
 

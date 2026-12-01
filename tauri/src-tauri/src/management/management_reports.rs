@@ -1,5 +1,6 @@
 use super::super::management_job::JobRead;
 use super::*;
+use rusqlite::{params_from_iter, types::Value as SqlValue};
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 struct List<'a> {
     c: &'a Connection,
@@ -129,6 +130,13 @@ pub struct ManagementReportCursor {
     pub start: String,
     pub id: String,
 }
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagementReportRowsCursor {
+    After(i64),
+    Before(i64),
+}
+
 #[derive(Debug, Serialize)]
 pub struct ManagementReport {
     pub shared_source_artifact: bool,
@@ -183,12 +191,69 @@ fn valid_filter(f: &ManagementReportFilter) -> Result<(), String> {
     Ok(())
 }
 const REPORT_TABLES: &str = "FROM reports r JOIN management_report_meta m ON m.report_id=r.id JOIN report_row_index i ON i.report_id=r.id";
-const FILTER:&str="(?1 IS NULL OR r.report_type=?1) AND (?2 IS NULL OR EXISTS(SELECT 1 FROM management_report_orgs o WHERE o.report_id=r.id AND o.org=?2)) AND (?3 IS NULL OR r.period_start>=?3) AND (?4 IS NULL OR r.period_start<=?4)";
+const ORGANIZATION_FILTER: &str =
+    "EXISTS(SELECT 1 FROM management_report_orgs o WHERE o.report_id=r.id AND o.org=?)";
+
+// Keep absent filters out of SQL so SQLite can constrain the existing
+// report_type/period_start index. Values remain bound separately.
+fn report_filters(f: &ManagementReportFilter) -> (String, Vec<SqlValue>) {
+    let mut predicates = vec!["1"];
+    let mut values = Vec::new();
+    for (predicate, value) in [
+        ("r.report_type=?", &f.report_type),
+        ("r.period_start>=?", &f.from),
+        ("r.period_start<=?", &f.to),
+        (ORGANIZATION_FILTER, &f.organization),
+    ] {
+        if let Some(value) = value {
+            predicates.push(predicate);
+            values.push(value.clone().into());
+        }
+    }
+    (predicates.join(" AND "), values)
+}
+
+fn report_rows_query(
+    filter: &ManagementReportFilter,
+    after: Option<&ManagementReportCursor>,
+    size: usize,
+    offset: i64,
+) -> (String, Vec<SqlValue>) {
+    let (mut predicate, mut values) = report_filters(filter);
+    if let Some(cursor) = after {
+        // The separate upper bound lets the index seek to the cursor date.
+        // Within that date, IDs still sort ascending.
+        predicate.push_str(" AND r.period_start<=? AND (r.period_start<? OR r.id>?)");
+        values.extend([cursor.start.clone().into(), cursor.start.clone().into(), cursor.id.clone().into()]);
+    }
+    values.extend([SqlValue::from(size as i64), offset.into()]);
+    let sql = format!(
+        "SELECT r.id,r.report_type,r.period_start,r.period_end,r.source_name,i.row_count,
+                m.amount,m.saved_amount,m.warnings,
+                (SELECT COUNT(*) FROM management_report_orgs o WHERE o.report_id=r.id),
+                m.shared_source_artifact
+         {REPORT_TABLES} WHERE {predicate} ORDER BY r.period_start DESC,r.id LIMIT ? OFFSET ?"
+    );
+    (sql, values)
+}
+
 fn ready(c: &Connection, rev: i64, f: &ManagementReportFilter) -> Result<(), String> {
     check_revision(c, rev)?;
     check_metadata_bounds(c)?;
     valid_filter(f)?;
-    let missing:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM reports r LEFT JOIN management_report_meta m ON m.report_id=r.id LEFT JOIN report_row_index i ON i.report_id=r.id WHERE (?1 IS NULL OR r.report_type=?1) AND (m.report_id IS NULL OR i.report_id IS NULL))",[&f.report_type],|r|r.get(0)).map_err(err)?;
+    // Keep checking the whole selected report type, including records outside
+    // the date/organization filters, with the same readiness rules as before.
+    let report_type = if f.report_type.is_some() { "r.report_type=? AND " } else { "" };
+    let missing: bool = c.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM reports r
+             LEFT JOIN management_report_meta m ON m.report_id=r.id
+             LEFT JOIN report_row_index i ON i.report_id=r.id
+             WHERE {report_type}(m.report_id IS NULL OR i.report_id IS NULL))"
+        ),
+        params_from_iter(f.report_type.iter()),
+        |row| row.get(0),
+    ).map_err(err)?;
     if missing {
         Err("Report summaries contain unindexed history".into())
     } else {
@@ -249,11 +314,18 @@ impl Storage {
         let mut c = self.management_connect()?;
         let tx = c.transaction().map_err(err)?;
         ready(&tx, rev, f)?;
-        let sql=format!("SELECT COUNT(*),COALESCE(SUM(i.row_count),0),CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(m.amount)=COUNT(*) THEN SUM(m.amount) END,COALESCE(SUM(m.warnings),0),MIN(r.period_start),MAX(r.period_start),COUNT(DISTINCT r.period_start) FROM reports r JOIN management_report_meta m ON m.report_id=r.id JOIN report_row_index i ON i.report_id=r.id WHERE {FILTER}");
+        let (predicate, values) = report_filters(f);
+        let sql = format!(
+            "SELECT COUNT(*),COALESCE(SUM(i.row_count),0),
+                    CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(m.amount)=COUNT(*) THEN SUM(m.amount) END,
+                    COALESCE(SUM(m.warnings),0),MIN(r.period_start),MAX(r.period_start),
+                    COUNT(DISTINCT r.period_start)
+             {REPORT_TABLES} WHERE {predicate}"
+        );
         let out = tx
             .query_row(
                 &sql,
-                params![f.report_type, f.organization, f.from, f.to],
+                params_from_iter(values),
                 |r| {
                     Ok(ManagementReportSummary {
                         reports: r.get(0)?,
@@ -301,8 +373,9 @@ impl Storage {
         let mut c = self.management_connect()?;
         let tx = c.transaction().map_err(err)?;
         ready(&tx, rev, f)?;
-        let count = format!("SELECT COUNT(*) {REPORT_TABLES} WHERE {FILTER}");
-        let total_rows = tx.query_row(&count, params![f.report_type, f.organization, f.from, f.to], |r| r.get(0)).map_err(err)?;
+        let (predicate, values) = report_filters(f);
+        let count = format!("SELECT COUNT(*) {REPORT_TABLES} WHERE {predicate}");
+        let total_rows = tx.query_row(&count, params_from_iter(values), |r| r.get(0)).map_err(err)?;
         let offset = direct_page_offset(page_index, size, total_rows)?;
         let rows = Self::report_rows(&tx, f, None, size, offset)?;
         Ok(SqlPage { rows, total_rows })
@@ -315,20 +388,11 @@ impl Storage {
         size: usize,
         offset: i64,
     ) -> Result<Vec<ManagementReport>, String> {
-        let sql=format!("SELECT r.id,r.report_type,r.period_start,r.period_end,r.source_name,i.row_count,m.amount,m.saved_amount,m.warnings,(SELECT COUNT(*) FROM management_report_orgs o WHERE o.report_id=r.id),m.shared_source_artifact {REPORT_TABLES} WHERE {FILTER} AND (?5 IS NULL OR r.period_start<?5 OR (r.period_start=?5 AND r.id>?6)) ORDER BY r.period_start DESC,r.id LIMIT ?7 OFFSET ?8");
+        let (sql, values) = report_rows_query(f, after, size, offset);
         let mut stmt = tx.prepare(&sql).map_err(err)?;
         let out = stmt
             .query_map(
-                params![
-                    f.report_type,
-                    f.organization,
-                    f.from,
-                    f.to,
-                    after.map(|a| a.start.as_str()),
-                    after.map(|a| a.id.as_str()),
-                    size as i64,
-                    offset
-                ],
+                params_from_iter(values),
                 |r| {
                     Ok(ManagementReport {
                         shared_source_artifact: r.get(10)?,
@@ -367,18 +431,21 @@ impl Storage {
         let mut c = self.management_connect()?;
         let tx = c.transaction().map_err(err)?;
         ready(&tx, rev, f)?;
-        let sql=format!("SELECT r.period_start,MAX(r.period_end),COUNT(*) FROM reports r WHERE {FILTER} AND (?5 IS NULL OR r.period_start<?5) GROUP BY r.period_start ORDER BY r.period_start DESC LIMIT ?6");
+        let (mut predicate, mut values) = report_filters(f);
+        if let Some(after) = after {
+            predicate.push_str(" AND r.period_start<?");
+            values.push(after.to_owned().into());
+        }
+        values.push((size as i64).into());
+        let sql = format!(
+            "SELECT r.period_start,MAX(r.period_end),COUNT(*)
+             FROM reports r WHERE {predicate} GROUP BY r.period_start
+             ORDER BY r.period_start DESC LIMIT ?"
+        );
         let mut stmt = tx.prepare(&sql).map_err(err)?;
         let out = stmt
             .query_map(
-                params![
-                    f.report_type,
-                    f.organization,
-                    f.from,
-                    f.to,
-                    after,
-                    size as i64
-                ],
+                params_from_iter(values),
                 |r| {
                     Ok(ManagementPeriod {
                         start: r.get(0)?,
@@ -430,6 +497,15 @@ impl Storage {
     pub fn management_report_rows_window(
         &self, rev: i64, id: &str, page_index: usize, size: usize,
     ) -> Result<SqlPage<crate::storage::IndexedRow>, String> {
+        self.management_report_rows_window_with_cursor(rev, id, page_index, size, None)
+    }
+
+    /// Relative navigation receives the first or last row of the adjacent page
+    /// in the same report and revision. Direct jumps still use an exact offset.
+    pub fn management_report_rows_window_with_cursor(
+        &self, rev: i64, id: &str, page_index: usize, size: usize,
+        cursor: Option<ManagementReportRowsCursor>,
+    ) -> Result<SqlPage<crate::storage::IndexedRow>, String> {
         batch(size)?;
         label(id)?;
         let mut conn = self.management_connect()?;
@@ -439,11 +515,22 @@ impl Storage {
             "SELECT row_count FROM report_row_index WHERE report_id=?1", [id], |row| row.get(0),
         ).map_err(err)?;
         let offset = direct_page_offset(page_index, size, total_rows)?;
-        let mut stmt = tx.prepare(
-            "SELECT row_index,organization,work,count,amount FROM report_rows
-             WHERE report_id=?1 ORDER BY row_index LIMIT ?2 OFFSET ?3",
-        ).map_err(err)?;
-        let rows = stmt.query_map(params![id, size as i64, offset], |row| {
+        let (sql, position) = match cursor {
+            Some(ManagementReportRowsCursor::After(row)) => (
+                "SELECT row_index,organization,work,count,amount FROM report_rows
+                 WHERE report_id=?1 AND row_index>?2 ORDER BY row_index LIMIT ?3", row,
+            ),
+            Some(ManagementReportRowsCursor::Before(row)) => (
+                "SELECT row_index,organization,work,count,amount FROM report_rows
+                 WHERE report_id=?1 AND row_index<?2 ORDER BY row_index DESC LIMIT ?3", row,
+            ),
+            None => (
+                "SELECT row_index,organization,work,count,amount FROM report_rows
+                 WHERE report_id=?1 ORDER BY row_index LIMIT ?3 OFFSET ?2", offset,
+            ),
+        };
+        let mut stmt = tx.prepare(sql).map_err(err)?;
+        let mut rows = stmt.query_map(params![id, position, size as i64], |row| {
             Ok(crate::storage::IndexedRow {
                 report_id: id.to_owned(),
                 row_index: row.get(0)?,
@@ -453,6 +540,9 @@ impl Storage {
                 amount: row.get(4)?,
             })
         }).map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+        if matches!(cursor, Some(ManagementReportRowsCursor::Before(_))) {
+            rows.reverse();
+        }
         Ok(SqlPage { rows, total_rows })
     }
 
@@ -480,6 +570,46 @@ impl Storage {
             .collect::<Result<Vec<_>, _>>()
             .map_err(err)?;
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod query_plan_tests {
+    use super::*;
+
+    #[test]
+    fn filtered_report_windows_search_the_existing_period_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Storage::new(dir.path().into()).unwrap();
+        let conn = store.management_connect().unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE days(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM days WHERE n<1999)
+             INSERT INTO reports
+             SELECT printf('report-%04d', n), 'day',
+                    date('2020-01-01','+'||n||' days'), date('2020-01-01','+'||n||' days'),
+                    NULL, '{}' FROM days;
+             INSERT INTO management_report_meta SELECT id, 0, 0, 0, 0 FROM reports;
+             INSERT INTO report_row_index SELECT id, 0 FROM reports;
+             INSERT INTO management_report_orgs SELECT id, 0, 'A' FROM reports;"
+        ).unwrap();
+        let filter = ManagementReportFilter {
+            report_type: Some("day".into()),
+            organization: Some("A".into()),
+            from: Some("2024-01-01".into()),
+            to: Some("2024-01-15".into()),
+        };
+        let cursor = ManagementReportCursor { start: "2024-01-10".into(), id: "report-0000".into() };
+        for after in [None, Some(&cursor)] {
+            let (sql, values) = report_rows_query(&filter, after, 5, 1);
+            let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan = statement.query_map(params_from_iter(values), |row| row.get::<_, String>(3))
+                .unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+            assert!(plan.iter().any(|step| {
+                step.starts_with("SEARCH r USING INDEX reports_by_period")
+                    && step.contains("report_type=?") && step.contains("period_start>")
+                    && step.contains("period_start<")
+            }), "{plan:?}");
+        }
     }
 }
 

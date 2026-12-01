@@ -22,7 +22,8 @@ function mount(options={}){
   list:async()=>snapshot
  }};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../native-folder-auto-import.js'),'utf8'),{
-  window,document:{getElementById:k=>e[k]},setTimeout
+  window,document:{getElementById:k=>e[k]},
+  setTimeout:options.setTimeout??setTimeout,clearTimeout:options.clearTimeout??clearTimeout,Date:options.Date??Date
  });
  const auto=window.nativeFolderAutoImport;
  return {e,auto,calls,snapshot,preview,add,
@@ -172,4 +173,66 @@ test('peer checkout invalidates pending consent without requesting a lease on th
  const enabling=x.toggle(true);x.auto.forgetWorkspaceSession();consent.resolve(true);await enabling;
  assert.equal(x.e.sourceAutoImport.checked,false);assert.equal(x.auto.isEnabled(),false);
  assert.deepEqual(x.requests('session'),[]);assert.deepEqual(x.requests('apply'),[]);
+});
+
+test('sharing violations retry twice without blocking the other files, then require review',async()=>{
+ const message='Файл Excel занят другой программой.';
+ const timers=new Map();
+ let now=1000,timer=0;
+ const x=mount({
+  Date:{now:()=>now},
+  setTimeout:(run,delay)=>{assert.equal(delay,3000);timers.set(++timer,run);return timer;},
+  clearTimeout:id=>timers.delete(id),
+  preview:(request,review)=>{if(request.name==='one.xlsx')throw Error(message);return review;}
+ });
+ x.add('next.xlsx');
+ await x.toggle(true);
+ const file=x.snapshot.files[0],rule=x.snapshot.rules[file.name];
+ const result=()=>x.auto.fileStatus(x.snapshot.folder,file,rule);
+ assert.equal(result(),'busy');
+ assert.deepEqual(x.requests('apply').map(request=>request.name),['next.xlsx']);
+ for(let i=0;i<2;i++){
+  assert.equal(timers.size,1);
+  const [id,run]=timers.entries().next().value;
+  timers.delete(id);now+=3000;
+  await run();
+ }
+ assert.deepEqual(x.requests('preview').map(request=>[request.name,request.revision]),
+  [['one.xlsx',1],['next.xlsx',1],['one.xlsx',2],['one.xlsx',2]]);
+ assert.equal(result(),'manual');
+ assert.equal(timers.size,0);
+});
+
+test('workspace change clears a scheduled file retry',async()=>{
+ const timers=new Map();
+ const x=mount({
+  setTimeout:run=>{timers.set(1,run);return 1;},clearTimeout:id=>timers.delete(id),
+  preview:()=>{throw Error('Файл Excel занят другой программой.');}
+ });
+ await x.toggle(true);
+ assert.equal(timers.size,1);
+ await x.auto.stopForWorkspaceChange();
+ assert.equal(timers.size,0);
+ assert.equal(x.requests('preview').length,1);
+});
+
+test('a workbook unlocked before the retry is imported exactly once',async()=>{
+ let locked=true,now=1000,retry;
+ const x=mount({
+  Date:{now:()=>now},
+  setTimeout:(run,delay)=>{assert.equal(delay,3000);retry=run;return 1;},
+  clearTimeout:()=>{retry=null;},
+  preview:(request,review)=>{
+   if(locked)throw Error('Файл Excel занят другой программой.');
+   return review;
+  }
+ });
+ await x.toggle(true);
+ assert.deepEqual(x.requests('apply'),[]);
+ assert.equal(typeof retry,'function');
+ locked=false;now+=3000;
+ await retry();
+ await x.auto.updateSnapshot(x.snapshot);
+ assert.deepEqual(x.requests('apply').map(request=>request.name),['one.xlsx']);
+ assert.equal(x.auto.fileStatus(x.snapshot.folder,x.snapshot.files[0],x.snapshot.rules['one.xlsx']),'imported');
 });
