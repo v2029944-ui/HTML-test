@@ -145,6 +145,11 @@ impl CacheMetrics {
         }
     }
 
+    fn begin_wait(&self) -> Instant {
+        self.queued_reads.fetch_add(1, Ordering::Relaxed);
+        Instant::now()
+    }
+
     fn record_wait(&self, start: Instant) {
         self.queued_micros.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
     }
@@ -155,8 +160,7 @@ impl CacheMetrics {
             Err(TryLockError::Poisoned(error)) => return Err(err(error)),
             Err(TryLockError::WouldBlock) => {}
         }
-        let start = Instant::now();
-        self.queued_reads.fetch_add(1, Ordering::Relaxed);
+        let start = self.begin_wait();
         let result = slot.lock().map_err(err);
         self.record_wait(start);
         result
@@ -233,8 +237,20 @@ impl LocalConnections {
         self.catalog_metrics.lock(&self.name_catalog)
     }
 
-    pub(super) fn catalog_metrics(&self) -> &CacheMetrics {
-        &self.catalog_metrics
+    pub(super) fn record_catalog_hit(&self) {
+        self.catalog_metrics.record_hit();
+    }
+
+    pub(super) fn record_catalog_miss(&self) {
+        self.catalog_metrics.record_miss();
+    }
+
+    pub(super) fn finish_catalog_preparation(&self, tx: Transaction<'_>) -> Result<bool, AnalysisReadError> {
+        self.catalog_metrics.finish_preparation(tx)
+    }
+
+    fn catalog_stats(&self) -> AnalysisCacheStats {
+        self.catalog_metrics.read()
     }
 
     fn ordinary_slot(&self) -> Result<MutexGuard<'_, Option<Connection>>, String> {
@@ -274,8 +290,7 @@ impl LocalConnections {
                 }
             }
             if queued_at.is_none() {
-                self.snapshots[0].metrics.queued_reads.fetch_add(1, Ordering::Relaxed);
-                queued_at = Some(Instant::now());
+                queued_at = Some(self.snapshots[0].metrics.begin_wait());
             }
             std::thread::sleep(Duration::from_millis(10));
         };
@@ -314,7 +329,7 @@ impl Storage {
             process_retained_temp_bytes: PROCESS_RETAINED_TEMP_BYTES.load(Ordering::Relaxed),
             process_retained_temp_limit_bytes: MAX_PROCESS_RETAINED_TEMP_BYTES,
             snapshot: self.local_connections.snapshot_stats(),
-            catalog: self.local_connections.catalog_metrics().read(),
+            catalog: self.local_connections.catalog_stats(),
             retained_temp_limit_bytes: MAX_RETAINED_TEMP_BYTES,
         }
     }

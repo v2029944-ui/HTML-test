@@ -267,7 +267,6 @@ impl Storage {
         // connection per database. Group pages and chart series use their own
         // projections and never replace that catalog.
         let cacheable = parent.is_none() && !all_series;
-        let stats = self.local_connections.catalog_metrics();
         let mut cached;
         let mut transient;
         let catalog = if cacheable {
@@ -330,11 +329,11 @@ impl Storage {
             let data_version = tx.pragma_query_value(Some("main"), "data_version", |row| row.get(0)).map_err(err)?;
             match &catalog.stamp {
                 Some(stamp) if stamp.revision == revision && stamp.data_version == data_version => {
-                    stats.record_hit();
+                    self.local_connections.record_catalog_hit();
                     stamp.has_omitted_names
                 }
                 _ => {
-                    stats.record_miss();
+                    self.local_connections.record_catalog_miss();
                     tx.execute_batch("DROP TABLE IF EXISTS temp.unified_names; DROP TABLE IF EXISTS temp.an_tree_catalog;").map_err(err)?;
                     let has_omitted_names = create_name_catalog(&tx, false)?;
                     new_stamp = Some(CatalogStamp { revision, data_version, has_omitted_names });
@@ -425,7 +424,7 @@ impl Storage {
             None
         };
         if let Some(stamp) = new_stamp {
-            if stats.finish_preparation(tx)? {
+            if self.local_connections.finish_catalog_preparation(tx)? {
                 catalog.stamp = Some(stamp);
             }
         } else {
