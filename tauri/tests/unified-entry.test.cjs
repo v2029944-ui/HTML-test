@@ -158,6 +158,21 @@ test('Windows CRLF presentation still generates the column-orientation controls'
  assert.match(html,/id="chartOrientation"/);assert.match(html,/id="changesPeriodOverride"/);assert.match(html,/id="analysisBasePeriod"/);assert.match(html,/id="changesSensitivityExample"/);assert.match(html,/id="changesMoreOptions"/);assert.doesNotMatch(html,/data-chart="line"/);
 });
 
+test('desktop preparation rejects moved chart pagination anchors',()=>{
+ const changes=[
+  ['data.filter(Boolean).flatMap(m=>','data.filter (Boolean).flatMap(m=>'],
+  ['chartPointNotice(data[i],shown,metric,options,i)','chartPointNotice(data[i],shown,metric,options, i)'],
+  ['shown=horizontal?periods.slice(start,start+pageSize):periods','shown=horizontal ? periods.slice(start,start+pageSize) : periods'],
+  ['periods.length*Math.max(84,bar?series.length*16:0)','periods.length * Math.max(84,bar?series.length*16:0)'],
+  ['const step=usableW/periods.length,px=i=>left+step*(i+.5);\n  const svg=svgEl',
+   'const step=usableW / periods.length,px=i=>left+step*(i+.5);\n  const svg=svgEl']
+ ];
+ for(const [anchor,changed] of changes){
+  assert.ok(original.includes(anchor),anchor);
+  assert.throws(()=>prepareHtml(original.replace(anchor,changed)),/Chart pagination source changed/,anchor);
+ }
+});
+
 test('Tauri canonical page exposes one shared baseline and visible local period overrides',()=>{
  const {html}=require('../unified-build.cjs').buildUnified(original);
  for(const id of ['analysisBasePeriod','comparisonPeriodOverride','comparisonPeriodReset','structurePeriodOverride','structurePeriodReset','changesPeriodOverride','changesPeriodReset'])

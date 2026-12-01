@@ -5767,7 +5767,7 @@ function wire() {
   initTheme();
   initChartTooltip();
   let chartResize;
-  window.addEventListener('resize',()=>{clearTimeout(chartResize);chartResize=setTimeout(()=>redrawCharts(),100);});
+  window.addEventListener('resize',()=>{clearTimeout(chartResize);chartResize=setTimeout(()=>redrawCharts(document,true),100);});
   document.addEventListener('toggle',event=>{if(event.target.open&&event.target.querySelector('.metric-plot'))redrawCharts(event.target);},true);
   wireExtendedAnalytics();
   wireChanges();
