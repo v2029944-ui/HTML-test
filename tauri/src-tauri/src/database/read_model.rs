@@ -481,7 +481,8 @@ pub(super) fn index_value(tx: &Transaction<'_>, id: &str, report: &Value) -> Res
 impl Storage {
     pub fn revision(&self) -> Result<i64, String> {
         let _guard = self.gate.lock().map_err(err)?;
-        revision(&self.connect()?)
+        let connection = self.connect_analysis()?;
+        revision(&connection)
     }
     /// Backfill ONE report, with an 8 KiB reader, <=64 KiB tokens, one row at a
     /// time, and a FILE temp table. No main-table writes occur before validation.
@@ -561,7 +562,7 @@ impl Storage {
         }
         values.push(cap.into());
         let _guard = self.gate.lock().map_err(err)?;
-        let mut conn = self.connect()?;
+        let mut conn = self.connect_analysis()?;
         let tx = conn.transaction().map_err(err)?;
         check_revision(&tx, expected_revision)?;
         check_metadata_bounds(&tx)?;
@@ -640,7 +641,7 @@ impl Storage {
         }
         values.push(cap.into());
         let _guard = self.gate.lock().map_err(err)?;
-        let mut conn = self.connect()?;
+        let mut conn = self.connect_analysis()?;
         let tx = conn.transaction().map_err(err)?;
         check_revision(&tx, expected_revision)?;
         check_metadata_bounds(&tx)?;
@@ -676,7 +677,7 @@ impl Storage {
     ) -> Result<Aggregate, String> {
         let (predicate, values) = filters(filter)?;
         let _guard = self.gate.lock().map_err(err)?;
-        let mut conn = self.connect()?;
+        let mut conn = self.connect_analysis()?;
         let tx = conn.transaction().map_err(err)?;
         check_revision(&tx, expected_revision)?;
         check_metadata_bounds(&tx)?;

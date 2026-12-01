@@ -311,7 +311,7 @@ impl Storage {
         rev: i64,
         f: &ManagementReportFilter,
     ) -> Result<ManagementReportSummary, String> {
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
         ready(&tx, rev, f)?;
         let (predicate, values) = report_filters(f);
@@ -356,7 +356,7 @@ impl Storage {
                 return Err("Invalid report cursor".into());
             }
         }
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
         ready(&tx, rev, f)?;
         Self::report_rows(&tx, f, after, size, 0)
@@ -370,7 +370,7 @@ impl Storage {
         size: usize,
     ) -> Result<SqlPage<ManagementReport>, String> {
         batch(size)?;
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
         ready(&tx, rev, f)?;
         let (predicate, values) = report_filters(f);
@@ -428,7 +428,7 @@ impl Storage {
         if after.is_some_and(|s| !valid_date(s)) {
             return Err("Invalid period cursor".into());
         }
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
         ready(&tx, rev, f)?;
         let (mut predicate, mut values) = report_filters(f);
@@ -468,7 +468,7 @@ impl Storage {
     ) -> Result<Vec<(i64, String)>, String> {
         batch(size)?;
         label(id)?;
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
         check_revision(&tx, rev)?;
         Self::check_report_org_index(&tx, id)?;
@@ -484,7 +484,7 @@ impl Storage {
     ) -> Result<SqlPage<(i64, String)>, String> {
         batch(size)?;
         label(id)?;
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
         check_revision(&tx, rev)?;
         Self::check_report_org_index(&tx, id)?;
@@ -508,7 +508,7 @@ impl Storage {
     ) -> Result<SqlPage<crate::storage::IndexedRow>, String> {
         batch(size)?;
         label(id)?;
-        let mut conn = self.management_connect()?;
+        let mut conn = self.management_read_connection()?;
         let tx = conn.transaction().map_err(err)?;
         check_revision(&tx, rev)?;
         let total_rows = tx.query_row(
