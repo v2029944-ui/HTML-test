@@ -16,6 +16,7 @@ const SESSION_PRAGMAS: &str = "PRAGMA synchronous=FULL; PRAGMA temp_store=FILE;
 #[derive(Default)]
 pub(super) struct LocalConnections {
     analysis: Mutex<Option<Connection>>,
+    snapshots: Mutex<Option<Connection>>,
     pub(super) migrated: Mutex<bool>,
 }
 
@@ -35,17 +36,35 @@ pub(super) fn for_database(root: &Path) -> Result<Arc<LocalConnections>, String>
     Ok(state)
 }
 
-pub(super) struct AnalysisConnection<'a>(MutexGuard<'a, Option<Connection>>);
+pub(super) struct AnalysisConnection<'a> {
+    slot: MutexGuard<'a, Option<Connection>>,
+    keep_snapshot: bool,
+}
 
 impl Storage {
     pub(super) fn connect_analysis(&self) -> Result<AnalysisConnection<'_>, String> {
-        let mut slot = self.local_connections.analysis.lock().map_err(err)?;
+        self.analysis_session(&self.local_connections.analysis, false)
+    }
+
+    pub(super) fn connect_analysis_snapshot(&self) -> Result<AnalysisConnection<'_>, String> {
+        self.analysis_session(&self.local_connections.snapshots, true)
+    }
+
+    fn analysis_session<'a>(
+        &self,
+        connection: &'a Mutex<Option<Connection>>,
+        keep_snapshot: bool,
+    ) -> Result<AnalysisConnection<'a>, String> {
+        let mut slot = connection.lock().map_err(err)?;
         if slot.is_none() {
             let connection = self.connect()?;
             connection.execute_batch(SESSION_PRAGMAS).map_err(err)?;
             *slot = Some(connection);
         }
-        Ok(AnalysisConnection(slot))
+        Ok(AnalysisConnection {
+            slot,
+            keep_snapshot,
+        })
     }
 }
 
@@ -53,26 +72,26 @@ impl Deref for AnalysisConnection<'_> {
     type Target = Connection;
 
     fn deref(&self) -> &Connection {
-        self.0.as_ref().expect("checked-out analysis connection")
+        self.slot.as_ref().expect("checked-out analysis connection")
     }
 }
 
 impl DerefMut for AnalysisConnection<'_> {
     fn deref_mut(&mut self) -> &mut Connection {
-        self.0.as_mut().expect("checked-out analysis connection")
+        self.slot.as_mut().expect("checked-out analysis connection")
     }
 }
 
 impl Drop for AnalysisConnection<'_> {
     fn drop(&mut self) {
-        if reset(self).is_err() {
-            self.0.take();
+        if reset(self, self.keep_snapshot).is_err() {
+            self.slot.take();
             eprintln!("Не удалось сбросить соединение SQLite. Оно будет открыто заново.");
         }
     }
 }
 
-fn reset(connection: &Connection) -> rusqlite::Result<()> {
+fn reset(connection: &Connection, keep_snapshot: bool) -> rusqlite::Result<()> {
     connection.progress_handler(0, None::<fn() -> bool>);
     connection.flush_prepared_statement_cache();
     if !connection.is_autocommit() {
@@ -89,7 +108,9 @@ fn reset(connection: &Connection) -> rusqlite::Result<()> {
     connection.busy_timeout(Duration::from_secs(5))?;
     // Changing temp_store invalidates the entire TEMP schema. No SQL runs
     // while MEMORY is selected, and the main database page cache stays warm.
-    connection.execute_batch("PRAGMA temp_store=MEMORY;")?;
+    if !keep_snapshot {
+        connection.execute_batch("PRAGMA temp_store=MEMORY;")?;
+    }
     connection.execute_batch(SESSION_PRAGMAS)
 }
 

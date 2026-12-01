@@ -34,6 +34,11 @@ const BOUND: usize = 65536;
 mod index;
 #[path = "workspace.rs"]
 mod workspace;
+#[path = "snapshot_cache.rs"]
+mod snapshot_cache;
+#[cfg(test)]
+#[path = "tests/snapshot_cache.rs"]
+mod snapshot_cache_tests;
 #[path = "ranges.rs"]
 mod ranges;
 #[path = "trends.rs"]
@@ -90,6 +95,7 @@ struct Analytics<'a> {
 
 trait AnalysisDatabase {
     fn connect(&self) -> Result<AnalysisConnection<'_>, String>;
+    fn connect_snapshot(&self) -> Result<AnalysisConnection<'_>, String>;
     fn create_organization_filter(
         &self,
         revision: i64,
@@ -101,6 +107,10 @@ trait AnalysisDatabase {
 impl AnalysisDatabase for Storage {
     fn connect(&self) -> Result<AnalysisConnection<'_>, String> {
         self.connect_analysis()
+    }
+
+    fn connect_snapshot(&self) -> Result<AnalysisConnection<'_>, String> {
+        self.connect_analysis_snapshot()
     }
 
     fn create_organization_filter(

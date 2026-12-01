@@ -210,43 +210,41 @@ impl Analytics<'_> {
         q: &RangeQuery,
         grouping: Option<&str>,
     ) -> Result<TimelineSummary, String> {
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        fill_range(&tx, s, q, 1)?;
-        let period_count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
-            [], |r| r.get(0),
-        ).map_err(err)?;
-        let (mode, granularity) = timeline_grouping(s,q,grouping,period_count)?;
-        let organizations = selected_organization_count(&tx, s)?;
-        let mut stmt = tx.prepare(TIMELINE_BUCKET_TOTALS).map_err(err)?;
-        let mut rows = stmt.query(params![mode, &s.organizations, &s.names]).map_err(err)?;
-        let mut points = Vec::new();
-        while let Some(row) = rows.next().map_err(err)? {
-            if points.len() >= 124 {
-                return Err("Analysis timeline exceeds 124 points".into());
+        self.with_range_snapshot(expected, s, q, |tx| {
+            let period_count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
+                [], |r| r.get(0),
+            ).map_err(err)?;
+            let (mode, granularity) = timeline_grouping(s,q,grouping,period_count)?;
+            let organizations = selected_organization_count(&tx, s)?;
+            let mut stmt = tx.prepare(TIMELINE_BUCKET_TOTALS).map_err(err)?;
+            let mut rows = stmt.query(params![mode, &s.organizations, &s.names]).map_err(err)?;
+            let mut points = Vec::new();
+            while let Some(row) = rows.next().map_err(err)? {
+                if points.len() >= 124 {
+                    return Err("Analysis timeline exceeds 124 points".into());
+                }
+                let missing: i64 = row.get(2).map_err(err)?;
+                let periods: i64 = row.get(1).map_err(err)?;
+                points.push(TimelinePoint {
+                    first_start: row.get(6).map_err(err)?,
+                    last_start: row.get(7).map_err(err)?,
+                    has_activity: row.get(5).map_err(err)?,
+                    start: row.get(0).map_err(err)?,
+                    periods: row.get(1).map_err(err)?,
+                    missing,
+                    total: totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?, missing == 0)?,
+                    available_total: paired_observed_totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?,
+                        row.get(8).map_err(err)?, row.get(9).map_err(err)?, missing < periods * organizations)?,
+                });
             }
-            let missing: i64 = row.get(2).map_err(err)?;
-            let periods: i64 = row.get(1).map_err(err)?;
-            points.push(TimelinePoint {
-                first_start: row.get(6).map_err(err)?,
-                last_start: row.get(7).map_err(err)?,
-                has_activity: row.get(5).map_err(err)?,
-                start: row.get(0).map_err(err)?,
-                periods: row.get(1).map_err(err)?,
-                missing,
-                total: totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?, missing == 0)?,
-                available_total: paired_observed_totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?,
-                    row.get(8).map_err(err)?, row.get(9).map_err(err)?, missing < periods * organizations)?,
-            });
-        }
-        let zero_buckets_with_nonzero_works = zero_buckets_with_nonzero_works(&tx, mode, s, &points)?;
-        Ok(TimelineSummary {
-            granularity: granularity.into(),
-            points,
-            zero_buckets_with_nonzero_works,
-            buckets_with_reports: timeline_report_buckets(&tx, mode, s)?,
+            let zero_buckets_with_nonzero_works = zero_buckets_with_nonzero_works(&tx, mode, s, &points)?;
+            Ok(TimelineSummary {
+                granularity: granularity.into(),
+                points,
+                zero_buckets_with_nonzero_works,
+                buckets_with_reports: timeline_report_buckets(&tx, mode, s)?,
+            })
         })
     }
     pub(super) fn analysis_organization_trends(
@@ -502,127 +500,130 @@ impl Analytics<'_> {
         grouping: Option<&str>,
     ) -> Result<WorkTrendSummary, String> {
         key_bound(key)?;
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        org_check(&tx, s, organization)?;
-        super::workspace::fill_periods(&tx, s, q, 1)?;
-        // The paged picker covers globally known identities, including works
-        // absent throughout this range. Resolve identity independently of its
-        // activity; coverage below decides whether absence is zero or unknown.
-        // A fabricated key and a key outside an explicit name selection still
-        // fail instead of becoming a made-up zero-valued service.
-        let hierarchy: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM analysis_group_nodes)", [], |row| row.get(0),
-        ).map_err(err)?;
-        let raw_work = key.strip_prefix("work:");
-        let descriptor: Option<(String, String)> = if let Some(work) = raw_work {
-            tx.query_row(
-                "SELECT ?1,'work' WHERE
-                    (?2 AND EXISTS(SELECT 1 FROM analysis_groups WHERE work=?1))
-                    OR (EXISTS(SELECT 1 FROM report_rows WHERE work=?1)
-                        AND NOT EXISTS(SELECT 1 FROM analysis_groups WHERE work=?1))",
-                params![work,hierarchy], |row| Ok((row.get(0)?,row.get(1)?)),
-            ).optional().map_err(err)?
-        } else if key.starts_with("group:") && hierarchy {
-            tx.query_row(
-                "SELECT name,'group' FROM analysis_group_nodes WHERE key=?1", [key],
-                |row| Ok((row.get(0)?,row.get(1)?)),
-            ).optional().map_err(err)?
-        } else if key.starts_with("group:") {
-            tx.query_row(
-                "SELECT name,'group' FROM analysis_groups WHERE key=?1 GROUP BY name LIMIT 1",
-                [key], |row| Ok((row.get(0)?,row.get(1)?)),
-            ).optional().map_err(err)?
-        } else {
-            None
-        };
-        let (name, kind) = descriptor.ok_or("Selected work/group not found in analysis scope")?;
-        if let Some(filter) = s.names.as_deref() {
-            let selected: bool = tx.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM analysis_filter_items f WHERE f.id=?1 AND
-                    ((f.item=?2 AND (NOT ?3 OR ?4 IS NULL OR NOT EXISTS(
-                        SELECT 1 FROM analysis_group_names g WHERE g.name=f.item
-                    ))) OR (?3 AND EXISTS(
-                        SELECT 1 FROM analysis_group_ancestors a
-                        JOIN analysis_group_nodes n ON n.key=a.ancestor_key
-                        WHERE n.name=f.item AND a.descendant_key=(
-                            CASE WHEN ?4 IS NULL THEN ?5 ELSE (SELECT key FROM analysis_groups WHERE work=?4) END
-                        )
-                    )))
-                )",
-                params![filter,name,hierarchy,raw_work,key], |row| row.get(0),
-            ).map_err(err)?;
-            if !selected {
-                return Err("Selected work/group not found in analysis scope".into());
-            }
-        }
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
-            [], |row| row.get(0),
-        ).map_err(err)?;
-        let (mode, granularity) = timeline_grouping(s,q,grouping,count)?;
-        let sql = r#"
-            WITH buckets AS (
-                SELECT CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
-                       COUNT(*) AS periods, MIN(start) AS first_start, MAX(start) AS last_start
-                FROM temp.an_periods WHERE slot=1 GROUP BY label
-            ), missing AS (
-                SELECT CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
-                       COUNT(*) AS missing
-                FROM temp.an_missing
-                WHERE slot=1 AND (?2 IS NULL OR org=?2) GROUP BY label
-            ), aggregates AS (
-                SELECT CASE ?1 WHEN 1 THEN substr(p.start,1,7) WHEN 2 THEN date(p.start, '-' || ((CAST(strftime('%w',p.start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(p.start,1,4)||'-01-01' ELSE p.start END AS label,
-                       SUM(x.count) AS count,CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END AS amount, MAX(x.count<>0 OR x.amount IS NULL OR x.amount<>0) AS active, SUM(x.amount) AS known_amount, CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL) THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count
-                FROM temp.an_periods p
-                JOIN temp.an_valid v ON v.start=p.start
-                JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org
-                LEFT JOIN analysis_groups g ON g.work=x.work
-                WHERE p.slot=1 AND (?2 IS NULL OR v.org=?2)
-                  AND (
-                      (NOT ?4 AND COALESCE(g.key,'work:'||x.work)=?3)
-                      OR (?4 AND (?5=x.work OR (?5 IS NULL AND EXISTS(
-                          SELECT 1 FROM analysis_group_ancestors a
-                          WHERE a.descendant_key=g.key AND a.ancestor_key=?3
-                      ))))
-                  )
-                GROUP BY label
-            )
-            SELECT b.label,b.periods,COALESCE(m.missing,0),
-                   COALESCE(a.count,0),CASE WHEN a.count IS NULL THEN 0 ELSE a.amount END, COALESCE(a.active,0), b.first_start, b.last_start, a.known_amount, a.paired_count
-            FROM buckets b
-            LEFT JOIN missing m ON m.label=b.label
-            LEFT JOIN aggregates a ON a.label=b.label
-            ORDER BY b.label
-        "#;
-        let organizations = if organization.is_some() { 1 } else { selected_organization_count(&tx, s)? };
-        let mut stmt = tx.prepare(sql).map_err(err)?;
-        let mut rows = stmt.query(params![mode,organization,key,hierarchy,raw_work]).map_err(err)?;
-        let mut points=Vec::new();
-        while let Some(row)=rows.next().map_err(err)? {
-            if points.len()>=124 {return Err("Work timeline exceeds 124 points".into());}
-            let missing:i64=row.get(2).map_err(err)?;
-            let periods:i64=row.get(1).map_err(err)?;
-            points.push(TimelinePoint{
-                first_start: row.get(6).map_err(err)?,
-                last_start: row.get(7).map_err(err)?,
-                has_activity: row.get(5).map_err(err)?,
-                start:row.get(0).map_err(err)?,
-                periods:row.get(1).map_err(err)?,
-                missing,
-                total:totals(row.get(3).map_err(err)?,row.get(4).map_err(err)?,missing==0)?,
-                available_total:paired_observed_totals(row.get(3).map_err(err)?,row.get(4).map_err(err)?,
-                    row.get(8).map_err(err)?,row.get(9).map_err(err)?,missing < periods * organizations)?,
-            });
-        }
-        Ok(WorkTrendSummary {
-            key:key.to_string(),
-            name,kind,
-            granularity:granularity.into(),
-            points,
-        })
+        self.with_cached_snapshot(
+            expected, s, json!(["work-timeline-periods", q]),
+            super::snapshot_cache::SnapshotSize::range("SELECT 1"),
+            |tx| super::workspace::fill_periods(tx, s, q, 1),
+            |tx| {
+                org_check(tx, s, organization)?;
+                // The paged picker covers globally known identities, including works
+                // absent throughout this range. Resolve identity independently of its
+                // activity; coverage below decides whether absence is zero or unknown.
+                // A fabricated key and a key outside an explicit name selection still
+                // fail instead of becoming a made-up zero-valued service.
+                let hierarchy: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM analysis_group_nodes)", [], |row| row.get(0),
+                ).map_err(err)?;
+                let raw_work = key.strip_prefix("work:");
+                let descriptor: Option<(String, String)> = if let Some(work) = raw_work {
+                    tx.query_row(
+                        "SELECT ?1,'work' WHERE
+                            (?2 AND EXISTS(SELECT 1 FROM analysis_groups WHERE work=?1))
+                            OR (EXISTS(SELECT 1 FROM report_rows WHERE work=?1)
+                                AND NOT EXISTS(SELECT 1 FROM analysis_groups WHERE work=?1))",
+                        params![work,hierarchy], |row| Ok((row.get(0)?,row.get(1)?)),
+                    ).optional().map_err(err)?
+                } else if key.starts_with("group:") && hierarchy {
+                    tx.query_row(
+                        "SELECT name,'group' FROM analysis_group_nodes WHERE key=?1", [key],
+                        |row| Ok((row.get(0)?,row.get(1)?)),
+                    ).optional().map_err(err)?
+                } else if key.starts_with("group:") {
+                    tx.query_row(
+                        "SELECT name,'group' FROM analysis_groups WHERE key=?1 GROUP BY name LIMIT 1",
+                        [key], |row| Ok((row.get(0)?,row.get(1)?)),
+                    ).optional().map_err(err)?
+                } else {
+                    None
+                };
+                let (name, kind) = descriptor.ok_or("Selected work/group not found in analysis scope")?;
+                if let Some(filter) = s.names.as_deref() {
+                    let selected: bool = tx.query_row(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM analysis_filter_items f WHERE f.id=?1 AND
+                            ((f.item=?2 AND (NOT ?3 OR ?4 IS NULL OR NOT EXISTS(
+                                SELECT 1 FROM analysis_group_names g WHERE g.name=f.item
+                            ))) OR (?3 AND EXISTS(
+                                SELECT 1 FROM analysis_group_ancestors a
+                                JOIN analysis_group_nodes n ON n.key=a.ancestor_key
+                                WHERE n.name=f.item AND a.descendant_key=(
+                                    CASE WHEN ?4 IS NULL THEN ?5 ELSE (SELECT key FROM analysis_groups WHERE work=?4) END
+                                )
+                            )))
+                        )",
+                        params![filter,name,hierarchy,raw_work,key], |row| row.get(0),
+                    ).map_err(err)?;
+                    if !selected {
+                        return Err("Selected work/group not found in analysis scope".into());
+                    }
+                }
+                let count: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
+                    [], |row| row.get(0),
+                ).map_err(err)?;
+                let (mode, granularity) = timeline_grouping(s,q,grouping,count)?;
+                let sql = r#"
+                    WITH buckets AS (
+                        SELECT CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
+                               COUNT(*) AS periods, MIN(start) AS first_start, MAX(start) AS last_start
+                        FROM temp.an_periods WHERE slot=1 GROUP BY label
+                    ), missing AS (
+                        SELECT CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
+                               COUNT(*) AS missing
+                        FROM temp.an_missing
+                        WHERE slot=1 AND (?2 IS NULL OR org=?2) GROUP BY label
+                    ), aggregates AS (
+                        SELECT CASE ?1 WHEN 1 THEN substr(p.start,1,7) WHEN 2 THEN date(p.start, '-' || ((CAST(strftime('%w',p.start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(p.start,1,4)||'-01-01' ELSE p.start END AS label,
+                               SUM(x.count) AS count,CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END AS amount, MAX(x.count<>0 OR x.amount IS NULL OR x.amount<>0) AS active, SUM(x.amount) AS known_amount, CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL) THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count
+                        FROM temp.an_periods p
+                        JOIN temp.an_valid v ON v.start=p.start
+                        JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org
+                        LEFT JOIN analysis_groups g ON g.work=x.work
+                        WHERE p.slot=1 AND (?2 IS NULL OR v.org=?2)
+                          AND (
+                              (NOT ?4 AND COALESCE(g.key,'work:'||x.work)=?3)
+                              OR (?4 AND (?5=x.work OR (?5 IS NULL AND EXISTS(
+                                  SELECT 1 FROM analysis_group_ancestors a
+                                  WHERE a.descendant_key=g.key AND a.ancestor_key=?3
+                              ))))
+                          )
+                        GROUP BY label
+                    )
+                    SELECT b.label,b.periods,COALESCE(m.missing,0),
+                           COALESCE(a.count,0),CASE WHEN a.count IS NULL THEN 0 ELSE a.amount END, COALESCE(a.active,0), b.first_start, b.last_start, a.known_amount, a.paired_count
+                    FROM buckets b
+                    LEFT JOIN missing m ON m.label=b.label
+                    LEFT JOIN aggregates a ON a.label=b.label
+                    ORDER BY b.label
+                "#;
+                let organizations = if organization.is_some() { 1 } else { selected_organization_count(&tx, s)? };
+                let mut stmt = tx.prepare(sql).map_err(err)?;
+                let mut rows = stmt.query(params![mode,organization,key,hierarchy,raw_work]).map_err(err)?;
+                let mut points=Vec::new();
+                while let Some(row)=rows.next().map_err(err)? {
+                    if points.len()>=124 {return Err("Work timeline exceeds 124 points".into());}
+                    let missing:i64=row.get(2).map_err(err)?;
+                    let periods:i64=row.get(1).map_err(err)?;
+                    points.push(TimelinePoint{
+                        first_start: row.get(6).map_err(err)?,
+                        last_start: row.get(7).map_err(err)?,
+                        has_activity: row.get(5).map_err(err)?,
+                        start:row.get(0).map_err(err)?,
+                        periods:row.get(1).map_err(err)?,
+                        missing,
+                        total:totals(row.get(3).map_err(err)?,row.get(4).map_err(err)?,missing==0)?,
+                        available_total:paired_observed_totals(row.get(3).map_err(err)?,row.get(4).map_err(err)?,
+                            row.get(8).map_err(err)?,row.get(9).map_err(err)?,missing < periods * organizations)?,
+                    });
+                }
+                Ok(WorkTrendSummary {
+                    key:key.to_string(),
+                    name,kind,
+                    granularity:granularity.into(),
+                    points,
+                })
+            },
+        )
     }
 }
 

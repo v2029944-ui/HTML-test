@@ -114,7 +114,6 @@ fn prepare_reference_values(
     q: &ReferenceChangesRequest,
     s: &AnalysisScope,
 ) -> Result<(), String> {
-    workspace(c, q.revision, s)?;
     analysis_presentation::presentation_functions(c)?;
     periods(c, s, &q.baseline(), 1)?;
     periods(c, s, &q.current(), 2)?;
@@ -226,7 +225,7 @@ fn comparable_organizations(c: &Connection, scope: &AnalysisScope) -> Result<Vec
 }
 
 fn filtered_rows_sql(q: &ReferenceChangesRequest) -> String {
-    format!("SELECT name,org,before,after,delta,percent FROM ref_changes WHERE {CHANGE_KIND_FILTER} AND instr(classic_normalized(name),?2)>0 ORDER BY {}", order(q))
+    format!("SELECT name,org,before,after,delta,percent FROM ref_changes WHERE {CHANGE_KIND_FILTER} AND (?2='' OR instr(classic_normalized(name),?2)>0) ORDER BY {}", order(q))
 }
 
 fn comparison_csv_context(
@@ -301,21 +300,28 @@ impl Analytics<'_> {
         &self,
         q: &ReferenceChangesRequest,
     ) -> Result<ReferenceChangesPage, String> {
-        self.reference_scope(q,|scope| {
-            let mut conn=self.database.connect()?;let tx=conn.transaction().map_err(err)?;
-            prepare_reference(&tx,q,scope)?;
-            let counts=tx.query_row("SELECT coalesce(sum(kind='up'),0),coalesce(sum(kind='down'),0),coalesce(sum(kind='new'),0),coalesce(sum(kind='gone'),0) FROM ref_changes",[],|r|Ok(ReferenceChangeCounts {up:r.get(0)?,down:r.get(1)?,new:r.get(2)?,gone:r.get(3)?})).map_err(err)?;
-            let leader=tx.query_row("SELECT name,org,before,after,delta,percent FROM ref_changes WHERE delta IS NOT NULL ORDER BY abs(delta) DESC,name COLLATE classic_ru,org COLLATE classic_ru,name,org LIMIT 1",[],change_row).optional().map_err(err)?;
-            let comparable=comparable_organizations(&tx,scope)?;
-            let search=analysis_presentation::normalized(&q.search);
-            let (total,searched,significant)=tx.query_row(
-                &format!("SELECT count(*) FILTER (WHERE {CHANGE_KIND_FILTER}),
-                        count(*), count(*) FILTER (WHERE kind<>'')
-                 FROM ref_changes WHERE instr(classic_normalized(name),?2)>0"),
-                params![q.kind,search],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
-            ).map_err(err)?;
-            let rows=tx.prepare(&(filtered_rows_sql(q)+" LIMIT ?3 OFFSET ?4")).map_err(err)?.query_map(params![q.kind,search,REFERENCE_CHANGES_PAGE_SIZE,i64::from(q.page)*REFERENCE_CHANGES_PAGE_SIZE],change_row).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
-            Ok(ReferenceChangesPage {rows,total,searched,significant,counts,leader,comparable,partial_fallback:q.kind=="significant"&&total>significant})
+        self.reference_scope(q, |scope| {
+            self.with_cached_snapshot(
+                q.revision, scope,
+                json!(["reference-changes", q.from, q.to, q.base_from, q.base_to,
+                    q.metric, q.percent, q.min_count, q.min_amount]),
+                super::snapshot_cache::SnapshotSize::range("SELECT COUNT(DISTINCT name) FROM temp.ref_values"),
+                |tx| prepare_reference(tx, q, scope),
+                |tx| {
+                    let counts=tx.query_row("SELECT coalesce(sum(kind='up'),0),coalesce(sum(kind='down'),0),coalesce(sum(kind='new'),0),coalesce(sum(kind='gone'),0) FROM ref_changes",[],|r|Ok(ReferenceChangeCounts {up:r.get(0)?,down:r.get(1)?,new:r.get(2)?,gone:r.get(3)?})).map_err(err)?;
+                    let leader=tx.query_row("SELECT name,org,before,after,delta,percent FROM ref_changes WHERE delta IS NOT NULL ORDER BY abs(delta) DESC,name COLLATE classic_ru,org COLLATE classic_ru,name,org LIMIT 1",[],change_row).optional().map_err(err)?;
+                    let comparable=comparable_organizations(&tx,scope)?;
+                    let search=analysis_presentation::normalized(&q.search);
+                    let (total,searched,significant)=tx.query_row(
+                        &format!("SELECT count(*) FILTER (WHERE {CHANGE_KIND_FILTER}),
+                                count(*), count(*) FILTER (WHERE kind<>'')
+                         FROM ref_changes WHERE ?2='' OR instr(classic_normalized(name),?2)>0"),
+                        params![q.kind,search],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+                    ).map_err(err)?;
+                    let rows=tx.prepare(&(filtered_rows_sql(q)+" LIMIT ?3 OFFSET ?4")).map_err(err)?.query_map(params![q.kind,search,REFERENCE_CHANGES_PAGE_SIZE,i64::from(q.page)*REFERENCE_CHANGES_PAGE_SIZE],change_row).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
+                    Ok(ReferenceChangesPage {rows,total,searched,significant,counts,leader,comparable,partial_fallback:q.kind=="significant"&&total>significant})
+                },
+            )
         })
     }
     pub(super) fn reference_changes_print(
@@ -333,6 +339,7 @@ impl Analytics<'_> {
             let stop = Arc::clone(&cancelled);
             conn.progress_handler(1000, Some(move || stop.load(Ordering::Acquire)));
             let tx = conn.transaction().map_err(err)?;
+            workspace(&tx, q.revision, scope)?;
             prepare_reference(&tx, q, scope)?;
             let mut stmt = tx.prepare(&filtered_rows_sql(q)).map_err(err)?;
             let mut rows = stmt.query(params![q.kind, analysis_presentation::normalized(&q.search)]).map_err(err)?;
@@ -369,6 +376,7 @@ impl Analytics<'_> {
         }
         self.reference_scope(q,|scope| {
             let mut conn=self.database.connect()?;let tx=conn.transaction().map_err(err)?;
+            workspace(&tx, q.revision, scope)?;
             prepare_reference(&tx,q,scope)?;
             export(destination,|writer| {
                 comparison_csv_context(writer,&tx,q,scope,"Анализируемый период")?;
@@ -408,6 +416,7 @@ impl Analytics<'_> {
         }
         self.reference_scope(q,|scope| {
             let mut conn=self.database.connect()?;let tx=conn.transaction().map_err(err)?;
+            workspace(&tx, q.revision, scope)?;
             prepare_reference_values(&tx,q,scope)?;
             export(destination,|writer| {
                 let (before,after)=comparison_csv_context(writer,&tx,q,scope,"Сводка доступных данных")?;
