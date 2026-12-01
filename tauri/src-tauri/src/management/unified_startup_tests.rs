@@ -2,6 +2,48 @@ use super::*;
 use tempfile::tempdir;
 
 #[test]
+fn startup_batch_rolls_back_every_projection_and_retries_without_duplicates() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let conn = store.connect().unwrap();
+    for day in 1..=21 {
+        let date = format!("2024-02-{day:02}");
+        let report = json!({"id":date,"type":"day","start":date,"end":date,"organizations":["A"],
+               "rows":[{"organization":"A","work":"service","count":1,"amount":7}]});
+        conn.execute(
+            "INSERT INTO reports(id,report_type,period_start,period_end,json) VALUES(?1,'day',?1,?1,?2)",
+            params![date, report.to_string()],
+        ).unwrap();
+    }
+    let revision = store.revision().unwrap();
+    let count = |table: &str| conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap();
+    let batch = |after| store.index_unified_startup_page(revision, "day".into(), after, 20, &ManagementJob::new());
+
+    conn.execute_batch(
+        "CREATE TRIGGER reject_second_projection BEFORE INSERT ON management_report_meta
+         WHEN NEW.report_id='2024-02-02' BEGIN SELECT RAISE(ABORT,'simulated indexing fault'); END;",
+    ).unwrap();
+    let failure = batch(None).unwrap_err();
+    assert!(failure.contains("2024-02-02") && failure.contains("simulated indexing fault"), "{failure}");
+    for table in ["analysis_reports", "analysis_orgs", "report_row_index", "report_rows", "management_report_meta", "management_report_orgs"] {
+        assert_eq!(count(table), 0, "{table}");
+    }
+    assert_eq!(count("reports"), 21);
+    assert_eq!(store.revision().unwrap(), revision);
+
+    conn.execute_batch("DROP TRIGGER reject_second_projection").unwrap();
+    let first = batch(None).unwrap();
+    assert_eq!(first.len(), 20);
+    let last = first.last().unwrap();
+    assert_eq!(last.id, "2024-02-20");
+    let tail = batch(Some((&last.period_start, &last.id))).unwrap();
+    assert_eq!(tail[0].id, "2024-02-21");
+    assert!(batch(None).unwrap().is_empty());
+    assert_eq!(count("management_report_meta"), 21);
+    assert_eq!(count("report_rows"), 21);
+}
+
+#[test]
 fn restored_reports_preserve_quality_without_certifying_a_partial_raw_index() {
     let dir = tempdir().unwrap();
     let store = Storage::new(dir.path().into()).unwrap();

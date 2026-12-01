@@ -31,17 +31,15 @@ pub async fn native_analysis_index_page(
                     return Err("Analysis indexing batch must contain 1..=20 reports".into());
                 }
                 let store = routed_storage;
-                let headers = store.startup_report_page(
+                let headers = store.index_unified_startup_page(
                     revision,
                     report_type,
                     after
                         .as_ref()
                         .map(|cursor| (cursor.start.as_str(), cursor.id.as_str())),
                     limit,
+                    &ManagementJob::new(),
                 )?;
-                for item in &headers {
-                    store.index_unified_startup_report(item, revision, &ManagementJob::new())?;
-                }
                 let done = headers.len() < limit;
                 let next = if done {
                     None

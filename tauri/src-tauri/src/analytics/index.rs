@@ -583,6 +583,79 @@ fn publish_group_hierarchy(c: &Connection, parents: Option<Vec<GroupParent>>) ->
     ).map_err(err)
 }
 
+pub(in crate::storage) fn index_analysis_report_in(
+    tx: &Connection, id: &str, before: impl FnOnce() -> Result<(), String>,
+) -> Result<bool, String> {
+    bounded(id)?;
+    tx.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS an_row(n INTEGER PRIMARY KEY,org TEXT,work TEXT,count REAL,amount REAL);
+         CREATE TEMP TABLE IF NOT EXISTS an_org(org TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE IF NOT EXISTS an_omitted(singleton INTEGER PRIMARY KEY);
+         DELETE FROM temp.an_row; DELETE FROM temp.an_org; DELETE FROM temp.an_omitted;",
+    ).map_err(err)?;
+    let (rowid, kind, start, stop): (i64, String, String, String) = tx
+        .query_row(
+            "SELECT rowid,report_type,period_start,period_end FROM reports WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(err)?
+        .ok_or("Report not found")?;
+    if !REPORT_TYPES.contains(&kind.as_str()) {
+        return Err("Unsupported report type".into());
+    }
+    let (rows_valid, warned) = parse(
+        tx.blob_open("main", "reports", "json", rowid, true)
+            .map_err(err)?,
+        Report {
+            c: tx,
+            metadata: [id, &kind, &start, &stop],
+        },
+    )?;
+    let valid = valid_bounds(&kind, &start, &stop) && rows_valid;
+    let raw_eligible=rows_valid&&!tx.query_row("SELECT EXISTS(SELECT 1 FROM temp.an_omitted)",[],|r|r.get::<_,bool>(0)).map_err(err)?;
+    before()?;
+    tx.execute("DELETE FROM analysis_reports WHERE report_id=?1", [id])
+        .map_err(err)?;
+    tx.execute("DELETE FROM analysis_orgs WHERE report_id=?1", [id])
+        .map_err(err)?;
+    tx.execute(
+        "INSERT INTO analysis_orgs SELECT ?1,org FROM temp.an_org",
+        [id],
+    )
+    .map_err(err)?;
+    if valid {
+        tx.execute("DELETE FROM report_rows WHERE report_id=?1", [id])
+            .map_err(err)?;
+        tx.execute(
+            "INSERT INTO report_rows SELECT ?1,n,org,work,count,amount FROM temp.an_row",
+            [id],
+        )
+        .map_err(err)?;
+        tx.execute("DELETE FROM report_row_index WHERE report_id=?1", [id])
+            .map_err(err)?;
+        tx.execute("INSERT INTO report_row_index SELECT ?1,(SELECT COUNT(*) FROM temp.an_row) WHERE NOT EXISTS(SELECT 1 FROM temp.an_omitted)",[id]).map_err(err)?;
+    }
+    tx.execute(
+        "INSERT INTO analysis_reports VALUES(?1,?2,?3,?4)",
+        params![
+            id,
+            valid,
+            if valid {
+                None
+            } else if !rows_valid {
+                Some("invalid_rows")
+            } else {
+                Some("invalid_bounds")
+            },
+            warned
+        ],
+    )
+    .map_err(err)?;
+    Ok(raw_eligible)
+}
+
 impl Storage {
     /// One report per call. Parsing stages in FILE temp tables, publishing by revision CAS.
     pub fn analysis_index_report(&self, id: &str, expected: i64) -> Result<(), String> {
@@ -603,77 +676,16 @@ impl Storage {
         self.analysis_index_report_with_raw_eligibility(id,expected,before).map(|_|())
     }
     fn analysis_index_report_with_raw_eligibility(
-        &self,id:&str,expected:i64,before:impl FnOnce(),
-    )->Result<bool,String> {
+        &self, id: &str, expected: i64, before: impl FnOnce(),
+    ) -> Result<bool, String> {
         bounded(id)?;
-        let mut c = self.connect()?;
-        c.execute_batch("PRAGMA temp_store=FILE;PRAGMA temp.cache_size=-2048;CREATE TEMP TABLE an_row(n INTEGER PRIMARY KEY,org TEXT,work TEXT,count REAL,amount REAL);CREATE TEMP TABLE an_org(org TEXT PRIMARY KEY) WITHOUT ROWID;CREATE TEMP TABLE an_omitted(singleton INTEGER PRIMARY KEY);").map_err(err)?;
-        let tx = c.transaction().map_err(err)?;
+        let mut connection = self.connect()?;
+        let tx = connection.transaction().map_err(err)?;
         check_revision(&tx, expected)?;
         check_metadata_bounds(&tx)?;
-        let (rowid, kind, start, stop): (i64, String, String, String) = tx
-            .query_row(
-                "SELECT rowid,report_type,period_start,period_end FROM reports WHERE id=?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()
-            .map_err(err)?
-            .ok_or("Report not found")?;
-        if !REPORT_TYPES.contains(&kind.as_str()) {
-            return Err("Unsupported report type".into());
-        }
-        let (rows_valid, warned) = parse(
-            tx.blob_open("main", "reports", "json", rowid, true)
-                .map_err(err)?,
-            Report {
-                c: &tx,
-                metadata: [id, &kind, &start, &stop],
-            },
-        )?;
-        let valid = valid_bounds(&kind, &start, &stop) && rows_valid;
-        let raw_eligible=rows_valid&&!tx.query_row("SELECT EXISTS(SELECT 1 FROM temp.an_omitted)",[],|r|r.get::<_,bool>(0)).map_err(err)?;
-        before();
-        check_revision(&tx, expected)?;
-        tx.execute("DELETE FROM analysis_reports WHERE report_id=?1", [id])
-            .map_err(err)?;
-        tx.execute("DELETE FROM analysis_orgs WHERE report_id=?1", [id])
-            .map_err(err)?;
-        tx.execute(
-            "INSERT INTO analysis_orgs SELECT ?1,org FROM temp.an_org",
-            [id],
-        )
-        .map_err(err)?;
-        if valid {
-            tx.execute("DELETE FROM report_rows WHERE report_id=?1", [id])
-                .map_err(err)?;
-            tx.execute(
-                "INSERT INTO report_rows SELECT ?1,n,org,work,count,amount FROM temp.an_row",
-                [id],
-            )
-            .map_err(err)?;
-            tx.execute("DELETE FROM report_row_index WHERE report_id=?1", [id])
-                .map_err(err)?;
-            tx.execute("INSERT INTO report_row_index SELECT ?1,(SELECT COUNT(*) FROM temp.an_row) WHERE NOT EXISTS(SELECT 1 FROM temp.an_omitted)",[id]).map_err(err)?;
-        }
-        tx.execute(
-            "INSERT INTO analysis_reports VALUES(?1,?2,?3,?4)",
-            params![
-                id,
-                valid,
-                if valid {
-                    None
-                } else if !rows_valid {
-                    Some("invalid_rows")
-                } else {
-                    Some("invalid_bounds")
-                },
-                warned
-            ],
-        )
-        .map_err(err)?;
+        let eligible = index_analysis_report_in(&tx, id, || { before(); check_revision(&tx, expected) })?;
         tx.commit().map_err(err)?;
-        Ok(raw_eligible)
+        Ok(eligible)
     }
     pub fn analysis_index_settings(&self, expected: i64) -> Result<(), String> {
         let mut c = self.connect()?;
