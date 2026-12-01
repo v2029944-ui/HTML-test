@@ -1,6 +1,8 @@
 //! Bounded SQLite analysis queries and index commands for the desktop bridge.
 use crate::{native_name_selection, NativeReportCursor};
 use crate::storage::{self, AnalysisScope, Analytics, ManagementJob, RangeQuery, RangeSummary, Storage};
+use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};
+use tauri::{ipc::Channel, Listener};
 
 #[derive(serde::Serialize)]
 pub(crate) struct NativeAnalysisProgress {
@@ -426,7 +428,7 @@ pub async fn native_analysis_work_timeline(
 ) -> Result<storage::WorkTrendSummary, String> {
     native_analysis_work_timelines(
         app, revision, report_type, from, to, organizations, organization, vec![key],
-        selected_name, selected_names, grouping, workspace_token,
+        selected_name, selected_names, grouping, workspace_token, None,
     )
     .await?
     .pop()
@@ -447,12 +449,27 @@ pub async fn native_analysis_work_timelines(
     selected_names: Option<Vec<String>>,
     grouping: Option<String>,
     workspace_token: Option<String>,
+    control: Option<Channel<String>>,
 ) -> Result<Vec<storage::WorkTrendSummary>, String> {
     if !(1..=50).contains(&keys.len()) {
         return Err("Select 1..=50 works or groups for timelines".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
+        static NEXT_CONTROL: AtomicU64 = AtomicU64::new(0);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let listener = if let Some(control) = control {
+            let event = format!("work-timelines-cancel-{}", NEXT_CONTROL.fetch_add(1, Ordering::Relaxed));
+            let stop = Arc::clone(&cancelled);
+            let listener = app.listen(event.clone(), move |_| stop.store(true, Ordering::Release));
+            if let Err(error) = control.send(event) {
+                app.unlisten(listener);
+                return Err(error.to_string());
+            }
+            Some(listener)
+        } else {
+            None
+        };
+        let result = crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
             crate::storage::shared_runtime::Access::CachedRead,
@@ -495,7 +512,14 @@ pub async fn native_analysis_work_timelines(
                     },
                 )
             },
-        )
+        );
+        if let Some(listener) = listener {
+            app.unlisten(listener);
+        }
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Построение графика отменено.".into());
+        }
+        result
     })
     .await
     .map_err(|error| error.to_string())?
