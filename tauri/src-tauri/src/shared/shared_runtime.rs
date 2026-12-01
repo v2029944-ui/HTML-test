@@ -9,14 +9,20 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex,
+        Mutex, RwLock,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+const READ_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     Read,
+    /// Read-only analytics against the same checked-out generation.
+    CachedRead,
+    /// Preparation of derived indexes in the local working copy.
+    CachedIndex,
     Write,
     Local,
     PersonalOnly,
@@ -66,11 +72,12 @@ struct State {
     retention_warning: Option<String>,
     token: String,
     grants: Vec<PathBuf>,
+    last_read_check: Option<Instant>,
 }
 pub struct Runtime {
     root: PathBuf,
     sessions: Mutex<super::FolderImportCancellation>,
-    state: Mutex<State>,
+    state: RwLock<State>,
 }
 fn token() -> String {
     static SERIAL: AtomicU64 = AtomicU64::new(0);
@@ -127,7 +134,7 @@ impl Runtime {
         let runtime = Self {
             root,
             sessions,
-            state: Mutex::new(State {
+            state: RwLock::new(State {
                 personal,
                 selection,
                 checkout: None,
@@ -137,10 +144,11 @@ impl Runtime {
                 retention_warning: None,
                 token: token(),
                 grants: Vec::new(),
+                last_read_check: None,
             }),
         };
         {
-            let mut state = runtime.state.lock().map_err(err)?;
+            let mut state = runtime.state.write().map_err(err)?;
             if state.selection.folder.is_some() {
                 let pending = runtime.pending_dir(&state)?;
                 if pending.exists() {
@@ -265,6 +273,7 @@ impl Runtime {
         state.checkout = Some(checkout);
         state.available = true;
         state.error = None;
+        state.last_read_check = Some(Instant::now());
         Ok(())
     }
     fn snapshot(state: &State) -> WorkspaceStatus {
@@ -294,7 +303,7 @@ impl Runtime {
         }
     }
     pub fn status(&self) -> Result<WorkspaceStatus, String> {
-        let state = self.state.lock().map_err(err)?;
+        let state = self.state.read().map_err(err)?;
         Ok(Self::snapshot(&state))
     }
     /// Only the native OS folder picker grants paths; peers and JS paths cannot.
@@ -303,12 +312,12 @@ impl Runtime {
         if !folder.is_dir() {
             return Err("Выберите существующую общую папку.".into());
         }
-        self.state.lock().map_err(err)?.grants.push(folder);
+        self.state.write().map_err(err)?.grants.push(folder);
         Ok(())
     }
     pub fn connect(&self, folder: &Path) -> Result<WorkspaceStatus, String> {
         let folder = fs::canonicalize(folder).map_err(err)?;
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if state.pending.is_some() {
             return Err("Сначала подтвердите подготовленную публикацию общей базы.".into());
         }
@@ -361,11 +370,12 @@ impl Runtime {
         state.checkout = Some(checkout);
         state.available = true;
         state.error = None;
+        state.last_read_check = Some(Instant::now());
         state.token = token();
         Ok(Self::snapshot(&state))
     }
     pub fn disconnect(&self, expected: Option<&str>) -> Result<WorkspaceStatus, String> {
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if Some(state.token.as_str()) != expected {
             return Err("Выбранная база изменилась. Повторите переключение.".into());
         }
@@ -377,12 +387,14 @@ impl Runtime {
         state.retention_warning = None;
         *self.sessions.lock().map_err(err)? = state.personal.folder_import_cancellation();
         state.checkout = None;
+        state.last_read_check = None;
         state.available = true;
         state.error = None;
         state.token = token();
         Ok(Self::snapshot(&state))
     }
     fn unavailable(state: &mut State, error: String) {
+        state.last_read_check = None;
         if state.available {
             state.token = token();
         }
@@ -390,6 +402,7 @@ impl Runtime {
         state.error = Some(error);
     }
     fn latest(&self, state: &mut State) -> Result<(), String> {
+        state.last_read_check = None;
         if state.selection.folder.is_none() {
             return Ok(());
         }
@@ -417,10 +430,11 @@ impl Runtime {
                 "Общая база обновилась. Обновите данные и повторите выбор или предпросмотр.".into(),
             );
         }
+        state.last_read_check = Some(Instant::now());
         Ok(())
     }
     pub fn sync(&self) -> Result<WorkspaceStatus, String> {
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if state.selection.folder.is_none() {
             return Ok(Self::snapshot(&state));
         }
@@ -441,7 +455,7 @@ impl Runtime {
         &self,
         workspace_token: Option<&str>,
     ) -> Result<WorkspaceStatus, String> {
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if workspace_token != Some(state.token.as_str()) {
             return Err("Выбранная база изменилась. Повторите проверку состояния.".into());
         }
@@ -491,11 +505,11 @@ impl Runtime {
         })
     }
     pub fn preview_reset(&self, expected_token: &str) -> Result<WorkspaceResetPreview, String> {
-        let state = self.state.lock().map_err(err)?;
+        let state = self.state.read().map_err(err)?;
         Self::describe_reset(&state, expected_token)
     }
     pub fn set_snapshot_retention(&self, expected_token: &str, enabled: bool) -> Result<WorkspaceStatus, String> {
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if state.token != expected_token {
             return Err("Выбранная база изменилась. Откройте настройки повторно.".into());
         }
@@ -508,7 +522,7 @@ impl Runtime {
         Ok(Self::snapshot(&state))
     }
     pub fn reset_shared(&self, expected_token: &str, expected: &WorkspaceResetPreview) -> Result<WorkspaceStatus, String> {
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if Self::describe_reset(&state, expected_token)? != *expected {
             return Err("Состояние общей папки изменилось. Повторите подтверждение сброса.".into());
         }
@@ -560,6 +574,7 @@ impl Runtime {
         // Remove only this runtime's private publication journal after confirmation.
         fs::remove_dir_all(&directory).map_err(err)?;
         state.pending = None;
+        state.last_read_check = None;
         state.available = true;
         state.error = None;
         let folder = state.selection.folder.as_deref().ok_or("Общая папка не выбрана.")?;
@@ -567,17 +582,58 @@ impl Runtime {
             state.selection.highest_digest.as_deref()).err();
         Ok(())
     }
+    fn checked_workspace(state: &State, expected: Option<&str>) -> Result<(), String> {
+        if expected != Some(state.token.as_str()) {
+            return Err("Выбранная база изменилась. Обновите данные и повторите действие.".into());
+        }
+        Ok(())
+    }
+
+    fn can_read_cached(state: &State) -> bool {
+        state.available && state.pending.is_none()
+            && state.last_read_check.is_some_and(|checked| checked.elapsed() < READ_CHECK_INTERVAL)
+    }
+
+    fn cached_read<T>(
+        &self,
+        expected: Option<&str>,
+        action: impl FnOnce(&Storage) -> Result<T, String>,
+    ) -> Result<T, String> {
+        loop {
+            let state = self.state.read().map_err(err)?;
+            Self::checked_workspace(&state, expected)?;
+            if state.selection.folder.is_none() {
+                return action(&state.personal);
+            }
+            if Self::can_read_cached(&state) {
+                let checkout = state.checkout.as_ref().ok_or("Общая база недоступна.")?;
+                // Concurrent queries share this generation. The read guard
+                // pins its working directory until their SQLite handles close.
+                return action(&checkout.storage);
+            }
+            drop(state);
+            let mut state = self.state.write().map_err(err)?;
+            Self::checked_workspace(&state, expected)?;
+            if !Self::can_read_cached(&state) {
+                self.latest(&mut state)?;
+            }
+        }
+    }
+
     pub fn execute<T>(
         &self,
         workspace_token: Option<&str>,
         access: Access,
         action: impl FnOnce(&Storage) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut state = self.state.lock().map_err(err)?;
-        if workspace_token != Some(state.token.as_str()) {
-            return Err("Выбранная база изменилась. Обновите данные и повторите действие.".into());
+        if access == Access::CachedRead {
+            return self.cached_read(workspace_token, action);
         }
-        self.latest(&mut state)?;
+        let mut state = self.state.write().map_err(err)?;
+        Self::checked_workspace(&state, workspace_token)?;
+        if access != Access::CachedIndex || !Self::can_read_cached(&state) {
+            self.latest(&mut state)?;
+        }
         if !state.available {
             return Err(state
                 .error
@@ -619,7 +675,7 @@ impl Runtime {
         &self, workspace_token: Option<&str>, enabled: Option<bool>,
     ) -> Result<super::ScheduledBackupStatus, String> {
         let key = {
-            let state = self.state.lock().map_err(err)?;
+            let state = self.state.read().map_err(err)?;
             if workspace_token != Some(state.token.as_str()) {
                 return Err("Выбранная база изменилась. Обновите данные и повторите действие.".into());
             }
@@ -637,7 +693,7 @@ impl Runtime {
         &self, workspace_token: Option<&str>,
         action: impl FnOnce(&Storage, &Storage) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut state = self.state.lock().map_err(err)?;
+        let mut state = self.state.write().map_err(err)?;
         if workspace_token != Some(state.token.as_str()) {
             return Err("Выбранная база изменилась. Повторите предпросмотр.".into());
         }
@@ -687,7 +743,7 @@ impl Runtime {
             });
         }
         let personal_root = {
-            let state = self.state.lock().map_err(err)?;
+            let state = self.state.read().map_err(err)?;
             if state.selection.folder.is_none() {
                 return Err("Перенос доступен только при подключённой общей базе.".into());
             }

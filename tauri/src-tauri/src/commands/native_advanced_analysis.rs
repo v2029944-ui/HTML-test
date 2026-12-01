@@ -105,7 +105,7 @@ pub async fn native_changes_page(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 let store = routed_storage;
                 request.with_scope(&store, |revision, scope, query, grouping| {
@@ -163,7 +163,7 @@ pub async fn native_pattern_page(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 let store = routed_storage;
                 request.with_scope(&store, |revision, scope, query, grouping| {
@@ -199,7 +199,7 @@ pub async fn native_composition_page(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if page_index.is_some() && after.is_some() {
                     return Err("Do not combine a cursor and a page index".into());

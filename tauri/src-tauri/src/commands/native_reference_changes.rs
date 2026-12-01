@@ -22,7 +22,7 @@ pub async fn reference_changes(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| routed_storage.reference_changes(&request),
         )
     })

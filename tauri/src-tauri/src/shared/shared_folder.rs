@@ -380,7 +380,9 @@ impl LocalSnapshot {
         separate(&self.folder, &parent)?;
         let local = cache::LocalDirectory::new(&parent)?;
         let storage = Storage::new(local.path().to_owned())?;
-        source.backup_sqlite_verified(&storage.db_path())?;
+        // This fork is private. The outgoing wire database is validated by
+        // export_wire before any journal or publication can expose its bytes.
+        source.backup_sqlite(&storage.db_path())?;
         Ok(Checkout {
             storage,
             snapshot: Self {

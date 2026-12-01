@@ -14,7 +14,7 @@ pub async fn native_quality_matrix_page(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 routed_storage.quality_matrix_page(
                     revision,
@@ -45,7 +45,7 @@ pub async fn native_quality_matrix_reports(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 routed_storage.quality_matrix_reports(
                     revision,

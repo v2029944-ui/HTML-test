@@ -20,6 +20,82 @@ fn read(runtime: &Runtime, token: &str) -> serde_json::Value {
 }
 
 #[test]
+fn cached_analytics_rechecks_after_expiry_and_never_uses_an_unavailable_share_for_writes() {
+    let (_root, runtime) = runtime_fixture();
+    let network = tempfile::tempdir().unwrap();
+    let folder = network.path().join("team");
+    fs::create_dir(&folder).unwrap();
+    let selected = connect(&runtime, &folder);
+    runtime.execute(Some(&selected.workspace_token), Access::Write, |store| {
+        store.save(data("confirmed"))
+    }).unwrap();
+    runtime.sync().unwrap();
+    let checked = runtime.state.read().unwrap().last_read_check.unwrap();
+    let away = network.path().join("offline");
+    fs::rename(&folder, &away).unwrap();
+    for _ in 0..15 {
+        let revision = runtime.execute(Some(&selected.workspace_token), Access::CachedRead, |store| store.revision()).unwrap();
+        assert!(revision > 0);
+    }
+    assert_eq!(runtime.state.read().unwrap().last_read_check, Some(checked));
+    runtime.state.write().unwrap().last_read_check = checked.checked_sub(READ_CHECK_INTERVAL);
+    assert!(runtime.execute::<()>(Some(&selected.workspace_token), Access::CachedRead, |_| {
+        panic!("expired verification must check the share before reading")
+    }).is_err());
+    assert!(!runtime.status().unwrap().available);
+    fs::rename(away, folder).unwrap();
+    let reconnected = runtime.sync().unwrap();
+    assert!(reconnected.available);
+    assert_eq!(read(&runtime, &reconnected.workspace_token)["reports"][0]["id"], "confirmed");
+}
+
+#[test]
+fn cached_analytics_can_overlap_and_write_still_refreshes_the_generation() {
+    use std::sync::mpsc;
+
+    let (_root, runtime) = runtime_fixture();
+    let (_peer_root, peer) = runtime_fixture();
+    let network = tempfile::tempdir().unwrap();
+    let selected = connect(&runtime, network.path());
+    let peer_status = connect(&peer, network.path());
+    let (entered, entered_rx) = mpsc::channel();
+    let (release_a, release_a_rx) = mpsc::channel();
+    let (release_b, release_b_rx) = mpsc::channel();
+    let token = &selected.workspace_token;
+    std::thread::scope(|threads| {
+        for release in [release_a_rx, release_b_rx] {
+            let entered = entered.clone();
+            let runtime = &runtime;
+            threads.spawn(move || {
+                runtime.execute(Some(token), Access::CachedRead, |store| {
+                    entered.send(store.db_path()).unwrap();
+                    release.recv_timeout(Duration::from_secs(30)).unwrap();
+                    assert!(store.db_path().is_file());
+                    Ok(())
+                }).unwrap();
+            });
+        }
+        let first = entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let second = entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(first, second);
+        release_a.send(()).unwrap();
+        release_b.send(()).unwrap();
+    });
+
+    // Keep a fresh positive check while a peer publishes a newer generation.
+    runtime.sync().unwrap();
+    peer.execute(Some(&peer_status.workspace_token), Access::Write, |store| {
+        store.save(data("peer"))
+    }).unwrap();
+    assert!(runtime.execute::<()>(Some(token), Access::Write, |_| {
+        panic!("a write must validate the generation even during the read interval")
+    }).is_err());
+    let current = runtime.status().unwrap();
+    assert_ne!(current.workspace_token, *token);
+    assert_eq!(read(&runtime, &current.workspace_token)["reports"][0]["id"], "peer");
+}
+
+#[test]
 fn shared_checkout_survives_restart_with_prepared_analytics() {
     let (_writer_root, writer) = runtime_fixture();
     let (reader_root, reader) = runtime_fixture();
@@ -737,7 +813,7 @@ fn competing_publication_is_not_success_and_explicit_discard_keeps_remote_winner
         read(&a, &refreshed.workspace_token)["reports"][0]["id"],
         "winner"
     );
-    let state = a.state.lock().unwrap();
+    let state = a.state.write().unwrap();
     let cache = a.cache_dir(&state).unwrap();
     assert!(fs::read_dir(cache).unwrap().any(|entry| entry
         .unwrap()
@@ -980,7 +1056,7 @@ fn personal_transfer_keeps_linked_wide_records_together_and_rebuilds_rows() {
         ],"settings":{"orgNames":["A","B","C","D"],"groups":[],"catalog":[]}
     }))).unwrap();
     {
-        let state=runtime.state.lock().unwrap();
+        let state=runtime.state.write().unwrap();
         state.personal.connect().unwrap().execute(
             "INSERT INTO report_source_diagnostic_links(report_id,anchor_id) VALUES('wide-child','wide-parent')",[]
         ).unwrap();
@@ -998,7 +1074,7 @@ fn personal_transfer_keeps_linked_wide_records_together_and_rebuilds_rows() {
         Some(&shared.workspace_token),preview.source_revision,preview.target_revision,
         vec!["wide-child".into(),"wide-parent".into()]
     ).unwrap();
-    let state=runtime.state.lock().unwrap();
+    let state=runtime.state.write().unwrap();
     let conn=state.checkout.as_ref().unwrap().storage.connect().unwrap();
     let n:i64=conn.query_row("SELECT COUNT(*) FROM report_rows WHERE report_id IN ('wide-child','wide-parent')",[],|r|r.get(0)).unwrap();
     assert_eq!(n,2);
@@ -1110,7 +1186,7 @@ fn personal_wide_source_anchor_can_be_moved_before_linked_followup_batch() {
         ],"settings":{"orgNames":["A","B","C","D"],"groups":[],"catalog":[]}
     }))).unwrap();
     {
-        let state=runtime.state.lock().unwrap();
+        let state=runtime.state.write().unwrap();
         state.personal.connect().unwrap().execute(
             "INSERT INTO report_source_diagnostic_links(report_id,anchor_id) VALUES('linked-day','source-anchor')",[]
         ).unwrap();
@@ -1128,7 +1204,7 @@ fn personal_wide_source_anchor_can_be_moved_before_linked_followup_batch() {
         Some(&team.workspace_token),second.source_revision,second.target_revision,
         vec!["linked-day".into()]
     ).unwrap();
-    let state=runtime.state.lock().unwrap();
+    let state=runtime.state.write().unwrap();
     let connection=state.checkout.as_ref().unwrap().storage.connect().unwrap();
     let refs:i64=connection.query_row(
         "SELECT count(*) FROM report_source_diagnostic_links WHERE report_id='linked-day' AND anchor_id='source-anchor'",

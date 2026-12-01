@@ -19,7 +19,7 @@ pub async fn unified_period_options(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 routed_storage.unified_period_options(
                     revision,
@@ -54,7 +54,7 @@ pub async fn unified_name_options(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 let store = routed_storage;
                 if work_picker == Some(true) {
@@ -114,7 +114,7 @@ pub async fn unified_changes_page(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if page_index.is_some() && after.is_some() {
                     return Err("Do not combine a cursor and a page index".into());
@@ -197,7 +197,7 @@ pub async fn unified_pattern_page(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if page_index.is_some() && after.is_some() {
                     return Err("Do not combine a cursor and a page index".into());
@@ -248,7 +248,7 @@ pub async fn unified_comparison_page(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if !(1..=50).contains(&limit) {
                     return Err("Comparison page must contain 1..=50 rows".into());
@@ -292,7 +292,7 @@ pub async fn unified_comparison_window(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if !(1..=50).contains(&limit) {
                     return Err("Comparison page must contain 1..=50 rows".into());
@@ -333,7 +333,7 @@ pub async fn unified_organization_work_window(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |store| {
                 request.with_range_scope(store, |revision, scope, range, _| {
                     store.organization_work_window(revision, scope, range, page_index, limit)
@@ -359,7 +359,7 @@ pub async fn unified_group_audit_page(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 let store = routed_storage;
                 request.with_range_scope(store, |revision, scope, range, _| {
@@ -561,7 +561,7 @@ pub async fn unified_calendar(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| routed_storage.unified_calendar(revision, year),
         )
     })

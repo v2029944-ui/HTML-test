@@ -22,7 +22,7 @@ pub async fn native_analysis_index_page(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedIndex,
             |routed_storage| {
                 if !matches!(report_type.as_str(), "day" | "week" | "month") {
                     return Err("Unknown analysis report type".into());
@@ -73,7 +73,7 @@ pub async fn native_analysis_index_settings(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedIndex,
             |routed_storage| routed_storage.analysis_index_settings(revision),
         )
     })
@@ -125,7 +125,7 @@ pub async fn native_analysis_name_options(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| routed_storage.analysis_name_options(revision, &search, limit),
         )
     })
@@ -150,7 +150,7 @@ pub async fn native_analysis_range(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if !matches!(report_type.as_str(), "day" | "week" | "month") {
                     return Err("Unknown analysis report type".into());
@@ -222,7 +222,7 @@ pub async fn native_analysis_timeline(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if !matches!(report_type.as_str(), "day" | "week" | "month") {
                     return Err("Unknown analysis report type".into());
@@ -294,7 +294,7 @@ pub async fn native_analysis_organization_trends(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if !matches!(report_type.as_str(), "day" | "week" | "month") {
                     return Err("Unknown analysis report type".into());
@@ -367,7 +367,7 @@ pub async fn native_daily_rollup(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if organizations.is_empty() || organizations.len() > 100 {
                     return Err("Select 1..=100 organizations for daily rollups".into());
@@ -446,7 +446,7 @@ pub async fn native_analysis_compare(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if !matches!(report_type.as_str(), "day" | "week" | "month") {
                     return Err("Unknown analysis report type".into());
@@ -531,7 +531,7 @@ pub async fn native_analysis_work_timeline(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if !matches!(report_type.as_str(), "day" | "week" | "month") {
                     return Err("Unknown analysis report type".into());
@@ -613,7 +613,7 @@ pub async fn native_analysis_ranking(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if !matches!(report_type.as_str(), "day" | "week" | "month") {
                     return Err("Unknown analysis report type".into());
@@ -692,7 +692,7 @@ pub async fn native_analysis_organizations(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if !matches!(report_type.as_str(), "day" | "week" | "month") {
                     return Err("Unknown analysis report type".into());
@@ -769,7 +769,7 @@ pub async fn native_analysis_range_page(
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
+            crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 if !matches!(report_type.as_str(), "day" | "week" | "month") {
                     return Err("Unknown analysis report type".into());
