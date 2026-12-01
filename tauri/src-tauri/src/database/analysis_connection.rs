@@ -1,27 +1,223 @@
 //! A bounded SQLite session for analytics, reports and management reads.
 use super::{err, Storage, STORAGE_SCHEMA_VERSION};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Transaction};
+use serde::Serialize;
 use std::{
     collections::HashMap,
     fs,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
-    time::Duration,
+    sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak},
+    time::{Duration, Instant},
 };
 
 const SESSION_PRAGMAS: &str = "PRAGMA synchronous=FULL; PRAGMA temp_store=FILE;
      PRAGMA main.cache_size=-32768; PRAGMA temp.cache_size=-32768;";
+
+// Disk-backed SQLite pages retained between requests, per projection. The
+// working set of a cold query can exceed this; its result is still returned.
+const MAX_RETAINED_TEMP_BYTES: u64 = 64 * 1024 * 1024;
+// Allow both projections for the personal, shared, and pending local copies.
+const MAX_PROCESS_RETAINED_TEMP_BYTES: u64 = 6 * MAX_RETAINED_TEMP_BYTES;
+static PROCESS_RETAINED_TEMP_BYTES: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Default)]
+pub struct AnalysisReadControl(Arc<AtomicBool>);
+
+impl AnalysisReadControl {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    pub(super) fn check(&self) -> Result<(), String> {
+        if self.is_cancelled() {
+            return Err("Чтение аналитики отменено.".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn wait_for_lock<T>(&self, acquire: impl Fn() -> std::sync::TryLockResult<T>) -> Result<T, String> {
+        loop {
+            self.check()?;
+            match acquire() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::Poisoned(error)) => return Err(err(error)),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
+
+    pub(super) fn install(&self, connection: &Connection) {
+        let control = self.clone();
+        connection.progress_handler(1_000, Some(move || control.is_cancelled()));
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisCacheDiagnostics {
+    pub process_retained_temp_bytes: u64,
+    pub process_retained_temp_limit_bytes: u64,
+    pub snapshot: AnalysisCacheStats,
+    pub catalog: AnalysisCacheStats,
+    pub retained_temp_limit_bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisCacheStats {
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+    budget_rejections: u64,
+    retained_temp_bytes: u64,
+    queued_reads: u64,
+    queued_micros: u64,
+}
+
+#[derive(Default)]
+pub(super) struct CacheMetrics {
+    hits: AtomicU64,
+    misses: AtomicU64,
+    evictions: AtomicU64,
+    budget_rejections: AtomicU64,
+    retained_temp_bytes: AtomicU64,
+    queued_reads: AtomicU64,
+    queued_micros: AtomicU64,
+}
+
+impl CacheMetrics {
+    fn read(&self) -> AnalysisCacheStats {
+        AnalysisCacheStats {
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+            evictions: self.evictions.load(Ordering::Relaxed),
+            budget_rejections: self.budget_rejections.load(Ordering::Relaxed),
+            retained_temp_bytes: self.retained_temp_bytes.load(Ordering::Relaxed),
+            queued_reads: self.queued_reads.load(Ordering::Relaxed),
+            queued_micros: self.queued_micros.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(super) fn record_hit(&self) {
+        self.hits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn record_miss(&self) {
+        self.misses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn record_budget_rejection(&self) {
+        self.budget_rejections.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn finish_preparation(&self, tx: Transaction<'_>) -> Result<bool, String> {
+        // The SQLite slot guarantees exclusive updates to this projection.
+        let previous = self.retained_temp_bytes.load(Ordering::Relaxed);
+        let bytes = retained_temp_bytes(&tx)?;
+        let extra = bytes.saturating_sub(previous);
+        if bytes > MAX_RETAINED_TEMP_BYTES || !reserve_retained_bytes(&PROCESS_RETAINED_TEMP_BYTES, extra) {
+            tx.rollback().map_err(err)?;
+            self.record_budget_rejection();
+            return Ok(false);
+        }
+        if let Err(error) = tx.commit() {
+            PROCESS_RETAINED_TEMP_BYTES.fetch_sub(extra, Ordering::Relaxed);
+            return Err(err(error));
+        }
+        PROCESS_RETAINED_TEMP_BYTES.fetch_sub(previous.saturating_sub(bytes), Ordering::Relaxed);
+        self.retained_temp_bytes.store(bytes, Ordering::Relaxed);
+        if previous != 0 {
+            self.evictions.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(true)
+    }
+
+    fn discard(&self) {
+        let bytes = self.retained_temp_bytes.swap(0, Ordering::Relaxed);
+        PROCESS_RETAINED_TEMP_BYTES.fetch_sub(bytes, Ordering::Relaxed);
+        if bytes != 0 {
+            self.evictions.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn record_wait(&self, start: Instant) {
+        self.queued_micros.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
+
+    // Only shared readers participate. Short, private group pages do not.
+    pub(super) fn lock<'a, T>(
+        &self,
+        slot: &'a Mutex<T>,
+        control: Option<&AnalysisReadControl>,
+    ) -> Result<MutexGuard<'a, T>, String> {
+        if let Some(control) = control {
+            control.check()?;
+        }
+        match slot.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(error)) => return Err(err(error)),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        self.queued_reads.fetch_add(1, Ordering::Relaxed);
+        let start = Instant::now();
+        let result = match control {
+            None => slot.lock().map_err(err),
+            Some(control) => control.wait_for_lock(|| slot.try_lock()),
+        };
+        self.record_wait(start);
+        result
+    }
+}
+
+impl Drop for CacheMetrics {
+    fn drop(&mut self) {
+        self.discard();
+    }
+}
+
+fn reserve_retained_bytes(reserved: &AtomicU64, extra: u64) -> bool {
+    reserved.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+        let next = used + extra;
+        (next <= MAX_PROCESS_RETAINED_TEMP_BYTES).then_some(next)
+    }).is_ok()
+}
+
+fn retained_temp_bytes(connection: &Connection) -> Result<u64, String> {
+    let pages: u64 = connection.pragma_query_value(Some("temp"), "page_count", |row| row.get(0)).map_err(err)?;
+    let page_size: u64 = connection.pragma_query_value(Some("temp"), "page_size", |row| row.get(0)).map_err(err)?;
+    Ok(pages * page_size)
+}
+
+pub(super) struct NameCatalog {
+    pub(super) connection: Connection,
+    pub(super) stamp: Option<CatalogStamp>,
+}
+
+pub(super) struct CatalogStamp {
+    pub(super) revision: i64,
+    pub(super) data_version: i64,
+    pub(super) has_omitted_names: bool,
+}
 
 #[derive(Default)]
 pub(super) struct LocalConnections {
     analysis: Mutex<Option<Connection>>,
     snapshots: Mutex<Option<Connection>>,
     pub(super) migrated: Mutex<bool>,
+    pub(super) filter_writer: Mutex<()>,
+    pub(super) name_catalog: Mutex<Option<NameCatalog>>,
+    pub(super) catalog_metrics: CacheMetrics,
+    snapshot_metrics: CacheMetrics,
 }
 
+static DATABASES: OnceLock<Mutex<HashMap<PathBuf, Weak<LocalConnections>>>> = OnceLock::new();
+
 pub(super) fn for_database(root: &Path) -> Result<Arc<LocalConnections>, String> {
-    static DATABASES: OnceLock<Mutex<HashMap<PathBuf, Weak<LocalConnections>>>> = OnceLock::new();
     let path = fs::canonicalize(root).map_err(err)?;
     let mut databases = DATABASES
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -38,10 +234,20 @@ pub(super) fn for_database(root: &Path) -> Result<Arc<LocalConnections>, String>
 
 pub(super) struct AnalysisConnection<'a> {
     slot: MutexGuard<'a, Option<Connection>>,
-    keep_snapshot: bool,
+    snapshot_metrics: Option<&'a CacheMetrics>,
 }
 
 impl Storage {
+    pub fn analysis_cache_diagnostics(&self) -> AnalysisCacheDiagnostics {
+        AnalysisCacheDiagnostics {
+            process_retained_temp_bytes: PROCESS_RETAINED_TEMP_BYTES.load(Ordering::Relaxed),
+            process_retained_temp_limit_bytes: MAX_PROCESS_RETAINED_TEMP_BYTES,
+            snapshot: self.local_connections.snapshot_metrics.read(),
+            catalog: self.local_connections.catalog_metrics.read(),
+            retained_temp_limit_bytes: MAX_RETAINED_TEMP_BYTES,
+        }
+    }
+
     pub(super) fn connect_analysis(&self) -> Result<AnalysisConnection<'_>, String> {
         self.connect_analysis_with(|| self.connect())
     }
@@ -50,7 +256,7 @@ impl Storage {
         &self,
         open: impl FnOnce() -> Result<Connection, String>,
     ) -> Result<AnalysisConnection<'_>, String> {
-        self.analysis_session(&self.local_connections.analysis, false, || {
+        self.analysis_session(&self.local_connections.analysis, None, None, || {
             // Preserve each caller's initialization rules before converting
             // the long-lived connection into a read-only SQLite handle.
             drop(open()?);
@@ -58,10 +264,16 @@ impl Storage {
         })
     }
 
-    pub(super) fn connect_analysis_snapshot(&self) -> Result<AnalysisConnection<'_>, String> {
-        self.analysis_session(&self.local_connections.snapshots, true, || {
-            self.open_analysis_reader()
-        })
+    pub(super) fn connect_analysis_snapshot(
+        &self,
+        control: Option<&AnalysisReadControl>,
+    ) -> Result<AnalysisConnection<'_>, String> {
+        self.analysis_session(
+            &self.local_connections.snapshots,
+            Some(&self.local_connections.snapshot_metrics),
+            control,
+            || self.open_analysis_reader(),
+        )
     }
 
     fn open_analysis_reader(&self) -> Result<Connection, String> {
@@ -80,19 +292,31 @@ impl Storage {
     fn analysis_session<'a>(
         &self,
         connection: &'a Mutex<Option<Connection>>,
-        keep_snapshot: bool,
+        snapshot_metrics: Option<&'a CacheMetrics>,
+        control: Option<&AnalysisReadControl>,
         open: impl FnOnce() -> Result<Connection, String>,
     ) -> Result<AnalysisConnection<'a>, String> {
-        let mut slot = connection.lock().map_err(err)?;
+        let mut slot = match snapshot_metrics {
+            Some(metrics) => metrics.lock(connection, control)?,
+            None => connection.lock().map_err(err)?,
+        };
         if slot.is_none() {
             let connection = open()?;
             connection.execute_batch(SESSION_PRAGMAS).map_err(err)?;
             *slot = Some(connection);
         }
-        Ok(AnalysisConnection {
-            slot,
-            keep_snapshot,
-        })
+        let lease = AnalysisConnection { slot, snapshot_metrics };
+        if let Some(control) = control {
+            control.check()?;
+            control.install(&lease);
+        }
+        Ok(lease)
+    }
+}
+
+impl<'a> AnalysisConnection<'a> {
+    pub(super) fn metrics(&self) -> &'a CacheMetrics {
+        self.snapshot_metrics.expect("snapshot connection has metrics")
     }
 }
 
@@ -112,8 +336,11 @@ impl DerefMut for AnalysisConnection<'_> {
 
 impl Drop for AnalysisConnection<'_> {
     fn drop(&mut self) {
-        if reset(self, self.keep_snapshot).is_err() {
+        if reset(self, self.snapshot_metrics.is_some()).is_err() {
             self.slot.take();
+            if let Some(metrics) = self.snapshot_metrics {
+                metrics.discard();
+            }
             eprintln!("Не удалось сбросить соединение SQLite. Оно будет открыто заново.");
         }
     }
@@ -148,6 +375,40 @@ fn reset(connection: &Connection, keep_snapshot: bool) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_projections_cannot_overbook_the_process_budget() {
+        let reserved = AtomicU64::new(MAX_PROCESS_RETAINED_TEMP_BYTES - 1);
+        let (first, second) = std::thread::scope(|threads| {
+            let first = threads.spawn(|| reserve_retained_bytes(&reserved, 1));
+            let second = threads.spawn(|| reserve_retained_bytes(&reserved, 1));
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_ne!(first, second);
+        assert_eq!(reserved.load(Ordering::Relaxed), MAX_PROCESS_RETAINED_TEMP_BYTES);
+    }
+
+    #[test]
+    fn oversized_preparation_rolls_back_without_evicting_retained_pages() {
+        let metrics = CacheMetrics::default();
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch("PRAGMA temp_store=FILE;").unwrap();
+        let tx = connection.transaction().unwrap();
+        tx.execute_batch("CREATE TEMP TABLE saved(value); INSERT INTO saved VALUES(1);").unwrap();
+        assert!(metrics.finish_preparation(tx).unwrap());
+        let before = metrics.read().retained_temp_bytes;
+
+        let tx = connection.transaction().unwrap();
+        tx.execute("INSERT INTO saved VALUES(zeroblob(?1))", [MAX_RETAINED_TEMP_BYTES]).unwrap();
+        assert!(!metrics.finish_preparation(tx).unwrap());
+
+        let rows: i64 = connection.query_row("SELECT COUNT(*) FROM saved", [], |row| row.get(0)).unwrap();
+        let stats = metrics.read();
+        assert_eq!(rows, 1);
+        assert_eq!(stats.retained_temp_bytes, before);
+        assert_eq!(stats.evictions, 0);
+        assert_eq!(stats.budget_rejections, 1);
+    }
 
     #[test]
     fn report_reads_warm_the_same_session_used_by_analytics() {

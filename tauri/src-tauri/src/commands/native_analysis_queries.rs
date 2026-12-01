@@ -1,8 +1,87 @@
 //! Bounded SQLite analysis queries and index commands for the desktop bridge.
 use crate::{native_name_selection, NativeReportCursor};
-use crate::storage::{self, AnalysisScope, Analytics, ManagementJob, RangeQuery, RangeSummary, Storage};
-use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};
-use tauri::{ipc::JavaScriptChannelId, Listener, Webview};
+use crate::storage::{self, AnalysisCacheDiagnostics, AnalysisReadControl, AnalysisScope, Analytics, ManagementJob, RangeQuery, RangeSummary, Storage};
+use std::sync::atomic::{AtomicU64, Ordering};
+use tauri::{ipc::{Channel, JavaScriptChannelId}, AppHandle, Listener, Manager, Webview};
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub(crate) enum AnalysisReadFailure {
+    Cancelled { code: AnalysisReadErrorCode, message: &'static str },
+    Failed(String),
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AnalysisReadErrorCode {
+    Cancelled,
+}
+
+impl From<String> for AnalysisReadFailure {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl std::fmt::Display for AnalysisReadFailure {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled { message, .. } => out.write_str(message),
+            Self::Failed(error) => out.write_str(error),
+        }
+    }
+}
+
+pub(crate) async fn cancellable_read<T: Send + 'static>(
+    app: AppHandle,
+    webview: Webview,
+    channel: Option<JavaScriptChannelId>,
+    workspace_token: Option<String>,
+    action: impl FnOnce(&Storage, Option<&AnalysisReadControl>) -> Result<T, String> + Send + 'static,
+) -> Result<T, AnalysisReadFailure> {
+    let channel = channel.map(|id| id.channel_on::<_, String>(webview));
+    tauri::async_runtime::spawn_blocking(move || {
+        let runtime = app.state::<storage::shared_runtime::Runtime>();
+        let run = |control| runtime.execute_cached_read(workspace_token.as_deref(), control,
+            |store| action(store, control));
+        let Some(channel) = channel else { return run(None).map_err(Into::into); };
+
+        static NEXT_CONTROL: AtomicU64 = AtomicU64::new(0);
+        let control = AnalysisReadControl::default();
+        let stop = control.clone();
+        let event = format!("analysis-read-cancel-{}", NEXT_CONTROL.fetch_add(1, Ordering::Relaxed));
+        let listener = app.listen(event.clone(), move |_| stop.cancel());
+        let result = channel.send(event).map_err(|error| error.to_string())
+            .and_then(|()| run(Some(&control)));
+        app.unlisten(listener);
+        if control.is_cancelled() {
+            return Err(AnalysisReadFailure::Cancelled {
+                code: AnalysisReadErrorCode::Cancelled,
+                message: "Чтение аналитики отменено.",
+            });
+        }
+        result.map_err(Into::into)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn analysis_cache_diagnostics(
+    app: AppHandle,
+    workspace_token: Option<String>,
+) -> Result<AnalysisCacheDiagnostics, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::native_shared_runtime::execute(
+            &app,
+            workspace_token.as_deref(),
+            storage::shared_runtime::Access::CachedRead,
+            |store| Ok(store.analysis_cache_diagnostics()),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
 
 #[derive(serde::Serialize)]
 pub(crate) struct NativeAnalysisProgress {
@@ -117,7 +196,8 @@ pub async fn native_analysis_name_options(
 
 #[tauri::command]
 pub async fn native_analysis_range(
-    app: tauri::AppHandle,
+    app: AppHandle,
+    webview: Webview,
     revision: i64,
     report_type: String,
     from: String,
@@ -126,47 +206,39 @@ pub async fn native_analysis_range(
     selected_name: Option<String>,
     selected_names: Option<Vec<String>>,
     workspace_token: Option<String>,
-) -> Result<RangeSummary, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::CachedRead,
-            |routed_storage| {
-                if !matches!(report_type.as_str(), "day" | "week" | "month") {
-                    return Err("Unknown analysis report type".into());
-                }
-                if organizations.is_empty() || organizations.len() > 100 {
-                    return Err("Select 1..=100 organizations for analysis".into());
-                }
-                // A request spanning thousands of years would create millions of SQL
-                // period rows. Explicitly bound native UI work; D2 still validates
-                // period alignment and the underlying report completeness.
-                let first = chrono::NaiveDate::parse_from_str(&from, "%Y-%m-%d")
-                    .map_err(|_| "Invalid analysis start date".to_string())?;
-                let last = chrono::NaiveDate::parse_from_str(&to, "%Y-%m-%d")
-                    .map_err(|_| "Invalid analysis end date".to_string())?;
-                if last < first || (last - first).num_days() > 3660 {
-                    return Err("Analysis range must not exceed ten years".into());
-                }
-                with_selected_work_names(
-                    routed_storage,
-                    revision,
-                    &report_type,
-                    &organizations,
-                    selected_name,
-                    selected_names,
-                    |analysis, scope| {
-                        analysis.analysis_range_summary(revision, scope, &RangeQuery { from, to })
-                    },
-                )
+    control: Option<JavaScriptChannelId>,
+) -> Result<RangeSummary, AnalysisReadFailure> {
+    cancellable_read(app, webview, control, workspace_token, move |routed_storage, control| {
+        if !matches!(report_type.as_str(), "day" | "week" | "month") {
+            return Err("Unknown analysis report type".into());
+        }
+        if organizations.is_empty() || organizations.len() > 100 {
+            return Err("Select 1..=100 organizations for analysis".into());
+        }
+        // A request spanning thousands of years would create millions of SQL
+        // period rows. Explicitly bound native UI work; D2 still validates
+        // period alignment and the underlying report completeness.
+        let first = chrono::NaiveDate::parse_from_str(&from, "%Y-%m-%d")
+            .map_err(|_| "Invalid analysis start date".to_string())?;
+        let last = chrono::NaiveDate::parse_from_str(&to, "%Y-%m-%d")
+            .map_err(|_| "Invalid analysis end date".to_string())?;
+        if last < first || (last - first).num_days() > 3660 {
+            return Err("Analysis range must not exceed ten years".into());
+        }
+        with_selected_work_names(
+            routed_storage,
+            revision,
+            &report_type,
+            &organizations,
+            selected_name,
+            selected_names,
+            |analysis, scope| {
+                analysis.with_read_control(control).analysis_range_summary(revision, scope, &RangeQuery { from, to })
             },
         )
     })
     .await
-    .map_err(|error| error.to_string())?
 }
-
 
 #[tauri::command]
 pub async fn native_analysis_timeline(
@@ -344,7 +416,8 @@ pub async fn native_daily_rollup(
 
 #[tauri::command]
 pub async fn native_analysis_compare(
-    app: tauri::AppHandle,
+    app: AppHandle,
+    webview: Webview,
     revision: i64,
     report_type: String,
     before_from: String,
@@ -356,60 +429,52 @@ pub async fn native_analysis_compare(
     selected_names: Option<Vec<String>>,
     include_work_leaders: Option<bool>,
     workspace_token: Option<String>,
-) -> Result<storage::ComparisonDashboard, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::CachedRead,
-            |routed_storage| {
-                if !matches!(report_type.as_str(), "day" | "week" | "month") {
-                    return Err("Unknown analysis report type".into());
-                }
-                if organizations.is_empty() || organizations.len() > 100 {
-                    return Err("Select 1..=100 organizations for analysis".into());
-                }
-                for (start, end) in [(&before_from, &before_to), (&from, &to)] {
-                    let first = chrono::NaiveDate::parse_from_str(start, "%Y-%m-%d")
-                        .map_err(|_| "Invalid comparison start date".to_string())?;
-                    let last = chrono::NaiveDate::parse_from_str(end, "%Y-%m-%d")
-                        .map_err(|_| "Invalid comparison end date".to_string())?;
-                    if last < first || (last - first).num_days() > 3660 {
-                        return Err("Comparison range must not exceed ten years".into());
-                    }
-                }
-                with_selected_work_names(
-                    routed_storage,
+    control: Option<JavaScriptChannelId>,
+) -> Result<storage::ComparisonDashboard, AnalysisReadFailure> {
+    cancellable_read(app, webview, control, workspace_token, move |routed_storage, control| {
+        if !matches!(report_type.as_str(), "day" | "week" | "month") {
+            return Err("Unknown analysis report type".into());
+        }
+        if organizations.is_empty() || organizations.len() > 100 {
+            return Err("Select 1..=100 organizations for analysis".into());
+        }
+        for (start, end) in [(&before_from, &before_to), (&from, &to)] {
+            let first = chrono::NaiveDate::parse_from_str(start, "%Y-%m-%d")
+                .map_err(|_| "Invalid comparison start date".to_string())?;
+            let last = chrono::NaiveDate::parse_from_str(end, "%Y-%m-%d")
+                .map_err(|_| "Invalid comparison end date".to_string())?;
+            if last < first || (last - first).num_days() > 3660 {
+                return Err("Comparison range must not exceed ten years".into());
+            }
+        }
+        with_selected_work_names(
+            routed_storage,
+            revision,
+            &report_type,
+            &organizations,
+            selected_name,
+            selected_names,
+            |analysis, scope| {
+                analysis.with_read_control(control).analysis_comparison_dashboard(
                     revision,
-                    &report_type,
-                    &organizations,
-                    selected_name,
-                    selected_names,
-                    |analysis, scope| {
-                        analysis.analysis_comparison_dashboard(
-                            revision,
-                            scope,
-                            &storage::ComparisonQuery {
-                                before: RangeQuery {
-                                    from: before_from,
-                                    to: before_to,
-                                },
-                                after: RangeQuery { from, to },
-                                percent: 0.,
-                                min_count: 0.,
-                                min_amount: 0.,
-                            },
-                            include_work_leaders.unwrap_or(false),
-                        )
+                    scope,
+                    &storage::ComparisonQuery {
+                        before: RangeQuery {
+                            from: before_from,
+                            to: before_to,
+                        },
+                        after: RangeQuery { from, to },
+                        percent: 0.,
+                        min_count: 0.,
+                        min_amount: 0.,
                     },
+                    include_work_leaders.unwrap_or(false),
                 )
             },
         )
     })
     .await
-    .map_err(|error| error.to_string())?
 }
-
 
 #[tauri::command]
 pub async fn native_analysis_work_timeline(
@@ -431,7 +496,8 @@ pub async fn native_analysis_work_timeline(
         app, webview, revision, report_type, from, to, organizations, organization, vec![key],
         selected_name, selected_names, grouping, workspace_token, None,
     )
-    .await?
+    .await
+    .map_err(|error| error.to_string())?
     .pop()
     .ok_or_else(|| "Work timeline is missing".into())
 }
@@ -452,82 +518,51 @@ pub async fn native_analysis_work_timelines(
     grouping: Option<String>,
     workspace_token: Option<String>,
     control: Option<JavaScriptChannelId>,
-) -> Result<Vec<storage::WorkTrendSummary>, String> {
+) -> Result<Vec<storage::WorkTrendSummary>, AnalysisReadFailure> {
     if !(1..=50).contains(&keys.len()) {
-        return Err("Select 1..=50 works or groups for timelines".into());
+        return Err("Select 1..=50 works or groups for timelines".to_owned().into());
     }
-    let control = control.map(|id| id.channel_on::<_, String>(webview));
-    tauri::async_runtime::spawn_blocking(move || {
-        static NEXT_CONTROL: AtomicU64 = AtomicU64::new(0);
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let listener = if let Some(control) = control {
-            let event = format!("work-timelines-cancel-{}", NEXT_CONTROL.fetch_add(1, Ordering::Relaxed));
-            let stop = Arc::clone(&cancelled);
-            let listener = app.listen(event.clone(), move |_| stop.store(true, Ordering::Release));
-            if let Err(error) = control.send(event) {
-                app.unlisten(listener);
-                return Err(error.to_string());
-            }
-            Some(listener)
-        } else {
-            None
-        };
-        let result = crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::CachedRead,
-            |routed_storage| {
-                if !matches!(report_type.as_str(), "day" | "week" | "month") {
-                    return Err("Unknown analysis report type".into());
-                }
-                if organizations.is_empty() || organizations.len() > 100 {
-                    return Err("Select 1..=100 organizations for analysis".into());
-                }
-                if organization
-                    .as_deref()
-                    .is_some_and(|org| !organizations.iter().any(|o| o == org))
-                {
-                    return Err("Selected organization is outside the analysis scope".into());
-                }
-                let first = chrono::NaiveDate::parse_from_str(&from, "%Y-%m-%d")
-                    .map_err(|_| "Invalid analysis start date".to_string())?;
-                let last = chrono::NaiveDate::parse_from_str(&to, "%Y-%m-%d")
-                    .map_err(|_| "Invalid analysis end date".to_string())?;
-                if last < first || (last - first).num_days() > 3660 {
-                    return Err("Analysis range must not exceed ten years".into());
-                }
-                with_selected_work_names(
-                    routed_storage,
+    cancellable_read(app, webview, control, workspace_token, move |routed_storage, control| {
+        if !matches!(report_type.as_str(), "day" | "week" | "month") {
+            return Err("Unknown analysis report type".into());
+        }
+        if organizations.is_empty() || organizations.len() > 100 {
+            return Err("Select 1..=100 organizations for analysis".into());
+        }
+        if organization
+            .as_deref()
+            .is_some_and(|org| !organizations.iter().any(|o| o == org))
+        {
+            return Err("Selected organization is outside the analysis scope".into());
+        }
+        let first = chrono::NaiveDate::parse_from_str(&from, "%Y-%m-%d")
+            .map_err(|_| "Invalid analysis start date".to_string())?;
+        let last = chrono::NaiveDate::parse_from_str(&to, "%Y-%m-%d")
+            .map_err(|_| "Invalid analysis end date".to_string())?;
+        if last < first || (last - first).num_days() > 3660 {
+            return Err("Analysis range must not exceed ten years".into());
+        }
+        with_selected_work_names(
+            routed_storage,
+            revision,
+            &report_type,
+            &organizations,
+            selected_name,
+            selected_names,
+            |analysis, scope| {
+                analysis.with_read_control(control).analysis_work_timelines_grouped(
                     revision,
-                    &report_type,
-                    &organizations,
-                    selected_name,
-                    selected_names,
-                    |analysis, scope| {
-                        analysis.analysis_work_timelines_grouped(
-                            revision,
-                            scope,
-                            &RangeQuery { from, to },
-                            organization.as_deref(),
-                            &keys,
-                            grouping.as_deref(),
-                        )
-                    },
+                    scope,
+                    &RangeQuery { from, to },
+                    organization.as_deref(),
+                    &keys,
+                    grouping.as_deref(),
                 )
             },
-        );
-        if let Some(listener) = listener {
-            app.unlisten(listener);
-        }
-        if cancelled.load(Ordering::Acquire) {
-            return Err("Построение графика отменено.".into());
-        }
-        result
+        )
     })
     .await
-    .map_err(|error| error.to_string())?
 }
-
 
 #[tauri::command]
 pub async fn native_analysis_ranking(
@@ -597,7 +632,8 @@ pub async fn native_analysis_ranking(
 
 #[tauri::command]
 pub async fn native_analysis_organizations(
-    app: tauri::AppHandle,
+    app: AppHandle,
+    webview: Webview,
     revision: i64,
     report_type: String,
     from: String,
@@ -606,50 +642,42 @@ pub async fn native_analysis_organizations(
     selected_name: Option<String>,
     selected_names: Option<Vec<String>>,
     workspace_token: Option<String>,
-) -> Result<Vec<storage::OrganizationSummary>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::CachedRead,
-            |routed_storage| {
-                if !matches!(report_type.as_str(), "day" | "week" | "month") {
-                    return Err("Unknown analysis report type".into());
-                }
-                if organizations.is_empty() || organizations.len() > 100 {
-                    return Err("Select 1..=100 organizations for analysis".into());
-                }
-                let first = chrono::NaiveDate::parse_from_str(&from, "%Y-%m-%d")
-                    .map_err(|_| "Invalid analysis start date".to_string())?;
-                let last = chrono::NaiveDate::parse_from_str(&to, "%Y-%m-%d")
-                    .map_err(|_| "Invalid analysis end date".to_string())?;
-                if last < first || (last - first).num_days() > 3660 {
-                    return Err("Analysis range must not exceed ten years".into());
-                }
-                with_selected_work_names(
-                    routed_storage,
+    control: Option<JavaScriptChannelId>,
+) -> Result<Vec<storage::OrganizationSummary>, AnalysisReadFailure> {
+    cancellable_read(app, webview, control, workspace_token, move |routed_storage, control| {
+        if !matches!(report_type.as_str(), "day" | "week" | "month") {
+            return Err("Unknown analysis report type".into());
+        }
+        if organizations.is_empty() || organizations.len() > 100 {
+            return Err("Select 1..=100 organizations for analysis".into());
+        }
+        let first = chrono::NaiveDate::parse_from_str(&from, "%Y-%m-%d")
+            .map_err(|_| "Invalid analysis start date".to_string())?;
+        let last = chrono::NaiveDate::parse_from_str(&to, "%Y-%m-%d")
+            .map_err(|_| "Invalid analysis end date".to_string())?;
+        if last < first || (last - first).num_days() > 3660 {
+            return Err("Analysis range must not exceed ten years".into());
+        }
+        with_selected_work_names(
+            routed_storage,
+            revision,
+            &report_type,
+            &organizations,
+            selected_name,
+            selected_names,
+            |analysis, scope| {
+                analysis.with_read_control(control).analysis_organization_page(
                     revision,
-                    &report_type,
-                    &organizations,
-                    selected_name,
-                    selected_names,
-                    |analysis, scope| {
-                        analysis.analysis_organization_page(
-                            revision,
-                            scope,
-                            &RangeQuery { from, to },
-                            None,
-                            100,
-                        )
-                    },
+                    scope,
+                    &RangeQuery { from, to },
+                    None,
+                    100,
                 )
             },
         )
     })
     .await
-    .map_err(|error| error.to_string())?
 }
-
 
 #[tauri::command]
 pub async fn native_analysis_range_page(

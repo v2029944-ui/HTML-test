@@ -4,7 +4,7 @@ use crate::storage::analytics_tests::{fixture, prepare, query, scope};
 use tempfile::tempdir;
 
 fn cached_schema_version(store: &Storage) -> i64 {
-    let c = store.connect_analysis_snapshot().unwrap();
+    let c = store.connect_analysis_snapshot(None).unwrap();
     assert_eq!(
         count_sql(&c, "SELECT COUNT(*) FROM temp.an_snapshot_memo").unwrap(),
         1
@@ -38,6 +38,10 @@ fn pages_share_a_snapshot_across_equivalent_filter_handles() {
     assert_eq!(second.len(), 1);
     assert_ne!(first[0].key, second[0].key);
     assert_eq!(cached_schema_version(&store), before);
+    let diagnostics = json!(store.analysis_cache_diagnostics());
+    assert_eq!(diagnostics["snapshot"]["misses"], 1);
+    assert_eq!(diagnostics["snapshot"]["hits"], 1);
+    assert!(diagnostics["snapshot"]["retainedTempBytes"].as_u64().unwrap() > 0);
 }
 
 #[test]
@@ -64,7 +68,7 @@ fn temporary_filters_share_the_prepared_snapshot_without_shadowing_legacy_filter
     };
     let first = load(None);
     {
-        let c = store.connect_analysis_snapshot().unwrap();
+        let c = store.connect_analysis_snapshot(None).unwrap();
         c.execute_batch(
             "CREATE TEMP TABLE snapshot_probe(value); INSERT INTO snapshot_probe VALUES(1);",
         )
@@ -74,7 +78,7 @@ fn temporary_filters_share_the_prepared_snapshot_without_shadowing_legacy_filter
     assert_eq!(second.len(), 1);
     assert_ne!(first[0].key, second[0].key);
     {
-        let c = store.connect_analysis_snapshot().unwrap();
+        let c = store.connect_analysis_snapshot(None).unwrap();
         assert_eq!(
             count_sql(&c, "SELECT COUNT(*) FROM temp.snapshot_probe").unwrap(),
             1
@@ -168,7 +172,7 @@ fn comparison_keeps_the_unchanged_range_slot() {
         .analysis_comparison_summary(revision, &scope, &comparison)
         .unwrap();
     store
-        .connect_analysis_snapshot()
+        .connect_analysis_snapshot(None)
         .unwrap()
         .execute_batch(
             "CREATE TEMP TRIGGER protect_range BEFORE DELETE ON an_values
@@ -215,6 +219,9 @@ fn oversized_and_failed_reads_do_not_replace_the_previous_snapshot() {
         .unwrap();
     assert_eq!(json!(actual), json!(expected));
     assert_eq!(cached_schema_version(&store), before);
+    let diagnostics = json!(store.analysis_cache_diagnostics());
+    assert_eq!(diagnostics["snapshot"]["budgetRejections"], 1);
+    assert_eq!(diagnostics["snapshot"]["evictions"], 0);
 
     let failure = store.analysis().with_cached_snapshot(
         revision,
@@ -230,4 +237,71 @@ fn oversized_and_failed_reads_do_not_replace_the_previous_snapshot() {
     );
     assert_eq!(failure.unwrap_err(), "cancelled");
     assert_eq!(cached_schema_version(&store), before);
+}
+
+#[test]
+fn queued_snapshot_can_be_cancelled_before_the_connection_is_released() {
+    use std::{sync::mpsc, time::{Duration, Instant}};
+
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let revision = prepare(&store, &fixture());
+    let scope = scope(&store, revision, "day", &["A"], None);
+    let range = query("2024-02-28", "2024-02-29");
+    let control = AnalysisReadControl::default();
+    let (done, result) = mpsc::channel();
+
+    std::thread::scope(|threads| {
+        let held = store.connect_analysis_snapshot(None).unwrap();
+        threads.spawn(|| {
+            done.send(store.analysis().with_read_control(Some(&control))
+                .analysis_range_summary(revision, &scope, &range)).unwrap();
+        });
+        let start = Instant::now();
+        while json!(store.analysis_cache_diagnostics())["snapshot"]["queuedReads"] == 0 {
+            assert!(start.elapsed() < Duration::from_secs(5), "reader did not queue");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        control.cancel();
+        let error = result.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_err();
+        assert!(error.contains("отменено"), "{error}");
+        drop(held);
+    });
+
+    assert!(store.analysis_range_summary(revision, &scope, &range).is_ok());
+    let diagnostics = json!(store.analysis_cache_diagnostics());
+    assert_eq!(diagnostics["snapshot"]["queuedReads"], 1);
+    assert!(diagnostics["snapshot"]["queuedMicros"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn interruption_during_preparation_keeps_the_previous_snapshot_reusable() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let revision = prepare(&store, &fixture());
+    let scope = scope(&store, revision, "day", &["A"], None);
+    let range = query("2024-02-28", "2024-02-29");
+    let previous = store.analysis_range_summary(revision, &scope, &range).unwrap();
+    let control = AnalysisReadControl::default();
+    let analysis = store.analysis();
+    let result: Result<(), String> = analysis.with_read_control(Some(&control)).with_cached_snapshot(
+        revision, &scope, json!(["large query"]), SnapshotSize::range(RANGE_KEYS),
+        |tx| {
+            control.cancel();
+            tx.query_row(
+                "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000000)
+                 SELECT SUM(n) FROM seq",
+                [],
+                |row| row.get::<_, i64>(0),
+            ).map(|_| ()).map_err(err)
+        },
+        |_| panic!("interrupted query must not reach the read phase"),
+    );
+    let error = result.unwrap_err();
+    assert!(error.contains("interrupted"), "{error}");
+    let next = store.analysis_range_summary(revision, &scope, &range).unwrap();
+    assert_eq!(json!(previous), json!(next));
+    let diagnostics = json!(store.analysis_cache_diagnostics());
+    assert_eq!(diagnostics["snapshot"]["hits"], 1);
+    assert_eq!(diagnostics["snapshot"]["evictions"], 0);
 }

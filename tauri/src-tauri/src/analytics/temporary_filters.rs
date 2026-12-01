@@ -16,8 +16,8 @@ impl AnalysisDatabase for TemporarySelection<'_> {
         self.install_filters(connection)
     }
 
-    fn connect_snapshot(&self) -> Result<AnalysisConnection<'_>, String> {
-        let connection = self.store.connect_analysis_snapshot()?;
+    fn connect_snapshot(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, String> {
+        let connection = self.store.connect_analysis_snapshot(control)?;
         self.install_filters(connection)
     }
 }
@@ -98,6 +98,7 @@ impl Storage {
         };
         let analysis = Analytics {
             database: &selection,
+            control: None,
         };
         let scope = AnalysisScope {
             report_type: report_type.into(),

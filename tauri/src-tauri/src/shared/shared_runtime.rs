@@ -1,6 +1,6 @@
 //! One checked-out data workspace per desktop process. Network files are transport only.
 use super::shared_folder::{self, Checkout, Publication};
-use super::{err, Config, Storage, TransferDirection, TransferPeriod, TransferPreview, TransferReceipt};
+use super::{err, AnalysisReadControl, Config, Storage, TransferDirection, TransferPeriod, TransferPreview, TransferReceipt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -79,6 +79,36 @@ pub struct Runtime {
     sessions: Mutex<super::FolderImportCancellation>,
     state: RwLock<State>,
 }
+// Database actions run while a workspace generation is pinned. Re-entering
+// execute from an action can deadlock even on a second read if a writer waits.
+thread_local! {
+    static WORKSPACE_ACTIONS: std::cell::RefCell<Vec<*const Runtime>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
+struct WorkspaceAction;
+
+impl WorkspaceAction {
+    fn enter(runtime: &Runtime) -> Result<Self, String> {
+        WORKSPACE_ACTIONS.with(|actions| {
+            let mut active = actions.borrow_mut();
+            let current = std::ptr::from_ref(runtime);
+            if active.contains(&current) {
+                return Err("Вложенный вызов рабочей базы недопустим.".into());
+            }
+            active.push(current);
+            Ok(Self)
+        })
+    }
+}
+
+impl Drop for WorkspaceAction {
+    fn drop(&mut self) {
+        WORKSPACE_ACTIONS.with(|actions| actions.borrow_mut().pop());
+    }
+}
+
 fn token() -> String {
     static SERIAL: AtomicU64 = AtomicU64::new(0);
     let entropy = format!(
@@ -597,13 +627,18 @@ impl Runtime {
             && state.last_read_check.is_some_and(|checked| checked.elapsed() < READ_CHECK_INTERVAL)
     }
 
-    fn cached_read<T>(
+    pub(crate) fn execute_cached_read<T>(
         &self,
         expected: Option<&str>,
+        control: Option<&AnalysisReadControl>,
         action: impl FnOnce(&Storage) -> Result<T, String>,
     ) -> Result<T, String> {
+        let _action = WorkspaceAction::enter(self)?;
         loop {
-            let state = self.state.read().map_err(err)?;
+            let state = match control {
+                Some(control) => control.wait_for_lock(|| self.state.try_read())?,
+                None => self.state.read().map_err(err)?,
+            };
             Self::checked_workspace(&state, expected)?;
             if state.selection.folder.is_none() {
                 return action(&state.personal);
@@ -615,7 +650,10 @@ impl Runtime {
                 return action(&checkout.storage);
             }
             drop(state);
-            let mut state = self.state.write().map_err(err)?;
+            let mut state = match control {
+                Some(control) => control.wait_for_lock(|| self.state.try_write())?,
+                None => self.state.write().map_err(err)?,
+            };
             Self::checked_workspace(&state, expected)?;
             if !Self::can_read_cached(&state) {
                 self.latest(&mut state)?;
@@ -630,8 +668,9 @@ impl Runtime {
         action: impl FnOnce(&Storage) -> Result<T, String>,
     ) -> Result<T, String> {
         if access == Access::CachedRead {
-            return self.cached_read(workspace_token, action);
+            return self.execute_cached_read(workspace_token, None, action);
         }
+        let _action = WorkspaceAction::enter(self)?;
         let mut state = self.state.write().map_err(err)?;
         Self::checked_workspace(&state, workspace_token)?;
         if access != Access::CachedIndex || !Self::can_read_cached(&state) {

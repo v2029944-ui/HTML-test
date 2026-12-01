@@ -281,6 +281,7 @@ function renderCounts(counts){
   control.setAttribute('aria-pressed',String(kind===key));
  }
 }
+let changesAbort=null;
 function clearChanges(s,message){
  shownChangesRevision=null;changeData=null;changeRequest=null;
  renderCounts(null);renderChangeLeader(null,s?.metric||'amount','Данные недоступны');changeLabels(s);
@@ -310,7 +311,7 @@ function pageControls(total,captured,count){
 }
 async function refreshChanges(debounceSearch=false){
  if(scopeBlocked)return;
- printAbort?.abort();clearTimeout(searchTimer);
+ printAbort?.abort();changesAbort?.abort();clearTimeout(searchTimer);
  const active=document.activeElement;
  const focusAnchor=active?.closest?.('#s2 .kpi, #s2 .pager-footer button');
  const s=scope,ticket=++changesTicket,mine=generation;changeData=null;changeRequest=null;setBusy('#s2',true);
@@ -319,17 +320,17 @@ async function refreshChanges(debounceSearch=false){
  }
  const current=()=>scope===s&&mine===generation&&ticket===changesTicket;
  if(!usable(s)){clearChanges(null,'Выберите периоды и подразделения.');setBusy('#s2',false);return;}
- const captured=request(s);
+ const captured=request(s),control=new AbortController();changesAbort=control;
  if(debounceSearch){
-  searchTimer=setTimeout(()=>loadChanges(s,captured,current,focusAnchor),150);
+  searchTimer=setTimeout(()=>loadChanges(s,captured,current,focusAnchor,control),150);
   return;
  }
- return loadChanges(s,captured,current,focusAnchor);
+ return loadChanges(s,captured,current,focusAnchor,control);
 }
-async function loadChanges(s,captured,current,focusAnchor){
+async function loadChanges(s,captured,current,focusAnchor,control){
  try{
   if(new TextEncoder().encode(captured.search).length>512)throw Error('Сократите поисковый запрос до 512 байт UTF-8.');
-  const result=await api.referenceChanges(captured);if(!current())return;
+  const result=await api.referenceChanges(captured,control.signal);if(!current())return;
   if(!Array.isArray(result?.rows)||result.rows.length>CHANGES_PAGE_SIZE||!Number.isSafeInteger(result.total)||result.total<0||!Number.isSafeInteger(result.searched)||!Number.isSafeInteger(result.significant)||result.significant<0||result.searched<result.significant||result.searched<result.total||!Array.isArray(result.comparable)||!Object.keys(categories).every(key=>Number.isSafeInteger(result.counts?.[key])&&result.counts[key]>=0))throw Error('Некорректная страница SQL-изменений.');
   captions(s,['#s2']);shownChangesRevision=s.revision;changeData=result;changeRequest=captured;renderCounts(result.comparable.length || result.leader || Object.values(result.counts).some(n=>n>0) ? result.counts : null);renderChangeLeader(result.leader,s.metric);notice('#s2',s,result.comparable,summaryData?.result.summary);
   changeLabels(s);
@@ -346,7 +347,9 @@ async function loadChanges(s,captured,current,focusAnchor){
   note.replaceChildren(el('span',caption));if(kind!=='significant')note.append(button('Только значимые',()=>{kind='significant';page=0;return refreshChanges();}));if(kind!=='all'&&result.searched>result.total)note.append(button('Показать все '+result.searched,()=>{kind='all';page=0;return refreshChanges();}));
   pageControls(result.total,captured,result.rows.length);$('#s2 [data-export-changes]').disabled=result.total===0;
  }catch(error){if(current()){captions(s,['#s2']);clearChanges(s,'Не удалось рассчитать изменения: '+textError(error));}}
- finally{if(current()){
+ finally{
+  if(changesAbort===control)changesAbort=null;
+  if(current()){
   setBusy('#s2',false);
   // Chromium drops focus while an ancestor is inert. Restore it only after unlocking.
   if(focusAnchor&&screen==='s2'&&document.activeElement===document.body){
@@ -478,7 +481,7 @@ function init(){if(initialized)return;initialized=true;
  changeLabels(null);sensitivityCaption();captions(null);summaryCards(null,{summary:{}},0,0);clearChanges(null,'Выберите периоды и подразделения.');
 }
 function invalidateScope(value){
- printAbort?.abort();
+ printAbort?.abort();changesAbort?.abort();
  if(modalHeading?.isConnected&&document.getElementById('sheet')?.open)document.getElementById('sheet').close();
  modalHeading=null;generation++;changesTicket++;modalTicket++;clearTimeout(searchTimer);
  scope=value?{...value,organizations:value.organizations.slice()}:null;summaryData=null;changeData=null;changeRequest=null;page=0;
@@ -515,7 +518,17 @@ function refresh(value){
  if(!available)return Promise.resolve();
  const tasks=emptyDatabase?[]:[refreshSummary(scope,generation)];if(screen==='s2')tasks.push(refreshChanges());return Promise.all(tasks);
 }
-function setScreen(id){if(screen!==id)printAbort?.abort();screen=id==='s2'?'s2':'s1';$('#s1').hidden=screen!=='s1';$('#s2').hidden=screen!=='s2';return screen==='s2'?refreshChanges():Promise.resolve();}
+function setScreen(id){
+ if(screen!==id){
+  printAbort?.abort();
+  if(screen==='s2'){
+   changesAbort?.abort();changesTicket++;clearTimeout(searchTimer);
+   if(!scopeBlocked)setBusy('#s2',false);
+  }
+ }
+ screen=id==='s2'?'s2':'s1';$('#s1').hidden=screen!=='s1';$('#s2').hidden=screen!=='s2';
+ return screen==='s2'?refreshChanges():Promise.resolve();
+}
 function resetSelection(){kind='significant';page=0;percent=30;minCount=5;minAmount=1000;clearTimeout(searchTimer);$('#s2 input[placeholder]').value='';$('#s2 [data-sort]').value='delta';sensitivityCaption();}
 window.referenceResults=Object.freeze({init,refresh,setScreen,resetSelection,beginScopeChange,failScopeChange});
 })();

@@ -2,6 +2,7 @@
 use super::*;
 use super::analysis_presentation::{fingerprint, next_cursor, normalized, page_offset, presentation_functions};
 use super::changes::change_pair_coverage;
+use crate::storage::analysis_connection::{CatalogStamp, NameCatalog};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,23 +62,10 @@ pub struct UnifiedNameOptions {
     pub work_counts: Option<UnifiedWorkCounts>,
 }
 
-pub(in crate::storage) struct NameCatalog {
-    connection: Connection,
-    stamp: Option<CatalogStamp>,
-}
-
-struct CatalogStamp {
-    revision: i64,
-    data_version: i64,
-    has_omitted_names: bool,
-}
-
-impl NameCatalog {
-    fn open(storage: &Storage) -> Result<Self, String> {
-        let connection = storage.connect()?;
-        presentation_functions(&connection)?;
-        Ok(Self { connection, stamp: None })
-    }
+fn open_name_catalog(storage: &Storage) -> Result<NameCatalog, String> {
+    let connection = storage.connect()?;
+    presentation_functions(&connection)?;
+    Ok(NameCatalog { connection, stamp: None })
 }
 
 #[cfg(test)]
@@ -276,19 +264,20 @@ impl Storage {
             return Err("Invalid name option query".into());
         }
         // The unfiltered selection catalog lives in TEMP on a single local
-        // connection per Storage. Group pages and chart series use their own
+        // connection per database. Group pages and chart series use their own
         // projections and never replace that catalog.
         let cacheable = parent.is_none() && !all_series;
+        let stats = &self.local_connections.catalog_metrics;
         let mut cached;
         let mut transient;
         let catalog = if cacheable {
-            cached = self.name_catalog.lock().map_err(err)?;
+            cached = stats.lock(&self.local_connections.name_catalog, None)?;
             if cached.is_none() {
-                *cached = Some(NameCatalog::open(self)?);
+                *cached = Some(open_name_catalog(self)?);
             }
             cached.as_mut().expect("name catalog initialized")
         } else {
-            transient = NameCatalog::open(self)?;
+            transient = open_name_catalog(self)?;
             &mut transient
         };
         let tx = catalog.connection.transaction().map_err(err)?;
@@ -340,8 +329,12 @@ impl Storage {
             // commits, including commits made by a different Storage handle.
             let data_version = tx.pragma_query_value(Some("main"), "data_version", |row| row.get(0)).map_err(err)?;
             match &catalog.stamp {
-                Some(stamp) if stamp.revision == revision && stamp.data_version == data_version => stamp.has_omitted_names,
+                Some(stamp) if stamp.revision == revision && stamp.data_version == data_version => {
+                    stats.record_hit();
+                    stamp.has_omitted_names
+                }
                 _ => {
+                    stats.record_miss();
                     tx.execute_batch("DROP TABLE IF EXISTS temp.unified_names; DROP TABLE IF EXISTS temp.an_tree_catalog;").map_err(err)?;
                     let has_omitted_names = create_name_catalog(&tx, false)?;
                     new_stamp = Some(CatalogStamp { revision, data_version, has_omitted_names });
@@ -431,9 +424,12 @@ impl Storage {
         } else {
             None
         };
-        tx.commit().map_err(err)?;
         if let Some(stamp) = new_stamp {
-            catalog.stamp = Some(stamp);
+            if stats.finish_preparation(tx)? {
+                catalog.stamp = Some(stamp);
+            }
+        } else {
+            tx.commit().map_err(err)?;
         }
         Ok(UnifiedNameOptions {
             has_omitted_names,

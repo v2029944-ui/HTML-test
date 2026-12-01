@@ -614,10 +614,10 @@ fn print_streams_the_complete_sorted_filter_from_one_snapshot_in_bounded_batches
     q.sort = "delta".into();
     q.search = "позиц".into();
 
-    let cancelled = Arc::new(AtomicBool::new(false));
+    let control = AnalysisReadControl::default();
     let mut names = Vec::new();
     let mut sizes = Vec::new();
-    let sample = store.reference_changes_print(&q, Arc::clone(&cancelled), |rows| {
+    let sample = store.reference_changes_print(&q, &control, |rows| {
         sizes.push(rows.len());
         names.extend(rows.into_iter().map(|r| r.name));
         Ok(())
@@ -626,21 +626,21 @@ fn print_streams_the_complete_sorted_filter_from_one_snapshot_in_bounded_batches
     assert_eq!(sizes, [128, 128, 128, 128, 128, 128, 128, 128, 128, 49]);
     assert_eq!(names, (0..1201).rev().map(|i| format!("Позиция {i:04}")).collect::<Vec<_>>());
 
-    let error = store.reference_changes_print(&q, Arc::clone(&cancelled), |_| Err("Channel closed".into())).unwrap_err();
+    let error = store.reference_changes_print(&q, &control, |_| Err("Channel closed".into())).unwrap_err();
     assert_eq!(error, "Channel closed");
     let c = store.connect().unwrap();
     assert_eq!(c.query_row("SELECT count(*) FROM analysis_filters", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     assert_eq!(store.revision().unwrap(), revision);
     let mut received = 0;
-    assert!(store.reference_changes_print(&q, Arc::clone(&cancelled), |rows| {
+    assert!(store.reference_changes_print(&q, &control, |rows| {
         received += rows.len();
-        cancelled.store(true, Ordering::Release);
+        control.cancel();
         Ok(())
     }).is_err());
     assert_eq!(received, 128);
-    cancelled.store(false, Ordering::Release);
+    let control = AnalysisReadControl::default();
     q.revision -= 1;
-    assert!(store.reference_changes_print(&q, Arc::clone(&cancelled), |_| panic!("stale revision emitted rows")).is_err());
+    assert!(store.reference_changes_print(&q, &control, |_| panic!("stale revision emitted rows")).is_err());
 }
 
 #[test]
@@ -723,7 +723,7 @@ fn incomplete_intervals_do_not_certify_new_or_gone_works() {
     let csv = fs::read_to_string(csv).unwrap();
     assert!(csv.contains(r#""New";"A";"";"30";"";"""#), "{csv}");
     let mut printed = Vec::new();
-    store.reference_changes_print(&q, std::sync::Arc::new(AtomicBool::new(false)), |rows| {
+    store.reference_changes_print(&q, &AnalysisReadControl::default(), |rows| {
         printed.extend(rows);
         Ok(())
     }).unwrap();

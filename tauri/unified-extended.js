@@ -27,7 +27,7 @@ function rawDifference(now,base){return [Number.isFinite(now)&&Number.isFinite(b
 function number(id){const raw=value(id).trim(),n=Number(raw);if(!raw||!Number.isFinite(n)||n<0)throw Error('Укажите неотрицательные числовые пороги.');return n;}
 function textError(e){return window.analizUserError?window.analizUserError(e):(e?.message||String(e));}
 function current(s,t,revision){return s.ticket===t&&UI.revision===revision;}
-function invalidate(name){const s=slot(name);for(const id of s.ids||[]){if($(id)){$(id).inert=false;$(id).setAttribute('aria-busy','false');}window.sqlRowScroll?.reset($(id));}s.ticket++;s.page=null;s.captured=null;s.index=0;delete s.metricTotals;if(s.timer){clearTimeout(s.timer);s.timer=null;}return s;}
+function invalidate(name){const s=slot(name);s.control?.abort();for(const id of s.ids||[]){if($(id)){$(id).inert=false;$(id).setAttribute('aria-busy','false');}window.sqlRowScroll?.reset($(id));}s.ticket++;s.page=null;s.captured=null;s.index=0;delete s.metricTotals;if(s.timer){clearTimeout(s.timer);s.timer=null;}return s;}
 function pager(name,result,index){
  const state=slot(name);state.page=result;state.index=index;
  const root=$(name+'Results'),previous=$(name+'Prev'),next=$(name+'Next'),label=$(name+'Page'),revision=UI.revision,mine=state.ticket;
@@ -178,11 +178,13 @@ async function changes(index=0,paging=false){
  if($('changesPercent').validity?.valid===false)return;
  if(emptyDatabase('changes'))return;
  changeLayout();const task=loading('changes',['changesResults','changesSummary','changesWarnings'],paging);$('changeDetails').hidden=true;
+ task.s.control?.abort();
+ const control=new AbortController();task.s.control=control;
  try{
   const captured=changeContext(),chosen=captured.options.metrics;
   // One 50-record SQL page expands to one 50-row display page per selected metric.
   const sqlIndex=Math.floor(index/chosen.length),first=(index%chosen.length)*RESULTS_PAGE_SIZE;
-  const result=await api.unifiedChangesPageAtPage(captured.request,captured.options,sqlIndex);if(!task.valid())return;
+  const result=await api.unifiedChangesPageAtPage(captured.request,captured.options,sqlIndex,control.signal);if(!task.valid())return;
   const end=Math.min(first+RESULTS_PAGE_SIZE,result.rows.length*chosen.length);
   clear('changesResults','',false);clear('changesWarnings','',false);renderChangeSummary(result.summary,captured.options.metrics);
   const diagnostic=result.summary.totals;
@@ -210,7 +212,7 @@ async function changes(index=0,paging=false){
    if(!task.valid())throw Error('Параметры анализа изменились. Рассчитайте заново.');const path=await api.chooseCsvPath('izmeneniya-'+captured.scope.from+'-'+captured.scope.to+'.csv');if(!path)return;if(!task.valid())throw Error('Данные изменились. Рассчитайте заново.');await api.unifiedChangesCsv(captured.request,captured.options,path);
   }}});
   task.s.captured=captured;pager('changes',{count:rows.length,total_rows:result.total_rows*chosen.length},index);
- }catch(error){task.error(error);}finally{task.done();}
+ }catch(error){task.error(error);}finally{if(task.s.control===control)task.s.control=null;task.done();}
 }
 function referencePanel(id){return window.referenceDetail?.active===id;}
 function emptyDatabase(panel){

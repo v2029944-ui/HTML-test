@@ -2,7 +2,7 @@
 use super::*;
 
 const REFERENCE_CHANGES_PAGE_SIZE: i64 = 50;
-use std::{collections::BTreeSet, sync::atomic::AtomicBool};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -309,16 +309,15 @@ impl Analytics<'_> {
         &self,
         q: &ReferenceChangesRequest,
         scope: &AnalysisScope,
-        cancelled: Arc<AtomicBool>,
+        control: &AnalysisReadControl,
         mut send: impl FnMut(Vec<ReferenceChangeRow>) -> Result<(), String>,
     ) -> Result<Vec<String>, String> {
         const BATCH_SIZE: usize = 128;
-        if cancelled.load(Ordering::Acquire) {
+        if control.is_cancelled() {
             return Err("Печать отменена.".into());
         }
         let mut conn = self.database.connect()?;
-        let stop = Arc::clone(&cancelled);
-        conn.progress_handler(1000, Some(move || stop.load(Ordering::Acquire)));
+        control.install(&conn);
         let tx = conn.transaction().map_err(err)?;
         workspace(&tx, q.revision, scope)?;
         prepare_reference(&tx, q, scope)?;
@@ -326,7 +325,7 @@ impl Analytics<'_> {
         let mut rows = stmt.query(params![q.kind, analysis_presentation::normalized(&q.search)]).map_err(err)?;
         let mut batch = Vec::with_capacity(BATCH_SIZE);
         while let Some(row) = rows.next().map_err(err)? {
-            if cancelled.load(Ordering::Acquire) {
+            if control.is_cancelled() {
                 return Err("Печать отменена.".into());
             }
             batch.push(change_row(row).map_err(err)?);
@@ -478,10 +477,10 @@ impl Storage {
     pub fn reference_changes_print(
         &self,
         q: &ReferenceChangesRequest,
-        cancelled: Arc<AtomicBool>,
+        control: &AnalysisReadControl,
         send: impl FnMut(Vec<ReferenceChangeRow>) -> Result<(), String>,
     ) -> Result<Vec<String>, String> {
-        self.with_persistent_reference_scope(q, |scope| self.analysis().reference_changes_print(q, scope, cancelled, send))
+        self.with_persistent_reference_scope(q, |scope| self.analysis().reference_changes_print(q, scope, control, send))
     }
 
     pub fn reference_changes_csv(

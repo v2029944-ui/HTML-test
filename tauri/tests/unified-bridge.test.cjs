@@ -45,6 +45,18 @@ test('worksheet metadata discovery is a tracked read with the original source pa
 });
 test('unified reads retain bounded cursors and complete server filters',async()=>{const m=mount(),request={revision:7,source:'daily'},options={search:'строка',direction:'down',sort:'amountDesc'};await m.api.unifiedChangesPage(request,options,'opaque');await m.api.unifiedNameOptions(7,'Ёж','next',50);await m.api.managementReportPage(7,{organization:'А'},null,50);assert.deepEqual(JSON.parse(JSON.stringify(m.calls)),[{command:'unified_changes_page',args:{request,options,after:'opaque'}},{command:'unified_name_options',args:{revision:7,search:'Ёж',after:'next',limit:50}},{command:'unified_report_page',args:{revision:7,filter:{organization:'А'},after:null,limit:50}}]);assert.equal(m.events.at(-1).detail.reads,0);});
 
+test('cache diagnostics read native counters and preserve a cancellation code',async()=>{
+ const counters={snapshot:{hits:9,queuedReads:1},catalog:{hits:3},processRetainedTempBytes:16384};
+ const cancelled={code:'cancelled',message:'Чтение аналитики отменено.'};
+ const m=mount(async command=>{
+  if(command==='analysis_cache_diagnostics')return counters;
+  throw cancelled;
+ });
+ assert.equal(await m.api.analysisCacheDiagnostics(),counters);
+ await assert.rejects(m.api.referenceChanges({revision:7}),error=>error.code==='cancelled');
+ assert.equal(m.events.at(-1).detail.reads,0);
+});
+
 test('work timelines send the ordered keys and scope in one read',async()=>{
  const m=mount(),keys=['group:g','work:Шины'],selectedNames=['Ремонт','Шины'];
  await m.api.nativeWorkTimelines(7,'day','2024-01-01','2024-01-07',['A'],keys,'week',selectedNames);

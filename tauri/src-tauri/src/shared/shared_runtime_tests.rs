@@ -20,6 +20,45 @@ fn read(runtime: &Runtime, token: &str) -> serde_json::Value {
 }
 
 #[test]
+fn nested_workspace_action_fails_without_locking_the_runtime_again() {
+    let (_root, runtime) = runtime_fixture();
+    let status = runtime.status().unwrap();
+    let token = Some(status.workspace_token.as_str());
+    let result = runtime.execute(token, Access::CachedRead, |_| {
+        runtime.execute(token, Access::CachedRead, |_| Ok(()))
+    });
+    assert!(result.unwrap_err().contains("Вложенный вызов"));
+    runtime.execute(token, Access::CachedRead, |_| Ok(())).unwrap();
+}
+
+#[test]
+fn cancelled_workspace_read_never_waits_for_an_active_writer() {
+    use std::sync::mpsc;
+
+    let (_root, runtime) = runtime_fixture();
+    let status = runtime.status().unwrap();
+    let token = Some(status.workspace_token.as_str());
+    let control = AnalysisReadControl::default();
+    let (started, ready) = mpsc::channel();
+    let (finished, result) = mpsc::channel();
+    std::thread::scope(|threads| {
+        let writer = runtime.state.write().unwrap();
+        threads.spawn(|| {
+            started.send(()).unwrap();
+            let result = runtime.execute_cached_read(token, Some(&control), |_| {
+                panic!("cancelled read must not enter the workspace")
+            });
+            finished.send(result).unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        control.cancel();
+        let result: Result<(), String> = result.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(result.unwrap_err().contains("отменено"));
+        drop(writer);
+    });
+}
+
+#[test]
 fn cached_analytics_rechecks_after_expiry_and_never_uses_an_unavailable_share_for_writes() {
     let (_root, runtime) = runtime_fixture();
     let network = tempfile::tempdir().unwrap();

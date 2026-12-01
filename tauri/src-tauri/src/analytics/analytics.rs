@@ -94,11 +94,12 @@ pub struct AnalysisTotals {
 /// Runs analytical reads against the storage's revision and filter handles.
 pub(crate) struct Analytics<'a> {
     database: &'a dyn AnalysisDatabase,
+    control: Option<&'a AnalysisReadControl>,
 }
 
 trait AnalysisDatabase {
     fn connect(&self) -> Result<AnalysisConnection<'_>, String>;
-    fn connect_snapshot(&self) -> Result<AnalysisConnection<'_>, String>;
+    fn connect_snapshot(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, String>;
 }
 
 impl AnalysisDatabase for Storage {
@@ -106,18 +107,26 @@ impl AnalysisDatabase for Storage {
         self.connect_analysis()
     }
 
-    fn connect_snapshot(&self) -> Result<AnalysisConnection<'_>, String> {
-        self.connect_analysis_snapshot()
+    fn connect_snapshot(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, String> {
+        self.connect_analysis_snapshot(control)
     }
 }
 
 impl Storage {
     fn analysis(&self) -> Analytics<'_> {
-        Analytics { database: self }
+        Analytics { database: self, control: None }
     }
 }
 
 impl Analytics<'_> {
+    pub(crate) fn with_read_control<'a>(&'a self, control: Option<&'a AnalysisReadControl>) -> Analytics<'a> {
+        Analytics { database: self.database, control }
+    }
+
+    fn check_read_control(&self) -> Result<(), String> {
+        self.control.map_or(Ok(()), AnalysisReadControl::check)
+    }
+
     fn with_snapshot<T>(
         &self,
         revision: i64,

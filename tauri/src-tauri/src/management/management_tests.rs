@@ -1186,9 +1186,9 @@ fn management_settings_index_stages_before_entering_filter_writer_queue() {
 
     // Deny admission deterministically, without relying on a thread winning
     // a scheduling race or waiting for SQLite's busy timeout.
-    let gate = storage.analysis_filter_gate.clone();
+    let connections = storage.local_connections.clone();
     let poisoned = std::thread::spawn(move || {
-        let _writer = gate.lock().unwrap();
+        let _writer = connections.filter_writer.lock().unwrap();
         panic!("simulate an unavailable filter writer queue");
     });
     assert!(poisoned.join().is_err());

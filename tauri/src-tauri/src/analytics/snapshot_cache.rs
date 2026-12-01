@@ -173,24 +173,8 @@ impl Analytics<'_> {
         prepare: impl FnOnce(&Connection) -> Result<(), String>,
         read: impl FnOnce(&Connection) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.with_cached_snapshot_cancellable(revision, scope, parameters, size, None, prepare, read)
-    }
-
-    pub(super) fn with_cached_snapshot_cancellable<T>(
-        &self,
-        revision: i64,
-        scope: &AnalysisScope,
-        parameters: Value,
-        size: SnapshotSize,
-        cancelled: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
-        prepare: impl FnOnce(&Connection) -> Result<(), String>,
-        read: impl FnOnce(&Connection) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let mut connection = self.database.connect_snapshot()?;
-        if let Some(cancelled) = cancelled {
-            let cancelled = std::sync::Arc::clone(cancelled);
-            connection.progress_handler(1_000, Some(move || cancelled.load(std::sync::atomic::Ordering::Acquire)));
-        }
+        let mut connection = self.database.connect_snapshot(self.control)?;
+        let metrics = connection.metrics();
         let mut tx = connection.transaction().map_err(err)?;
         // Pin the main SQLite read before reading data_version and filter rows.
         check_revision(&tx, revision)?;
@@ -235,7 +219,10 @@ impl Analytics<'_> {
             && previous
                 .as_ref()
                 .is_some_and(|(_, key, _)| key == &preparation);
-        if !ready {
+        if ready {
+            metrics.record_hit();
+        } else {
+            metrics.record_miss();
             let retain_ranges = same_scope
                 && size.range_slots
                 && previous.as_ref().is_some_and(|(_, _, permits)| *permits);
@@ -249,8 +236,8 @@ impl Analytics<'_> {
             prepare(&tx)?;
         }
         if !ready && !within_budget(&tx, scope, size)? {
-            // Return the normal computed result. Transaction rollback releases
-            // the oversized preparation and restores the previous bounded one.
+            // Return the computed result and restore the previous snapshot.
+            metrics.record_budget_rejection();
             return read(&tx);
         }
         // The read phase may use extra TEMP tables. Roll those back so only
@@ -261,7 +248,9 @@ impl Analytics<'_> {
             stage.finish().map_err(err)?;
             value
         };
-        if !ready {
+        if ready {
+            tx.commit().map_err(err)?;
+        } else {
             tx.execute_batch("CREATE TEMP TABLE an_snapshot_memo(scope TEXT NOT NULL,preparation TEXT NOT NULL,range_slots INTEGER NOT NULL);")
                 .map_err(err)?;
             tx.execute(
@@ -269,8 +258,8 @@ impl Analytics<'_> {
                 params![identity, preparation, size.range_slots],
             )
             .map_err(err)?;
+            metrics.finish_preparation(tx)?;
         }
-        tx.commit().map_err(err)?;
         Ok(result)
     }
 }

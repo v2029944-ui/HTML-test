@@ -217,3 +217,36 @@ An omitted row with unknown organization remains unattributed.
 Malformed classification fields do not erase independent valid facts, and
 nullable legacy fields remain unknown. Shared-source counts can concern other
 reports or sheets and must not be assigned to the selected matrix cell.
+
+## Local analytics caches and locking
+
+The workspace runtime pins the active checkout for the duration of a read. Its
+actions must not re-enter the workspace runtime. SQLite reads share two slots
+per canonical database path, one for ordinary reads and one for retained
+snapshots. Each slot runs one query at a time. The name catalog and the legacy
+filter writer have independent locks under the same per-database registry.
+
+The lock order follows the call paths. A workspace guard is outermost. Ordinary
+storage reads may take the storage gate before the ordinary SQLite slot. Cold
+initialization takes the migration mutex inside the ordinary slot, name catalog
+or filter writer. No code holding the migration mutex acquires those locks.
+Index publication releases the source read transaction before joining filter
+writers. A SQLite lease must be released before calling another storage entry
+point that needs the same slot.
+
+Screen reads for charts, summary and changes use a shared cancellation signal.
+It stops a request waiting for the workspace guard or snapshot slot and
+interrupts its SQLite work. Checkout verification and writes keep their
+existing consistency rules.
+
+Snapshots and name catalogs each retain at most 64 MiB of SQLite TEMP pages per
+database and share a 384 MiB budget across the process. Snapshots also have
+cell-count limits. Oversized results still return
+and the preceding cache remains usable. These limits apply to retained data.
+A cold calculation can temporarily use more disk or memory.
+
+In the desktop app, `await window.desktopAPI.analysisCacheDiagnostics()`
+returns the current database's hits, misses, evictions, budget rejections,
+retained bytes, queued reads and cumulative queue time in microseconds. The
+process total covers TEMP space reserved for retained data. Counters live
+for the lifetime of the database handles and include no names or paths.

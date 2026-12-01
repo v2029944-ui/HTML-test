@@ -463,7 +463,7 @@ impl Storage {
         rev: i64,
         job: &ManagementJob,
     ) -> Result<ManagementReceipt, String> {
-        Stage::index_settings(&self.root, &self.analysis_filter_gate, rev, job, || {
+        Stage::index_settings(&self.root, &self.local_connections.filter_writer, rev, job, || {
             self.management_connect()
         })
     }

@@ -28,7 +28,7 @@ function fixture(overrides={}){
  const document={body,createElementNS:(_namespace,tag)=>new Node(tag),createElement:tag=>new Node(tag),querySelector:q=>body.querySelector(q),querySelectorAll:q=>body.querySelectorAll(q),getElementById:id=>body.querySelector('#'+id)};
  const window={sqlRowScroll:require('./scroll-window-fixture.cjs'),desktopAPI:api,referenceDesktop:{dialog:()=>{sheet.open=true;const content=new Node('div');content.append(new Node('h2'));sheet.replaceChildren(content);return content;},setDialogApply:action=>sheet.append(action),navigate:id=>window.referenceResults.setScreen(id),notice:text=>notices.push(text)},referenceFilters:{setMetric:m=>{scope.metric=m;window.referenceResults.refresh(scope);}},unifiedCoverage:{render:async()=>{}},print(){}};
  const scope={revision:1,type:'day',from:'2024-01-02',to:'2024-01-02',baseFrom:'2024-01-01',baseTo:'2024-01-01',organizations:['A'],metric:'amount',source:'daily',displayType:'day'};
- vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window});
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window,AbortController});
  const file=path.join(__dirname,'../reference-results.js');if(fs.existsSync(file))vm.runInNewContext(fs.readFileSync(file,'utf8'),{window,document,Intl,Number,Date,Set,Map,Promise,setTimeout,clearTimeout,console,Blob,TextEncoder,AbortController,URL:{createObjectURL:blob=>{downloads.push(blob);return 'blob:test';},revokeObjectURL(){}}});
  return {window,document,api,scope,s1,s2,calls,exports,notices,downloads,full,total};
 }
@@ -309,9 +309,9 @@ test('bounds transition invalidates reads, choosers and controls through screen 
  const f=fixture(),r=f.window.referenceResults;r.init();await r.refresh(f.scope);await r.setScreen('s2');
  const chooser=deferred();f.api.chooseCsvPath=()=>chooser.promise;
  const exportPending=f.s2.querySelector('[data-export-changes]').click();
- const reply=deferred();let reads=0;f.api.referenceChanges=()=>{reads++;return reply.promise;};
+ const reply=deferred();let reads=0,signal;f.api.referenceChanges=(_request,control)=>{reads++;signal=control;return reply.promise;};
  const readPending=r.setScreen('s2'),oldRow=f.s2.querySelector('tbody tr'),caption=f.s2.querySelector('.report-range').textContent;
- r.beginScopeChange(f.scope.revision);
+ r.beginScopeChange(f.scope.revision);assert.equal(signal.aborted,true);
  chooser.resolve('/tmp/obsolete.csv');await exportPending;assert.equal(f.exports.length,0);
  await r.setScreen('s1');await r.setScreen('s2');
  await f.s2.querySelector('input').fire('input');await new Promise(resolve=>setTimeout(resolve,180));
