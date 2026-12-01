@@ -130,6 +130,54 @@ fn shared_checkout_survives_restart_with_prepared_analytics() {
 }
 
 #[test]
+fn corrupt_cached_report_page_is_rebuilt_from_the_verified_generation() {
+    use std::io::{Seek, SeekFrom};
+
+    let (reader_root, reader) = runtime_fixture();
+    let folder = tempfile::tempdir().unwrap();
+    let selected = connect(&reader, folder.path());
+    reader.execute(Some(&selected.workspace_token), Access::Write, |store| {
+        store.save(data("verified"))
+    }).unwrap();
+    let previous = reader.execute(Some(&selected.workspace_token), Access::Read, |store| {
+        Ok(store.db_path())
+    }).unwrap();
+    drop(reader);
+    let connection = rusqlite::Connection::open(&previous).unwrap();
+    connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    let page: u64 = connection.query_row(
+        "SELECT rootpage FROM sqlite_schema WHERE name='reports'", [], |row| row.get(0),
+    ).unwrap();
+    let page_size: u64 = connection
+        .pragma_query_value(None, "page_size", |row| row.get(0)).unwrap();
+    assert!(page > 1);
+    let revision = crate::storage::read_model::revision(&connection).unwrap();
+    drop(connection);
+
+    // Damage only the report table in the disposable local copy.
+    let mut file = fs::OpenOptions::new().write(true).open(&previous).unwrap();
+    file.seek(SeekFrom::Start((page - 1) * page_size)).unwrap();
+    file.write_all(&[0]).unwrap();
+    file.sync_all().unwrap();
+    drop(file);
+    let connection = rusqlite::Connection::open(&previous).unwrap();
+    assert_eq!(crate::storage::read_model::revision(&connection).unwrap(), revision);
+    let integrity: String = connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0)).unwrap();
+    assert_ne!(integrity, "ok");
+    drop(connection);
+
+    let reopened = Runtime::new(reader_root.path().to_owned()).unwrap();
+    let status = reopened.status().unwrap();
+    assert!(status.available);
+    assert_eq!(status.generation, Some(1));
+    let current = reopened.execute(Some(&status.workspace_token), Access::Read, |store| {
+        assert_eq!(store.load()?["reports"][0]["id"], "verified");
+        Ok(store.db_path())
+    }).unwrap();
+    assert_ne!(current, previous);
+}
+
+#[test]
 fn invalid_update_leaves_persistent_shared_checkout_intact_and_retry_works() {
     let (_writer_root, writer) = runtime_fixture();
     let (reader_root, reader) = runtime_fixture();
