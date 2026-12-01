@@ -62,6 +62,9 @@ fn clear_preparation(
         .map_err(err)?;
     drop(statement);
     for (kind, name) in objects {
+        if matches!(name.as_str(), "analysis_filters" | "analysis_filter_items") {
+            continue;
+        }
         if retain_scope && keep.contains(&name.as_str()) {
             continue;
         }

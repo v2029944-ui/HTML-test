@@ -120,9 +120,9 @@ pub async fn unified_changes_page(
                     return Err("Do not combine a cursor and a page index".into());
                 }
                 let store = routed_storage;
-                request.with_scope(&store, |revision, scope, query, grouping| {
+                request.with_scope(&store, |analysis, revision, scope, query, grouping| {
                     if let Some(index) = page_index {
-                        return store.unified_changes_page_at_page(
+                        return analysis.unified_changes_page_at_page(
                             revision,
                             scope,
                             query,
@@ -131,7 +131,7 @@ pub async fn unified_changes_page(
                             index,
                         );
                     }
-                    store.unified_changes_page(
+                    analysis.unified_changes_page(
                         revision,
                         scope,
                         query,
@@ -172,8 +172,8 @@ pub async fn unified_changes_csv(
                     return Err("Choose an absolute CSV file path".into());
                 }
                 let store = routed_storage;
-                request.with_scope(&store, |revision, scope, query, grouping| {
-                    store.unified_changes_csv(revision, scope, query, grouping, &options, path)
+                request.with_scope(&store, |analysis, revision, scope, query, grouping| {
+                    analysis.unified_changes_csv(revision, scope, query, grouping, &options, path)
                 })
             },
         )
@@ -203,9 +203,9 @@ pub async fn unified_pattern_page(
                     return Err("Do not combine a cursor and a page index".into());
                 }
                 let store = routed_storage;
-                request.with_scope(&store, |revision, scope, query, grouping| {
+                request.with_scope(&store, |analysis, revision, scope, query, grouping| {
                     if let Some(index) = page_index {
-                        return store.unified_pattern_page_at_page(
+                        return analysis.unified_pattern_page_at_page(
                             revision,
                             scope,
                             query,
@@ -216,7 +216,7 @@ pub async fn unified_pattern_page(
                             index,
                         );
                     }
-                    store.unified_pattern_page(
+                    analysis.unified_pattern_page(
                         revision,
                         scope,
                         query,
@@ -259,8 +259,8 @@ pub async fn unified_comparison_page(
                     store,
                     before,
                     organization,
-                    |revision, scope, query| {
-                        store.analysis_comparison_page(
+                    |analysis, revision, scope, query| {
+                        analysis.analysis_comparison_page(
                             revision,
                             scope,
                             query,
@@ -303,8 +303,8 @@ pub async fn unified_comparison_window(
                     store,
                     before,
                     organization,
-                    |revision, scope, query| {
-                        store.analysis_comparison_window(
+                    |analysis, revision, scope, query| {
+                        analysis.analysis_comparison_window(
                             revision,
                             scope,
                             query,
@@ -335,8 +335,8 @@ pub async fn unified_organization_work_window(
             workspace_token.as_deref(),
             crate::storage::shared_runtime::Access::CachedRead,
             |store| {
-                request.with_range_scope(store, |revision, scope, range, _| {
-                    store.organization_work_window(revision, scope, range, page_index, limit)
+                request.with_range_scope(store, |analysis, revision, scope, range, _| {
+                    analysis.organization_work_window(revision, scope, range, page_index, limit)
                 })
             },
         )
@@ -362,8 +362,8 @@ pub async fn unified_group_audit_page(
             crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 let store = routed_storage;
-                request.with_range_scope(store, |revision, scope, range, _| {
-                    store.unified_group_audit_page(
+                request.with_range_scope(store, |analysis, revision, scope, range, _| {
+                    analysis.unified_group_audit_page(
                         revision, scope, range, &mode, &search, offset, limit,
                     )
                 })
@@ -607,8 +607,8 @@ pub async fn unified_group_audit_csv(
             crate::storage::shared_runtime::Access::Read,
             |routed_storage| {
                 let store = routed_storage;
-                request.with_range_scope(store, |revision, scope, range, _| {
-                    store.unified_group_audit_csv(
+                request.with_range_scope(store, |analysis, revision, scope, range, _| {
+                    analysis.unified_group_audit_csv(
                         revision,
                         scope,
                         range,

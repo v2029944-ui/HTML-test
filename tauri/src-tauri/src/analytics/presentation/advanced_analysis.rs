@@ -202,7 +202,7 @@ pub(super) fn prepare_changes(
 }
 
 impl Analytics<'_> {
-    pub(super) fn advanced_changes_page(
+    pub(crate) fn advanced_changes_page(
         &self,
         revision: i64,
         s: &AnalysisScope,
@@ -278,7 +278,7 @@ impl Analytics<'_> {
         })
     }
 
-    pub(super) fn advanced_changes_csv(
+    pub(crate) fn advanced_changes_csv(
         &self,
         revision: i64,
         s: &AnalysisScope,
@@ -404,7 +404,7 @@ pub struct PatternPage {
 }
 
 impl Analytics<'_> {
-    pub(super) fn advanced_patterns(
+    pub(crate) fn advanced_patterns(
         &self,
         revision: i64,
         s: &AnalysisScope,
@@ -417,7 +417,7 @@ impl Analytics<'_> {
         self.patterns_filtered(revision,s,q,grouping,mode,window,after,None,None,None)
     }
 
-    pub(super) fn unified_pattern_page(
+    pub(crate) fn unified_pattern_page(
         &self, revision:i64, s:&AnalysisScope, q:&ChangeQuery, grouping:Option<&str>,
         mode:&str, window:i32, options:&UnifiedPatternOptions, after:Option<&str>,
     )->Result<PatternPage,String> {
@@ -434,7 +434,7 @@ impl Analytics<'_> {
         Ok(())
     }
 
-    pub(super) fn unified_pattern_page_at_page(&self,revision:i64,s:&AnalysisScope,q:&ChangeQuery,grouping:Option<&str>,mode:&str,window:i32,options:&UnifiedPatternOptions,page_index:usize)->Result<PatternPage,String> {
+    pub(crate) fn unified_pattern_page_at_page(&self,revision:i64,s:&AnalysisScope,q:&ChangeQuery,grouping:Option<&str>,mode:&str,window:i32,options:&UnifiedPatternOptions,page_index:usize)->Result<PatternPage,String> {
         validate_pattern_options(mode,options)?;
         self.patterns_filtered(revision,s,q,grouping,mode,window,None,Some(options),None,Some(page_index))
     }
@@ -751,13 +751,13 @@ impl Analytics<'_> {
         self.advanced_composition_limit(revision,s,selection,grouping,before,mode,metric,after,12)
     }
 
-    pub(super) fn advanced_composition_limit(
+    pub(crate) fn advanced_composition_limit(
         &self, revision:i64, s:&AnalysisScope, selection:&ChangeQuery, grouping:Option<&str>,
         before:&RangeQuery, mode:&str, metric:&str, after:Option<&ContributionCursor>, structure_limit:usize,
     )->Result<Value,String> {
         self.composition_window(revision,s,selection,grouping,before,mode,metric,after,structure_limit,None)
     }
-    pub(super) fn advanced_composition_at_page(&self, revision:i64, s:&AnalysisScope, selection:&ChangeQuery, grouping:Option<&str>, before:&RangeQuery,mode:&str,metric:&str,structure_limit:usize,page_index:usize)->Result<Value,String> {
+    pub(crate) fn advanced_composition_at_page(&self, revision:i64, s:&AnalysisScope, selection:&ChangeQuery, grouping:Option<&str>, before:&RangeQuery,mode:&str,metric:&str,structure_limit:usize,page_index:usize)->Result<Value,String> {
         if mode!="contributions" {return Err("Direct pages require contribution rows".into());}
         self.composition_window(revision,s,selection,grouping,before,mode,metric,None,structure_limit,Some(page_index))
     }

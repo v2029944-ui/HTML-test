@@ -43,7 +43,7 @@ impl Analytics<'_> {
             export_changes_table(tx, q, destination)
         })
     }
-    pub(super) fn analysis_export_range(
+    pub(crate) fn analysis_export_range(
         &self,
         expected: i64,
         s: &AnalysisScope,

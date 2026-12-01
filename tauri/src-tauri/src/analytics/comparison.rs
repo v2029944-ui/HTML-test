@@ -277,7 +277,7 @@ impl Analytics<'_> {
             },
         )
     }
-    pub(super) fn analysis_comparison_dashboard(
+    pub(crate) fn analysis_comparison_dashboard(
         &self,
         expected: i64,
         s: &AnalysisScope,
@@ -391,7 +391,7 @@ impl Analytics<'_> {
             },
         )
     }
-    pub(super) fn analysis_comparison_window(&self,expected:i64,s:&AnalysisScope,q:&ComparisonQuery,org:Option<&str>,page_index:usize,size:usize)->Result<SqlPage<ComparisonValue>,String> {
+    pub(crate) fn analysis_comparison_window(&self,expected:i64,s:&AnalysisScope,q:&ComparisonQuery,org:Option<&str>,page_index:usize,size:usize)->Result<SqlPage<ComparisonValue>,String> {
         let limit=cap(size)?;
         self.with_cached_snapshot(
             expected, s, json!(["comparison", q, org]),
@@ -417,7 +417,7 @@ impl Analytics<'_> {
             },
         )
     }
-    pub(super) fn analysis_comparison_page(
+    pub(crate) fn analysis_comparison_page(
         &self,
         expected: i64,
         s: &AnalysisScope,

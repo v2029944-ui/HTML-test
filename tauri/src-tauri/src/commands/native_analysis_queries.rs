@@ -1,6 +1,6 @@
 //! Bounded SQLite analysis queries and index commands for the desktop bridge.
 use crate::{native_name_selection, NativeReportCursor};
-use crate::storage::{self, AnalysisScope, ManagementJob, RangeQuery, RangeSummary, Storage};
+use crate::storage::{self, AnalysisScope, Analytics, ManagementJob, RangeQuery, RangeSummary, Storage};
 
 #[derive(serde::Serialize)]
 pub(crate) struct NativeAnalysisProgress {
@@ -79,37 +79,18 @@ pub async fn native_analysis_index_settings(
     .map_err(|error| error.to_string())?
 }
 
-// The existing SQL analysis API already supports exact group/work display
-// name filters. Native callers create a short-lived sealed SQLite selection,
-// never a WebView-side scan of historic report JSON. Cleanup also runs after
-// an error, so stale names cannot leak into subsequent queries.
-pub(crate) fn with_selected_work_names<T>(
+fn with_selected_work_names<T>(
     store: &Storage,
     revision: i64,
+    report_type: &str,
+    organizations: &[String],
     name: Option<String>,
     names: Option<Vec<String>>,
-    mut scope: AnalysisScope,
-    action: impl FnOnce(&AnalysisScope) -> Result<T, String>,
+    action: impl FnOnce(&Analytics<'_>, &AnalysisScope) -> Result<T, String>,
 ) -> Result<T, String> {
     let names = native_name_selection::normalize(name, names)?;
-    if names.is_empty() {
-        return action(&scope);
-    }
-    let id=store.analysis_filter_create(revision,"names")?;
-    let result=(|| {
-        store.analysis_filter_append(revision,&id,&names)?;
-        store.analysis_filter_seal(revision,&id)?;
-        scope.names=Some(id.clone());
-        action(&scope)
-    })();
-    let cleanup=store.analysis_filter_delete(&id);
-    match (result,cleanup) {
-        (Err(error),_)=>Err(error),
-        (Ok(value),Ok(()))=>Ok(value),
-        (Ok(_),Err(error))=>Err(error),
-    }
+    store.with_temporary_analysis_scope(revision, report_type, organizations, &names, action)
 }
-
 
 #[tauri::command]
 pub async fn native_analysis_name_options(
@@ -166,35 +147,17 @@ pub async fn native_analysis_range(
                 if last < first || (last - first).num_days() > 3660 {
                     return Err("Analysis range must not exceed ten years".into());
                 }
-                let store = routed_storage;
-                // A temporary on-disk exact-match selection; no saved filter presets
-                // or unbounded string arrays in report JSON.
-                let id = store.analysis_filter_create(revision, "organizations")?;
-                let result = (|| {
-                    store.analysis_filter_append(revision, &id, &organizations)?;
-                    store.analysis_filter_seal(revision, &id)?;
-                    let scope = AnalysisScope {
-                        report_type,
-                        organizations: id.clone(),
-                        names: None,
-                    };
-                    with_selected_work_names(
-                        &*store,
-                        revision,
-                        selected_name,
-                        selected_names,
-                        scope,
-                        |scope| {
-                            store.analysis_range_summary(revision, scope, &RangeQuery { from, to })
-                        },
-                    )
-                })();
-                let cleanup = store.analysis_filter_delete(&id);
-                match (result, cleanup) {
-                    (Err(error), _) => Err(error),
-                    (Ok(summary), Ok(())) => Ok(summary),
-                    (Ok(_), Err(error)) => Err(error),
-                }
+                with_selected_work_names(
+                    routed_storage,
+                    revision,
+                    &report_type,
+                    &organizations,
+                    selected_name,
+                    selected_names,
+                    |analysis, scope| {
+                        analysis.analysis_range_summary(revision, scope, &RangeQuery { from, to })
+                    },
+                )
             },
         )
     })
@@ -235,38 +198,22 @@ pub async fn native_analysis_timeline(
                 if last < first || (last - first).num_days() > 3660 {
                     return Err("Analysis range must not exceed ten years".into());
                 }
-                let store = routed_storage;
-                let id = store.analysis_filter_create(revision, "organizations")?;
-                let result = (|| {
-                    store.analysis_filter_append(revision, &id, &organizations)?;
-                    store.analysis_filter_seal(revision, &id)?;
-                    let scope = AnalysisScope {
-                        report_type,
-                        organizations: id.clone(),
-                        names: None,
-                    };
-                    with_selected_work_names(
-                        &*store,
-                        revision,
-                        selected_name,
-                        selected_names,
-                        scope,
-                        |scope| {
-                            store.analysis_timeline_grouped(
-                                revision,
-                                scope,
-                                &RangeQuery { from, to },
-                                grouping.as_deref(),
-                            )
-                        },
-                    )
-                })();
-                let cleanup = store.analysis_filter_delete(&id);
-                match (result, cleanup) {
-                    (Err(error), _) => Err(error),
-                    (Ok(summary), Ok(())) => Ok(summary),
-                    (Ok(_), Err(error)) => Err(error),
-                }
+                with_selected_work_names(
+                    routed_storage,
+                    revision,
+                    &report_type,
+                    &organizations,
+                    selected_name,
+                    selected_names,
+                    |analysis, scope| {
+                        analysis.analysis_timeline_grouped(
+                            revision,
+                            scope,
+                            &RangeQuery { from, to },
+                            grouping.as_deref(),
+                        )
+                    },
+                )
             },
         )
     })
@@ -307,38 +254,22 @@ pub async fn native_analysis_organization_trends(
                 if last < first || (last - first).num_days() > 3660 {
                     return Err("Analysis range must not exceed ten years".into());
                 }
-                let store = routed_storage;
-                let id = store.analysis_filter_create(revision, "organizations")?;
-                let result = (|| {
-                    store.analysis_filter_append(revision, &id, &organizations)?;
-                    store.analysis_filter_seal(revision, &id)?;
-                    let scope = AnalysisScope {
-                        report_type,
-                        organizations: id.clone(),
-                        names: None,
-                    };
-                    with_selected_work_names(
-                        &*store,
-                        revision,
-                        selected_name,
-                        selected_names,
-                        scope,
-                        |scope| {
-                            store.analysis_organization_trends_grouped(
-                                revision,
-                                scope,
-                                &RangeQuery { from, to },
-                                grouping.as_deref(),
-                            )
-                        },
-                    )
-                })();
-                let cleanup = store.analysis_filter_delete(&id);
-                match (result, cleanup) {
-                    (Err(error), _) => Err(error),
-                    (Ok(summary), Ok(())) => Ok(summary),
-                    (Ok(_), Err(error)) => Err(error),
-                }
+                with_selected_work_names(
+                    routed_storage,
+                    revision,
+                    &report_type,
+                    &organizations,
+                    selected_name,
+                    selected_names,
+                    |analysis, scope| {
+                        analysis.analysis_organization_trends_grouped(
+                            revision,
+                            scope,
+                            &RangeQuery { from, to },
+                            grouping.as_deref(),
+                        )
+                    },
+                )
             },
         )
     })
@@ -383,40 +314,24 @@ pub async fn native_daily_rollup(
                 if last < first || (last - first).num_days() > 3660 {
                     return Err("Calendar date range must not exceed ten years".into());
                 }
-                let store = routed_storage;
-                let filter = store.analysis_filter_create(revision, "organizations")?;
-                let result = (|| {
-                    store.analysis_filter_append(revision, &filter, &organizations)?;
-                    store.analysis_filter_seal(revision, &filter)?;
-                    let scope = AnalysisScope {
-                        report_type: "day".into(),
-                        organizations: filter.clone(),
-                        names: None,
-                    };
-                    with_selected_work_names(
-                        &*store,
-                        revision,
-                        selected_name,
-                        selected_names,
-                        scope,
-                        |scope| {
-                            store.analysis_daily_rollup(
-                                revision,
-                                scope,
-                                &RangeQuery { from, to },
-                                &granularity,
-                                after.as_deref(),
-                                limit,
-                            )
-                        },
-                    )
-                })();
-                let cleanup = store.analysis_filter_delete(&filter);
-                match (result, cleanup) {
-                    (Err(error), _) => Err(error),
-                    (Ok(page), Ok(())) => Ok(page),
-                    (Ok(_), Err(error)) => Err(error),
-                }
+                with_selected_work_names(
+                    routed_storage,
+                    revision,
+                    "day",
+                    &organizations,
+                    selected_name,
+                    selected_names,
+                    |analysis, scope| {
+                        analysis.analysis_daily_rollup(
+                            revision,
+                            scope,
+                            &RangeQuery { from, to },
+                            &granularity,
+                            after.as_deref(),
+                            limit,
+                        )
+                    },
+                )
             },
         )
     })
@@ -461,47 +376,31 @@ pub async fn native_analysis_compare(
                         return Err("Comparison range must not exceed ten years".into());
                     }
                 }
-                let store = routed_storage;
-                let filter = store.analysis_filter_create(revision, "organizations")?;
-                let result = (|| {
-                    store.analysis_filter_append(revision, &filter, &organizations)?;
-                    store.analysis_filter_seal(revision, &filter)?;
-                    let scope = AnalysisScope {
-                        report_type,
-                        organizations: filter.clone(),
-                        names: None,
-                    };
-                    with_selected_work_names(
-                        &*store,
-                        revision,
-                        selected_name,
-                        selected_names,
-                        scope,
-                        |scope| {
-                            store.analysis_comparison_dashboard_with_leaders(
-                                revision,
-                                scope,
-                                &storage::ComparisonQuery {
-                                    before: RangeQuery {
-                                        from: before_from,
-                                        to: before_to,
-                                    },
-                                    after: RangeQuery { from, to },
-                                    percent: 0.,
-                                    min_count: 0.,
-                                    min_amount: 0.,
+                with_selected_work_names(
+                    routed_storage,
+                    revision,
+                    &report_type,
+                    &organizations,
+                    selected_name,
+                    selected_names,
+                    |analysis, scope| {
+                        analysis.analysis_comparison_dashboard(
+                            revision,
+                            scope,
+                            &storage::ComparisonQuery {
+                                before: RangeQuery {
+                                    from: before_from,
+                                    to: before_to,
                                 },
-                                include_work_leaders.unwrap_or(false),
-                            )
-                        },
-                    )
-                })();
-                let cleanup = store.analysis_filter_delete(&filter);
-                match (result, cleanup) {
-                    (Err(error), _) => Err(error),
-                    (Ok(response), Ok(())) => Ok(response),
-                    (Ok(_), Err(error)) => Err(error),
-                }
+                                after: RangeQuery { from, to },
+                                percent: 0.,
+                                min_count: 0.,
+                                min_amount: 0.,
+                            },
+                            include_work_leaders.unwrap_or(false),
+                        )
+                    },
+                )
             },
         )
     })
@@ -577,40 +476,24 @@ pub async fn native_analysis_work_timelines(
                 if last < first || (last - first).num_days() > 3660 {
                     return Err("Analysis range must not exceed ten years".into());
                 }
-                let store = routed_storage;
-                let id = store.analysis_filter_create(revision, "organizations")?;
-                let result = (|| {
-                    store.analysis_filter_append(revision, &id, &organizations)?;
-                    store.analysis_filter_seal(revision, &id)?;
-                    let scope = AnalysisScope {
-                        report_type,
-                        organizations: id.clone(),
-                        names: None,
-                    };
-                    with_selected_work_names(
-                        &*store,
-                        revision,
-                        selected_name,
-                        selected_names,
-                        scope,
-                        |scope| {
-                            store.analysis_work_timelines_grouped(
-                                revision,
-                                scope,
-                                &RangeQuery { from, to },
-                                organization.as_deref(),
-                                &keys,
-                                grouping.as_deref(),
-                            )
-                        },
-                    )
-                })();
-                let cleanup = store.analysis_filter_delete(&id);
-                match (result, cleanup) {
-                    (Err(error), _) => Err(error),
-                    (Ok(rows), Ok(())) => Ok(rows),
-                    (Ok(_), Err(error)) => Err(error),
-                }
+                with_selected_work_names(
+                    routed_storage,
+                    revision,
+                    &report_type,
+                    &organizations,
+                    selected_name,
+                    selected_names,
+                    |analysis, scope| {
+                        analysis.analysis_work_timelines_grouped(
+                            revision,
+                            scope,
+                            &RangeQuery { from, to },
+                            organization.as_deref(),
+                            &keys,
+                            grouping.as_deref(),
+                        )
+                    },
+                )
             },
         )
     })
@@ -659,40 +542,24 @@ pub async fn native_analysis_ranking(
                 if last < first || (last - first).num_days() > 3660 {
                     return Err("Analysis range must not exceed ten years".into());
                 }
-                let store = routed_storage;
-                let id = store.analysis_filter_create(revision, "organizations")?;
-                let result = (|| {
-                    store.analysis_filter_append(revision, &id, &organizations)?;
-                    store.analysis_filter_seal(revision, &id)?;
-                    let scope = AnalysisScope {
-                        report_type,
-                        organizations: id.clone(),
-                        names: None,
-                    };
-                    with_selected_work_names(
-                        &*store,
-                        revision,
-                        selected_name,
-                        selected_names,
-                        scope,
-                        |scope| {
-                            store.analysis_ranking(
-                                revision,
-                                scope,
-                                &RangeQuery { from, to },
-                                organization.as_deref(),
-                                &metric,
-                                &category,
-                            )
-                        },
-                    )
-                })();
-                let cleanup = store.analysis_filter_delete(&id);
-                match (result, cleanup) {
-                    (Err(error), _) => Err(error),
-                    (Ok(rows), Ok(())) => Ok(rows),
-                    (Ok(_), Err(error)) => Err(error),
-                }
+                with_selected_work_names(
+                    routed_storage,
+                    revision,
+                    &report_type,
+                    &organizations,
+                    selected_name,
+                    selected_names,
+                    |analysis, scope| {
+                        analysis.analysis_ranking(
+                            revision,
+                            scope,
+                            &RangeQuery { from, to },
+                            organization.as_deref(),
+                            &metric,
+                            &category,
+                        )
+                    },
+                )
             },
         )
     })
@@ -732,41 +599,23 @@ pub async fn native_analysis_organizations(
                 if last < first || (last - first).num_days() > 3660 {
                     return Err("Analysis range must not exceed ten years".into());
                 }
-                let store = routed_storage;
-                let filter_id = store.analysis_filter_create(revision, "organizations")?;
-                let result = (|| {
-                    store.analysis_filter_append(revision, &filter_id, &organizations)?;
-                    store.analysis_filter_seal(revision, &filter_id)?;
-                    let scope = AnalysisScope {
-                        report_type,
-                        organizations: filter_id.clone(),
-                        names: None,
-                    };
-                    // The exact selection contains at most 100 organizations.
-                    // SQL aggregation never materializes historical report JSON in JS.
-                    with_selected_work_names(
-                        &*store,
-                        revision,
-                        selected_name,
-                        selected_names,
-                        scope,
-                        |scope| {
-                            store.analysis_organization_page(
-                                revision,
-                                scope,
-                                &RangeQuery { from, to },
-                                None,
-                                100,
-                            )
-                        },
-                    )
-                })();
-                let cleanup = store.analysis_filter_delete(&filter_id);
-                match (result, cleanup) {
-                    (Err(error), _) => Err(error),
-                    (Ok(rows), Ok(())) => Ok(rows),
-                    (Ok(_), Err(error)) => Err(error),
-                }
+                with_selected_work_names(
+                    routed_storage,
+                    revision,
+                    &report_type,
+                    &organizations,
+                    selected_name,
+                    selected_names,
+                    |analysis, scope| {
+                        analysis.analysis_organization_page(
+                            revision,
+                            scope,
+                            &RangeQuery { from, to },
+                            None,
+                            100,
+                        )
+                    },
+                )
             },
         )
     })
@@ -818,40 +667,24 @@ pub async fn native_analysis_range_page(
                 if last < first || (last - first).num_days() > 3660 {
                     return Err("Analysis range must not exceed ten years".into());
                 }
-                let store = routed_storage;
-                let id = store.analysis_filter_create(revision, "organizations")?;
-                let result = (|| {
-                    store.analysis_filter_append(revision, &id, &organizations)?;
-                    store.analysis_filter_seal(revision, &id)?;
-                    let scope = AnalysisScope {
-                        report_type,
-                        organizations: id.clone(),
-                        names: None,
-                    };
-                    with_selected_work_names(
-                        &*store,
-                        revision,
-                        selected_name,
-                        selected_names,
-                        scope,
-                        |scope| {
-                            store.analysis_range_page(
-                                revision,
-                                scope,
-                                &RangeQuery { from, to },
-                                organization.as_deref(),
-                                after.as_deref(),
-                                limit,
-                            )
-                        },
-                    )
-                })();
-                let cleanup = store.analysis_filter_delete(&id);
-                match (result, cleanup) {
-                    (Err(error), _) => Err(error),
-                    (Ok(rows), Ok(())) => Ok(rows),
-                    (Ok(_), Err(error)) => Err(error),
-                }
+                with_selected_work_names(
+                    routed_storage,
+                    revision,
+                    &report_type,
+                    &organizations,
+                    selected_name,
+                    selected_names,
+                    |analysis, scope| {
+                        analysis.analysis_range_page(
+                            revision,
+                            scope,
+                            &RangeQuery { from, to },
+                            organization.as_deref(),
+                            after.as_deref(),
+                            limit,
+                        )
+                    },
+                )
             },
         )
     })
@@ -914,39 +747,23 @@ pub async fn native_export_range_csv(
                 {
                     return Err("Choose an absolute path ending in .csv".into());
                 }
-                let store = routed_storage;
-                let id = store.analysis_filter_create(revision, "organizations")?;
-                let result = (|| {
-                    store.analysis_filter_append(revision, &id, &organizations)?;
-                    store.analysis_filter_seal(revision, &id)?;
-                    let scope = AnalysisScope {
-                        report_type,
-                        organizations: id.clone(),
-                        names: None,
-                    };
-                    with_selected_work_names(
-                        &*store,
-                        revision,
-                        selected_name,
-                        selected_names,
-                        scope,
-                        |scope| {
-                            store.analysis_export_range(
-                                revision,
-                                scope,
-                                &RangeQuery { from, to },
-                                organization.as_deref(),
-                                path,
-                            )
-                        },
-                    )
-                })();
-                let cleanup = store.analysis_filter_delete(&id);
-                match (result, cleanup) {
-                    (Err(error), _) => Err(error),
-                    (Ok(()), Ok(())) => Ok(()),
-                    (Ok(()), Err(error)) => Err(error),
-                }
+                with_selected_work_names(
+                    routed_storage,
+                    revision,
+                    &report_type,
+                    &organizations,
+                    selected_name,
+                    selected_names,
+                    |analysis, scope| {
+                        analysis.analysis_export_range(
+                            revision,
+                            scope,
+                            &RangeQuery { from, to },
+                            organization.as_deref(),
+                            path,
+                        )
+                    },
+                )
             },
         )
     })

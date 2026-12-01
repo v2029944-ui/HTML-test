@@ -27,8 +27,8 @@ pub async fn reference_detail_csv(
             crate::storage::shared_runtime::Access::Read,
             |routed_storage| {
                 let store = routed_storage;
-                payload.request.with_scope(&store, |revision, scope, query, grouping| {
-                    store.reference_detail_csv(
+                payload.request.with_scope(&store, |analysis, revision, scope, query, grouping| {
+                    analysis.reference_detail_csv(
                         revision,
                         scope,
                         query,

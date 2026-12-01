@@ -1,6 +1,6 @@
 //! A bounded SQLite session for analytics and its short-lived filter operations.
-use super::{err, Storage};
-use rusqlite::Connection;
+use super::{err, Storage, STORAGE_SCHEMA_VERSION};
+use rusqlite::{Connection, OpenFlags};
 use std::{
     collections::HashMap,
     fs,
@@ -57,7 +57,15 @@ impl Storage {
     ) -> Result<AnalysisConnection<'a>, String> {
         let mut slot = connection.lock().map_err(err)?;
         if slot.is_none() {
-            let connection = self.connect()?;
+            let connection =
+                Connection::open_with_flags(self.db_path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .map_err(err)?;
+            let version: i64 = connection
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(err)?;
+            if version > STORAGE_SCHEMA_VERSION {
+                return Err("Версия схемы SQLite новее поддерживаемой программой.".into());
+            }
             connection.execute_batch(SESSION_PRAGMAS).map_err(err)?;
             *slot = Some(connection);
         }
@@ -108,7 +116,11 @@ fn reset(connection: &Connection, keep_snapshot: bool) -> rusqlite::Result<()> {
     connection.busy_timeout(Duration::from_secs(5))?;
     // Changing temp_store invalidates the entire TEMP schema. No SQL runs
     // while MEMORY is selected, and the main database page cache stays warm.
-    if !keep_snapshot {
+    if keep_snapshot {
+        connection.execute_batch(
+            "DROP TABLE IF EXISTS temp.analysis_filter_items; DROP TABLE IF EXISTS temp.analysis_filters;",
+        )?;
+    } else {
         connection.execute_batch("PRAGMA temp_store=MEMORY;")?;
     }
     connection.execute_batch(SESSION_PRAGMAS)
@@ -123,13 +135,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let first = Storage::new(root.path().to_owned()).unwrap();
         let second = Storage::new(root.path().join(".")).unwrap();
+        first.revision().unwrap();
         assert!(Arc::ptr_eq(
             &first.local_connections,
             &second.local_connections
         ));
         let changes = {
             let connection = first.connect_analysis().unwrap();
-            connection.execute_batch("CREATE TEMP TABLE pending(k); CREATE TEMP VIEW summaries AS SELECT k FROM pending; BEGIN; INSERT INTO kv VALUES('pending','true');").unwrap();
+            connection.execute_batch("CREATE TEMP TABLE pending(k); CREATE TEMP VIEW summaries AS SELECT k FROM pending; BEGIN; INSERT INTO pending VALUES('live');").unwrap();
             // A cancellation from this request must never affect the next one.
             connection.progress_handler(1, Some(|| true));
             assert!(connection
@@ -144,13 +157,7 @@ mod tests {
             .query_row("SELECT count(*) FROM temp.sqlite_schema", [], |row| row
                 .get::<_, i64>(0))
             .is_ok_and(|objects| objects == 0));
-        assert!(!connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM kv WHERE name='pending')",
-                [],
-                |row| row.get::<_, bool>(0)
-            )
-            .unwrap());
+        assert!(connection.is_readonly("main").unwrap());
         for schema in ["main", "temp"] {
             let kib: i64 = connection
                 .pragma_query_value(Some(schema), "cache_size", |row| row.get(0))

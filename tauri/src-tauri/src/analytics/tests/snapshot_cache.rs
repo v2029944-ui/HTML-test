@@ -19,15 +19,12 @@ fn pages_share_a_snapshot_across_equivalent_filter_handles() {
     let store = Storage::new(dir.path().to_owned()).unwrap();
     let revision = prepare(&store, &fixture());
     let first_scope = scope(&store, revision, "day", &["A"], None);
+    let second_scope = scope(&store, revision, "day", &["A"], None);
     let range = query("2024-02-28", "2024-02-29");
     let first = store
         .analysis_range_page(revision, &first_scope, &range, None, None, 1)
         .unwrap();
     let before = cached_schema_version(&store);
-    store
-        .analysis_filter_delete(&first_scope.organizations)
-        .unwrap();
-    let second_scope = scope(&store, revision, "day", &["A"], None);
     let second = store
         .analysis_range_page(
             revision,
@@ -41,6 +38,53 @@ fn pages_share_a_snapshot_across_equivalent_filter_handles() {
     assert_eq!(second.len(), 1);
     assert_ne!(first[0].key, second[0].key);
     assert_eq!(cached_schema_version(&store), before);
+}
+
+#[test]
+fn temporary_filters_share_the_prepared_snapshot_without_shadowing_legacy_filters() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().to_owned()).unwrap();
+    let revision = prepare(&store, &fixture());
+    let selected = ["A".into()];
+    let names = [];
+    let range = query("2024-02-28", "2024-02-29");
+    let legacy_scope = scope(&store, revision, "day", &["A"], None);
+    let load = |after| {
+        store
+            .with_temporary_analysis_scope(
+                revision,
+                "day",
+                &selected,
+                &names,
+                |analysis, selected_scope| {
+                    analysis.analysis_range_page(revision, selected_scope, &range, None, after, 1)
+                },
+            )
+            .unwrap()
+    };
+    let first = load(None);
+    {
+        let c = store.connect_analysis_snapshot().unwrap();
+        c.execute_batch(
+            "CREATE TEMP TABLE snapshot_probe(value); INSERT INTO snapshot_probe VALUES(1);",
+        )
+        .unwrap();
+    }
+    let second = load(Some(&first[0].key));
+    assert_eq!(second.len(), 1);
+    assert_ne!(first[0].key, second[0].key);
+    {
+        let c = store.connect_analysis_snapshot().unwrap();
+        assert_eq!(
+            count_sql(&c, "SELECT COUNT(*) FROM temp.snapshot_probe").unwrap(),
+            1
+        );
+        assert_eq!(count_sql(&c, "SELECT COUNT(*) FROM sqlite_temp_schema WHERE name IN ('analysis_filters','analysis_filter_items')").unwrap(), 0);
+    }
+    let legacy = store
+        .analysis_range_page(revision, &legacy_scope, &range, None, None, 1)
+        .unwrap();
+    assert_eq!(json!(legacy), json!(first));
 }
 
 #[test]

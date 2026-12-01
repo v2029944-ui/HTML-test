@@ -216,7 +216,7 @@ fn range_rows(
 }
 
 impl Analytics<'_> {
-    pub(super) fn analysis_ranking(
+    pub(crate) fn analysis_ranking(
         &self,
         expected: i64,
         s: &AnalysisScope,
@@ -286,7 +286,7 @@ impl Analytics<'_> {
             Ok(RankingSummary { complete, rows })
         })
     }
-    pub(super) fn analysis_range_summary(
+    pub(crate) fn analysis_range_summary(
         &self,
         expected: i64,
         s: &AnalysisScope,
@@ -294,7 +294,7 @@ impl Analytics<'_> {
     ) -> Result<RangeSummary, String> {
         self.with_range_snapshot(expected, s, q, |tx| range_summary(tx, s, 1))
     }
-    pub(super) fn analysis_range_page(
+    pub(crate) fn analysis_range_page(
         &self,
         expected: i64,
         s: &AnalysisScope,
@@ -336,7 +336,7 @@ impl Analytics<'_> {
             Ok(result)
         })
     }
-    pub(super) fn analysis_organization_page(
+    pub(crate) fn analysis_organization_page(
         &self,
         expected: i64,
         s: &AnalysisScope,
