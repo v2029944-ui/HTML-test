@@ -188,12 +188,9 @@ function buildUnified(source){
   .replace(appearancePreview,'$1');
  const importFields=/<label>Формат Excel<select id="importFormat">[\s\S]*?<\/label>\s*<label>Тип отчётов<select id="importType">[\s\S]*?<\/label>/;
  if(!importFields.test(html))throw Error('Original Excel period and layout fields changed');
- html=html.replace(importFields,`<label>Период отчёта<select id="importType"><option value="day">День</option><option value="week" selected>Неделя</option><option value="month">Месяц</option></select></label>
-          <div class="import-layout-control"><label id="importLayoutLabel">Показатели в Excel<select id="importFormat" aria-describedby="importLayoutHint"><option value="">Выберите структуру…</option><option value="daily-wide">Единый список показателей</option><option value="legacy">Свои для каждого периода</option></select></label>
-          <div id="importLayoutSummary" hidden><span>Показатели в Excel</span><strong id="importLayoutName"></strong><button id="editImportLayout" type="button" class="button secondary" aria-controls="importFormat">Изменить</button></div>
-          <p id="importLayoutHint" class="muted small" aria-live="polite"></p></div>`);
+ html=html.replace(importFields,`<input type="hidden" id="importFormat">
+          <label>Период отчёта<select id="importType"><option value="day">День</option><option value="week" selected>Неделя</option><option value="month">Месяц</option></select></label>`);
  html=html.replace('Выберите отчётные листы. Итоги квартала или года проверяются отдельно и не становятся дополнительным днём. При неоднозначной шапке укажите год и ручные столбцы; пустые дни не заменяются нулями.', 'Приложение сверит значения с итогами Excel. Пустой период останется пропуском.');
- html=html.replace('</head>', '<style>#importLayoutSummary:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 8px}#importLayoutSummary span{grid-column:1/-1;font-weight:600}#importLayoutSummary strong{overflow-wrap:anywhere}#importLayoutHint{margin:8px 0 0}.import-layout-control{min-width:0}</style></head>');
  const metricMarkup=`<details id="additionalMetrics" class="panel group-section"><summary>Другие показатели — трудозатраты и план / факт</summary>
 <p class="muted small">Независимые виды отчётов со своими полями и единицами измерения. Их показатели не прибавляются к суммам выполненных работ.</p>
 <section><h3>Расчёт показателей</h3>

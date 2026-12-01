@@ -1007,7 +1007,11 @@ function init(){
  const selectAnother=()=>button('Выбрать другой файл',()=>chooseSource());
  const inspectHint=el('p',undefined,'muted small');inspectHint.id='inspectFileHint';
  const layoutCards=el('div',undefined,'upload-layout-cards');
+ layoutCards.id='importLayoutChoices';
  layoutCards.setAttribute('role','group');layoutCards.setAttribute('aria-label','Выбор структуры Excel');
+ layoutCards.setAttribute('aria-describedby','importLayoutHint');
+ const layoutHint=el('p',undefined,'muted small');layoutHint.id='importLayoutHint';
+ layoutHint.setAttribute('aria-live','polite');
  const layoutExamples=[
   ['daily-wide','Названия слева, периоды в столбцах',[['Работа','Период 1','Период 2'],['Работа А','Кол-во / сумма','Кол-во / сумма']]],
   ['legacy','Названия повторяются для каждого периода',[['Период 1','Период 2'],['Работа А · кол-во / сумма','Работа А · кол-во / сумма']]]
@@ -1018,10 +1022,14 @@ function init(){
   return diagram;
  }
  for(const [value,title,rows] of layoutExamples){
-  const card=button(title,()=>{$('importFormat').value=value;formatChanged();});
+  const card=button(undefined,()=>{
+   if($('importFormat').value===value)return;
+   $('importFormat').value=value;
+   formatChanged();
+  });
   card.dataset.layout=value;
   const diagram=layoutDiagram(rows);diagram.setAttribute('aria-hidden','true');
-  card.append(diagram);layoutCards.append(card);
+  card.append(el('span',title),diagram);layoutCards.append(card);
  }
  function updateImportStep(){
   const layout=$('importFormat').value;
@@ -1046,30 +1054,21 @@ function init(){
    card.setAttribute('aria-pressed',String(card.dataset.layout===layout));
   }
  }
- function importLock(){for(const id of ['excelFile','importFormat','importType','importWeek','importMonth','sheetSelect','dailyYear','importMappingMode','replaceExisting','unifiedAcceptOverlap','unifiedAcceptQuality'])$(id).disabled=importBusy||(id==='sheetSelect'&&!sourcePath);$('inspectFile').disabled=importBusy||!sourcePath||!$('importFormat').value;$('addImportMapping').disabled=importBusy;$('saveDailyFolderRule').disabled=importBusy||!review;if($('editImportLayout'))$('editImportLayout').disabled=importBusy;for(const root of [$('importColumnMappings'),$('importPeriodDates'),$('dailySheetChoices')])for(const control of root.querySelectorAll('input,select,textarea,button'))control.disabled=importBusy;updateImportStep();}
+ function importLock(){for(const id of ['excelFile','importType','importWeek','importMonth','sheetSelect','dailyYear','importMappingMode','replaceExisting','unifiedAcceptOverlap','unifiedAcceptQuality'])$(id).disabled=importBusy||(id==='sheetSelect'&&!sourcePath);$('inspectFile').disabled=importBusy||!sourcePath||!$('importFormat').value;$('addImportMapping').disabled=importBusy;$('saveDailyFolderRule').disabled=importBusy||!review;for(const root of [$('importColumnMappings'),$('importPeriodDates'),$('dailySheetChoices')])for(const control of root.querySelectorAll('input,select,textarea,button'))control.disabled=importBusy;updateImportStep();}
  function resetReview(message){outcome.hidden=true;review=null;options=null;$('importPreview').replaceChildren();if(uploadMode==='quality'&&$('qualitySource').value==='pending'){qualityOffset=0;syncQualityPeriods();void loadQuality();}$('saveDailyFolderRule').hidden=true;$('saveImport').disabled=true;syncAcknowledgements();updateImportStep();if(message!==undefined)status('unifiedImportStatus',message);}
  function changed(){++parameterTicket;resetReview(sourceWasChecked?'Настройки изменены. Проверьте Excel заново.':'');}
  function periodLayoutChanged(){
   $('importPeriodDates').replaceChildren(el('p','Даты наборов будут показаны после проверки Excel.','muted small'));
   changed();
  }
- function layoutSummary(show){
-  const summary=$('importLayoutSummary'),label=$('importLayoutLabel');if(!summary||!label)return;
-  const option=Array.from($('importFormat').children).find(item=>item.value===$('importFormat').value);
-  $('importLayoutName').textContent=option?.textContent||'';
-  summary.hidden=!show||!option;label.hidden=!summary.hidden;layoutCards.hidden=!summary.hidden;
- }
- $('editImportLayout')?.addEventListener('click',()=>{layoutSummary(false);$('importFormat').focus();});
  function formatChanged(){
   const layout=$('importFormat').value,wide=layout==='daily-wide',kind=$('importType').value;
   const example={day:'два дня',week:'две недели',month:'два месяца'}[kind]||'два периода';
-  if($('importLayoutSummary')&&!$('importLayoutSummary').hidden)layoutSummary(true);
-  const hint=$('importLayoutHint');
-  if(hint)hint.textContent=wide?'Названия работ указаны один раз слева. Например, за '+example+' справа идут две пары «Количество / Сумма». Если в файле один период без даты, укажите начало вручную.':layout==='legacy'?'За '+example+' в таблице два набора «Работа / Количество / Сумма». В каждом наборе могут быть свои работы.':'Посмотрите на заголовки Excel. Названия работ указаны один раз слева или повторяются для каждого периода?';
+  layoutHint.textContent=wide?'Названия работ указаны один раз слева. Например, за '+example+' справа идут две пары «Количество / Сумма». Если в файле один период без даты, укажите начало вручную.':layout==='legacy'?'За '+example+' в таблице два набора «Работа / Количество / Сумма». В каждом наборе могут быть свои работы.':'Посмотрите на заголовки Excel. Названия работ указаны один раз слева или повторяются для каждого периода?';
   if($('ordinaryImportHint'))$('ordinaryImportHint').hidden=layout!=='legacy';
   $('sheetSelect').parentElement.hidden=wide;
   if($('importAdvanced'))$('importAdvanced').hidden=layout!=='legacy';
-  $('dailyWideOptions').hidden=!wide;$('importType').disabled=importBusy;
+  $('dailyWideOptions').hidden=!wide;$('dailyYear').parentElement.hidden=!wide;$('importType').disabled=importBusy;
   $('weekStartLabel').hidden=!layout||kind==='month';$('monthStartLabel').hidden=!layout||kind!=='month';
   $('importDateCaption').textContent=(kind==='day'?'Дата первого дня':'Начало первой недели')+(wide?' (при необходимости)':'');
   for(const row of wideSheetRows){
@@ -1116,12 +1115,17 @@ function init(){
  }
  function renderWideSheetChoices(found){
   const root=$('dailySheetChoices');root.replaceChildren();wideSheetRows=[];
-  root.append(el('p','Можно выбрать несколько листов. Каждая пара столбцов соответствует одному отчётному периоду.','muted small'));
+  const controls=el('div',undefined,'wide-sheet-controls'),selection=el('div',undefined,'wide-sheet-selection');
   const label=el('label','Листы для загрузки'),mode=el('select');mode.id='unifiedWideSheetMode';
-  for(const [value,text] of [['auto','Все листы с единым списком'],['selected','Только отмеченные листы']]){const option=el('option',text);option.value=value;mode.append(option);}mode.value='auto';label.append(mode);root.append(label);
+  for(const [value,text] of [['auto','Все листы с единым списком'],['selected','Только отмеченные листы']]){const option=el('option',text);option.value=value;mode.append(option);}
+  mode.value='auto';label.append(mode);
+  controls.append(label,el('p','Можно выбрать несколько листов. Каждая пара столбцов соответствует одному отчётному периоду.','muted small'));
   mode.addEventListener('change',()=>{updateWideSheetSummary();changed();});
-  const summary=el('textarea',undefined,'wide-sheet-summary');summary.id='unifiedWideSheets';summary.rows=1;summary.readOnly=true;summary.setAttribute('aria-label','Отмеченные листы');root.append(summary);
-  const list=el('div',undefined,'wide-sheet-list');root.append(list);
+  const summaryLabel=el('label','Отмеченные листы');
+  const summary=el('textarea',undefined,'wide-sheet-summary');summary.id='unifiedWideSheets';summary.rows=1;summary.readOnly=true;
+  summaryLabel.append(summary);
+  const list=el('div',undefined,'wide-sheet-list');
+  selection.append(summaryLabel,list);root.append(controls,selection);
   for(const [i,sheet] of found.entries()){
    const row=el('div',undefined,'daily-sheet-option'),checkLabel=el('label',undefined,'checkline'),box=el('input');box.type='checkbox';box.id='unifiedWideSheet'+i;
    checkLabel.append(box,el('span',sheet.name));row.append(checkLabel);
@@ -1178,7 +1182,6 @@ function init(){
   if(!selected)status('unifiedImportStatus',rule.sheet?'Лист из сохранённого правила отсутствует. Выберите лист для проверки.':'В книге несколько листов. Выберите лист для проверки.');
  }
  function clearSourceOverrides(){
-  layoutSummary(false);
   $('importWeek').value='';$('importMonth').value='';$('dailyYear').value='';
   $('importMappingMode').value='auto';$('importColumnMappings').replaceChildren();$('importManualWrap').hidden=true;
   $('replaceExisting').checked=false;$('importPeriodDates').replaceChildren();
@@ -1198,9 +1201,8 @@ function init(){
    status('excelFileStatus',path.split(/[\\/]/).pop());status('unifiedImportStatus','Файл выбран. Проверьте лист и даты, затем нажмите «Проверить Excel».');
    const wideMap=renderWideSheetChoices(found);
    $('importPeriodDates').replaceChildren(el('p','Даты наборов будут показаны после проверки Excel.','muted small'));
-   layoutSummary(false);
    if(rule?.format==='auto'&&found.every(sheet=>sheet.classicDaily===true)){
-    applyFolderRule({...rule,format:'daily-wide',type:'day',start:'',sheet:''},found,wideMap);layoutSummary(true);
+    applyFolderRule({...rule,format:'daily-wide',type:'day',start:'',sheet:''},found,wideMap);
     status('unifiedImportStatus','Распознаны дневные значения с единым списком работ. Проверьте даты листов.');return;
    }
    if(rule?.format==='auto'){
@@ -1213,7 +1215,7 @@ function init(){
    if(rule)applyFolderRule(rule,found,wideMap);
    else if(found.every(sheet=>Object.hasOwn(sheet,'layout'))){
     const layout=found[0].layout,clear=layout&&found.every(sheet=>sheet.layout===layout);
-    $('importFormat').value=clear?layout:'';formatChanged();layoutSummary(!!clear);
+    $('importFormat').value=clear?layout:'';formatChanged();
     status('unifiedImportStatus',clear?'Структура предложена по заголовкам Excel. Проверьте период и при необходимости измените структуру.':'Выберите структуру по заголовкам Excel, затем проверьте файл.');
    }
 
@@ -1442,7 +1444,8 @@ function init(){
   examples.append(el('h3','Примеры структуры Excel'),el('p','Структуру можно выбрать на втором шаге.','muted'),exampleGrid);
   const inspect=$('inspectFile'),save=$('saveImport'),actions=inspect.parentElement;
   inspect.setAttribute('aria-describedby','inspectFileHint');
-  parameters.append(fileGrid,layoutCards,$('importDateEvidence'),$('dailyWideOptions'),$('ordinaryImportHint'),$('importAdvanced'),inspectHint,inspect);
+  fileGrid.append($('dailyYear').parentElement);
+  parameters.append(layoutCards,layoutHint,fileGrid,$('importDateEvidence'),$('dailyWideOptions'),$('ordinaryImportHint'),$('importAdvanced'),inspectHint,inspect);
   const confirmArea=el('div',undefined,'upload-confirmation'),note=el('p',undefined,'muted');
   confirmArea.id='uploadConfirmation';note.id='uploadConfirmationNote';
   const confirmHeading=el('h3','Сохранение отчётов');confirmHeading.tabIndex=-1;
@@ -1460,7 +1463,7 @@ function init(){
   const panel=el('section');panel.id='desktopSource';panel.setAttribute('aria-labelledby','sourceFolderHeading');
   const heading=el('h4','Загрузка отчётов из папки');heading.id='sourceFolderHeading';
   const toolbar=el('div',undefined,'folder-source-toolbar');toolbar.append(heading);panel.append(toolbar);
-  window.unifiedReports.openSource=async path=>{await openUploadView('import');await chooseSource(null,path);if(sourcePath===path){const next=$('inspectFile').disabled?$('importFormat'):$('inspectFile');next.focus?.();}};
+  window.unifiedReports.openSource=async path=>{await openUploadView('import');await chooseSource(null,path);if(sourcePath===path){const next=$('inspectFile').disabled?layoutCards.children[0]:$('inspectFile');next.focus?.();}};
   function text(tag,id,value){const node=el(tag,value);node.id=id;panel.append(node);return node;}
   const label=el('label',undefined,'checkline'),toggle=el('input',undefined,'desktop-switch');toggle.id='sourceAutoImport';toggle.type='checkbox';toggle.setAttribute('role','switch');toggle.setAttribute('aria-describedby','sourceAutoStatus');label.append(toggle,el('span','Автоматически добавлять новые проверенные отчёты в этом сеансе'));
   const autoStatus=text('p','sourceAutoStatus','Автоимпорт включается на текущий сеанс. Для файла нужно сохранённое правило. Замены, пересечения периодов и замечания требуют ручной проверки.');

@@ -200,7 +200,8 @@ def check_reference_import_flow(page, temporary, confirmations, output):
     expect(pager.locator('[data-page-range]')).to_contain_text('101–101 из 101')
     page.locator('#sourceFolderRows tr').filter(has_text=book.name).get_by_role(
         'button', name='Открыть для проверки '+book.name, exact=True).click()
-    expect(page.locator('#importFormat')).to_have_value('daily-wide', timeout=90_000)
+    expect(page.locator('#importLayoutChoices [data-layout="daily-wide"]')).to_have_attribute(
+        'aria-pressed', 'true', timeout=90_000)
     expect(page.locator('#sheetSelect')).not_to_be_visible()
     page.locator('#inspectFile').click()
     wait_for_text(page, '#unifiedImportStatus', 'Проверка завершена', 90_000)

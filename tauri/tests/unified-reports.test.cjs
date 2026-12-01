@@ -1069,9 +1069,17 @@ test('ambiguous or mixed Excel layouts require an explicit choice and allow manu
    nativeImportSheets:async()=>layouts.map((layout,i)=>({name:'Лист '+i,component:'sheet'+i,layout}))});
   await ui.nodes.excelFile.click();
   assert.equal(ui.nodes.importFormat.value,'');assert.equal(ui.nodes.inspectFile.disabled,true);
-  await changeImportField(ui,'importFormat','legacy');
+  const [sharedNames,repeatedNames]=ui.nodes.importLayoutChoices.children;
+  assert.equal(sharedNames.attrs['aria-pressed'],'false');
+  await repeatedNames.click();
+  assert.equal(repeatedNames.attrs['aria-pressed'],'true');
   assert.equal(ui.nodes.inspectFile.disabled,false);
   await ui.nodes.inspectFile.click();assert.equal(ui.nodes.saveImport.disabled,false);
+  await repeatedNames.click();assert.equal(ui.nodes.saveImport.disabled,false);
+  await sharedNames.click();
+  assert.equal(repeatedNames.attrs['aria-pressed'],'false');
+  assert.equal(sharedNames.attrs['aria-pressed'],'true');
+  assert.equal(ui.nodes.saveImport.disabled,true);
  }
 });
 
