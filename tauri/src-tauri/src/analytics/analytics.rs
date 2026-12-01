@@ -99,7 +99,7 @@ pub(crate) struct Analytics<'a> {
 
 trait AnalysisDatabase {
     fn connect(&self) -> Result<AnalysisConnection<'_>, String>;
-    fn connect_snapshot(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, String>;
+    fn connect_snapshot(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, AnalysisReadError>;
 }
 
 impl AnalysisDatabase for Storage {
@@ -107,7 +107,7 @@ impl AnalysisDatabase for Storage {
         self.connect_analysis()
     }
 
-    fn connect_snapshot(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, String> {
+    fn connect_snapshot(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, AnalysisReadError> {
         self.connect_analysis_snapshot(control)
     }
 }
@@ -123,7 +123,7 @@ impl Analytics<'_> {
         Analytics { database: self.database, control }
     }
 
-    fn check_read_control(&self) -> Result<(), String> {
+    fn check_read_control(&self) -> Result<(), AnalysisReadError> {
         self.control.map_or(Ok(()), AnalysisReadControl::check)
     }
 

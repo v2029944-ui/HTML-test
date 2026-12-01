@@ -52,8 +52,8 @@ fn cancelled_workspace_read_never_waits_for_an_active_writer() {
         });
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         control.cancel();
-        let result: Result<(), String> = result.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(result.unwrap_err().contains("отменено"));
+        let result: Result<(), AnalysisReadError> = result.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(result.unwrap_err(), AnalysisReadError::Cancelled);
         drop(writer);
     });
 }

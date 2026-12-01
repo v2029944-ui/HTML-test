@@ -271,7 +271,7 @@ impl Storage {
         let mut cached;
         let mut transient;
         let catalog = if cacheable {
-            cached = stats.lock(&self.local_connections.name_catalog, None)?;
+            cached = stats.lock(&self.local_connections.name_catalog)?;
             if cached.is_none() {
                 *cached = Some(open_name_catalog(self)?);
             }
@@ -543,13 +543,13 @@ impl Analytics<'_> {
         grouping: Option<&str>,
         options: &UnifiedChangeOptions,
         after: Option<&str>,
-    ) -> Result<UnifiedChangesPage, String> {
+    ) -> Result<UnifiedChangesPage, AnalysisReadError> {
         self.changes_window(revision,s,q,grouping,options,after,None)
     }
-    pub(crate) fn unified_changes_page_at_page(&self,revision:i64,s:&AnalysisScope,q:&ChangeQuery,grouping:Option<&str>,options:&UnifiedChangeOptions,page_index:usize)->Result<UnifiedChangesPage,String> {
+    pub(crate) fn unified_changes_page_at_page(&self,revision:i64,s:&AnalysisScope,q:&ChangeQuery,grouping:Option<&str>,options:&UnifiedChangeOptions,page_index:usize)->Result<UnifiedChangesPage,AnalysisReadError> {
         self.changes_window(revision,s,q,grouping,options,None,Some(page_index))
     }
-    fn changes_window(&self,revision:i64,s:&AnalysisScope,q:&ChangeQuery,grouping:Option<&str>,options:&UnifiedChangeOptions,after:Option<&str>,page_index:Option<usize>)->Result<UnifiedChangesPage,String> {
+    fn changes_window(&self,revision:i64,s:&AnalysisScope,q:&ChangeQuery,grouping:Option<&str>,options:&UnifiedChangeOptions,after:Option<&str>,page_index:Option<usize>)->Result<UnifiedChangesPage,AnalysisReadError> {
         validate_options(options)?;
         let order = unified_change_order(options);
         self.with_cached_snapshot(
@@ -592,12 +592,12 @@ impl Analytics<'_> {
                     .prepare(&format!(
                         "SELECT {COLS} FROM unified_visible ORDER BY {order} LIMIT 51 OFFSET ?2"
                     ))
-                    .map_err(err)?;
+                    ?;
                 let mut result = stmt
                     .query(params![normalized(&options.search), offset])
-                    .map_err(err)?;
+                    ?;
                 let mut rows = Vec::new();
-                while let Some(r) = result.next().map_err(err)? {
+                while let Some(r) = result.next()? {
                     rows.push(unified_change_value(r, q)?)
                 }
                 let next = if rows.len() > 50 {
@@ -610,8 +610,8 @@ impl Analytics<'_> {
                     .query_row("SELECT min(base),max(start) FROM an_currents", [], |r| {
                         Ok((r.get(0)?, r.get(1)?))
                     })
-                    .map_err(err)?;
-                let mut stmt=tx.prepare("SELECT start,base,org,base_id IS NULL,current_id IS NULL,warned<>0 FROM an_pairs WHERE base_id IS NULL OR current_id IS NULL ORDER BY start,org LIMIT 5").map_err(err)?;
+                    ?;
+                let mut stmt=tx.prepare("SELECT start,base,org,base_id IS NULL,current_id IS NULL,warned<>0 FROM an_pairs WHERE base_id IS NULL OR current_id IS NULL ORDER BY start,org LIMIT 5")?;
                 let missing_examples = stmt
                     .query_map([], |r| {
                         Ok(ChangePair {
@@ -623,9 +623,9 @@ impl Analytics<'_> {
                             import_warning: r.get(5)?,
                         })
                     })
-                    .map_err(err)?
+                    ?
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(err)?;
+                    ?;
                 Ok(UnifiedChangesPage {
                     rows,
                     next,
@@ -757,11 +757,11 @@ impl Storage {
         options: &UnifiedChangeOptions,
         after: Option<&str>,
     ) -> Result<UnifiedChangesPage, String> {
-        self.analysis().unified_changes_page(revision, s, q, grouping, options, after)
+        self.analysis().unified_changes_page(revision, s, q, grouping, options, after).map_err(Into::into)
     }
 
     pub fn unified_changes_page_at_page(&self,revision:i64,s:&AnalysisScope,q:&ChangeQuery,grouping:Option<&str>,options:&UnifiedChangeOptions,page_index:usize)->Result<UnifiedChangesPage,String> {
-        self.analysis().unified_changes_page_at_page(revision, s, q, grouping, options, page_index)
+        self.analysis().unified_changes_page_at_page(revision, s, q, grouping, options, page_index).map_err(Into::into)
     }
 
     pub fn unified_changes_csv(

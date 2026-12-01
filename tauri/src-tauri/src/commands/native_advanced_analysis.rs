@@ -13,19 +13,19 @@ pub struct AdvancedRequest {
     query: ChangeQuery,
 }
 impl AdvancedRequest {
-    pub(crate) fn with_scope<T>(
+    pub(crate) fn with_scope<T, E: From<String>>(
         &self,
         store: &Storage,
-        action: impl FnOnce(&Analytics<'_>, i64, &AnalysisScope, &ChangeQuery, Option<&str>) -> Result<T, String>,
-    ) -> Result<T, String> {
+        action: impl FnOnce(&Analytics<'_>, i64, &AnalysisScope, &ChangeQuery, Option<&str>) -> Result<T, E>,
+    ) -> Result<T, E> {
         if self.organizations.is_empty() || self.organizations.len() > 100 {
-            return Err("Select 1..=100 organizations".into());
+            return Err("Select 1..=100 organizations".to_owned().into());
         }
         let display = self.display_type.as_str();
         let (kind, grouping) = match (self.source.as_str(), display) {
             ("daily", "day" | "week" | "month" | "year") => ("day", Some(display)),
             ("imported", "day" | "week" | "month") => (display, None),
-            _ => return Err("Invalid source or calendar period".into()),
+            _ => return Err("Invalid source or calendar period".to_owned().into()),
         };
         let names = native_name_selection::normalize(None, Some(self.selected_names.clone()))?;
         store.with_temporary_analysis_scope(

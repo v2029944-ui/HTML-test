@@ -1,6 +1,6 @@
 //! IPC adapters for explicit independent reference comparison intervals.
-use crate::native_analysis_queries::{cancellable_read, AnalysisReadFailure};
-use crate::storage::{AnalysisReadControl, ReferenceChangeRow, ReferenceChangesPage, ReferenceChangesRequest};
+use crate::native_analysis_queries::cancellable_read;
+use crate::storage::{AnalysisReadControl, AnalysisReadError, ReferenceChangeRow, ReferenceChangesPage, ReferenceChangesRequest};
 use std::sync::mpsc;
 use std::time::Duration;
 use tauri::{ipc::JavaScriptChannelId, AppHandle, Listener, Webview};
@@ -20,7 +20,7 @@ pub async fn reference_changes(
     request: ReferenceChangesRequest,
     workspace_token: Option<String>,
     control: Option<JavaScriptChannelId>,
-) -> Result<ReferenceChangesPage, AnalysisReadFailure> {
+) -> Result<ReferenceChangesPage, AnalysisReadError> {
     cancellable_read(app, webview, control, workspace_token, move |storage, control| {
         storage.with_reference_analysis(&request, |analysis, scope| {
             analysis.with_read_control(control).reference_changes(&request, scope)

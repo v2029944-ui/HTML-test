@@ -1,5 +1,5 @@
 //! A bounded SQLite session for analytics, reports and management reads.
-use super::{err, Storage, STORAGE_SCHEMA_VERSION};
+use super::{err, AnalysisReadError, Storage, STORAGE_SCHEMA_VERSION};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use serde::Serialize;
 use std::{
@@ -17,7 +17,7 @@ const SESSION_PRAGMAS: &str = "PRAGMA synchronous=FULL; PRAGMA temp_store=FILE;
 // Disk-backed SQLite pages retained between requests, per projection. The
 // working set of a cold query can exceed this; its result is still returned.
 const MAX_RETAINED_TEMP_BYTES: u64 = 64 * 1024 * 1024;
-// Allow both projections for the personal, shared, and pending local copies.
+// Bound aggregate TEMP retention across personal, shared and pending local copies.
 const MAX_PROCESS_RETAINED_TEMP_BYTES: u64 = 6 * MAX_RETAINED_TEMP_BYTES;
 static PROCESS_RETAINED_TEMP_BYTES: AtomicU64 = AtomicU64::new(0);
 
@@ -33,19 +33,19 @@ impl AnalysisReadControl {
         self.0.load(Ordering::Acquire)
     }
 
-    pub(super) fn check(&self) -> Result<(), String> {
+    pub(super) fn check(&self) -> Result<(), AnalysisReadError> {
         if self.is_cancelled() {
-            return Err("Чтение аналитики отменено.".into());
+            return Err(AnalysisReadError::Cancelled);
         }
         Ok(())
     }
 
-    pub(super) fn wait_for_lock<T>(&self, acquire: impl Fn() -> std::sync::TryLockResult<T>) -> Result<T, String> {
+    pub(super) fn wait_for_lock<T>(&self, acquire: impl Fn() -> std::sync::TryLockResult<T>) -> Result<T, AnalysisReadError> {
         loop {
             self.check()?;
             match acquire() {
                 Ok(guard) => return Ok(guard),
-                Err(TryLockError::Poisoned(error)) => return Err(err(error)),
+                Err(TryLockError::Poisoned(error)) => return Err(err(error).into()),
                 Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
             }
         }
@@ -115,19 +115,19 @@ impl CacheMetrics {
         self.budget_rejections.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(super) fn finish_preparation(&self, tx: Transaction<'_>) -> Result<bool, String> {
+    pub(super) fn finish_preparation(&self, tx: Transaction<'_>) -> Result<bool, AnalysisReadError> {
         // The SQLite slot guarantees exclusive updates to this projection.
         let previous = self.retained_temp_bytes.load(Ordering::Relaxed);
         let bytes = retained_temp_bytes(&tx)?;
         let extra = bytes.saturating_sub(previous);
         if bytes > MAX_RETAINED_TEMP_BYTES || !reserve_retained_bytes(&PROCESS_RETAINED_TEMP_BYTES, extra) {
-            tx.rollback().map_err(err)?;
+            tx.rollback()?;
             self.record_budget_rejection();
             return Ok(false);
         }
         if let Err(error) = tx.commit() {
             PROCESS_RETAINED_TEMP_BYTES.fetch_sub(extra, Ordering::Relaxed);
-            return Err(err(error));
+            return Err(error.into());
         }
         PROCESS_RETAINED_TEMP_BYTES.fetch_sub(previous.saturating_sub(bytes), Ordering::Relaxed);
         self.retained_temp_bytes.store(bytes, Ordering::Relaxed);
@@ -149,26 +149,15 @@ impl CacheMetrics {
         self.queued_micros.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
     }
 
-    // Only shared readers participate. Short, private group pages do not.
-    pub(super) fn lock<'a, T>(
-        &self,
-        slot: &'a Mutex<T>,
-        control: Option<&AnalysisReadControl>,
-    ) -> Result<MutexGuard<'a, T>, String> {
-        if let Some(control) = control {
-            control.check()?;
-        }
+    pub(super) fn lock<'a, T>(&self, slot: &'a Mutex<T>) -> Result<MutexGuard<'a, T>, String> {
         match slot.try_lock() {
             Ok(guard) => return Ok(guard),
             Err(TryLockError::Poisoned(error)) => return Err(err(error)),
             Err(TryLockError::WouldBlock) => {}
         }
-        self.queued_reads.fetch_add(1, Ordering::Relaxed);
         let start = Instant::now();
-        let result = match control {
-            None => slot.lock().map_err(err),
-            Some(control) => control.wait_for_lock(|| slot.try_lock()),
-        };
+        self.queued_reads.fetch_add(1, Ordering::Relaxed);
+        let result = slot.lock().map_err(err);
         self.record_wait(start);
         result
     }
@@ -180,6 +169,7 @@ impl Drop for CacheMetrics {
     }
 }
 
+#[allow(deprecated)] // fetch_update supports the minimum Rust version.
 fn reserve_retained_bytes(reserved: &AtomicU64, extra: u64) -> bool {
     reserved.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
         let next = used + extra;
@@ -205,14 +195,65 @@ pub(super) struct CatalogStamp {
 }
 
 #[derive(Default)]
+struct SnapshotSlot {
+    connection: Mutex<Option<Connection>>,
+    metrics: CacheMetrics,
+}
+
+#[derive(Default)]
 pub(super) struct LocalConnections {
     analysis: Mutex<Option<Connection>>,
-    snapshots: Mutex<Option<Connection>>,
+    snapshots: [SnapshotSlot; 2],
     pub(super) migrated: Mutex<bool>,
     pub(super) filter_writer: Mutex<()>,
     pub(super) name_catalog: Mutex<Option<NameCatalog>>,
     pub(super) catalog_metrics: CacheMetrics,
-    snapshot_metrics: CacheMetrics,
+}
+
+impl LocalConnections {
+    fn snapshot_stats(&self) -> AnalysisCacheStats {
+        let [first, second] = self.snapshots.each_ref().map(|slot| slot.metrics.read());
+        AnalysisCacheStats {
+            hits: first.hits + second.hits,
+            misses: first.misses + second.misses,
+            evictions: first.evictions + second.evictions,
+            budget_rejections: first.budget_rejections + second.budget_rejections,
+            retained_temp_bytes: first.retained_temp_bytes + second.retained_temp_bytes,
+            queued_reads: first.queued_reads + second.queued_reads,
+            queued_micros: first.queued_micros + second.queued_micros,
+        }
+    }
+
+    fn snapshot_slot(
+        &self,
+        control: Option<&AnalysisReadControl>,
+    ) -> Result<(MutexGuard<'_, Option<Connection>>, &CacheMetrics), AnalysisReadError> {
+        let mut queued_at = None;
+        let result = 'queue: loop {
+            if let Some(control) = control {
+                if let Err(error) = control.check() {
+                    break Err(error);
+                }
+            }
+            // Prefer the first reader when idle to preserve sequential reuse.
+            for slot in &self.snapshots {
+                match slot.connection.try_lock() {
+                    Ok(guard) => break 'queue Ok((guard, &slot.metrics)),
+                    Err(TryLockError::Poisoned(error)) => break 'queue Err(err(error).into()),
+                    Err(TryLockError::WouldBlock) => {}
+                }
+            }
+            if queued_at.is_none() {
+                self.snapshots[0].metrics.queued_reads.fetch_add(1, Ordering::Relaxed);
+                queued_at = Some(Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        if let Some(start) = queued_at {
+            self.snapshots[0].metrics.record_wait(start);
+        }
+        result
+    }
 }
 
 static DATABASES: OnceLock<Mutex<HashMap<PathBuf, Weak<LocalConnections>>>> = OnceLock::new();
@@ -242,7 +283,7 @@ impl Storage {
         AnalysisCacheDiagnostics {
             process_retained_temp_bytes: PROCESS_RETAINED_TEMP_BYTES.load(Ordering::Relaxed),
             process_retained_temp_limit_bytes: MAX_PROCESS_RETAINED_TEMP_BYTES,
-            snapshot: self.local_connections.snapshot_metrics.read(),
+            snapshot: self.local_connections.snapshot_stats(),
             catalog: self.local_connections.catalog_metrics.read(),
             retained_temp_limit_bytes: MAX_RETAINED_TEMP_BYTES,
         }
@@ -256,33 +297,30 @@ impl Storage {
         &self,
         open: impl FnOnce() -> Result<Connection, String>,
     ) -> Result<AnalysisConnection<'_>, String> {
-        self.analysis_session(&self.local_connections.analysis, None, None, || {
+        let slot = self.local_connections.analysis.lock().map_err(err)?;
+        self.analysis_session(slot, None, None, || {
             // Preserve each caller's initialization rules before converting
             // the long-lived connection into a read-only SQLite handle.
             drop(open()?);
             self.open_analysis_reader()
-        })
+        }).map_err(Into::into)
     }
 
     pub(super) fn connect_analysis_snapshot(
         &self,
         control: Option<&AnalysisReadControl>,
-    ) -> Result<AnalysisConnection<'_>, String> {
-        self.analysis_session(
-            &self.local_connections.snapshots,
-            Some(&self.local_connections.snapshot_metrics),
-            control,
-            || self.open_analysis_reader(),
-        )
+    ) -> Result<AnalysisConnection<'_>, AnalysisReadError> {
+        let (slot, metrics) = self.local_connections.snapshot_slot(control)?;
+        self.analysis_session(slot, Some(metrics), control, || self.open_analysis_reader())
     }
 
-    fn open_analysis_reader(&self) -> Result<Connection, String> {
+    fn open_analysis_reader(&self) -> Result<Connection, AnalysisReadError> {
         let connection =
             Connection::open_with_flags(self.db_path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(err)?;
+                ?;
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(err)?;
+            ?;
         if version > STORAGE_SCHEMA_VERSION {
             return Err("Версия схемы SQLite новее поддерживаемой программой.".into());
         }
@@ -291,18 +329,14 @@ impl Storage {
 
     fn analysis_session<'a>(
         &self,
-        connection: &'a Mutex<Option<Connection>>,
+        mut slot: MutexGuard<'a, Option<Connection>>,
         snapshot_metrics: Option<&'a CacheMetrics>,
         control: Option<&AnalysisReadControl>,
-        open: impl FnOnce() -> Result<Connection, String>,
-    ) -> Result<AnalysisConnection<'a>, String> {
-        let mut slot = match snapshot_metrics {
-            Some(metrics) => metrics.lock(connection, control)?,
-            None => connection.lock().map_err(err)?,
-        };
+        open: impl FnOnce() -> Result<Connection, AnalysisReadError>,
+    ) -> Result<AnalysisConnection<'a>, AnalysisReadError> {
         if slot.is_none() {
             let connection = open()?;
-            connection.execute_batch(SESSION_PRAGMAS).map_err(err)?;
+            connection.execute_batch(SESSION_PRAGMAS)?;
             *slot = Some(connection);
         }
         let lease = AnalysisConnection { slot, snapshot_metrics };

@@ -1,66 +1,35 @@
 //! Bounded SQLite analysis queries and index commands for the desktop bridge.
 use crate::{native_name_selection, NativeReportCursor};
-use crate::storage::{self, AnalysisCacheDiagnostics, AnalysisReadControl, AnalysisScope, Analytics, ManagementJob, RangeQuery, RangeSummary, Storage};
+use crate::storage::{self, AnalysisCacheDiagnostics, AnalysisReadControl, AnalysisReadError, AnalysisScope, Analytics, ManagementJob, RangeQuery, RangeSummary, Storage};
 use std::sync::atomic::{AtomicU64, Ordering};
-use tauri::{ipc::{Channel, JavaScriptChannelId}, AppHandle, Listener, Manager, Webview};
-
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-pub(crate) enum AnalysisReadFailure {
-    Cancelled { code: AnalysisReadErrorCode, message: &'static str },
-    Failed(String),
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum AnalysisReadErrorCode {
-    Cancelled,
-}
-
-impl From<String> for AnalysisReadFailure {
-    fn from(error: String) -> Self {
-        Self::Failed(error)
-    }
-}
-
-impl std::fmt::Display for AnalysisReadFailure {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Cancelled { message, .. } => out.write_str(message),
-            Self::Failed(error) => out.write_str(error),
-        }
-    }
-}
+use tauri::{ipc::JavaScriptChannelId, AppHandle, Listener, Manager, Webview};
 
 pub(crate) async fn cancellable_read<T: Send + 'static>(
     app: AppHandle,
     webview: Webview,
     channel: Option<JavaScriptChannelId>,
     workspace_token: Option<String>,
-    action: impl FnOnce(&Storage, Option<&AnalysisReadControl>) -> Result<T, String> + Send + 'static,
-) -> Result<T, AnalysisReadFailure> {
+    action: impl FnOnce(&Storage, Option<&AnalysisReadControl>) -> Result<T, AnalysisReadError> + Send + 'static,
+) -> Result<T, AnalysisReadError> {
     let channel = channel.map(|id| id.channel_on::<_, String>(webview));
     tauri::async_runtime::spawn_blocking(move || {
         let runtime = app.state::<storage::shared_runtime::Runtime>();
         let run = |control| runtime.execute_cached_read(workspace_token.as_deref(), control,
             |store| action(store, control));
-        let Some(channel) = channel else { return run(None).map_err(Into::into); };
+        let Some(channel) = channel else { return run(None); };
 
         static NEXT_CONTROL: AtomicU64 = AtomicU64::new(0);
         let control = AnalysisReadControl::default();
         let stop = control.clone();
         let event = format!("analysis-read-cancel-{}", NEXT_CONTROL.fetch_add(1, Ordering::Relaxed));
         let listener = app.listen(event.clone(), move |_| stop.cancel());
-        let result = channel.send(event).map_err(|error| error.to_string())
+        let result = channel.send(event).map_err(|error| AnalysisReadError::Failed(error.to_string()))
             .and_then(|()| run(Some(&control)));
         app.unlisten(listener);
         if control.is_cancelled() {
-            return Err(AnalysisReadFailure::Cancelled {
-                code: AnalysisReadErrorCode::Cancelled,
-                message: "Чтение аналитики отменено.",
-            });
+            return Err(AnalysisReadError::Cancelled);
         }
-        result.map_err(Into::into)
+        result
     })
     .await
     .map_err(|error| error.to_string())?
@@ -160,15 +129,15 @@ pub async fn native_analysis_index_settings(
     .map_err(|error| error.to_string())?
 }
 
-fn with_selected_work_names<T>(
+fn with_selected_work_names<T, E: From<String>>(
     store: &Storage,
     revision: i64,
     report_type: &str,
     organizations: &[String],
     name: Option<String>,
     names: Option<Vec<String>>,
-    action: impl FnOnce(&Analytics<'_>, &AnalysisScope) -> Result<T, String>,
-) -> Result<T, String> {
+    action: impl FnOnce(&Analytics<'_>, &AnalysisScope) -> Result<T, E>,
+) -> Result<T, E> {
     let names = native_name_selection::normalize(name, names)?;
     store.with_temporary_analysis_scope(revision, report_type, organizations, &names, action)
 }
@@ -207,7 +176,7 @@ pub async fn native_analysis_range(
     selected_names: Option<Vec<String>>,
     workspace_token: Option<String>,
     control: Option<JavaScriptChannelId>,
-) -> Result<RangeSummary, AnalysisReadFailure> {
+) -> Result<RangeSummary, AnalysisReadError> {
     cancellable_read(app, webview, control, workspace_token, move |routed_storage, control| {
         if !matches!(report_type.as_str(), "day" | "week" | "month") {
             return Err("Unknown analysis report type".into());
@@ -430,7 +399,7 @@ pub async fn native_analysis_compare(
     include_work_leaders: Option<bool>,
     workspace_token: Option<String>,
     control: Option<JavaScriptChannelId>,
-) -> Result<storage::ComparisonDashboard, AnalysisReadFailure> {
+) -> Result<storage::ComparisonDashboard, AnalysisReadError> {
     cancellable_read(app, webview, control, workspace_token, move |routed_storage, control| {
         if !matches!(report_type.as_str(), "day" | "week" | "month") {
             return Err("Unknown analysis report type".into());
@@ -518,7 +487,7 @@ pub async fn native_analysis_work_timelines(
     grouping: Option<String>,
     workspace_token: Option<String>,
     control: Option<JavaScriptChannelId>,
-) -> Result<Vec<storage::WorkTrendSummary>, AnalysisReadFailure> {
+) -> Result<Vec<storage::WorkTrendSummary>, AnalysisReadError> {
     if !(1..=50).contains(&keys.len()) {
         return Err("Select 1..=50 works or groups for timelines".to_owned().into());
     }
@@ -643,7 +612,7 @@ pub async fn native_analysis_organizations(
     selected_names: Option<Vec<String>>,
     workspace_token: Option<String>,
     control: Option<JavaScriptChannelId>,
-) -> Result<Vec<storage::OrganizationSummary>, AnalysisReadFailure> {
+) -> Result<Vec<storage::OrganizationSummary>, AnalysisReadError> {
     cancellable_read(app, webview, control, workspace_token, move |routed_storage, control| {
         if !matches!(report_type.as_str(), "day" | "week" | "month") {
             return Err("Unknown analysis report type".into());

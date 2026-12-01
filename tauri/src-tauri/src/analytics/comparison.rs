@@ -283,7 +283,7 @@ impl Analytics<'_> {
         s: &AnalysisScope,
         q: &ComparisonQuery,
         include_work_leaders: bool,
-    ) -> Result<ComparisonDashboard, String> {
+    ) -> Result<ComparisonDashboard, AnalysisReadError> {
         self.with_cached_snapshot(
             expected, s, json!(["comparison", q, None::<&str>]),
             SnapshotSize::filled_ranges(COMPARISON_KEYS),
@@ -307,12 +307,12 @@ impl Analytics<'_> {
                 let mut divisions = Vec::new();
                 let mut stmt = tx.prepare(
                     "SELECT item FROM analysis_filter_items WHERE id=?1 ORDER BY ordinal LIMIT 101"
-                ).map_err(err)?;
-                let mut orgs = stmt.query([&s.organizations]).map_err(err)?;
-                while let Some(row) = orgs.next().map_err(err)? {
+                )?;
+                let mut orgs = stmt.query([&s.organizations])?;
+                while let Some(row) = orgs.next()? {
                     if divisions.len()>=100 {return Err("Comparison exceeds 100 divisions".into());}
-                    let org: String = row.get(0).map_err(err)?;
-                    let get_totals = |slot: i64| -> Result<(AnalysisTotals, AnalysisTotals), String> {
+                    let org: String = row.get(0)?;
+                    let get_totals = |slot: i64| -> Result<(AnalysisTotals, AnalysisTotals), AnalysisReadError> {
                         let (count, amount, known): (f64, Option<f64>, Option<f64>) =
                             tx.query_row(
                                 "SELECT COALESCE(SUM(count),0),
@@ -321,12 +321,12 @@ impl Analytics<'_> {
                                  FROM temp.an_values WHERE slot=?1 AND org=?2",
                                 params![slot, &org],
                                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                            ).map_err(err)?;
+                            )?;
                         let observed: bool = tx.query_row(
                             "SELECT EXISTS(SELECT 1 FROM temp.an_valid v
                              JOIN temp.an_periods p ON p.slot=?1 AND p.start=v.start WHERE v.org=?2)",
                             params![slot, &org], |row| row.get(0),
-                        ).map_err(err)?;
+                        )?;
                         Ok((totals(count, amount, complete(&tx, slot, Some(&org))?)?,
                             observed_totals(count, amount, known, observed)?))
                     };
@@ -349,9 +349,9 @@ impl Analytics<'_> {
                             WHERE ?1='count' OR (coalesce(ba,b_known) IS NOT NULL AND coalesce(ca,a_known) IS NOT NULL)
                             ORDER BY ABS(CASE WHEN ?1='amount' THEN coalesce(ca,a_known)-coalesce(ba,b_known)
                                               ELSE cc-bc END) DESC, key ASC LIMIT 12");
-                        let mut ranking = tx.prepare(&sql).map_err(err)?;
-                        let mut values=ranking.query([metric]).map_err(err)?;
-                        while let Some(row)=values.next().map_err(err)? {
+                        let mut ranking = tx.prepare(&sql)?;
+                        let mut values=ranking.query([metric])?;
+                        while let Some(row)=values.next()? {
                             let mut item=observed_comparison_value(row,q,true,true)?;
                             if !(before_complete && after_complete) {
                                 item.status = None;
@@ -372,9 +372,9 @@ impl Analytics<'_> {
                     WHERE ((ba IS NOT NULL AND ca IS NOT NULL) OR same_source_work)
                       AND before_average<>after_average
                     ORDER BY abs(after_average-before_average) DESC,key LIMIT 12");
-                    let mut ranking = tx.prepare(&sql).map_err(err)?;
-                    let mut rows = ranking.query([]).map_err(err)?;
-                    while let Some(row) = rows.next().map_err(err)? {
+                    let mut ranking = tx.prepare(&sql)?;
+                    let mut rows = ranking.query([])?;
+                    while let Some(row) = rows.next()? {
                         let mut item = observed_comparison_value(row, q, true, true)?;
                         if !(before_complete && after_complete) {
                             item.status = None;
@@ -473,7 +473,7 @@ impl Storage {
     pub fn analysis_comparison_dashboard_with_leaders(
         &self, expected: i64, s: &AnalysisScope, q: &ComparisonQuery, include_work_leaders: bool,
     ) -> Result<ComparisonDashboard, String> {
-        self.analysis().analysis_comparison_dashboard(expected, s, q, include_work_leaders)
+        self.analysis().analysis_comparison_dashboard(expected, s, q, include_work_leaders).map_err(Into::into)
     }
 
     pub fn analysis_comparison_window(&self,expected:i64,s:&AnalysisScope,q:&ComparisonQuery,org:Option<&str>,page_index:usize,size:usize)->Result<SqlPage<ComparisonValue>,String> {

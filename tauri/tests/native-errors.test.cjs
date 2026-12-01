@@ -39,3 +39,16 @@ test('unknown and sensitive technical errors fail closed',()=>{
  }
 });
 // Distribution coverage moved to unified-entry.test.cjs (sole canonical entry).
+
+test('analysis error codes select a message independently of internal text',()=>{
+ const messages={
+  cancelled:/отменено/,
+  workspace_changed:/Выбранная база изменилась/,
+  stale_revision:/Данные изменились/,
+  busy:/База данных занята/,
+  invalid_filter:/Фильтр устарел/
+ };
+ for(const [code,expected] of Object.entries(messages)){
+  assert.match(userError({code,message:'internal detail'}),expected);
+ }
+});

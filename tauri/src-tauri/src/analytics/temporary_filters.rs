@@ -16,9 +16,9 @@ impl AnalysisDatabase for TemporarySelection<'_> {
         self.install_filters(connection)
     }
 
-    fn connect_snapshot(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, String> {
+    fn connect_snapshot(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, AnalysisReadError> {
         let connection = self.store.connect_analysis_snapshot(control)?;
-        self.install_filters(connection)
+        Ok(self.install_filters(connection)?)
     }
 }
 
@@ -75,14 +75,14 @@ fn insert_filter(
 }
 
 impl Storage {
-    pub(crate) fn with_temporary_analysis_scope<T>(
+    pub(crate) fn with_temporary_analysis_scope<T, E: From<String>>(
         &self,
         revision: i64,
         report_type: &str,
         organizations: &[String],
         names: &[String],
-        action: impl FnOnce(&Analytics<'_>, &AnalysisScope) -> Result<T, String>,
-    ) -> Result<T, String> {
+        action: impl FnOnce(&Analytics<'_>, &AnalysisScope) -> Result<T, E>,
+    ) -> Result<T, E> {
         cap(organizations.len())?;
         if !names.is_empty() {
             cap(names.len())?;

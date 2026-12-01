@@ -166,19 +166,27 @@ pub struct Aggregate {
     pub weighted_average: Option<f64>,
 }
 
-pub(super) fn revision(conn: &Connection) -> Result<i64, String> {
+fn read_revision(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row(
         "SELECT revision FROM storage_revision WHERE singleton=1",
         [],
-        |r| r.get(0),
+        |row| row.get(0),
     )
-    .map_err(err)
 }
-pub(super) fn check_revision(conn: &Connection, expected: i64) -> Result<(), String> {
-    if revision(conn)? != expected {
-        return Err("Stale storage revision; refresh the selection.".into());
+
+pub(super) fn revision(conn: &Connection) -> Result<i64, String> {
+    read_revision(conn).map_err(err)
+}
+
+pub(super) fn check_analysis_revision(conn: &Connection, expected: i64) -> Result<(), AnalysisReadError> {
+    if read_revision(conn)? != expected {
+        return Err(AnalysisReadError::StaleRevision);
     }
     Ok(())
+}
+
+pub(super) fn check_revision(conn: &Connection, expected: i64) -> Result<(), String> {
+    check_analysis_revision(conn, expected).map_err(Into::into)
 }
 fn limit(limit: usize) -> Result<i64, String> {
     if !(1..=MAX_PAGE_ROWS).contains(&limit) {

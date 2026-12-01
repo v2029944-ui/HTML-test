@@ -865,12 +865,12 @@ impl Storage {
         tx.commit().map_err(err)
     }
 }
-pub(super) fn filter_check(c: &Connection, id: &str, rev: i64, kind: &str) -> Result<(), String> {
+pub(super) fn filter_check(c: &Connection, id: &str, rev: i64, kind: &str) -> Result<(), AnalysisReadError> {
     bounded(id)?;
-    let ok:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM analysis_filters WHERE id=?1 AND revision=?2 AND kind=?3 AND sealed=1)",params![id,rev,kind],|r|r.get(0)).map_err(err)?;
+    let ok:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM analysis_filters WHERE id=?1 AND revision=?2 AND kind=?3 AND sealed=1)",params![id,rev,kind],|r|r.get(0))?;
     if ok {
         Ok(())
     } else {
-        Err("Analysis filter absent, stale, unsealed, or wrong kind".into())
+        Err(AnalysisReadError::InvalidFilter)
     }
 }

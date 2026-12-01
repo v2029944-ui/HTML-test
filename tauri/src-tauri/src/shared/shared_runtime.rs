@@ -1,6 +1,6 @@
 //! One checked-out data workspace per desktop process. Network files are transport only.
 use super::shared_folder::{self, Checkout, Publication};
-use super::{err, AnalysisReadControl, Config, Storage, TransferDirection, TransferPeriod, TransferPreview, TransferReceipt};
+use super::{err, AnalysisReadControl, AnalysisReadError, Config, Storage, TransferDirection, TransferPeriod, TransferPreview, TransferReceipt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -631,15 +631,15 @@ impl Runtime {
         &self,
         expected: Option<&str>,
         control: Option<&AnalysisReadControl>,
-        action: impl FnOnce(&Storage) -> Result<T, String>,
-    ) -> Result<T, String> {
+        action: impl FnOnce(&Storage) -> Result<T, AnalysisReadError>,
+    ) -> Result<T, AnalysisReadError> {
         let _action = WorkspaceAction::enter(self)?;
         loop {
             let state = match control {
                 Some(control) => control.wait_for_lock(|| self.state.try_read())?,
                 None => self.state.read().map_err(err)?,
             };
-            Self::checked_workspace(&state, expected)?;
+            Self::checked_workspace(&state, expected).map_err(|_| AnalysisReadError::WorkspaceChanged)?;
             if state.selection.folder.is_none() {
                 return action(&state.personal);
             }
@@ -654,7 +654,7 @@ impl Runtime {
                 Some(control) => control.wait_for_lock(|| self.state.try_write())?,
                 None => self.state.write().map_err(err)?,
             };
-            Self::checked_workspace(&state, expected)?;
+            Self::checked_workspace(&state, expected).map_err(|_| AnalysisReadError::WorkspaceChanged)?;
             if !Self::can_read_cached(&state) {
                 self.latest(&mut state)?;
             }
@@ -668,7 +668,8 @@ impl Runtime {
         action: impl FnOnce(&Storage) -> Result<T, String>,
     ) -> Result<T, String> {
         if access == Access::CachedRead {
-            return self.execute_cached_read(workspace_token, None, action);
+            return self.execute_cached_read(workspace_token, None, |store| Ok(action(store)?))
+                .map_err(Into::into);
         }
         let _action = WorkspaceAction::enter(self)?;
         let mut state = self.state.write().map_err(err)?;

@@ -111,9 +111,7 @@ fn temporary_summary_reads_during_a_main_writer_without_committing_main() {
         })
     };
     assert_eq!(run(revision).unwrap().total.count, Some(12.));
-    assert!(run(revision + 1)
-        .unwrap_err()
-        .contains("Stale storage revision"));
+    assert_eq!(run(revision + 1).unwrap_err(), AnalysisReadError::StaleRevision);
     write.rollback().unwrap();
     assert_eq!(run(revision).unwrap().total.count, Some(12.));
     assert_eq!(data_version(), before);
@@ -152,7 +150,7 @@ fn concurrent_requests_keep_their_own_temporary_filter_on_a_reused_session() {
                                 range_summary(&tx, scope, 1).unwrap().total.count,
                                 Some(count)
                             );
-                            Ok(())
+                            Ok::<_, String>(())
                         },
                     )
                     .unwrap();

@@ -240,6 +240,75 @@ fn oversized_and_failed_reads_do_not_replace_the_previous_snapshot() {
 }
 
 #[test]
+fn snapshot_read_errors_keep_their_codes_from_sqlite_to_ipc() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let revision = prepare(&store, &fixture());
+    let mut scope = scope(&store, revision, "day", &["A"], None);
+    let range = query("2024-02-28", "2024-02-29");
+    let analysis = store.analysis();
+
+    let stale = analysis.analysis_range_summary(revision + 1, &scope, &range).unwrap_err();
+    assert_eq!(stale, AnalysisReadError::StaleRevision);
+    assert_eq!(json!(stale)["code"], "stale_revision");
+
+    scope.organizations = "unavailable".into();
+    let filter = analysis.analysis_range_summary(revision, &scope, &range).unwrap_err();
+    assert_eq!(filter, AnalysisReadError::InvalidFilter);
+    assert_eq!(json!(filter)["code"], "invalid_filter");
+
+    // Rollback mode makes an exclusive connection lock observable to a real
+    // reader. The application database above continues to use WAL.
+    let path = dir.path().join("busy.sqlite3");
+    let writer = Connection::open(&path).unwrap();
+    writer.execute_batch("CREATE TABLE storage_revision(singleton, revision);
+        INSERT INTO storage_revision VALUES(1, 1); BEGIN EXCLUSIVE;").unwrap();
+    let reader = Connection::open(&path).unwrap();
+    reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let busy = crate::storage::read_model::check_analysis_revision(&reader, 1).unwrap_err();
+    assert_eq!(busy, AnalysisReadError::Busy);
+    assert_eq!(json!(busy)["code"], "busy");
+}
+
+#[test]
+fn identical_snapshot_requests_read_in_parallel() {
+    use std::{sync::mpsc, time::Duration};
+
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let revision = prepare(&store, &fixture());
+    let scope = scope(&store, revision, "day", &["A"], None);
+    let range = query("2024-02-28", "2024-02-29");
+    let (results, finished) = mpsc::channel();
+
+    std::thread::scope(|threads| {
+        let (release, wait) = mpsc::channel();
+        let (ready, entered) = mpsc::channel();
+        let store = &store;
+        let scope = &scope;
+        let range = &range;
+        threads.spawn(move || {
+            store.analysis().with_range_snapshot(revision, scope, range, |tx| -> Result<(), String> {
+                ready.send(json!(range_summary(tx, scope, 1)?)).unwrap();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            }).unwrap();
+        });
+        let first = entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        threads.spawn(move || {
+            let second = store.analysis_range_summary(revision, scope, range).unwrap();
+            results.send(json!(second)).unwrap();
+        });
+        let second = finished.recv_timeout(Duration::from_secs(3));
+        release.send(()).unwrap();
+        assert_eq!(first, second.expect("second reader must finish while first holds its slot"));
+    });
+    let diagnostics = json!(store.analysis_cache_diagnostics());
+    assert_eq!(diagnostics["snapshot"]["misses"], 2);
+    assert_eq!(diagnostics["snapshot"]["queuedReads"], 0);
+}
+
+#[test]
 fn queued_snapshot_can_be_cancelled_before_the_connection_is_released() {
     use std::{sync::mpsc, time::{Duration, Instant}};
 
@@ -252,7 +321,7 @@ fn queued_snapshot_can_be_cancelled_before_the_connection_is_released() {
     let (done, result) = mpsc::channel();
 
     std::thread::scope(|threads| {
-        let held = store.connect_analysis_snapshot(None).unwrap();
+        let held = [store.connect_analysis_snapshot(None).unwrap(), store.connect_analysis_snapshot(None).unwrap()];
         threads.spawn(|| {
             done.send(store.analysis().with_read_control(Some(&control))
                 .analysis_range_summary(revision, &scope, &range)).unwrap();
@@ -264,7 +333,7 @@ fn queued_snapshot_can_be_cancelled_before_the_connection_is_released() {
         }
         control.cancel();
         let error = result.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_err();
-        assert!(error.contains("отменено"), "{error}");
+        assert_eq!(error, AnalysisReadError::Cancelled);
         drop(held);
     });
 

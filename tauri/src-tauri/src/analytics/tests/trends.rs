@@ -264,7 +264,7 @@ fn cancelled_work_timeline_batch_can_be_retried() {
     let error = store.analysis_work_timelines_cancellable(
         revision, &selected, &range, None, &keys, None, &cancelled,
     ).unwrap_err();
-    assert!(error.contains("отменено"), "{error}");
+    assert_eq!(error, AnalysisReadError::Cancelled);
 
     let cancelled = AnalysisReadControl::default();
     let rows = store.analysis_work_timelines_cancellable(

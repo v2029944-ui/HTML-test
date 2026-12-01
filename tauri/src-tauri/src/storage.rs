@@ -23,6 +23,10 @@ pub use management_job::ManagementJob;
 #[path = "management/management_tree.rs"]
 mod management_tree;
 
+#[path = "analytics/read_error.rs"]
+mod analysis_read_error;
+pub use analysis_read_error::AnalysisReadError;
+
 #[path = "analytics/analytics.rs"]
 mod analytics;
 pub use analytics::*;

@@ -291,8 +291,8 @@ impl Analytics<'_> {
         expected: i64,
         s: &AnalysisScope,
         q: &RangeQuery,
-    ) -> Result<RangeSummary, String> {
-        self.with_range_snapshot(expected, s, q, |tx| range_summary(tx, s, 1))
+    ) -> Result<RangeSummary, AnalysisReadError> {
+        self.with_range_snapshot(expected, s, q, |tx| Ok(range_summary(tx, s, 1)?))
     }
     pub(crate) fn analysis_range_page(
         &self,
@@ -343,30 +343,30 @@ impl Analytics<'_> {
         q: &RangeQuery,
         after: Option<&str>,
         size: usize,
-    ) -> Result<Vec<OrganizationSummary>, String> {
+    ) -> Result<Vec<OrganizationSummary>, AnalysisReadError> {
         let n = cap(size)?;
         if let Some(a) = after {
             bounded(a)?;
         }
         self.with_range_snapshot(expected, s, q, |tx| {
-            let mut stmt=tx.prepare("SELECT f.item,(SELECT COUNT(*) FROM temp.an_missing m WHERE slot=1 AND m.org=f.item),COALESCE(SUM(v.count),0),CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,SUM(v.known_amount),SUM(v.paired_count),CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN MIN(v.source_work) END FROM analysis_filter_items f LEFT JOIN temp.an_values v ON v.slot=1 AND v.org=f.item WHERE f.id=?1 AND (?2 IS NULL OR f.item>?2) GROUP BY f.item ORDER BY f.item LIMIT ?3").map_err(err)?;
+            let mut stmt=tx.prepare("SELECT f.item,(SELECT COUNT(*) FROM temp.an_missing m WHERE slot=1 AND m.org=f.item),COALESCE(SUM(v.count),0),CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,SUM(v.known_amount),SUM(v.paired_count),CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN MIN(v.source_work) END FROM analysis_filter_items f LEFT JOIN temp.an_values v ON v.slot=1 AND v.org=f.item WHERE f.id=?1 AND (?2 IS NULL OR f.item>?2) GROUP BY f.item ORDER BY f.item LIMIT ?3")?;
             let mut rows = stmt
                 .query(params![s.organizations, after, n])
-                .map_err(err)?;
+                ?;
             let periods = count_sql(&tx, "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1")?;
             let mut out = Vec::new();
-            while let Some(r) = rows.next().map_err(err)? {
-                let missing: i64 = r.get(1).map_err(err)?;
-                let amount: Option<f64> = r.get(3).map_err(err)?;
+            while let Some(r) = rows.next()? {
+                let missing: i64 = r.get(1)?;
+                let amount: Option<f64> = r.get(3)?;
                 out.push(OrganizationSummary {
-                    org: r.get(0).map_err(err)?,
-                    average_source_work: r.get(6).map_err(err)?,
+                    org: r.get(0)?,
+                    average_source_work: r.get(6)?,
                     complete: missing == 0,
                     missing,
                     amount_missing_rows: amount.is_none(),
-                    total: totals(r.get(2).map_err(err)?, amount, missing == 0)?,
-                    available_total: paired_observed_totals(r.get(2).map_err(err)?, amount,
-                        r.get(4).map_err(err)?, r.get(5).map_err(err)?, missing < periods)?,
+                    total: totals(r.get(2)?, amount, missing == 0)?,
+                    available_total: paired_observed_totals(r.get(2)?, amount,
+                        r.get(4)?, r.get(5)?, missing < periods)?,
                 })
             }
             Ok(out)
@@ -443,7 +443,7 @@ impl Storage {
         s: &AnalysisScope,
         q: &RangeQuery,
     ) -> Result<RangeSummary, String> {
-        self.analysis().analysis_range_summary(expected, s, q)
+        self.analysis().analysis_range_summary(expected, s, q).map_err(Into::into)
     }
 
     pub fn analysis_range_page(
@@ -477,7 +477,7 @@ impl Storage {
         after: Option<&str>,
         size: usize,
     ) -> Result<Vec<OrganizationSummary>, String> {
-        self.analysis().analysis_organization_page(expected, s, q, after, size)
+        self.analysis().analysis_organization_page(expected, s, q, after, size).map_err(Into::into)
     }
 
     pub fn analysis_issue_page(

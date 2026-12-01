@@ -144,13 +144,13 @@ fn within_budget(
 }
 
 impl Analytics<'_> {
-    pub(super) fn with_range_snapshot<T>(
+    pub(super) fn with_range_snapshot<T, E: From<AnalysisReadError> + From<String>>(
         &self,
         revision: i64,
         scope: &AnalysisScope,
         range: &RangeQuery,
-        read: impl FnOnce(&Connection) -> Result<T, String>,
-    ) -> Result<T, String> {
+        read: impl FnOnce(&Connection) -> Result<T, E>,
+    ) -> Result<T, E> {
         self.with_cached_snapshot(
             revision,
             scope,
@@ -164,30 +164,30 @@ impl Analytics<'_> {
         )
     }
 
-    pub(super) fn with_cached_snapshot<T>(
+    pub(super) fn with_cached_snapshot<T, E: From<AnalysisReadError> + From<String>>(
         &self,
         revision: i64,
         scope: &AnalysisScope,
         parameters: Value,
         size: SnapshotSize,
         prepare: impl FnOnce(&Connection) -> Result<(), String>,
-        read: impl FnOnce(&Connection) -> Result<T, String>,
-    ) -> Result<T, String> {
+        read: impl FnOnce(&Connection) -> Result<T, E>,
+    ) -> Result<T, E> {
         let mut connection = self.database.connect_snapshot(self.control)?;
         let metrics = connection.metrics();
-        let mut tx = connection.transaction().map_err(err)?;
+        let mut tx = connection.transaction().map_err(AnalysisReadError::from)?;
         // Pin the main SQLite read before reading data_version and filter rows.
-        check_revision(&tx, revision)?;
+        super::super::read_model::check_analysis_revision(&tx, revision)?;
         filter_check(&tx, &scope.organizations, revision, "organizations")?;
         if let Some(id) = &scope.names {
             filter_check(&tx, id, revision, "names")?;
         }
         let schema: i64 = tx
             .pragma_query_value(Some("main"), "user_version", |row| row.get(0))
-            .map_err(err)?;
+            .map_err(AnalysisReadError::from)?;
         let version: i64 = tx
             .pragma_query_value(Some("main"), "data_version", |row| row.get(0))
-            .map_err(err)?;
+            .map_err(AnalysisReadError::from)?;
         let identity =
             analysis_presentation::fingerprint(&tx, revision, scope, json!([schema, version]))?;
         let preparation = format!(
@@ -200,7 +200,7 @@ impl Analytics<'_> {
                 [],
                 |row| row.get(0),
             )
-            .map_err(err)?;
+            .map_err(AnalysisReadError::from)?;
         let previous: Option<(String, String, bool)> = if exists {
             tx.query_row(
                 "SELECT scope,preparation,range_slots FROM temp.an_snapshot_memo",
@@ -208,7 +208,7 @@ impl Analytics<'_> {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
-            .map_err(err)?
+            .map_err(AnalysisReadError::from)?
         } else {
             None
         };
@@ -231,7 +231,7 @@ impl Analytics<'_> {
                 workspace(&tx, revision, scope)?;
             }
             if size.range_slots && !retain_ranges {
-                tx.execute_batch("CREATE TEMP TABLE an_snapshot_ranges(slot INTEGER PRIMARY KEY, first TEXT NOT NULL, last TEXT NOT NULL);").map_err(err)?;
+                tx.execute_batch("CREATE TEMP TABLE an_snapshot_ranges(slot INTEGER PRIMARY KEY, first TEXT NOT NULL, last TEXT NOT NULL);").map_err(AnalysisReadError::from)?;
             }
             prepare(&tx)?;
         }
@@ -243,21 +243,21 @@ impl Analytics<'_> {
         // The read phase may use extra TEMP tables. Roll those back so only
         // the validated preparation becomes visible to subsequent requests.
         let result = {
-            let stage = tx.savepoint().map_err(err)?;
+            let stage = tx.savepoint().map_err(AnalysisReadError::from)?;
             let value = read(&stage)?;
-            stage.finish().map_err(err)?;
+            stage.finish().map_err(AnalysisReadError::from)?;
             value
         };
         if ready {
-            tx.commit().map_err(err)?;
+            tx.commit().map_err(AnalysisReadError::from)?;
         } else {
             tx.execute_batch("CREATE TEMP TABLE an_snapshot_memo(scope TEXT NOT NULL,preparation TEXT NOT NULL,range_slots INTEGER NOT NULL);")
-                .map_err(err)?;
+                .map_err(AnalysisReadError::from)?;
             tx.execute(
                 "INSERT INTO temp.an_snapshot_memo VALUES(?1,?2,?3)",
                 params![identity, preparation, size.range_slots],
             )
-            .map_err(err)?;
+            .map_err(AnalysisReadError::from)?;
             metrics.finish_preparation(tx)?;
         }
         Ok(result)

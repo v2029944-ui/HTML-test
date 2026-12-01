@@ -282,7 +282,7 @@ impl Analytics<'_> {
         &self,
         q: &ReferenceChangesRequest,
         scope: &AnalysisScope,
-    ) -> Result<ReferenceChangesPage, String> {
+    ) -> Result<ReferenceChangesPage, AnalysisReadError> {
         self.with_cached_snapshot(
             q.revision, scope,
             json!(["reference-changes", q.from, q.to, q.base_from, q.base_to,
@@ -290,8 +290,8 @@ impl Analytics<'_> {
             super::snapshot_cache::SnapshotSize::range("SELECT COUNT(DISTINCT name) FROM temp.ref_values"),
             |tx| prepare_reference(tx, q, scope),
             |tx| {
-                let counts=tx.query_row("SELECT coalesce(sum(kind='up'),0),coalesce(sum(kind='down'),0),coalesce(sum(kind='new'),0),coalesce(sum(kind='gone'),0) FROM ref_changes",[],|r|Ok(ReferenceChangeCounts {up:r.get(0)?,down:r.get(1)?,new:r.get(2)?,gone:r.get(3)?})).map_err(err)?;
-                let leader=tx.query_row("SELECT name,org,before,after,delta,percent FROM ref_changes WHERE delta IS NOT NULL ORDER BY abs(delta) DESC,name COLLATE classic_ru,org COLLATE classic_ru,name,org LIMIT 1",[],change_row).optional().map_err(err)?;
+                let counts=tx.query_row("SELECT coalesce(sum(kind='up'),0),coalesce(sum(kind='down'),0),coalesce(sum(kind='new'),0),coalesce(sum(kind='gone'),0) FROM ref_changes",[],|r|Ok(ReferenceChangeCounts {up:r.get(0)?,down:r.get(1)?,new:r.get(2)?,gone:r.get(3)?}))?;
+                let leader=tx.query_row("SELECT name,org,before,after,delta,percent FROM ref_changes WHERE delta IS NOT NULL ORDER BY abs(delta) DESC,name COLLATE classic_ru,org COLLATE classic_ru,name,org LIMIT 1",[],change_row).optional()?;
                 let comparable=comparable_organizations(&tx,scope)?;
                 let search=analysis_presentation::normalized(&q.search);
                 let (total,searched,significant)=tx.query_row(
@@ -299,8 +299,8 @@ impl Analytics<'_> {
                             count(*), count(*) FILTER (WHERE kind<>'')
                      FROM ref_changes WHERE ?2='' OR instr(classic_normalized(name),?2)>0"),
                     params![q.kind,search],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
-                ).map_err(err)?;
-                let rows=tx.prepare(&(filtered_rows_sql(q)+" LIMIT ?3 OFFSET ?4")).map_err(err)?.query_map(params![q.kind,search,REFERENCE_CHANGES_PAGE_SIZE,i64::from(q.page)*REFERENCE_CHANGES_PAGE_SIZE],change_row).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
+                )?;
+                let rows=tx.prepare(&(filtered_rows_sql(q)+" LIMIT ?3 OFFSET ?4"))?.query_map(params![q.kind,search,REFERENCE_CHANGES_PAGE_SIZE,i64::from(q.page)*REFERENCE_CHANGES_PAGE_SIZE],change_row)?.collect::<Result<Vec<_>,_>>()?;
                 Ok(ReferenceChangesPage {rows,total,searched,significant,counts,leader,comparable,partial_fallback:q.kind=="significant"&&total>significant})
             },
         )
@@ -434,11 +434,11 @@ impl Analytics<'_> {
 }
 
 impl Storage {
-    pub(crate) fn with_reference_analysis<T>(
+    pub(crate) fn with_reference_analysis<T, E: From<String>>(
         &self,
         q: &ReferenceChangesRequest,
-        run: impl FnOnce(&Analytics<'_>, &AnalysisScope) -> Result<T, String>,
-    ) -> Result<T, String> {
+        run: impl FnOnce(&Analytics<'_>, &AnalysisScope) -> Result<T, E>,
+    ) -> Result<T, E> {
         q.validate()?;
         self.with_temporary_analysis_scope(q.revision, &q.report_type, &q.organizations, &[], run)
     }
@@ -470,7 +470,7 @@ impl Storage {
         &self,
         q: &ReferenceChangesRequest,
     ) -> Result<ReferenceChangesPage, String> {
-        self.with_persistent_reference_scope(q, |scope| self.analysis().reference_changes(q, scope))
+        self.with_persistent_reference_scope(q, |scope| Ok(self.analysis().reference_changes(q, scope)?))
     }
 
     /// Print all matching rows from one snapshot without sending an unbounded IPC response.

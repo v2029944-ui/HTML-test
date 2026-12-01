@@ -1,6 +1,6 @@
 //! Bounded IPC adapters for the canonical interface. Domain methods retain
 //! revision checks, streaming, transaction and source-integrity ownership.
-use crate::native_analysis_queries::{cancellable_read, AnalysisReadFailure};
+use crate::native_analysis_queries::cancellable_read;
 use crate::{native_advanced_analysis::AdvancedRequest, storage::*};
 use std::path::Path;
 use tauri::{ipc::JavaScriptChannelId, AppHandle, Webview};
@@ -112,7 +112,7 @@ pub async fn unified_changes_page(
     page_index: Option<usize>,
     workspace_token: Option<String>,
     control: Option<JavaScriptChannelId>,
-) -> Result<UnifiedChangesPage, AnalysisReadFailure> {
+) -> Result<UnifiedChangesPage, AnalysisReadError> {
     cancellable_read(app, webview, control, workspace_token, move |routed_storage, control| {
         if page_index.is_some() && after.is_some() {
             return Err("Do not combine a cursor and a page index".into());
