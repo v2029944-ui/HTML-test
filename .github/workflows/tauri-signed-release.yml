@@ -100,10 +100,12 @@ jobs:
              gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
             echo "::error::Existing version/tag cannot be reused"; exit 1
           fi
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" |
-            jq -e '[.workflow_runs[] | select(.name == "Tauri 2 Windows (experimental)" and .event == "push" and .head_branch == "main" and .conclusion == "success")] | length > 0' >/dev/null ||
-            { echo "::error::No successful Windows CI for this main commit"; exit 1; }
-          echo "Approved $tag on verified commit $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          verification_url="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tauri-windows.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success&per_page=100" |
+            jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              first(.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .event == "push"
+                and .head_repository.full_name == $repo and .status == "completed" and .conclusion == "success")) | .html_url'
+          )" || { echo "::error::No successful Windows CI for this main commit"; exit 1; }
+          echo "Approved $tag on verified commit $GITHUB_SHA ([Windows CI]($verification_url))" >> "$GITHUB_STEP_SUMMARY"
 
   build-and-publish:
     needs: signing-ready
@@ -119,50 +121,27 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
-      - uses: dtolnay/rust-toolchain@stable
+          node-version: '24.22.3'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: 'tauri/src-tauri -> target'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - name: Install Tauri CLI
         shell: pwsh
         run: |
-          npm install --prefix tauri --no-audit --no-fund --include=optional
+          npm ci --prefix tauri --no-audit --no-fund --include=optional
           if ($LASTEXITCODE -ne 0) { throw 'Tauri CLI installation failed' }
-          $cliVersion = (Get-Content 'tauri/node_modules/@tauri-apps/cli/package.json' -Raw | ConvertFrom-Json).version
-          if (-not (Test-Path 'tauri/node_modules/@tauri-apps/cli-win32-x64-msvc/package.json')) {
-            npm install --prefix tauri --no-save --no-package-lock --no-audit --no-fund "@tauri-apps/cli-win32-x64-msvc@$cliVersion"
-            if ($LASTEXITCODE -ne 0) { throw 'Tauri Windows native CLI installation failed' }
-          }
-          node -e "require('./tauri/node_modules/@tauri-apps/cli')"
+          node -e "require('./tauri/node_modules/@tauri-apps/cli'); require('./tauri/node_modules/@tauri-apps/cli-win32-x64-msvc')"
           if ($LASTEXITCODE -ne 0) { throw 'Tauri Windows native CLI verification failed' }
-      - name: Test frontend, Rust, SQLite and recovery
-        shell: pwsh
-        run: |
-          node --test tauri/tests/*.test.cjs tests/test_*.cjs
-          if ($LASTEXITCODE -ne 0) { throw 'Node tests failed' }
-          npm --prefix tauri run prepare:frontend
-          if ($LASTEXITCODE -ne 0) { throw 'Frontend preparation failed' }
-          npm --prefix tauri run icons
-          if ($LASTEXITCODE -ne 0) { throw 'Icon generation failed' }
-          cargo test --manifest-path tauri/src-tauri/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { throw 'App Rust tests failed' }
-          cargo test --locked --manifest-path tauri/import-core/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { throw 'XLSX tests failed' }
-          cargo test --locked --manifest-path tauri/storage-core/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { throw 'SQLite tests failed' }
-          python -m unittest discover -s tests -p test_sqlite_restore_copy.py -v
-          if ($LASTEXITCODE -ne 0) { throw 'Recovery test failed' }
       - name: Sign release with the existing key
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           ANALIZ_UPDATER_PUBLIC_KEY: ${{ secrets.ANALIZ_UPDATER_PUBLIC_KEY }}
         run: npm --prefix tauri run build:signed:windows
-      - name: Check signature key identity and preserve distributable installer
+      - name: Verify the signed installer and update manifest
         shell: pwsh
         env:
           ANALIZ_UPDATER_PUBLIC_KEY: ${{ secrets.ANALIZ_UPDATER_PUBLIC_KEY }}
@@ -176,12 +155,19 @@ jobs:
           @'
           const fs = require('node:fs');
           const crypto = require('node:crypto');
+          const path = require('node:path');
           const exe = process.argv[2];
+          const signature = fs.readFileSync(exe + '.sig', 'utf8').trim();
+          const version = process.env.EXPECTED_VERSION;
+          const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(exe), 'tauri-latest.json'), 'utf8'));
+          const expectedUrl = 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/releases/download/tauri-v' + version + '/' + path.basename(exe);
+          const windows = manifest.platforms?.['windows-x86_64'];
+          if (manifest.version !== version || windows?.url !== expectedUrl || windows?.signature !== signature) throw Error('Update manifest differs from the signed installer');
           const unpack = text => text.startsWith('untrusted comment:') ? text : Buffer.from(text, 'base64').toString('utf8');
           const publicText = process.env.ANALIZ_UPDATER_PUBLIC_KEY.trim();
           const raw = Buffer.from(publicText, 'base64');
           const key = raw.length === 42 ? raw : Buffer.from(unpack(publicText).trim().split(/\r?\n/)[1], 'base64');
-          const sig = Buffer.from(unpack(fs.readFileSync(exe + '.sig', 'utf8').trim()).trim().split(/\r?\n/)[1], 'base64');
+          const sig = Buffer.from(unpack(signature).trim().split(/\r?\n/)[1], 'base64');
           const alg = sig.subarray(0, 2).toString();
           if (key.length !== 42 || sig.length !== 74 || !['ED','Ed'].includes(alg) || !key.subarray(2,10).equals(sig.subarray(2,10))) throw Error('Invalid updater signature');
           const bytes = fs.readFileSync(exe);
@@ -190,70 +176,21 @@ jobs:
           if (!crypto.verify(null,payload,{key:der,format:'der',type:'spki'},sig.subarray(10))) throw Error('Invalid installer signature');
           '@ | node - $exe
           if ($LASTEXITCODE -ne 0) { throw 'Signed installer verification failed' }
-          New-Item -ItemType Directory -Force 'tauri/test-artifacts' | Out-Null
-          Copy-Item $exe 'tauri/test-artifacts/setup.exe'
-          Copy-Item "$exe.sig" 'tauri/test-artifacts/setup.exe.sig'
-      - name: Build isolated non-distributable WebView2 test installer
-        id: gui_smoke_build
-        shell: pwsh
-        run: |
-          Push-Location tauri
-          try {
-            npx tauri build --config tests/ci-webview2.json --features ci-webview2
-            if ($LASTEXITCODE -ne 0) { throw 'WebView2 test build failed' }
-          } finally { Pop-Location }
-      - name: Prepare installed GUI test dependencies
-        id: gui_smoke_dependencies
-        if: ${{ !cancelled() && steps.gui_smoke_build.outcome == 'success' }}
+      - name: Install and launch the signed Windows installer
         env:
-          PYTHONIOENCODING: utf-8
-        shell: pwsh
-        run: |
-          python -m pip install playwright==1.62.0
-          if ($LASTEXITCODE -ne 0) { throw 'Playwright install failed' }
-      - name: Test installed GUI helpers
-        if: ${{ !cancelled() && steps.gui_smoke_dependencies.outcome == 'success' }}
-        env:
-          PYTHONIOENCODING: utf-8
-        shell: pwsh
-        run: |
-          python -m unittest discover -s tauri/tests -p 'test_reference_*.py' -v
-          if ($LASTEXITCODE -ne 0) { throw 'Native GUI helper tests failed' }
-      - name: Test two installed clients through a real temporary SMB share
-        id: shared_gui_smoke
-        if: ${{ !cancelled() && steps.gui_smoke_build.outcome == 'success' && steps.gui_smoke_dependencies.outcome == 'success' }}
-        env:
-          PYTHONIOENCODING: utf-8
-        shell: pwsh
-        run: |
-          python tauri/tests/windows_shared_smoke.py
-          if ($LASTEXITCODE -ne 0) { throw 'Installed independent SMB clients failed' }
-      - name: Retain installed shared-workspace diagnostics
-        if: ${{ always() && steps.gui_smoke_build.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: Tauri-signed-shared-workspace-tests
-          path: |
-            tauri/test-artifacts/shared-smb-*.png
-            tauri/test-artifacts/shared-smb-*.json
-            tauri/test-artifacts/shared-smb-error.txt
-            tauri/test-artifacts/native-file-dialogs-inventory-shared-smb-*.json
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Test installed app through real WebView2
-        if: ${{ !cancelled() && steps.gui_smoke_build.outcome == 'success' && steps.gui_smoke_dependencies.outcome == 'success' }}
-        env:
-          PYTHONIOENCODING: utf-8
+          EXPECTED_VERSION: ${{ inputs.version }}
           REFERENCE_HEAD_SHA: ${{ github.sha }}
-        shell: pwsh
+        shell: powershell
         run: |
-          python tauri/tests/windows_smoke.py
-          if ($LASTEXITCODE -ne 0) { throw 'Installed GUI test failed' }
+          $exe = "tauri/release/tauri-v$env:EXPECTED_VERSION/Analiz-rabot-Tauri-Windows-x64-setup.exe"
+          .\tauri\tests\windows_icon.ps1 -Candidate $exe -OutputDirectory tauri/test-artifacts -LaunchOnly
       - name: Retain signed artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Tauri-signed-Windows
-          path: tauri/release/tauri-v*/*
+          path: |
+            tauri/release/tauri-v*/*
+            tauri/test-artifacts/reference-windows-icons.json
           if-no-files-found: error
           retention-days: 14
       - name: Publish signed GitHub Release and advance updater channel
