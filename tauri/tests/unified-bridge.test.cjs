@@ -1,11 +1,40 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-const {execFileSync}=require('node:child_process');
+const {execFileSync,spawnSync}=require('node:child_process');
+const {tmpdir}=require('node:os');
 
 test('name options IPC declarations match Rust and type-check bridge calls',()=>{
  const cwd=path.resolve(__dirname,'..');
  execFileSync(process.execPath,['check-ipc.cjs'],{cwd});
  execFileSync(process.execPath,[require.resolve('typescript/bin/tsc'),'--project','tsconfig.ipc.json'],{cwd});
+});
+
+test('IPC contract checks accept Windows line endings and reject changed declarations',t=>{
+ const source=path.resolve(__dirname,'..');
+ const cwd=fs.mkdtempSync(path.join(tmpdir(),'analiz-ipc-'));
+ t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
+ const declaration='ipc-name-options.d.ts';
+ for(const file of [
+  'check-ipc.cjs',
+  declaration,
+  'src-tauri/src/commands/unified_commands.rs',
+  'src-tauri/src/analytics/presentation/unified_analytics.rs'
+ ]){
+  const destination=path.join(cwd,file);
+  fs.mkdirSync(path.dirname(destination),{recursive:true});
+  const contents=fs.readFileSync(path.join(source,file),'utf8');
+  fs.writeFileSync(destination,contents.replace(/\r?\n/g,'\r\n'));
+ }
+ const run=()=>spawnSync(process.execPath,['check-ipc.cjs'],{cwd,encoding:'utf8'});
+ const windows=run();
+ assert.equal(windows.status,0,windows.stderr);
+
+ const output=path.join(cwd,declaration);
+ const contents=fs.readFileSync(output,'utf8');
+ fs.writeFileSync(output,contents.replace('revision: number;','revision: string;'));
+ const stale=run();
+ assert.equal(stale.status,1);
+ assert.match(stale.stderr,/IPC contract changed/);
 });
 
 function mount(handle=async()=>({ok:true})){const calls=[],events=[];const window={__TAURI__:{core:{invoke:async(command,args)=>{calls.push({command,args});return handle(command,args);}},dialog:{open:async()=>null,save:async()=>null}},dispatchEvent:event=>events.push(event)};class CustomEvent{constructor(type,init){this.type=type;this.detail=init.detail;}}vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../bridge.js'),'utf8'),{window,CustomEvent});return{api:window.desktopAPI,calls,events};}

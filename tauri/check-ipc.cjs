@@ -80,6 +80,6 @@ const contract = '// Generated from Rust by npm run generate:ipc.\n\n' + declara
 
 if (process.argv.includes('--write')) {
   fs.writeFileSync(output, contract);
-} else if (fs.readFileSync(output, 'utf8') !== contract) {
+} else if (fs.readFileSync(output, 'utf8').replace(/\r\n/g, '\n') !== contract) {
   throw new Error('IPC contract changed. Run npm run generate:ipc and update affected bridge calls.');
 }
