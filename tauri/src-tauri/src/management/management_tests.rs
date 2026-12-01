@@ -754,6 +754,55 @@ fn management_concurrent_writer_and_mid_parse_cancel_never_publish_old_settings(
     assert_eq!(s.management_cleanup_sessions().unwrap(), (0, 0));
 }
 #[test]
+fn filtered_report_summary_direct_page_and_cursor_agree_on_ties() {
+    let dir = tempdir().unwrap();
+    let s = Storage::new(dir.path().into()).unwrap();
+    let mut data = management_data();
+    data["reports"] = json!([
+        {"id":"z", "type":"day", "start":"2026-11-02", "end":"2026-11-02",
+         "organizations":["A","A"], "rows":[{"organization":"A","work":"one","count":1,"amount":null}]},
+        {"id":"a", "type":"day", "start":"2026-11-02", "end":"2026-11-02",
+         "organizations":["A"], "rows":[{"organization":"A","work":"zero","count":1,"amount":0}]},
+        {"id":"b", "type":"day", "start":"2026-11-01", "end":"2026-11-01",
+         "organizations":["A"], "rows":[]},
+        {"id":"excluded-org", "type":"day", "start":"2026-11-02", "end":"2026-11-02",
+         "organizations":["B"], "rows":[]},
+        {"id":"excluded-type", "type":"month", "start":"2026-11-01", "end":"2026-11-30",
+         "organizations":["A"], "rows":[]},
+        {"id":"excluded-date", "type":"day", "start":"2026-11-03", "end":"2026-11-03",
+         "organizations":["A"], "rows":[]}
+    ]);
+    let rev = management_setup(&s, &data);
+    let filter = ManagementReportFilter {
+        report_type: Some("day".into()),
+        organization: Some("A".into()),
+        from: Some("2026-11-01".into()),
+        to: Some("2026-11-02".into()),
+    };
+    let summary = s.management_report_summary(rev, &filter).unwrap();
+    assert_eq!((summary.reports, summary.rows, summary.amount, summary.periods), (3, 2, None, 2));
+
+    let mut cursor = None;
+    for (page, (id, amount)) in [("a", Some(0.)), ("z", None), ("b", Some(0.))].into_iter().enumerate() {
+        let window = s.management_report_window(rev, &filter, page, 1).unwrap();
+        let rows = s.management_report_page(rev, &filter, cursor.as_ref(), 1).unwrap();
+        assert_eq!(window.total_rows, 3);
+        assert_eq!((window.rows[0].id.as_str(), window.rows[0].amount), (id, amount));
+        assert_eq!(rows[0].id, window.rows[0].id);
+        cursor = Some(rows[0].cursor());
+    }
+    assert!(s.management_report_page(rev, &filter, cursor.as_ref(), 1).unwrap().is_empty());
+
+    let periods = s.management_period_page(rev, &filter, None, 1).unwrap();
+    assert_eq!((periods[0].start.as_str(), periods[0].reports), ("2026-11-02", 2));
+    let remaining = s.management_period_page(rev, &filter, Some(&periods[0].start), 1).unwrap();
+    assert_eq!((remaining[0].start.as_str(), remaining[0].reports), ("2026-11-01", 1));
+
+    s.connect().unwrap().execute("DELETE FROM management_report_meta WHERE report_id='excluded-date'", []).unwrap();
+    assert!(s.management_report_window(rev, &filter, 0, 1).unwrap_err().contains("unindexed history"));
+}
+
+#[test]
 fn report_rows_window_keeps_sql_null_and_zero_distinct() {
     let dir = tempdir().unwrap();
     let storage = Storage::new(dir.path().into()).unwrap();
@@ -771,6 +820,40 @@ fn report_rows_window_keeps_sql_null_and_zero_distinct() {
     assert_eq!(second.rows[0].amount,Some(0.0));
     assert!(storage.management_report_rows_window(revision,"missing",0,1).is_err());
     assert!(storage.management_report_rows_window(revision+1,"keep",0,1).is_err());
+}
+
+#[test]
+fn report_rows_cursor_matches_direct_pages_with_sparse_row_keys() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let mut data = management_data();
+    data["reports"][0]["rows"] = json!(vec![
+        json!({"organization":"A","work":"Repeated","count":1,"amount":0}); 5
+    ]);
+    let revision = management_setup(&store, &data);
+    store.connect().unwrap().execute(
+        "UPDATE report_rows SET row_index=row_index*10+5 WHERE report_id='keep'", [],
+    ).unwrap();
+    let keys = |page: SqlPage<IndexedRow>| {
+        assert_eq!(page.total_rows, 5);
+        page.rows.into_iter().map(|row| row.row_index).collect::<Vec<_>>()
+    };
+    for (page, cursor, expected) in [
+        (1, json!({"after":15}), vec![25, 35]),
+        (2, json!({"after":35}), vec![45]),
+        (1, json!({"before":45}), vec![25, 35]),
+        (0, json!({"before":25}), vec![5, 15]),
+    ] {
+        let by_cursor = store.management_report_rows_window_with_cursor(
+            revision, "keep", page, 2, Some(serde_json::from_value(cursor).unwrap()),
+        ).unwrap();
+        let direct = store.management_report_rows_window(revision, "keep", page, 2).unwrap();
+        assert_eq!(keys(by_cursor), expected);
+        assert_eq!(keys(direct), expected);
+    }
+    assert!(store.management_report_rows_window_with_cursor(
+        revision + 1, "keep", 1, 2, Some(ManagementReportRowsCursor::After(15)),
+    ).is_err());
 }
 
 #[test]

@@ -1497,7 +1497,7 @@ mod unified_data_admin;
 pub use unified_data_admin::UnifiedReportDeletion;
 pub use reports::{
     ManagementPeriod, ManagementReport, ManagementReportCursor, ManagementReportFilter,
-    ManagementReportSummary,
+    ManagementReportRowsCursor, ManagementReportSummary,
 };
 impl Storage {
     pub fn management_group_count(&self, rev: i64, query: &str) -> Result<i64, String> {

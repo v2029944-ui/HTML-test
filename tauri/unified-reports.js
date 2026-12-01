@@ -295,7 +295,7 @@ function init(){
   const section=el('section',undefined,'report-work-rows');
   const status=el('p','','muted'),body=el('div');
   status.setAttribute('role','status');
-  let index=0,pending=false;
+  let index=0,pending=false,firstRow=null,lastRow=null;
   const previous=button('← Предыдущая',()=>load(index-1));
   const next=button('Следующая →',()=>load(index+1));
   const controls=el('div',undefined,'actions');
@@ -313,9 +313,14 @@ function init(){
    pending=true;previous.disabled=next.disabled=true;
    section.setAttribute('aria-busy','true');status.textContent='Загрузка строк…';
    try {
-    const {rows,total_rows:total}=await api.managementReportRowsWindow(rev,report.id,requested,LIMIT);
+    const args=[rev,report.id,requested,LIMIT];
+    if(requested===index+1&&Number.isSafeInteger(lastRow))args.push({after:lastRow});
+    if(requested===index-1&&Number.isSafeInteger(firstRow))args.push({before:firstRow});
+    const {rows,total_rows:total}=await api.managementReportRowsWindow(...args);
     if(!current()||!section.isConnected)return;
     index=requested;
+    firstRow=rows[0]?.row_index??null;
+    lastRow=rows.at(-1)?.row_index??null;
     body.replaceChildren();
     if(rows.length){
      page(body,'Работы выбранного отчёта',['Работа','Подразделение','Количество','Сумма','Статус'],
