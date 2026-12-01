@@ -274,10 +274,13 @@ function chartExport(scope,isCurrent,table,metrics){
  }};
 }
 async function readWorkSeries(s,rows,current){
- const series=[];
- for(let i=0;i<rows.length&&current();i+=4){
-  series.push(...await Promise.all(rows.slice(i,i+4).map(row=>api.nativeWorkTimeline(
-   s.revision,s.type,s.from,s.to,s.organizations,null,row.key,null,s.source==='daily'?s.displayType:null,s.selectedNames))));
+ if(!rows.length||!current())return [];
+ const keys=rows.map(row=>row.key);
+ const series=await api.nativeWorkTimelines(s.revision,s.type,s.from,s.to,s.organizations,keys,
+  s.source==='daily'?s.displayType:null,s.selectedNames);
+ if(!current())return [];
+ if(!Array.isArray(series)||series.length!==keys.length||series.some((item,i)=>item?.key!==keys[i])){
+  throw Error('Несовпадающий набор рядов графика.');
  }
  return series;
 }

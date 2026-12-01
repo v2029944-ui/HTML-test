@@ -282,6 +282,8 @@
       'native_analysis_compare',{revision,reportType,beforeFrom,beforeTo,from,to,organizations,selectedName,selectedNames,includeWorkLeaders},'reads'),
     nativeWorkTimeline:(revision,reportType,from,to,organizations,organization,key,selectedName=null,grouping=null,selectedNames=null)=>tracked(
       'native_analysis_work_timeline',{revision,reportType,from,to,organizations,organization,key,selectedName,grouping,selectedNames},'reads'),
+    nativeWorkTimelines:(revision,reportType,from,to,organizations,keys,grouping=null,selectedNames=null)=>tracked(
+      'native_analysis_work_timelines',{revision,reportType,from,to,organizations,keys,grouping,selectedNames},'reads'),
     nativeAnalysisRanking:(revision,reportType,from,to,organizations,organization,metric,category,selectedName=null,selectedNames=null)=>tracked(
       'native_analysis_ranking',{revision,reportType,from,to,organizations,organization,metric,category,selectedName,selectedNames},'reads'),
     nativeAnalysisOrganizations:(revision,reportType,from,to,organizations,selectedName=null,selectedNames=null)=>tracked(

@@ -525,6 +525,33 @@ pub async fn native_analysis_work_timeline(
     grouping: Option<String>,
     workspace_token: Option<String>,
 ) -> Result<storage::WorkTrendSummary, String> {
+    native_analysis_work_timelines(
+        app, revision, report_type, from, to, organizations, organization, vec![key],
+        selected_name, selected_names, grouping, workspace_token,
+    )
+    .await?
+    .pop()
+    .ok_or_else(|| "Work timeline is missing".into())
+}
+
+#[tauri::command]
+pub async fn native_analysis_work_timelines(
+    app: tauri::AppHandle,
+    revision: i64,
+    report_type: String,
+    from: String,
+    to: String,
+    organizations: Vec<String>,
+    organization: Option<String>,
+    keys: Vec<String>,
+    selected_name: Option<String>,
+    selected_names: Option<Vec<String>>,
+    grouping: Option<String>,
+    workspace_token: Option<String>,
+) -> Result<Vec<storage::WorkTrendSummary>, String> {
+    if !(1..=50).contains(&keys.len()) {
+        return Err("Select 1..=50 works or groups for timelines".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         crate::native_shared_runtime::execute(
             &app,
@@ -567,12 +594,12 @@ pub async fn native_analysis_work_timeline(
                         selected_names,
                         scope,
                         |scope| {
-                            store.analysis_work_timeline_grouped(
+                            store.analysis_work_timelines_grouped(
                                 revision,
                                 scope,
                                 &RangeQuery { from, to },
                                 organization.as_deref(),
-                                &key,
+                                &keys,
                                 grouping.as_deref(),
                             )
                         },

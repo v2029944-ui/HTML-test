@@ -502,19 +502,75 @@ impl Analytics<'_> {
         grouping: Option<&str>,
     ) -> Result<WorkTrendSummary, String> {
         key_bound(key)?;
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        org_check(&tx, s, organization)?;
-        super::workspace::fill_periods(&tx, s, q, 1)?;
+        self.with_work_timelines(expected, s, q, organization, grouping, |read| read.timeline(key))
+    }
+
+    fn analysis_work_timelines_grouped(
+        &self,
+        expected: i64,
+        s: &AnalysisScope,
+        q: &RangeQuery,
+        organization: Option<&str>,
+        keys: &[String],
+        grouping: Option<&str>,
+    ) -> Result<Vec<WorkTrendSummary>, String> {
+        if !(1..=50).contains(&keys.len()) {
+            return Err("Select 1..=50 works or groups for timelines".into());
+        }
+        for key in keys {
+            key_bound(key)?;
+        }
+        self.with_work_timelines(expected, s, q, organization, grouping, |read| {
+            keys.iter().map(|key| read.timeline(key)).collect()
+        })
+    }
+
+    fn with_work_timelines<T>(
+        &self,
+        expected: i64,
+        scope: &AnalysisScope,
+        range: &RangeQuery,
+        organization: Option<&str>,
+        grouping: Option<&str>,
+        read: impl FnOnce(&WorkTimelineQuery<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.with_snapshot(expected, scope, |connection| {
+            org_check(connection, scope, organization)?;
+            super::workspace::fill_periods(connection, scope, range, 1)?;
+            let hierarchy = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM analysis_group_nodes)", [], |row| row.get(0),
+            ).map_err(err)?;
+            let periods = connection.query_row(
+                "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1", [], |row| row.get(0),
+            ).map_err(err)?;
+            let (mode, granularity) = timeline_grouping(scope, range, grouping, periods)?;
+            let organizations = if organization.is_some() { 1 } else { selected_organization_count(connection, scope)? };
+            read(&WorkTimelineQuery {
+                connection, names: scope.names.as_deref(), organization, organizations,
+                hierarchy, mode, granularity,
+            })
+        })
+    }
+}
+
+struct WorkTimelineQuery<'a> {
+    connection: &'a Connection,
+    names: Option<&'a str>,
+    organization: Option<&'a str>,
+    organizations: i64,
+    hierarchy: bool,
+    mode: i64,
+    granularity: &'static str,
+}
+
+impl WorkTimelineQuery<'_> {
+    fn timeline(&self, key: &str) -> Result<WorkTrendSummary, String> {
+        let Self { connection: tx, names, organization, organizations, hierarchy, mode, granularity } = *self;
         // The paged picker covers globally known identities, including works
         // absent throughout this range. Resolve identity independently of its
         // activity; coverage below decides whether absence is zero or unknown.
         // A fabricated key and a key outside an explicit name selection still
         // fail instead of becoming a made-up zero-valued service.
-        let hierarchy: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM analysis_group_nodes)", [], |row| row.get(0),
-        ).map_err(err)?;
         let raw_work = key.strip_prefix("work:");
         let descriptor: Option<(String, String)> = if let Some(work) = raw_work {
             tx.query_row(
@@ -538,7 +594,7 @@ impl Analytics<'_> {
             None
         };
         let (name, kind) = descriptor.ok_or("Selected work/group not found in analysis scope")?;
-        if let Some(filter) = s.names.as_deref() {
+        if let Some(filter) = names {
             let selected: bool = tx.query_row(
                 "SELECT EXISTS(
                     SELECT 1 FROM analysis_filter_items f WHERE f.id=?1 AND
@@ -558,11 +614,6 @@ impl Analytics<'_> {
                 return Err("Selected work/group not found in analysis scope".into());
             }
         }
-        let count: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
-            [], |row| row.get(0),
-        ).map_err(err)?;
-        let (mode, granularity) = timeline_grouping(s,q,grouping,count)?;
         let sql = r#"
             WITH buckets AS (
                 SELECT CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
@@ -597,8 +648,7 @@ impl Analytics<'_> {
             LEFT JOIN aggregates a ON a.label=b.label
             ORDER BY b.label
         "#;
-        let organizations = if organization.is_some() { 1 } else { selected_organization_count(&tx, s)? };
-        let mut stmt = tx.prepare(sql).map_err(err)?;
+        let mut stmt = tx.prepare_cached(sql).map_err(err)?;
         let mut rows = stmt.query(params![mode,organization,key,hierarchy,raw_work]).map_err(err)?;
         let mut points=Vec::new();
         while let Some(row)=rows.next().map_err(err)? {
@@ -710,5 +760,18 @@ impl Storage {
         grouping: Option<&str>,
     ) -> Result<WorkTrendSummary, String> {
         self.analysis().analysis_work_timeline_grouped(expected, s, q, organization, key, grouping)
+    }
+
+    /// Read up to 50 series for the same range and revision in request order.
+    pub fn analysis_work_timelines_grouped(
+        &self,
+        expected: i64,
+        scope: &AnalysisScope,
+        range: &RangeQuery,
+        organization: Option<&str>,
+        keys: &[String],
+        grouping: Option<&str>,
+    ) -> Result<Vec<WorkTrendSummary>, String> {
+        self.analysis().analysis_work_timelines_grouped(expected, scope, range, organization, keys, grouping)
     }
 }
