@@ -1200,3 +1200,31 @@ test('report rows load lazily and render missing amounts separately from zero',a
  assert.equal(open.focused,true);
  assert.equal(calls.length,1);
 });
+
+test('report details seek from the last or first row of the visible neighboring page',async()=>{
+ const calls=[];
+ const report={id:'r1',start:'2031-02-12',end:'2031-02-12',report_type:'day',rows:101,warnings:0,organizations:1};
+ const ui=mount({
+  managementReportWindow:async()=>({rows:[report],total_rows:1}),
+  managementReportSummary:async()=>({reports:1}),
+  managementReportRowsWindow:async(...args)=>{
+   calls.push(JSON.parse(JSON.stringify(args)));
+   const offset=args[2]*50;
+   const count=Math.min(50,101-offset);
+   return {total_rows:101,rows:Array.from({length:count},(_,index)=>({
+    row_index:(offset+index)*2,work:'Work',organization:'A',count:1,amount:0
+   }))};
+  },
+ });
+ await ui.window.unifiedReports.openView('list');
+ await ui.nodes.reports.querySelectorAll('button').find(node=>node.textContent==='Открыть').click();
+ const button=label=>ui.nodes.unifiedReportRows.querySelectorAll('button').find(node=>node.textContent===label);
+ await button('Следующая →').click();
+ await button('Следующая →').click();
+ await button('← Предыдущая').click();
+ await button('← Предыдущая').click();
+ assert.deepEqual(calls,[
+  [1,'r1',0,50],[1,'r1',1,50,{after:98}],[1,'r1',2,50,{after:198}],
+  [1,'r1',1,50,{before:200}],[1,'r1',0,50,{before:100}]
+ ]);
+});
