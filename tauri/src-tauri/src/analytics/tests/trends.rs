@@ -227,6 +227,31 @@ fn work_timeline_distinguishes_confirmed_absence_from_missing_reports() {
 }
 
 #[test]
+fn work_timeline_batch_matches_single_reads_in_order_and_rejects_bad_requests() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let revision = prepare(&store, &fixture());
+    let scope = scope(&store, revision, "day", &["A", "B"], Some(&["Group", "zero"]));
+    let range = query("2024-02-01", "2024-03-31");
+    let keys = ["work:zero".into(), "group:g".into(), "work:zero".into()];
+    for (organization, grouping) in [(None, None), (Some("A"), Some("month"))] {
+        let batch = store.analysis_work_timelines_grouped(revision, &scope, &range, organization, &keys, grouping).unwrap();
+        let single = keys.iter().map(|key| {
+            store.analysis_work_timeline_grouped(revision, &scope, &range, organization, key, grouping).unwrap()
+        }).collect::<Vec<_>>();
+        assert_eq!(serde_json::to_value(batch).unwrap(), serde_json::to_value(single).unwrap());
+    }
+
+    let read = |revision, keys: &[String]| {
+        store.analysis_work_timelines_grouped(revision, &scope, &range, None, keys, None)
+    };
+    assert!(read(revision, &[]).is_err());
+    assert!(read(revision, &vec!["group:g".into(); 51]).unwrap_err().contains("1..=50"));
+    assert!(read(revision, &["group:g".into(), "work:unknown".into()]).is_err());
+    assert!(read(revision + 1, &keys).is_err());
+}
+
+#[test]
 fn work_timeline_returns_same_results_without_period_index() {
     let dir = tempdir().unwrap();
     let store = Storage::new(dir.path().into()).unwrap();

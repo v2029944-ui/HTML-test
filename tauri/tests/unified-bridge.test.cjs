@@ -44,6 +44,16 @@ test('worksheet metadata discovery is a tracked read with the original source pa
  assert.equal(m.events.at(-1).detail.reads,0);
 });
 test('unified reads retain bounded cursors and complete server filters',async()=>{const m=mount(),request={revision:7,source:'daily'},options={search:'строка',direction:'down',sort:'amountDesc'};await m.api.unifiedChangesPage(request,options,'opaque');await m.api.unifiedNameOptions(7,'Ёж','next',50);await m.api.managementReportPage(7,{organization:'А'},null,50);assert.deepEqual(JSON.parse(JSON.stringify(m.calls)),[{command:'unified_changes_page',args:{request,options,after:'opaque'}},{command:'unified_name_options',args:{revision:7,search:'Ёж',after:'next',limit:50}},{command:'unified_report_page',args:{revision:7,filter:{organization:'А'},after:null,limit:50}}]);assert.equal(m.events.at(-1).detail.reads,0);});
+
+test('work timelines send the ordered keys and scope in one read',async()=>{
+ const m=mount(),keys=['group:g','work:Шины'],selectedNames=['Ремонт','Шины'];
+ await m.api.nativeWorkTimelines(7,'day','2024-01-01','2024-01-07',['A'],keys,'week',selectedNames);
+ assert.deepEqual(JSON.parse(JSON.stringify(m.calls)),[{
+  command:'native_analysis_work_timelines',args:{revision:7,reportType:'day',from:'2024-01-01',to:'2024-01-07',
+   organizations:['A'],keys,grouping:'week',selectedNames}
+ }]);
+ assert.equal(m.events.at(-1).detail.reads,0);
+});
 test('direct pages carry absolute indices and exact server filters without invented cursors',async()=>{
  const m=mount(),request={revision:7,source:'daily'},options={search:'Работа'},before={from:'2024-01-01',to:'2024-01-31'};
  await m.api.unifiedNameOptionsAtPage(7,'Ёж',6,10);
