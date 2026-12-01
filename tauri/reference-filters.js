@@ -309,8 +309,14 @@ function chooseWorks(anchor){
  const opened=snapshot,selected=new Map(nameRows);
  let everything=allNames,rows=[],index=0,ticket=0,matchingTotal=0,hasUnselectable=false;
  const limit=50,entries=new WeakMap(),omission=make('p');
- let branchId=0;
- const current=()=>box.isConnected&&opened===snapshot;
+ let branchId=0,searchTimer=null;
+ const dialog=box.closest('dialog');
+ const current=()=>box.isConnected&&dialog?.open!==false&&opened===snapshot;
+ function cancelSearch(){
+  ++ticket;
+  if(searchTimer!==null){clearTimeout(searchTimer);searchTimer=null;}
+ }
+ dialog?.addEventListener?.('close',cancelSearch,{once:true});
  let countTicket=0;
  const update=()=>{
   const mine=++countTicket;
@@ -433,9 +439,19 @@ function chooseWorks(anchor){
    const page=!opened?{rows:[],total_rows:0}:await UI.api.unifiedWorkPickerAtPage(opened.revision,query.value.trim(),requested);
    if(mine!==ticket||!current())return;
    rows=page.rows;matchingTotal=page.total_rows;hasUnselectable=page.has_omitted_names===true;index=requested;clear.disabled=false;draw();
-  }catch(error){if(mine===ticket&&box.isConnected&&opened===snapshot){window.sqlRowScroll.reset(list);list.replaceChildren(make('p','Не удалось открыть список. '+(window.analizUserError?.(error)||error.message)));}}
+  }catch(error){if(mine===ticket&&current()){window.sqlRowScroll.reset(list);list.replaceChildren(make('p','Не удалось открыть список. '+(window.analizUserError?.(error)||error.message)));}}
  }
- query.oninput=()=>{window.sqlRowScroll.reset(list);list.replaceChildren(make('p','Загрузка…'));return load(0);};void load(0);query.focus();
+ query.oninput=()=>{
+  cancelSearch();
+  all.disabled=clear.disabled=true;
+  window.sqlRowScroll.reset(list);
+  list.replaceChildren(make('p','Загрузка…'));
+  searchTimer=setTimeout(()=>{
+   searchTimer=null;
+   if(current())void load(0);
+  },180);
+ };
+ void load(0);query.focus();
 }
 async function readBounds(snap){
  const mine=++lastTicket;
