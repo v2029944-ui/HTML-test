@@ -3,22 +3,31 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const {execFileSync,spawnSync}=require('node:child_process');
 const {tmpdir}=require('node:os');
 
-test('name options IPC declarations match Rust and type-check bridge calls',()=>{
+test('IPC declarations match Rust and type-check bridge calls',()=>{
  const cwd=path.resolve(__dirname,'..');
  execFileSync(process.execPath,['check-ipc.cjs'],{cwd});
  execFileSync(process.execPath,[require.resolve('typescript/bin/tsc'),'--project','tsconfig.ipc.json'],{cwd});
 });
 
-test('IPC contract checks accept Windows line endings and reject changed declarations',t=>{
+test('IPC checks accept Windows line endings and reject Rust or bridge contract drift',t=>{
  const source=path.resolve(__dirname,'..');
  const cwd=fs.mkdtempSync(path.join(tmpdir(),'analiz-ipc-'));
  t.after(()=>fs.rmSync(cwd,{recursive:true,force:true}));
- const declaration='ipc-name-options.d.ts';
+ const declaration='ipc-contract.d.ts';
+ const worksheets='src-tauri/src/commands/native_import.rs';
+ const indexPage='src-tauri/src/commands/native_analysis_queries.rs';
  for(const file of [
   'check-ipc.cjs',
   declaration,
   'src-tauri/src/commands/unified_commands.rs',
-  'src-tauri/src/analytics/presentation/unified_analytics.rs'
+  'src-tauri/src/analytics/presentation/unified_analytics.rs',
+  'src-tauri/src/storage.rs',
+  'src-tauri/src/main.rs',
+  worksheets,
+  indexPage,
+  'bridge.js',
+  'bridge-window.d.ts',
+  'tsconfig.ipc.json'
  ]){
   const destination=path.join(cwd,file);
   fs.mkdirSync(path.dirname(destination),{recursive:true});
@@ -29,12 +38,36 @@ test('IPC contract checks accept Windows line endings and reject changed declara
  const windows=run();
  assert.equal(windows.status,0,windows.stderr);
 
- const output=path.join(cwd,declaration);
- const contents=fs.readFileSync(output,'utf8');
- fs.writeFileSync(output,contents.replace('revision: number;','revision: string;'));
- const stale=run();
- assert.equal(stale.status,1);
- assert.match(stale.stderr,/IPC contract changed/);
+ for(const [file,before,after] of [
+  [declaration,'revision: number;','revision: string;'],
+  [worksheets,'rename="dailyWide"','rename="wideDaily"'],
+  [indexPage,'processed: usize','processed_count: usize']
+ ]){
+  const destination=path.join(cwd,file);
+  const contents=fs.readFileSync(destination,'utf8');
+  // Use wire-visible changes so the regenerated declaration must differ.
+  const changed=contents.replace(before,after);
+  assert.notEqual(changed,contents);
+  fs.writeFileSync(destination,changed);
+  const stale=run();
+  assert.equal(stale.status,1);
+  assert.match(stale.stderr,/IPC contract changed/);
+  fs.writeFileSync(destination,contents);
+ }
+
+ const bridge=path.join(cwd,'bridge.js');
+ const contents=fs.readFileSync(bridge,'utf8');
+ const withTypos=contents
+  .replace("'native_import_sheets',{source,...(rule?{rule}:{})})",
+   "'native_import_sheets',{soruce:source,...(rule?{rule}:{})}).then(sheets=>sheets[0].dailyWdie)")
+  .replace("'native_analysis_index_page',{revision,reportType,after,limit})",
+   "'native_analysis_index_page',{revision,reportTpye:reportType,after,limit}).then(page=>page.procesed)");
+ fs.writeFileSync(bridge,withTypos);
+ const invalid=spawnSync(process.execPath,[require.resolve('typescript/bin/tsc'),'--project','tsconfig.ipc.json'],{cwd,encoding:'utf8'});
+ assert.equal(invalid.status,2,invalid.stderr);
+ for(const typo of ['soruce','dailyWdie','reportTpye','procesed']){
+  assert.match(invalid.stdout,new RegExp(`Property '${typo}'|'${typo}' does not exist`));
+ }
 });
 
 function mount(handle=async()=>({ok:true})){const calls=[],events=[];const window={__TAURI__:{core:{invoke:async(command,args)=>{calls.push({command,args});return handle(command,args);}},dialog:{open:async()=>null,save:async()=>null}},dispatchEvent:event=>events.push(event)};class CustomEvent{constructor(type,init){this.type=type;this.detail=init.detail;}}vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../bridge.js'),'utf8'),{window,CustomEvent});return{api:window.desktopAPI,calls,events};}

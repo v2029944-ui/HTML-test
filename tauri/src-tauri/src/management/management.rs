@@ -1,5 +1,5 @@
 //! Bounded settings domain; deliberately not registered as Tauri commands.
-use super::management_tree::{self as tree, label};
+use super::management_tree::{self as tree, check_group_name, label};
 use super::read_model::{check_metadata_bounds, check_revision};
 use super::*;
 use fs2::FileExt;
@@ -110,7 +110,7 @@ pub struct ManagementWorkSummary {
 
 #[path = "management_groups.rs"]
 mod groups;
-use groups::{check_group_name, check_tree_group_id, unified_normalized};
+use groups::check_tree_group_id;
 pub use groups::{CatalogVariant, UnifiedManagementPage, UnifiedManagementRow};
 
 #[derive(Debug, Serialize)]
