@@ -185,8 +185,51 @@ fn shared_checkout_survives_restart_with_prepared_analytics() {
     let reader = Runtime::new(reader_root.path().to_owned()).unwrap();
     let selected = reader.status().unwrap();
     assert_eq!(selected.generation, Some(1));
+    let startup = selected.startup.as_ref().unwrap();
+    assert!(startup.verification_ms.is_finite() && startup.verification_ms >= 0.0);
+    assert!(startup.checkout_ms.is_finite() && startup.checkout_ms >= 0.0);
     assert_eq!(prepared(&reader, &selected, false), previous);
     assert_eq!(read(&reader, &selected.workspace_token)["reports"][0]["id"], "retained");
+}
+
+#[test]
+fn cached_report_window_and_summary_reuse_verification_until_the_next_generation() {
+    let (_reader_root, reader) = runtime_fixture();
+    let (_writer_root, writer) = runtime_fixture();
+    let folder = tempfile::tempdir().unwrap();
+    let peer = connect(&writer, folder.path());
+    writer.execute(Some(&peer.workspace_token), Access::Write, |store| store.save(data("first")))
+        .unwrap();
+    let selected = connect(&reader, folder.path());
+    let token = Some(selected.workspace_token.as_str());
+    let revision = reader.execute(token, Access::CachedIndex, |store| {
+        let revision = store.revision()?;
+        let headers = store.startup_report_page(revision, "day".into(), None, 20)?;
+        store.index_unified_startup_report(&headers[0], revision, &super::super::ManagementJob::new())?;
+        Ok(revision)
+    }).unwrap();
+    let filter = super::super::ManagementReportFilter::default();
+    let checked = reader.state.read().unwrap().last_read_check.unwrap();
+    let page = reader.execute_cached_read(token, None, |store| {
+        Ok(store.management_report_window(revision, &filter, 0, 50)?)
+    }).unwrap();
+    let summary = reader.execute_cached_read(token, None, |store| {
+        Ok(store.management_report_summary(revision, &filter)?)
+    }).unwrap();
+    assert_eq!(page.total_rows, 1);
+    assert_eq!(summary.reports, 1);
+    assert_eq!(reader.state.read().unwrap().last_read_check, Some(checked));
+
+    writer.execute(Some(&peer.workspace_token), Access::Write, |store| store.save(data("second")))
+        .unwrap();
+    reader.state.write().unwrap().last_read_check = checked.checked_sub(READ_CHECK_INTERVAL);
+    let error = reader.execute_cached_read(token, None, |store| {
+        Ok(store.management_report_window(revision, &filter, 0, 50)?)
+    }).err().unwrap();
+    assert_eq!(error, AnalysisReadError::WorkspaceChanged);
+    let updated = reader.status().unwrap();
+    assert_ne!(selected.workspace_token, updated.workspace_token);
+    assert_eq!(read(&reader, &updated.workspace_token)["reports"][0]["id"], "second");
 }
 
 #[test]
