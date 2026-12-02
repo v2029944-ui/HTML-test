@@ -1287,9 +1287,20 @@ def check_analytics(page, temporary, output):
     wait_for_app_state(page,'document.querySelector("#chartsContainer svg")!==null','SQLite single-period department bar chart')
     page.locator('#chartOrientation').select_option('horizontal')
     wait_for_app_state(page,'document.querySelector("#chartsContainer .horizontal-bar-scroll svg")!==null','SQLite single-period horizontal bar chart')
-    geometry=page.locator('#chartsContainer .horizontal-bar-scroll').first.evaluate(
-        'node => ({maximum:getComputedStyle(node).maxHeight, overflow:node.scrollHeight-node.clientHeight})')
-    assert geometry['maximum']=='none' and geometry['overflow']<=1,geometry
+    geometry=page.locator('#chartsContainer .horizontal-bar-scroll').first.evaluate('''async node => {
+      const style=getComputedStyle(node), axis=node.querySelector('[data-plot-axis=top] text');
+      const before=axis.getBoundingClientRect().top, original=node.scrollTop;
+      node.scrollTop=original+160;
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const result={maximum:parseFloat(style.maxHeight),height:node.clientHeight,
+        overflow:node.scrollHeight-node.clientHeight,scrolled:node.scrollTop-original,
+        axisShift:axis.getBoundingClientRect().top-before};
+      node.scrollTop=original;
+      return result;
+    }''')
+    assert geometry['maximum'] is not None and geometry['height']<=geometry['maximum']+1,geometry
+    if geometry['overflow']>1:
+        assert geometry['scrolled']>0 and abs(geometry['axisShift'])<=1,geometry
     page.locator('#chartOrientation').select_option('vertical')
     wait_for_app_state(page,'document.querySelector("#chartsContainer .horizontal-bar-scroll")===null','SQLite restored vertical bar chart')
     navigate(page,'dashboard')
