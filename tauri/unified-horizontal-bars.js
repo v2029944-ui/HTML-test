@@ -1,4 +1,4 @@
-/* Period-page horizontal bar renderer. SQL values and missing periods remain unchanged. */
+/* Horizontal bar rendering and shared desktop plot controls. */
 (function(){
 'use strict';
 const NS='http://www.w3.org/2000/svg';
@@ -19,30 +19,187 @@ function chartPager(plot,key,options){
  plot.append(host);
  window.sqlRowScroll.attach(host,{...options,footer:host,controlsOnly:true});
 }
-function chartPlot(root,svg,className='chart-plot-scroll'){
+const lineCursorControls=new WeakMap(),compactLineLayouts=new WeakMap();
+function lineCursor(svg,points,{left,step,periodCount,seriesColor,describe}){
+ compactLineLayouts.set(svg,{left,step,periodCount});
+ if(!points.length)return;
+ const byPeriod=new Map();
+ for(const point of points){
+  if(!byPeriod.has(point.index))byPeriod.set(point.index,[]);
+  byPeriod.get(point.index).push(point);
+ }
+ const marker=make('circle',{class:'chart-line-cursor',r:4,visibility:'hidden',tabindex:-1,'pointer-events':'none','aria-describedby':'chartTooltip'});
+ svg.append(marker);
+ lineCursorControls.set(svg,(wrap,notices)=>{
+  let selected=-1,keyboardPoint=null;
+  function move(point){
+   marker.setAttribute('cx',point.x);
+   marker.setAttribute('cy',point.y);
+   marker.setAttribute('fill',seriesColor(point.name));
+   marker.setAttribute('visibility','visible');
+   return describe(point,byPeriod.get(point.index));
+  }
+  function clearPointer(){
+   delete svg.dataset.chartTooltip;
+   if(keyboardPoint&&document.activeElement===marker)move(keyboardPoint);
+   else marker.setAttribute('visibility','hidden');
+  }
+  svg.addEventListener('pointermove',event=>{
+   const matrix=svg.getScreenCTM();
+   const hint=event.target.closest('[data-chart-tooltip]');
+   if(!matrix||event.clientX<wrap.getBoundingClientRect().left+left*matrix.a||
+      (hint&&hint!==svg)){clearPointer();return;}
+   const {x,y}=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
+   const candidates=byPeriod.get(Math.floor((x-left)/step))||[];
+   let closest,distance=100;
+   for(const point of candidates){
+    const delta=(x-point.x)**2+(y-point.y)**2;
+    if(delta<distance){closest=point;distance=delta;}
+   }
+   if(closest)svg.dataset.chartTooltip=move(closest);else clearPointer();
+  });
+  svg.addEventListener('pointerleave',clearPointer);
+  marker.addEventListener('blur',clearPointer);
+  wrap.addEventListener('keydown',event=>{
+   const notice=notices.indexOf(event.target);
+   if(event.target!==wrap&&event.target!==marker&&notice<0)return;
+   const next=nextChartPoint(event.key,event.target===marker?selected:notice,notices.length+points.length);
+   if(next===null)return;
+   event.preventDefault();
+   if(next<notices.length){notices[next].focus();return;}
+   selected=next;keyboardPoint=points[next-notices.length];
+   delete svg.dataset.chartTooltip;
+   marker.dataset.chartTooltip=move(keyboardPoint);
+   marker.setAttribute('aria-label',marker.dataset.chartTooltip);
+   marker.focus({preventScroll:true});
+   marker.scrollIntoView({block:'nearest',inline:'nearest'});
+   requestAnimationFrame(()=>{
+    if(document.activeElement===marker)marker.dispatchEvent(new CustomEvent('chart-point-focus',{bubbles:true,detail:marker}));
+   });
+  });
+ });
+}
+function nextChartPoint(key,index,total){
+ if(key==='Home')return 0;
+ if(key==='End')return total-1;
+ const forward=key==='ArrowRight'||key==='ArrowDown',backward=key==='ArrowLeft'||key==='ArrowUp';
+ if(!forward&&!backward)return null;
+ if(index<0)return forward?0:total-1;
+ return Math.max(0,Math.min(total-1,index+(forward?1:-1)));
+}
+function chartPlot(root,svg,className='chart-plot-scroll',left=0,top=0){
  const wrap=document.createElement('div');
  wrap.className=className;
  wrap.tabIndex=0;
  wrap.setAttribute('role','region');
  const marks=Array.from(svg.querySelectorAll('[data-chart-tooltip][tabindex]'));
- wrap.setAttribute('aria-label',marks.length?'Область графика. Для выбора точки используйте стрелки, Home и End.':'Область графика');
+ const compactCursor=lineCursorControls.get(svg);
+ wrap.setAttribute('aria-label',marks.length||compactCursor?'Область графика. Для выбора точки используйте стрелки, Home и End.':'Область графика');
  for(const mark of marks)mark.setAttribute('tabindex','-1');
- if(marks.length)wrap.addEventListener('keydown',event=>{
+ if(!compactCursor&&marks.length)wrap.addEventListener('keydown',event=>{
   const index=marks.indexOf(event.target);
   if(event.target!==wrap&&index<0)return;
-  const forward=event.key==='ArrowRight'||event.key==='ArrowDown';
-  const backward=event.key==='ArrowLeft'||event.key==='ArrowUp';
-  if(!forward&&!backward&&event.key!=='Home'&&event.key!=='End')return;
-  const next=event.key==='Home'?0:event.key==='End'?marks.length-1:
-   index<0?(forward?0:marks.length-1):Math.max(0,Math.min(marks.length-1,index+(forward?1:-1)));
+  const next=nextChartPoint(event.key,index,marks.length);
+  if(next===null)return;
   event.preventDefault();
   marks[next].focus();
  });
+ const viewBox=svg.getAttribute?.('viewBox');
+ if(left&&viewBox){
+  const [,,width,height]=viewBox.split(' ').map(Number);
+  const fill='var(--plot-axis-background, var(--surface))';
+  const leftAxis=moveAxis('left',left,height);
+  const topAxis=top?moveAxis('top',width,top):null;
+  function moveAxis(side,width,height){
+   const labels=svg.querySelectorAll('[data-fixed-axis="'+side+'"]');
+   const axis=make('g',{'pointer-events':'none','data-plot-axis':side});
+   axis.append(make('rect',{width,height,fill}),...labels);
+   svg.append(axis);
+   return axis;
+  }
+  wrap.style.scrollPaddingLeft=left+'px';
+  if(top)wrap.style.scrollPaddingTop=top+'px';
+  wrap.addEventListener('scroll',()=>{
+   if(svg.clientWidth)leftAxis.setAttribute('transform','translate('+wrap.scrollLeft*width/svg.clientWidth+' 0)');
+   if(topAxis&&svg.clientHeight)topAxis.setAttribute('transform','translate(0 '+wrap.scrollTop*height/svg.clientHeight+')');
+  },{passive:true});
+ }
  wrap.append(svg);root.append(wrap);
+ compactCursor?.(wrap,marks);
+}
+function chartLegend(root,legend){
+ root.append(legend);
+ const items=[...legend.children];
+ if(items.length<2||items.length>10||typeof ResizeObserver!=='function')return;
+ const observer=new ResizeObserver(([entry])=>{
+  if(!legend.isConnected){observer.disconnect();return;}
+  if(!entry.contentRect.width)return;
+  legend.style.removeProperty('--legend-columns');
+  if(items.every(item=>item.offsetTop===items[0].offsetTop))return;
+  const gap=parseFloat(getComputedStyle(legend).columnGap)||0;
+  const fit=Math.max(1,Math.floor((entry.contentRect.width+gap)/(88+gap)));
+  const rows=Math.max(2,Math.ceil(items.length/fit));
+  legend.style.setProperty('--legend-columns',String(Math.ceil(items.length/rows)));
+ });
+ observer.observe(legend);
+}
+function printableLine(plot,source,index){
+ const section=document.createElement('section'),heading=document.createElement('h2');
+ heading.textContent=plot.parentElement.querySelector('h3').textContent;
+ section.append(heading);
+ const legend=plot.querySelector('.chart-legend').cloneNode(true);
+ legend.style.removeProperty('--legend-columns');
+ section.append(legend);
+ const {left,step,periodCount}=compactLineLayouts.get(source);
+ const height=source.viewBox.baseVal.height;
+ // Reuse the vector paths, clipping each paper-width range independently.
+ // The scale stays the same and appears alongside each range of dates.
+ const plotId='print-line-'+index,axisId=plotId+'-axis';
+ const definitions=make('svg',{width:0,height:0,'aria-hidden':'true'}),defs=make('defs');
+ const content=make('g',{id:plotId}),copy=source.cloneNode(true);
+ copy.querySelector('.chart-line-cursor')?.remove();
+ const axis=copy.querySelector('[data-plot-axis="left"]');
+ axis.id=axisId;axis.removeAttribute('transform');
+ axis.remove();
+ content.append(...copy.children);
+ defs.append(content,axis);definitions.append(defs);section.append(definitions);
+ const paperPlotWidth=720,periodsPerPlot=Math.max(1,Math.floor((paperPlotWidth-left)/step));
+ for(let start=0;start<periodCount;start+=periodsPerPlot){
+  const width=Math.min(periodsPerPlot,periodCount-start)*step,fullWidth=left+width;
+  const fragment=make('svg',{class:'print-line-chart',width:fullWidth,viewBox:`0 0 ${fullWidth} ${height}`,
+   role:'img','aria-label':source.getAttribute('aria-label')});
+  const clip=make('svg',{x:left,width,height,overflow:'hidden',viewBox:`${left+start*step} 0 ${width} ${height}`});
+  clip.append(make('use',{href:'#'+plotId}));
+  fragment.append(clip,make('use',{href:'#'+axisId}));
+  section.append(fragment);
+ }
+ const notices=plot.querySelector('.chart-period-notices ul');
+ if(notices)section.append(notices.cloneNode(true));
+ const gaps=plot.querySelector('p.warn');
+ if(gaps)section.append(gaps.cloneNode(true));
+ return section;
+}
+function chartPrint(container){
+ const charts=()=>[...container.querySelectorAll('.metric-plot .chart-plot-scroll > svg')]
+  .filter(svg=>compactLineLayouts.has(svg)&&svg.querySelector('.chart-series'));
+ if(!charts().length)return;
+ const button=document.createElement('button');
+ button.type='button';button.className='button secondary';button.textContent='Печать графиков / PDF';
+ button.addEventListener('click',()=>{
+  const sources=charts();
+  if(!sources.length||document.getElementById('referencePrintDocument'))return;
+  const print=document.createElement('section'),heading=document.createElement('h1');
+  print.id='referencePrintDocument';print.className='print-line-document';
+  heading.textContent='Динамика';print.append(heading);
+  for(const [index,source] of sources.entries())print.append(printableLine(source.closest('.metric-plot'),source,index));
+  document.body.append(print);document.body.dataset.referencePrint='document';
+  try{window.print();}finally{print.remove();delete document.body.dataset.referencePrint;}
+ });
+ container.append(button);
 }
 function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seriesNumbers){
  if(!periods.length||!shown.length)return;
- const pageSize=12,pageCount=Math.ceil(periods.length/pageSize);
+ const pageSize=options.continuous?periods.length:12,pageCount=Math.ceil(periods.length/pageSize);
  const page=Math.max(0,Math.min(pageCount-1,Number.isSafeInteger(options.periodPage)?options.periodPage:0));
  const start=page*pageSize,visible=periods.slice(start,start+pageSize);
  const presentation=window.unifiedOriginal;
@@ -56,7 +213,7 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
  svg.style.minWidth=width+'px';
  const ticks=scale.ticks.map(v=>[px(v),presentation.chartTickLabel(v,scale.step)]);
  for(const [x,label] of ticks){
-  svg.append(make('text',{x,y:16,'text-anchor':'middle',fill:'var(--plot-label)','font-size':11},label));
+  svg.append(make('text',{x,y:16,'text-anchor':'middle',fill:'var(--plot-label)','font-size':11,'data-fixed-axis':'top'},label));
  }
  const zero=px(0);
  const numbered=new Set();
@@ -64,7 +221,7 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
  visible.forEach((period,index)=>{
   const originalIndex=start+index,y=top+index*groupHeight,point=data[originalIndex];
   const caption=presentation.displayPeriod(period);
-  const heading=make('text',{x:8,y:y+14,fill:'var(--plot-label)','font-size':12},caption);
+  const heading=make('text',{x:8,y:y+14,fill:'var(--plot-label)','font-size':12,'data-fixed-axis':'left'},caption);
   heading.append(make('title',{},caption));svg.append(heading);
   const gridTop=y+18,gridBottom=gridTop+shown.length*rowHeight;
   for(const [x] of ticks)svg.append(make('line',{x1:x,y1:gridTop,x2:x,y2:gridBottom,stroke:'var(--grid)'}));
@@ -92,7 +249,7 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
    mark.dataset.chartTooltip=accessible;mark.setAttribute('aria-describedby','chartTooltip');mark.setAttribute('aria-label',accessible);mark.append(make('title',{},accessible));svg.append(mark);
   });
  });
- chartPlot(root,svg,'horizontal-bar-scroll');
+ chartPlot(root,svg,'horizontal-bar-scroll',left,top);
  if(pageCount>1){
   chartPager(root,'chart-periods',{index:page,size:pageSize,count:visible.length,total:periods.length,
    axis:'x',label:'Периоды горизонтальной диаграммы',go:index=>{options.periodPage=index;redraw();}});
@@ -103,11 +260,14 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
   item.textContent=seriesNumbers?seriesNumbers.get(name)+' · '+label:label;item.title=label;
   item.style.setProperty('--series',color(name));legend.append(item);
  }
- root.append(legend);
+ chartLegend(root,legend);
  if(!hasCompleteValue){const message=document.createElement('p');message.className='muted small';message.textContent='Нет полных данных за показанные периоды. Пропуски не заменены нулями.';root.append(message);}
 }
 window.unifiedChartPager=chartPager;
 window.unifiedChartPlot=chartPlot;
+window.unifiedLineCursor=lineCursor;
+window.unifiedChartLegend=chartLegend;
+window.unifiedChartPrint=chartPrint;
 window.unifiedHorizontalBars=horizontalBars;
 if(typeof module==='object'&&module?.exports)module.exports={horizontalBars};
 })();

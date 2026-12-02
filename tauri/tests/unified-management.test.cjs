@@ -611,6 +611,25 @@ test('import replacement keeps confirmation and uses automatic recovery without 
  assert.match(m.messages.at(-1)[0],/Группы импортированы.+private\/groups\.json/);
 });
 
+test('group import can skip recovery only on explicit acceptance of the unchecked option',async()=>{
+ const m=mount({groupPanel:true});
+ m.nodes.groupExchange=new Node();
+ m.snapshot(7);m.setSource('/new-groups.json');
+ m.api.unifiedGroupsPreview=async()=>({hash:'hash',groups:3,works:5,requires_backup:true});
+ for(const accept of [false,true]){
+  const pending=m.nodes.importGroups.fire();
+  await tick();
+  const dialog=m.nodes.refNative.querySelectorAll('dialog')[0];
+  const choice=dialog.querySelectorAll('input').find(node=>node.type==='checkbox');
+  assert.equal(choice.checked,true);
+  choice.checked=false;
+  await actionByText(dialog,accept?'Заменить группы':'Отмена').fire();
+  await pending;
+  assert.equal(m.writes.length,Number(accept));
+ }
+ assert.deepEqual(m.writes,[['import',7,'/new-groups.json','hash',true,false]]);
+});
+
 test('identical service names expose only scoped edit and deletion of a single exact catalog record',async()=>{
  const m=mount(),panel=m.nodes.groupCatalog,entries=[
   {handle:'9007199254740901',organization:'АВТО'},
@@ -640,7 +659,10 @@ test('audit combines status and group filters before paging, then assigns both s
  m.api.unifiedWorksAssign=async(...args)=>{assignments.push(args);return {revision:8};};
  m.snapshot(7);m.views.groups();m.nodes.groupAuditPanel.open=true;await m.nodes.groupAuditPanel.fire('toggle');await tick();
  const list=m.nodes.worksList;
- await actionByText(list,'Без группы (51)').fire();await actionByText(list,'Недостаточно данных (51)').fire();
+ await actionByText(list,'Без группы (51)').fire();
+ const activity=list.querySelectorAll('select').find(node=>node.id==='groupAuditActivity');
+ assert.equal(activity.children.find(option=>option.value==='unknown').textContent,'Недостаточно данных (51)');
+ activity.value='unknown';await activity.fire('change');
  assert.deepEqual(reads.at(-1),['ungrouped:unknown','',0,50]);
  for(const offset of [0,1]){
   if(offset)await list.scrollWindow.go(offset);
@@ -694,9 +716,11 @@ test('one click selects only ungrouped works across pages and preserves the othe
  m.snapshot(7);m.views.groups();m.nodes.groupAuditPanel.open=true;await m.nodes.groupAuditPanel.fire('toggle');
  const list=m.nodes.worksList;
  m.nodes.workSearch.value='Работа';await m.nodes.workSearch.fire('input');
- await actionByText(list,'Есть выполнения (102)').fire();
+ const activity=list.querySelectorAll('select').find(node=>node.id==='groupAuditActivity');
+ activity.value='active';await activity.fire('change');
  await actionByText(list,'Выбрать все без группы').fire();
  assert.deepEqual(reads.at(-1),['ungrouped:active','Работа',0,50]);
+ assert.ok(!list.querySelectorAll('button').some(node=>node.textContent==='Выбрать все без группы'));
  assert.equal(list.querySelectorAll('input').length,1);
  assert.equal(list.querySelectorAll('input')[0].checked,true);
  assert.equal(actionByText(list,'Снять выбор').focused,true);

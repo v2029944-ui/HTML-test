@@ -21,6 +21,186 @@ from shared_period_controls import common_filters, common_period
 TIMEOUT = 90_000
 
 
+def check_dynamics_scroll(page):
+    results = page.evaluate('''async () => {
+        const o=window.unifiedOriginal, chart=o.$('chartPanel'), tableRoot=o.$('dataTable');
+        const plot=o.el('div',null,'metric-plot'), tableHost=o.el('div');
+        for(const node of [plot,tableHost])node.style.inlineSize='min(100%, 620px)';
+        const hidden=tableRoot.hidden;
+        const periods=Array.from({length:35},(_,i)=>({
+          type:'day',start:new Date(Date.UTC(2025,0,i+1)).toISOString().slice(0,10)
+        }));
+        const names=Array.from({length:10},(_,i)=>'Техническое обслуживание участка '+(i+1));
+        const data=periods.map((_,i)=>new Map(names.map((name,j)=>[name,{count:i*j+1}])));
+        const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const charts=[];
+        chart.append(plot);
+        try {
+          for(const [kind,direction] of [['line','vertical'],['bar','vertical'],['bar','horizontal']]){
+            o.drawChart(periods,new Set(['Тест']),'count',plot,{
+              categories:names,data,chart:kind,orientation:direction,limit:names.length,continuous:true
+            });
+            const scroll=plot.querySelector('.chart-plot-scroll,.horizontal-bar-scroll');
+            const left=scroll.querySelector('[data-plot-axis=left] text');
+            const top=scroll.querySelector('[data-plot-axis=top] text');
+            const x=left.getBoundingClientRect().x,y=top?.getBoundingClientRect().y;
+            scroll.scrollLeft=130;
+            if(top)scroll.scrollTop=180;
+            await frame();
+            const rows=new Map();
+            for(const item of plot.querySelectorAll('.chart-legend > span')){
+              rows.set(item.offsetTop,(rows.get(item.offsetTop)||0)+1);
+            }
+            charts.push({kind,direction,left:scroll.scrollLeft,top:scroll.scrollTop,
+              axisX:left.getBoundingClientRect().x-x,axisY:top?top.getBoundingClientRect().y-y:null,
+              marks:scroll.querySelectorAll(kind==='line'?'path.chart-series':'[data-chart-tooltip]').length,
+              legend:[...rows.values()],
+              page:!!plot.querySelector('[data-sql-scroll-host]')});
+          }
+          tableRoot.hidden=false;
+          tableRoot.append(tableHost);
+          o.makeTable(tableHost,'count','Период',['Работа / группа',...periods.map(p=>p.start)],
+            Array.from({length:50},(_,i)=>[names[i%10],...periods.map(()=>100)]),{tableClass:'chart-work-table'});
+          const scroll=tableHost.querySelector('.table-scroll');
+          const head=scroll.querySelector('thead'), first=scroll.querySelector('tbody td');
+          const x=first.getBoundingClientRect().x, next=first.nextElementSibling;
+          const nextX=next.getBoundingClientRect().x;
+          scroll.scrollLeft=140;
+          scroll.scrollTop=160;
+          return {charts,table:{position:scroll.scrollTop,first:first.getBoundingClientRect().x-x,
+            next:next.getBoundingClientRect().x-nextX,
+            head:head.getBoundingClientRect().top-scroll.getBoundingClientRect().top}};
+        } finally {
+          plot.remove();
+          tableHost.remove();
+          tableRoot.hidden=hidden;
+        }
+    }''')
+    for chart in results['charts']:
+        assert chart['marks'] == (10 if chart['kind'] == 'line' else 350) and not chart['page'], chart
+        assert chart['left'] > 0 and abs(chart['axisX']) <= 1, chart
+        assert sum(chart['legend']) == 10 and max(chart['legend']) <= 5, chart
+        if chart['direction'] == 'horizontal':
+            assert chart['top'] > 0 and abs(chart['axisY']) <= 1, chart
+    table = results['table']
+    assert table['position'] == 160 and abs(table['first']) <= 1, table
+    assert abs(table['head']) <= 2 and table['next'] < -50, table
+    return results
+
+
+def measure_compact_lines(page):
+    results = page.evaluate('''() => {
+        const o=window.unifiedOriginal, plot=o.el('div',null,'metric-plot');
+        plot.style.inlineSize='min(100%, 840px)';
+        const periods=Array.from({length:124},(_,i)=>({
+          type:'day',start:new Date(Date.UTC(2025,0,i+1)).toISOString().slice(0,10)
+        }));
+        const names=Array.from({length:50},(_,i)=>'Работа '+(i+1));
+        const data=periods.map((_,i)=>new Map(names.map((name,j)=>[
+          name,{count:i===17?null:i===0?0:((j+1)*i)%43}
+        ])));
+        const options={categories:names,data,chart:'line',limit:names.length,continuous:true};
+        const results={current:{times:[]},compact:{times:[]}};
+        const series=compactLine=>o.drawChart(periods,new Set(['Тест']),'count',plot,compactLine?options:{...options,compactLine:false});
+        function measure(compactLine){
+          const sample=results[compactLine?'compact':'current'],start=performance.now();
+          series(compactLine);
+          const svg=plot.querySelector('svg');
+          svg.getBoundingClientRect();
+          sample.times.push(performance.now()-start);
+          sample.nodes=svg.querySelectorAll('*').length;
+        }
+        o.$('chartPanel').append(plot);
+        const focused=document.activeElement;
+        try {
+          series(false);series(true);
+          for(let round=0;round<7;round++)for(const compact of round%2?[true,false]:[false,true])measure(compact);
+          for(const sample of Object.values(results))sample.medianMs=sample.times.toSorted((a,b)=>a-b)[3];
+          const svg=plot.querySelector('svg'),paths=[...svg.querySelectorAll('path.chart-series')];
+          results.paths=paths.length;
+          results.breaks=paths.every(path=>path.getAttribute('d').split('M').length===3);
+          const wrap=svg.parentElement;
+          wrap.focus();
+          const press=key=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+          press('Home');
+          results.zero=document.activeElement.dataset.chartTooltip;
+          press('End');
+          results.last=document.activeElement.dataset.chartTooltip;
+          press('Home');
+          const mark=document.activeElement.getBoundingClientRect();
+          svg.dispatchEvent(new PointerEvent('pointermove',{clientX:mark.x+mark.width/2,clientY:mark.y+mark.height/2,bubbles:true}));
+          results.pointer=svg.dataset.chartTooltip;
+          return results;
+        } finally {
+          plot.remove();
+          focused?.focus({preventScroll:true});
+        }
+    }''')
+    assert results['paths'] == 50 and results['breaks'], results
+    assert results['zero'].endswith(': 0') and results['last'] != results['zero'], results
+    assert results['pointer'] == results['zero'], results
+    assert results['compact']['nodes'] < results['current']['nodes'] / 4, results
+    return results
+
+
+def compact_line_values(region):
+    return region.evaluate('''wrap => {
+      wrap.focus({preventScroll:true});
+      const points=[];
+      const press=key=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+      press('Home');
+      let previous;
+      // Each position in these small import fixtures has a distinct label or x/y coordinate.
+      for(let i=0;i<50;i++){
+        const mark=document.activeElement,label=mark.dataset.chartTooltip;
+        const position=[label,mark.getAttribute('cx'),mark.getAttribute('cy')].join('|');
+        if(position===previous)break;
+        if(mark.matches('.chart-line-cursor'))points.push(label);
+        previous=position;
+        press('ArrowRight');
+      }
+      wrap.focus({preventScroll:true});
+      return points;
+    }''')
+
+
+def check_compact_print(page, output):
+    button = page.get_by_role('button', name='Печать графиков / PDF', include_hidden=True)
+    expect(button).to_be_visible()
+    page.emulate_media(media='print')
+    try:
+        result = button.evaluate('''button => {
+          const realPrint=window.print;
+          let result;
+          window.print=()=>{
+            const root=document.querySelector('#referencePrintDocument');
+            const sheets=[...root.querySelectorAll('.print-line-chart')];
+            result={visible:root.getBoundingClientRect().width>0,
+              contained:sheets.every(svg=>svg.getBoundingClientRect().right<=root.getBoundingClientRect().right+1),
+              rendered:sheets.every(svg=>[...svg.querySelectorAll('use')].every(use=>use.getBBox().width>0)),
+              dates:root.textContent,paths:[...root.querySelectorAll('path.chart-series')].map(path=>path.getAttribute('d')),
+              cursor:!!root.querySelector('.chart-line-cursor')};
+            window.__printedCompactLine=root.cloneNode(true);
+          };
+          try{button.click();}finally{window.print=realPrint;}
+          return {...result,clean:!document.querySelector('#referencePrintDocument')&&!document.body.dataset.referencePrint};
+        }''')
+        assert result['visible'] and result['contained'] and result['rendered'] and result['clean'], result
+        assert not result['cursor'] and result['paths'] and all(path.count('M') == 2 for path in result['paths']), result
+        assert '02.01.2019' in result['dates'] and '03.01.2019' in result['dates'], result
+        page.evaluate('''() => {
+          document.body.append(window.__printedCompactLine);
+          document.body.dataset.referencePrint='document';
+        }''')
+        page.screenshot(path=str(output / 'windows-compact-line-print.png'))
+    finally:
+        page.evaluate('''() => {
+          window.__printedCompactLine?.remove();delete window.__printedCompactLine;
+          delete document.body.dataset.referencePrint;
+        }''')
+        page.emulate_media(media='screen')
+
+
 def check_reference(page, output, has_reports, *, screenshot_scope=None):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -551,14 +731,10 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 else:
                     expect(chart.locator('#chartOrientationHint')).to_be_visible()
                 record('08-horizontal-chart', chart)
-                # The work chart has a scroll wrapper inside the plot. Check it
-                # directly, since the outer container can fit while this clips.
-                for wrapper in chart.locator('.horizontal-bar-scroll:visible').all():
-                    size = wrapper.evaluate('''node => ({
-                        maxHeight:getComputedStyle(node).maxHeight,
-                        overflow:node.scrollHeight-node.clientHeight
-                    })''')
-                    assert size['maxHeight'] == 'none' and size['overflow'] <= 1, size
+                if has_reports:
+                    inventory.append({'step': '08-dynamics-scroll', **check_dynamics_scroll(page)})
+                    if not screenshot_scope:
+                        inventory.append({'step': '08-compact-line-performance', **measure_compact_lines(page)})
                 chart_hover(chart)
                 if orientation.is_enabled():
                     orientation.select_option('vertical')
@@ -669,7 +845,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                                 assert results['isolatedScroll'], results
                                 assert results['scroll'] <= 1 and results['legendScroll'] <= 1, results
                                 assert results['keyboardStops'], results
-                                region = plot.locator('.chart-plot-scroll')
+                                region = plot.locator('.chart-plot-scroll,.horizontal-bar-scroll')
                                 marks = region.locator('svg[role=img] [data-chart-tooltip]')
                                 region.focus()
                                 focused(region)

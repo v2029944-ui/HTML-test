@@ -54,6 +54,17 @@ test('horizontal chart paginates long periods and keeps the renderer bounded',()
  assert.equal(options.periodPage,0);
 });
 
+test('Dynamics draws the full horizontal period range without a pager',()=>{
+ const {window,root}=fixture();
+ const periods=Array.from({length:25},(_,i)=>({start:'2026-10-'+String(i+1).padStart(2,'0')}));
+ const data=periods.map(()=>new Map([['A',{count:2}],['B',{count:3}]]));
+ window.unifiedHorizontalBars(periods,['A','B'],data,'count',root,{continuous:true},()=>'',()=>{});
+ const marks=all(root).filter(node=>node.dataset.chartTooltip);
+ assert.equal(marks.length,50);
+ assert.match(marks.at(-1).dataset.chartTooltip,/2026-10-25/);
+ assert.ok(!all(root).some(node=>node.dataset.sqlScrollHost==='chart-periods'));
+});
+
 test('department number matches the horizontal bar and legend after a missing first period',()=>{
  const {window,root}=fixture(),periods=[{start:'2026-10-12'},{start:'2026-10-13'}];
  const data=[new Map([['Отдел',{count:null}]]),new Map([['Отдел',{count:3}]])];

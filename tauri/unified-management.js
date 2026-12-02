@@ -13,7 +13,7 @@ function init(){
  const valid=r=>Number.isSafeInteger(r)&&r===revision&&r===U.revision;
  async function confirmAction(expected,message,prompt){const generation=U.generation,token=window.sharedWorkspace?.state?.workspace_token;
   const accepted=prompt&&$('groupExchange')?await groupMessage(prompt):await window.confirm(message);if(!valid(expected)||generation!==U.generation||token!==window.sharedWorkspace?.state?.workspace_token)throw Error('База изменилась. Повторите действие.');return accepted===true;}
- function groupMessage({title,description,filename,primary,danger=false,result=false}){
+ function groupMessage({title,description,filename,primary,danger=false,result=false,recovery}){
   const dialog=el('dialog',null,'group-message'),heading=el('h2',title),actions=el('div',null,'actions');
   dialog.dataset.kind=result?'result':filename?'file':'confirm';
   heading.id='groupMessageHeading';dialog.setAttribute('aria-labelledby',heading.id);dialog.append(heading);
@@ -21,14 +21,25 @@ function init(){
    const label=el('label','Файл'),field=el('input');field.readOnly=true;field.value=filename;
    label.append(field);dialog.append(label);
   }
-  dialog.append(el('p',description),actions);
+  dialog.append(el('p',description));
+  let recoveryChoice;
+  if(recovery){
+   const label=el('label',null,'checkline');
+   recoveryChoice=el('input');recoveryChoice.type='checkbox';recoveryChoice.checked=recovery.enabled;
+   label.append(recoveryChoice,el('span','Сохранить резервную копию текущих групп'));
+   dialog.append(label);
+  }
+  dialog.append(actions);
   const cancel=el('button','Отмена','button secondary'),accept=el('button',primary,'button '+(danger?'danger-button':'primary'));
   cancel.type=accept.type='button';if(!result)actions.append(cancel);actions.append(accept);
   const opener=document.activeElement;
   return new Promise((resolve,reject)=>{
    let accepted=false;
    cancel.addEventListener('click',()=>dialog.close());
-   accept.addEventListener('click',()=>{accepted=true;dialog.close();});
+   accept.addEventListener('click',()=>{
+    if(recoveryChoice)recovery.enabled=recoveryChoice.checked;
+    accepted=true;dialog.close();
+   });
    dialog.addEventListener('close',()=>{dialog.remove();if(opener?.isConnected&&!opener.disabled)opener.focus({preventScroll:true});resolve(accepted);},{once:true});
    $('refNative').append(dialog);
    try{dialog.showModal();(result?accept:cancel).focus();}catch(error){dialog.remove();reject(error);}
@@ -513,7 +524,7 @@ function init(){
    })();
   });
   summary.append(el('small',(group.children?'Работ напрямую: ':'Работ: ')+group.members+(group.children?' · Подгрупп: '+group.children:'')));
-  details.append(summary,actions,memberRoot);
+  details.append(summary,actions);
   const rename=button('Переименовать',async()=>{
    if(busy||!valid(expected))return;
    await guard(async()=>{
@@ -603,6 +614,7 @@ function init(){
    }
    openChildren=()=>{if(!offset)void loadChildren();};
   }
+  details.append(memberRoot);
   expandMembers(details,memberRoot,group,expected,openChildren);
   root.append(details);
  }
@@ -793,14 +805,16 @@ function init(){
   const source=await api.chooseGroupsImport();if(!source)return;
   const review=await api.unifiedGroupsPreview(expected,source);
   if(!valid(expected))throw Error('База изменилась. Повторите импорт.');
-  const recovery=review.requires_backup?' Приложение автоматически сохранит данные для восстановления. Останутся семь последних автоматических копий групп.':'';
-  const question='Заменить текущие группы? Групп: '+review.groups+', работ: '+review.works+'.'+recovery;
+  const recovery={enabled:true};
+  const question='Заменить текущие группы? Групп: '+review.groups+', работ: '+review.works+'.'
+   +(review.requires_backup?' Приложение автоматически сохранит данные для восстановления.':'');
   if(!await confirmAction(expected,question,{
    title:'Заменить текущие группы?',filename:source.split(/[\\/]/).pop(),
-   description:'В файле групп '+review.groups+', работ '+review.works+'. Текущий список групп будет заменён.'+recovery,
-   primary:'Заменить группы',danger:true
+   description:'В файле групп '+review.groups+', работ '+review.works+'. Текущий список групп будет заменён.',
+   primary:'Заменить группы',danger:true,recovery:review.requires_backup?recovery:null
   }))return;
-  await mutate(expected,()=>api.unifiedGroupsImport(expected,source,review.hash,true),
+  const options=recovery.enabled?[]:[false];
+  await mutate(expected,()=>api.unifiedGroupsImport(expected,source,review.hash,true,...options),
    result=>'Группы импортированы.'+(result?.recovery_path?' Файл для восстановления — '+result.recovery_path:''));
  });
  bind('exportGroups',guard(async expected=>{const destination=await api.chooseGroupsExport();if(!destination)return;if(!valid(expected))throw Error('База изменилась. Повторите экспорт.');await api.unifiedGroupsExport(expected,destination);U.notice('Группы сохранены.');}));
@@ -887,7 +901,7 @@ function init(){
  let mode='all',activity='any',showUnused=false;
  function auditMode(){return showUnused?'unused':activity==='any'?mode:mode+':'+activity;}
  function drawAuditToolbar(result,expected,checks){
-  const tools=el('div',null,'audit-tools'),states=el('div',null,'actions');
+  const tools=el('div',null,'audit-tools'),states=el('div',null,'audit-filters');
   const chooseState=(name,selected,count,run)=>{
    const control=button(count===undefined?name:name+' ('+count+')',run);control.setAttribute('aria-pressed',String(selected));if(count===0&&!selected)control.className+=' audit-zero';states.append(control);
   };
@@ -896,9 +910,24 @@ function init(){
    chooseState('Без группы',mode==='ungrouped',counts?.ungrouped,()=>{
     mode=mode==='ungrouped'?'all':'ungrouped';auditSelected.clear();return load(audit);
    });
-   for(const [key,label] of Object.entries(activityNames)){
-    chooseState(label,activity===key,counts?.[key==='any'?'all':key],()=>{activity=key;auditSelected.clear();return load(audit);});
+   const label=el('label','Состояние'),select=el('select');
+   select.id='groupAuditActivity';
+   for(const [key,name] of Object.entries(activityNames)){
+    const count=counts?.[key==='any'?'all':key];
+    const option=el('option',count===undefined?name:name+' ('+count+')');
+    option.value=key;
+    option.disabled=count===0&&key!==activity;
+    select.append(option);
    }
+   select.value=activity;
+   controls.add(select);
+   select.addEventListener('change',async()=>{
+    activity=select.value;auditSelected.clear();
+    const loading=load(audit),ticket=audit.ticket;
+    await loading;
+    if(valid(expected)&&ticket===audit.ticket&&document.activeElement===document.body)$('groupAuditActivity')?.focus({preventScroll:true});
+   });
+   label.append(select);states.append(label);
   }
   chooseState('Группы без выполнений',showUnused,undefined,()=>{
    showUnused=!showUnused;auditSelected.clear();return load(audit);
@@ -912,7 +941,6 @@ function init(){
   const selectAll=button('Выбрать все',()=>{selectWholeResult();updateSelection();});
   const selectUngrouped=button('Выбрать все без группы',async()=>{
    selectWholeResult();
-   if(mode==='ungrouped'){updateSelection();clear.focus();return;}
    mode='ungrouped';
    const loading=load(audit),ticket=audit.ticket;
    await loading;
@@ -940,13 +968,15 @@ function init(){
    const disableAssignment=!count||count>maxGroupWorks;
    assign.dataset.needsSelection=String(disableAssignment);
    selectAll.dataset.needsSelection=String(!result.total||count===result.total);
-   selectUngrouped.dataset.needsSelection=String(counts?.ungrouped===0||mode==='ungrouped'&&(!result.total||count===result.total));
+   selectUngrouped.dataset.needsSelection=String(counts?.ungrouped===0);
    clear.dataset.needsSelection=String(!count);
    lock();
    for(const [name,check] of checks)check.checked=auditSelected.all!==auditNames.has(name);
    status.textContent='Выбрано: '+count+(count>maxGroupWorks?' · Для назначения одной группы отберите не более '+groupWorksLimit+' работ.':'');
   }
-  selection.append(selectAll,selectUngrouped,clear,assign,status);tools.append(selection);
+  selection.append(selectAll);
+  if(mode!=='ungrouped')selection.append(selectUngrouped);
+  selection.append(clear,assign,status);tools.append(selection);
   return updateSelection;
  }
  audit.render=(result,expected)=>{

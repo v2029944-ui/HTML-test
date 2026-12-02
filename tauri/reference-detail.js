@@ -332,6 +332,7 @@
       back.focus();
     }, 'detail-example-link');
     trigger.dataset.exampleTrigger='';
+    trigger.hidden=!isHistory;
     const historyNote=isHistory&&panel.querySelector('.detail-history-note');
     (historyNote||panel).append(trigger);
   }
@@ -392,7 +393,10 @@
       else $('changesSummary').before(warnings);
     }
     if (!reason) {
-      if(example && box.contains(example)) panel.append(example);
+      if(example && box.contains(example)) {
+        if(key==='chartPanel')example.hidden=true;
+        panel.append(example);
+      }
       box.hidden=true;
       delete panel.dataset.empty;
       return false;
@@ -411,7 +415,10 @@
     const primary=key==='regularityPanel'?reports:()=>filters(key);
     actions.append(action(label,primary,'button detail-primary'),
       key==='regularityPanel'?action('Изменить период',()=>filters(key)):action('Проверить отчёты',reports));
-    if(example&&key!=='changes')actions.append(example);
+    if(example&&key!=='changes'){
+      example.hidden=false;
+      actions.append(example);
+    }
     box.replaceChildren(node('h3',reason==='selection'&&key!=='chartPanel'&&key!=='structurePanel'?'Работы не выбраны':reason==='filtered'?'Нет результатов по выбранным условиям':title),node('p',description||body),actions);
     return true;
   }
@@ -467,10 +474,6 @@
     note.after(settings);
     if (key==='chartPanel') {
       settings.append(panel.querySelector('.sectionbar'));
-      const guide=panel.querySelector('#chartNotes');
-      guide.querySelector('summary').textContent='Как читать динамику';
-      guide.append(node('p','Разрыв линии означает, что данных нет. Нулевая точка показывает подтверждённое значение в отчёте.'));
-      panel.append(guide);
     } else if(key==='comparison') {
       const extras=$('comparisonMetrics').closest('fieldset');
       extras.classList.add('detail-comparison-options');

@@ -193,6 +193,11 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
  #referencePrintDocument thead {display:table-header-group}
  #referencePrintDocument tr {break-inside:avoid}
  #referencePrintDocument .num {text-align:right;font-variant-numeric:tabular-nums}
+ .print-line-document {--plot-axis-background:#fff;--plot-label:#111;--grid:#d1d5db;--axis:#4b5563;--warning:#713800}
+ .print-line-document .chart-legend {display:flex;flex-wrap:wrap;max-height:none;overflow:visible;margin:0 0 6pt}
+ .print-line-document .chart-legend span {white-space:normal;overflow-wrap:anywhere;print-color-adjust:exact}
+ .print-line-document .chart-series,.print-line-document .chart-legend span::before {filter:brightness(.72);print-color-adjust:exact}
+ .print-line-document .print-line-chart {display:block;max-width:100%;height:auto;margin:0 0 9pt;break-inside:avoid}
 }
 
 #personalDatabasePath {overflow-wrap:anywhere;user-select:text}
@@ -381,6 +386,9 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
 #groupAuditPanel .audit-table [data-activity=active] {color:var(--positive)}
 #groupAuditPanel .audit-table [data-activity=unknown] {color:var(--warning)}
 #groupAuditPanel .audit-tools {display:grid;gap:6px;margin:8px 0}
+#groupAuditPanel .audit-filters {display:flex;flex-wrap:wrap;align-items:end;gap:8px 12px}
+#groupAuditPanel .audit-filters label {display:grid;gap:4px;max-width:100%;font-size:var(--figma-label-size)}
+#groupAuditPanel .audit-filters select {margin:0}
 #groupAuditPanel .audit-tools [aria-pressed=true] {border-color:var(--focus);font-weight:700}
 #groupWorkspace .button.secondary,
 #groupWorkspace:has(#groupEditor[open],#catalogForm:not([hidden])) #createGroup,

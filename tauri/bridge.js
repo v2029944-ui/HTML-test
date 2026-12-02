@@ -240,7 +240,9 @@
     unifiedWorksAssign:(revision,works,group)=>tracked('unified_works_assign',{revision,works,group},'saves'),
     unifiedWorkAssign:(revision,work,group)=>tracked('unified_work_assign',{revision,work,group},'saves'),
     unifiedGroupsPreview:(revision,source)=>tracked('unified_groups_preview',{revision,source},'reads'),
-    unifiedGroupsImport:(revision,source,hash,confirmed)=>tracked('unified_groups_import',{revision,source,hash,confirmed},'saves'),
+    unifiedGroupsImport:(revision,source,hash,confirmed,createRecovery)=>tracked('unified_groups_import',{
+      revision,source,hash,confirmed,...(createRecovery===false?{createRecovery}:{}),
+    },'saves'),
     unifiedGroupsDelete:(revision,handles,confirmedCount,backup)=>tracked('unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:true},'saves'),
     unifiedGroupsExport:(revision,destination)=>tracked('unified_groups_export',{revision,destination},'saves'),
     unifiedCatalogPreview:(revision,source)=>tracked('unified_catalog_preview',{revision,source},'reads'),

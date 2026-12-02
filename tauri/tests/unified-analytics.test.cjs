@@ -715,6 +715,22 @@ test('all-work dynamics requests identities for both namesakes and itemizes the 
  ]);
 });
 
+test('Dynamics draws all twelve manually selected works together and keeps them in the table',async()=>{
+ const f=fixture(),entries=Array.from({length:12},(_,i)=>({key:'work:W'+i,name:'W'+i,kind:'work'}));
+ f.window.referenceDetail={active:'chartPanel'};
+ f.UI.request=scope=>scope;
+ await f.bootstrap();
+ f.nodes.get('advancedAnalytics').open=true;
+ await f.window.unifiedAnalytics.applyReferenceScope({...f.published.at(-1),allNames:false,nameRows:entries,metric:'amount'});
+ const options=f.draws.at(-1)[4];
+ assert.equal(options.continuous,true);
+ assert.deepEqual(Array.from(options.categories),entries.map(row=>row.key));
+ assert.equal(options.limit,12);
+ f.buttons.find(button=>button.dataset.chart==='table').dispatch('click');
+ await settle();
+ assert.equal(f.tables.at(-1).rows.length,13);
+});
+
 test('a chart table with ten works sends one ordered batch per page', async()=>{
  const entries=Array.from({length:10},(_,i)=>({key:'work:W'+i,name:'W'+i,kind:'work'}));
  const points=[{start:'2024-01-02',missing:0,has_activity:true,total:{count:1,amount:10,average:10}}];
