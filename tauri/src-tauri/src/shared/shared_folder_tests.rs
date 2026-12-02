@@ -97,11 +97,12 @@ fn failed_snapshot_install_leaves_no_block_index_and_can_be_retried() {
     let client = tempfile::tempdir().unwrap();
     let checkout = Checkout::open(remote.path(), client.path()).unwrap();
     let publication = checkout.snapshot.prepare_publication(&checkout.storage).unwrap();
-    let target = path(remote.path(), 1);
+    let folder = &publication.folder;
+    let target = path(folder, 1);
     let index = target.with_extension("blocks");
-    let staged = NamedTempFile::new_in(remote.path()).unwrap();
+    let staged = NamedTempFile::new_in(folder).unwrap();
     {
-        let _lock = lock_publication(remote.path()).unwrap();
+        let _lock = lock_publication(folder).unwrap();
         fs::write(&target, b"unconfirmed snapshot").unwrap();
         assert!(publication.finish_publication(staged, &target).is_err());
         assert!(!index.exists());
