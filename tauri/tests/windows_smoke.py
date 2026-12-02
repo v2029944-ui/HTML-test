@@ -1821,23 +1821,38 @@ def check_backup_and_replace(page, temporary, snapshot):
                     'Native backup overwrote an existing SQLite file','already exists')
     assert snapshot.read_bytes()==before
 
-    replacement=temporary/'replacement.xlsx'
-    replacement.write_bytes(wide_xlsx(2024,works_per_org=2))
-    original_file=replacement.read_bytes()
+    backed=temporary/'replacement-with-backup.xlsx'
+    backed_input=wide_xlsx(2024,works_per_org=3)
+    backed.write_bytes(backed_input)
     orgs=api(page,'nativeSettingsBootstrap')['org_names']
     options={'year':2024,'sheets':[],'mappings':{},'organizations':orgs}
-    preview=api(page,'nativeWideImportPreview',str(replacement),options)
+    preview=api(page,'nativeWideImportPreview',str(backed),options)
     assert preview['reportCount']==366 and preview['rowCount']>0 and preview['conflicts']['replacements']==366
     token=preview['reviewToken']
     assert len(token)==64
     flags={'replaceExact':True,'acceptCrossType':True,'acceptQuality':True}
-    assert_rejected(lambda:api(page,'nativeWideImportApply',str(replacement),options,token,flags),
-                    'Native import replaced reports without a backup destination','backup')
+    assert_rejected(lambda:api(page,'nativeWideImportApply',str(backed),options,token,flags|{'replaceExact':False}),
+                    'Native import replaced reports without explicit confirmation','confirmation')
+    assert_rejected(lambda:api(page,'nativeWideImportApply',str(backed),options,token,flags|{'backupDestination':str(snapshot)}),
+                    'Native import ignored failure of a requested SQLite backup','already exists')
     assert api(page,'nativeRevision')==revision
+    assert snapshot.read_bytes()==before
     before_replace=temporary/'before-native-import.sqlite3'
-    receipt=api(page,'nativeWideImportApply',str(replacement),options,token,flags|{'backupDestination':str(before_replace)})
+    receipt=api(page,'nativeWideImportApply',str(backed),options,token,flags|{'backupDestination':str(before_replace)})
     assert backup_contents(before_replace)==original
     assert receipt['replaced']==366 and receipt['reports']==366 and receipt['revision']>preview['revision']
+    assert backed.read_bytes()==backed_input
+
+    replacement=temporary/'replacement.xlsx'
+    original_file=wide_xlsx(2024,works_per_org=2)
+    replacement.write_bytes(original_file)
+    preview=api(page,'nativeWideImportPreview',str(replacement),options)
+    assert preview['conflicts']['replacements']==366
+    database=Path(api(page,'info')['dataFile'])
+    sqlite_files=set(temporary.glob('*.sqlite3'))|set(database.parent.glob('*.sqlite3'))
+    receipt=api(page,'nativeWideImportApply',str(replacement),options,preview['reviewToken'],flags)
+    assert receipt['replaced']==366 and receipt['reports']==366 and receipt['revision']>preview['revision']
+    assert (set(temporary.glob('*.sqlite3'))|set(database.parent.glob('*.sqlite3')))==sqlite_files
     assert replacement.read_bytes()==original_file
     assert page.evaluate('window.unifiedUI.refresh()')['reports']==366
     updated=api(page,'managementReportSummary',receipt['revision'],{'report_type':'day'})
@@ -2225,7 +2240,7 @@ def run():
                 report['checks'].append('Installed native metric imports and ratio-of-sums queries refuse repeated JSON and XLSX sources')
                 original=check_backup_and_replace(page,tmp,snapshot)
                 assert workbook.read_bytes()==original_xlsx
-                report['checks'].append('SQLite online backup quick-check, no overwrite, and atomic 366-report replacement with a verified pre-import backup')
+                report['checks'].append('Atomic 366-report replacement requires confirmation, works without backup, and aborts if an optional verified backup fails')
                 check_scheduled_backup(page)
                 report['checks'].append('Opt-in scheduled SQLite backup is available for verified restore and disabling it retains the last successful copy')
                 navigate(page,'upload')
