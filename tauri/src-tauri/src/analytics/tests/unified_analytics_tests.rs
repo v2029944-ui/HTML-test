@@ -992,21 +992,25 @@ fn group_audit_assigns_all_matching_pages_atomically_and_keeps_excluded_works() 
     let orgs = vec!["A".to_owned()];
     let excluded = vec!["Задача 001".to_owned()];
     let range = RangeQuery {from:"2024-01-01".into(),to:"2024-01-02".into()};
-    let read = |revision, count| store.with_temporary_analysis_scope(
+    let read = |revision, mode, excluded: &[String], count| store.with_temporary_analysis_scope(
         revision, "day", &orgs, &[], |analysis, scope| {
-            analysis.unified_group_audit_assignment(revision, scope, &range, "all", "Задача", &excluded, count)
+            analysis.unified_group_audit_assignment(revision, scope, &range, mode, "Задача", excluded, count)
         },
     );
-    assert!(read(revision, 550).is_err());
-    let works: Vec<String> = read(revision, 549).unwrap();
+    let free = read(revision, "ungrouped", &[], 547).unwrap();
+    assert_eq!(free.len(), 547);
+    assert_eq!(free.first().unwrap(), "Задача 003");
+    assert_eq!(free.last().unwrap(), "Задача 549");
+    assert!(read(revision, "all", &excluded, 550).is_err());
+    let works = read(revision, "all", &excluded, 549).unwrap();
     assert_eq!(works.len(), 549);
     assert!(works.iter().any(|work| work == "Задача 549"));
     let target = store.management_group_page(revision, "Назначение", None, 50).unwrap()[0].handle;
-    assert!(store.unified_assign_audit_works(revision, &works, -1).is_err());
+    assert!(store.unified_assign_works(revision, &works, Some(-1)).is_err());
     assert_eq!(store.revision().unwrap(), revision);
-    let receipt = store.unified_assign_audit_works(revision, &works, target).unwrap();
+    let receipt = store.unified_assign_works(revision, &works, Some(target)).unwrap();
     assert!(receipt.revision > revision);
-    assert!(store.unified_assign_audit_works(revision, &works, target).is_err());
+    assert!(store.unified_assign_works(revision, &works, Some(target)).is_err());
     let groups = store.load().unwrap()["settings"]["groups"].as_array().unwrap().clone();
     assert_eq!(groups[0]["works"], json!(["Задача 001"]));
     let target_works = groups[1]["works"].as_array().unwrap();

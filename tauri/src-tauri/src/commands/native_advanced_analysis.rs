@@ -237,7 +237,7 @@ mod contract_tests {
         let request: AdvancedRequest = from_value(raw.clone()).unwrap();
         assert_eq!(request.revision, 7);
         assert_eq!(request.query.min_amount, 0.);
-        assert!(request.selected_names.is_empty());
+        assert!(matches!(request.selected_names, native_name_selection::Selection::Names(names) if names.is_empty()));
         let mut unknown = raw.clone();
         unknown["selectedName"] = json!("ignored filter");
         assert!(from_value::<AdvancedRequest>(unknown).is_err());

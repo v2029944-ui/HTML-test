@@ -863,11 +863,22 @@ function init(){
   const selection=el('div',null,'actions'),status=el('span',null,'muted small');
   status.setAttribute('role','status');
   const selectedCount=()=>auditSelected.all?result.total-auditNames.size:auditNames.size;
-  const selectAll=button('Выбрать все',()=>{auditNames.clear();auditSelected.all=true;updateSelection();});
+  const selectWholeResult=()=>{auditNames.clear();auditSelected.all=true;};
+  const selectAll=button('Выбрать все',()=>{selectWholeResult();updateSelection();});
+  const selectUngrouped=button('Выбрать все без группы',async()=>{
+   selectWholeResult();
+   if(mode==='ungrouped'){updateSelection();clear.focus();return;}
+   mode='ungrouped';
+   const loading=load(audit),ticket=audit.ticket;
+   await loading;
+   if(valid(expected)&&ticket===audit.ticket)
+    [...audit.root.querySelectorAll('button')].find(control=>control.dataset.auditClear)?.focus();
+  });
   const clear=button('Снять выбор',()=>{auditSelected.clear();updateSelection();});
+  clear.dataset.auditClear='true';
   const assign=button('Назначить группу…',guard(async()=>{
    const count=selectedCount();
-   if(!count||!valid(expected))return;
+   if(!count||count>maxGroupWorks||!valid(expected))return;
    const generation=U.generation,token=window.sharedWorkspace?.state?.workspace_token,ticket=audit.ticket;
    const current=()=>valid(expected)&&generation===U.generation&&token===window.sharedWorkspace?.state?.workspace_token&&ticket===audit.ticket;
    const all=auditSelected.all,works=[...auditNames],description={name:'Выбрано работ: '+count};
@@ -884,12 +895,13 @@ function init(){
    const disableAssignment=!count||count>maxGroupWorks;
    assign.dataset.needsSelection=String(disableAssignment);
    selectAll.dataset.needsSelection=String(!result.total||count===result.total);
+   selectUngrouped.dataset.needsSelection=String(counts?.ungrouped===0||mode==='ungrouped'&&(!result.total||count===result.total));
    clear.dataset.needsSelection=String(!count);
    lock();
    for(const [name,check] of checks)check.checked=auditSelected.all!==auditNames.has(name);
    status.textContent='Выбрано: '+count+(count>maxGroupWorks?' · Для назначения одной группы отберите не более 10 000 работ.':'');
   }
-  selection.append(selectAll,clear,assign,status);tools.append(selection);
+  selection.append(selectAll,selectUngrouped,clear,assign,status);tools.append(selection);
   return updateSelection;
  }
  audit.render=(result,expected)=>{
@@ -918,8 +930,9 @@ function init(){
     const label=el('label'),check=el('input');check.type='checkbox';controls.add(check);checks.set(row.name,check);
     check.addEventListener('change',()=>{
      const add=check.checked!==auditSelected.all;
-     if(add&&auditNames.size>=500&&!auditNames.has(row.name)){
-      updateSelection();fail(Error(auditSelected.all?'Можно исключить до 500 работ. Уточните отбор.':'Можно выбрать до 500 работ вручную.'));return;
+     const limit=auditSelected.all?500:maxGroupWorks;
+     if(add&&auditNames.size>=limit&&!auditNames.has(row.name)){
+      updateSelection();fail(Error(auditSelected.all?'Можно исключить до 500 работ. Уточните отбор.':'Можно выбрать до 10 000 работ вручную.'));return;
      }
      if(add)auditNames.add(row.name);else auditNames.delete(row.name);updateSelection();
     });

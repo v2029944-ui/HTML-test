@@ -616,6 +616,58 @@ test('audit can select every matching page, exclude a row, and assign the filter
  assert.deepEqual(JSON.parse(JSON.stringify(assignments[0].slice(1))),['all','Работа',['Работа 50'],5869,'g1']);
  assert.equal(assignments.length,1);
 });
+test('one click selects only ungrouped works across pages and preserves the other filters',async()=>{
+ const m=mount(),reads=[],assignments=[];
+ m.api.unifiedGroupAuditPage=async(_request,mode,search,offset,limit)=>{
+  reads.push([mode,search,offset,limit]);
+  const rows=[{name:'Работа '+offset,group:null,active:true}];
+  if(mode.startsWith('all'))rows.push({name:'Уже в группе',group:'g1',active:true});
+  return {rows,total:mode.startsWith('ungrouped')?101:102,
+   counts:{all:102,ungrouped:101,active:102,inactive:0,unknown:0}};
+ };
+ m.api.unifiedGroupAuditAssign=async(...args)=>{assignments.push(args);return {revision:8};};
+ m.snapshot(7);m.views.groups();m.nodes.groupAuditPanel.open=true;await m.nodes.groupAuditPanel.fire('toggle');
+ const list=m.nodes.worksList;
+ m.nodes.workSearch.value='Работа';await m.nodes.workSearch.fire('input');
+ await actionByText(list,'Есть выполнения (102)').fire();
+ await actionByText(list,'Выбрать все без группы').fire();
+ assert.deepEqual(reads.at(-1),['ungrouped:active','Работа',0,50]);
+ assert.equal(list.querySelectorAll('input').length,1);
+ assert.equal(list.querySelectorAll('input')[0].checked,true);
+ assert.equal(actionByText(list,'Снять выбор').focused,true);
+ await list.scrollWindow.go(2);
+ assert.equal(list.querySelectorAll('input')[0].checked,true);
+ const assigning=actionByText(list,'Назначить группу…').fire();await tick();
+ const picker=m.body.querySelectorAll('dialog').find(n=>n.id==='groupPickerDialog');
+ await actionByText(picker,'Группа').fire();
+ assert.equal(assignments.length,0);
+ await actionByText(picker,'Назначить группу').fire();await assigning;
+ assert.equal(assignments.length,1);
+ assert.deepEqual(JSON.parse(JSON.stringify(assignments[0].slice(1))),['ungrouped:active','Работа',[],101,'g1']);
+});
+test('audit can manually add more than 500 works and assign them together',async()=>{
+ const m=mount(),assignments=[];
+ m.api.unifiedGroupAuditPage=async(_request,_mode,_search,offset,limit)=>({
+  rows:Array.from({length:Math.min(limit,501-offset)},(_,index)=>({name:'Работа '+(offset+index),group:null})),
+  total:501
+ });
+ m.api.unifiedWorksAssign=async(...args)=>{assignments.push(args);return {revision:8};};
+ m.snapshot(7);m.views.groups();m.nodes.groupAuditPanel.open=true;await m.nodes.groupAuditPanel.fire('toggle');
+ const list=m.nodes.worksList;
+ for(let page=0;page<=10;page++){
+  if(page)await list.scrollWindow.go(page);
+  for(const checkbox of list.querySelectorAll('input')){
+   checkbox.checked=true;await checkbox.fire('change');
+  }
+ }
+ const assigning=actionByText(list,'Назначить группу…').fire();await tick();
+ const picker=m.body.querySelectorAll('dialog').find(n=>n.id==='groupPickerDialog');
+ await actionByText(picker,'Группа').fire();await assigning;
+ assert.equal(assignments.length,1);
+ const [revision,works,target]=assignments[0];
+ assert.equal(revision,7);assert.equal(target,'g1');
+ assert.equal(works.length,501);assert.equal(works[0],'Работа 0');assert.equal(works.at(-1),'Работа 500');
+});
 test('work dragging requires a current internal source, confirmation, and the exact target handle',async()=>{
  const m=mount();
  m.setHandler((r,k)=>k==='groups'?{rows:[{id:'a',handle:'a',name:'Источник',members:1},{id:'b',handle:'b',name:'Цель',members:0}],total:2}:

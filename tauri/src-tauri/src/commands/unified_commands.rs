@@ -401,7 +401,7 @@ pub async fn unified_group_audit_assign(
                     let works = analysis.unified_group_audit_assignment(
                         revision, scope, range, &mode, &search, &excluded, expected_count,
                     )?;
-                    store.unified_assign_audit_works(revision, &works, group)
+                    store.unified_assign_works(revision, &works, Some(group))
                 })
             },
         )
