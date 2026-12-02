@@ -43,13 +43,12 @@ pub async fn unified_report_org_window(
     page_index: usize,
     limit: usize,
     workspace_token: Option<String>,
-) -> Result<SqlPage<(i64, String)>, String> {
+) -> Result<SqlPage<(i64, String)>, AnalysisReadError> {
     report_limit(limit)?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
+        crate::native_shared_runtime::execute_cached_read(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
             |routed_storage| {
                 routed_storage.management_report_org_window(revision, &id, page_index, limit)
             },
@@ -68,13 +67,12 @@ pub async fn unified_report_rows_window(
     limit: usize,
     cursor: Option<ManagementReportRowsCursor>,
     workspace_token: Option<String>,
-) -> Result<SqlPage<IndexedRow>, String> {
+) -> Result<SqlPage<IndexedRow>, AnalysisReadError> {
     report_limit(limit)?;
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
+        crate::native_shared_runtime::execute_cached_read(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
             |storage| match cursor {
                 Some(cursor) => storage.management_report_rows_window_with_cursor(
                     revision, &id, page_index, limit, Some(cursor),

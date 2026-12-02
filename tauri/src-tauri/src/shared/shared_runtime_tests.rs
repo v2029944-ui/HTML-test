@@ -193,12 +193,18 @@ fn shared_checkout_survives_restart_with_prepared_analytics() {
 }
 
 #[test]
-fn cached_report_window_and_summary_reuse_verification_until_the_next_generation() {
+fn cached_report_reads_reuse_verification_until_the_next_generation() {
     let (_reader_root, reader) = runtime_fixture();
     let (_writer_root, writer) = runtime_fixture();
     let folder = tempfile::tempdir().unwrap();
     let peer = connect(&writer, folder.path());
-    writer.execute(Some(&peer.workspace_token), Access::Write, |store| store.save(data("first")))
+    let mut first = data("first");
+    first["reports"][0]["organizations"] = json!(["A", "B"]);
+    first["reports"][0]["rows"] = json!([
+        {"organization": "A", "work": "Primary", "count": 1, "amount": 10},
+        {"organization": "B", "work": "Secondary", "count": 2, "amount": null}
+    ]);
+    writer.execute(Some(&peer.workspace_token), Access::Write, |store| store.save(first))
         .unwrap();
     let selected = connect(&reader, folder.path());
     let token = Some(selected.workspace_token.as_str());
@@ -216,8 +222,25 @@ fn cached_report_window_and_summary_reuse_verification_until_the_next_generation
     let summary = reader.execute_cached_read(token, None, |store| {
         Ok(store.management_report_summary(revision, &filter)?)
     }).unwrap();
+    let organizations = reader.execute_cached_read(token, None, |store| {
+        Ok(store.management_report_org_window(revision, "first", 0, 50)?)
+    }).unwrap();
+    let first_row = reader.execute_cached_read(token, None, |store| {
+        Ok(store.management_report_rows_window(revision, "first", 0, 1)?)
+    }).unwrap();
+    let next_row = reader.execute_cached_read(token, None, |store| {
+        let cursor = super::super::ManagementReportRowsCursor::After(first_row.rows[0].row_index);
+        Ok(store.management_report_rows_window_with_cursor(revision, "first", 1, 1, Some(cursor))?)
+    }).unwrap();
     assert_eq!(page.total_rows, 1);
     assert_eq!(summary.reports, 1);
+    assert_eq!(organizations.total_rows, 2);
+    assert_eq!(organizations.rows, [(0, "A".to_owned()), (1, "B".to_owned())]);
+    assert_eq!(first_row.total_rows, 2);
+    assert_eq!(first_row.rows[0].work, "Primary");
+    assert_eq!(next_row.total_rows, 2);
+    assert_eq!(next_row.rows[0].work, "Secondary");
+    assert_eq!(next_row.rows[0].amount, None);
     assert_eq!(reader.state.read().unwrap().last_read_check, Some(checked));
 
     writer.execute(Some(&peer.workspace_token), Access::Write, |store| store.save(data("second")))
