@@ -259,14 +259,14 @@ impl Storage {
         Ok(NameCatalog { connection, stamp: None })
     }
 
-    fn name_options_window(&self, revision:i64, search:&str, after:Option<&str>, limit:usize, page_index:Option<usize>, selected_keys:Option<&[String]>, all_series:bool, parent:Option<&str>, work_picker:bool) -> Result<UnifiedNameOptions,String> {
+    fn name_options_window(&self, revision:i64, search:&str, after:Option<&str>, limit:usize, page_index:Option<usize>, selected_keys:Option<&[String]>, all_series:bool, parent:Option<&str>, work_picker:bool, excluded_groups:&[String]) -> Result<UnifiedNameOptions,String> {
         if !(1..=50).contains(&limit) || search.len() > 512 {
             return Err("Invalid name option query".into());
         }
         // The unfiltered selection catalog lives in TEMP on a single local
         // connection per database. Group pages and chart series use their own
         // projections and never replace that catalog.
-        let cacheable = parent.is_none() && !all_series;
+        let cacheable = parent.is_none() && !all_series && excluded_groups.is_empty();
         let mut cached;
         let mut transient;
         let catalog = if cacheable {
@@ -289,6 +289,9 @@ impl Storage {
             .map_err(err)?;
         if !indexed {
             return Err("Analysis groups are not indexed".into());
+        }
+        if !excluded_groups.is_empty() {
+            super::temporary_filters::install_group_exclusions(&tx, excluded_groups)?;
         }
         let fingerprint = format!(
             "{:x}",
@@ -702,25 +705,31 @@ impl Storage {
         after: Option<&str>,
         limit: usize,
     ) -> Result<UnifiedNameOptions, String> {
-        self.name_options_window(revision, search, after, limit, None, None, false, None, false)
+        self.name_options_window(revision, search, after, limit, None, None, false, None, false, &[])
     }
 
     pub fn unified_work_picker_at_page(
         &self, revision: i64, search: &str, parent: Option<&str>, index: usize, limit: usize,
     ) -> Result<UnifiedNameOptions, String> {
-        self.name_options_window(revision, search, None, limit, Some(index), None, false, parent, true)
+        self.name_options_window(revision, search, None, limit, Some(index), None, false, parent, true, &[])
     }
 
     pub fn unified_group_children_at_page(&self, revision: i64, parent: &str, index: usize, limit: usize) -> Result<UnifiedNameOptions, String> {
-        self.name_options_window(revision, "", None, limit, Some(index), None, false, Some(parent), false)
+        self.name_options_window(revision, "", None, limit, Some(index), None, false, Some(parent), false, &[])
     }
 
     pub fn unified_name_options_at_page(&self, revision:i64, search:&str, page_index:usize, limit:usize) -> Result<UnifiedNameOptions,String> {
-        self.name_options_window(revision, search, None, limit, Some(page_index), None, false, None, false)
+        self.name_options_window(revision, search, None, limit, Some(page_index), None, false, None, false, &[])
     }
 
     pub fn unified_work_series_at_page(&self, revision:i64, page_index:usize, limit:usize) -> Result<UnifiedNameOptions,String> {
-        self.name_options_window(revision, "", None, limit, Some(page_index), None, true, None, false)
+        self.name_options_window(revision, "", None, limit, Some(page_index), None, true, None, false, &[])
+    }
+
+    pub fn unified_work_series_excluding_groups(
+        &self, revision: i64, parent: Option<&str>, index: usize, limit: usize, keys: &[String],
+    ) -> Result<UnifiedNameOptions, String> {
+        self.name_options_window(revision, "", None, limit, Some(index), None, parent.is_none(), parent, false, keys)
     }
 
     /// One revision-consistent read returns the catalog total and the surviving selection.
@@ -729,7 +738,7 @@ impl Storage {
             return Err("Invalid selected name keys".into());
         }
         for key in keys { key_bound(key)?; }
-        self.name_options_window(revision, "", None, 50, None, Some(keys), false, None, false)
+        self.name_options_window(revision, "", None, 50, None, Some(keys), false, None, false, &[])
     }
 
     /// Genuine report-period options (no generated zero-valued report facts).

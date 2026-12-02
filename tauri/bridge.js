@@ -210,11 +210,13 @@
     unifiedSelectedNameOptions:(revision,selectedKeys)=>nameOptions({revision,search:'',after:null,limit:50,selectedKeys}),
     /** @param {number} revision @param {string} search @param {number} pageIndex @param {string | null} [parentKey] */
     unifiedWorkPickerAtPage:(revision,search,pageIndex,parentKey=null)=>nameOptions({revision,search,pageIndex,parentKey,limit:50,workPicker:true}),
-    /** @param {number} revision @param {string} parentKey @param {number} pageIndex */
-    unifiedGroupChildrenAtPage:(revision,parentKey,pageIndex)=>nameOptions({revision,search:'',limit:50,pageIndex,parentKey}),
-    /** @param {number} revision */
-    unifiedNameOptionsAtPage:(revision,search='',pageIndex=0,limit=50,allSeries=false)=>{
-      const args={revision,search,after:null,limit,pageIndex};
+    /** @param {number} revision @param {string} parentKey @param {number} pageIndex @param {string[]} [excludedGroupKeys] */
+    unifiedGroupChildrenAtPage:(revision,parentKey,pageIndex,excludedGroupKeys)=>nameOptions({
+      revision,search:'',limit:50,pageIndex,parentKey,...(excludedGroupKeys?.length?{excludedGroupKeys}:{})
+    }),
+    /** @param {number} revision @param {string[]} [excludedGroupKeys] */
+    unifiedNameOptionsAtPage:(revision,search='',pageIndex=0,limit=50,allSeries=false,excludedGroupKeys)=>{
+      const args={revision,search,after:null,limit,pageIndex,...(excludedGroupKeys?.length?{excludedGroupKeys}:{})};
       return allSeries?nameOptions({...args,allSeries:true}):nameOptions(args);
     },
     unifiedChangesPage:(request,options,after=null,signal)=>cancellableRead('unified_changes_page',{request,options,after},signal),

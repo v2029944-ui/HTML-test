@@ -226,6 +226,9 @@
   #refRoot #sheet .filter-checkboxes input:checked {
     border-color:var(--accent-fill);background:var(--accent-fill) url("assets/figma/filter-check.png") center / 14px 14px no-repeat;
   }
+  #refRoot #sheet .filter-checkboxes input:indeterminate {
+    border-color:var(--accent-fill);background:var(--accent-fill) linear-gradient(var(--field-bg),var(--field-bg)) center / 10px 2px no-repeat;
+  }
   #refRoot #sheet .filter-checkboxes input:focus-visible {outline:2px solid var(--focus);outline-offset:1px}
   #refRoot #sheet:has(.filter-list-dialog) form {
     margin:16px 0 0;padding:16px 0 0;border-top:1px solid var(--border);

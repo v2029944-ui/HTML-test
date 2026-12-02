@@ -49,6 +49,7 @@ pub async fn unified_name_options(
     all_series: Option<bool>,
     parent_key: Option<String>,
     work_picker: Option<bool>,
+    excluded_group_keys: Option<Vec<String>>,
     workspace_token: Option<String>,
 ) -> Result<UnifiedNameOptions, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -58,6 +59,18 @@ pub async fn unified_name_options(
             crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 let store = routed_storage;
+                if let Some(keys) = excluded_group_keys {
+                    if work_picker == Some(true) || !search.is_empty() || after.is_some()
+                        || selected_keys.is_some() || all_series.unwrap_or(false) == parent_key.is_some()
+                    {
+                        return Err("Group exclusions require a work series or group details".into());
+                    }
+                    let index = page_index.ok_or("Group exclusions require a page index")?;
+                    let keys = crate::native_name_selection::normalize_group_keys(keys)?;
+                    return store.unified_work_series_excluding_groups(
+                        revision, parent_key.as_deref(), index, limit, &keys,
+                    );
+                }
                 if work_picker == Some(true) {
                     let index = page_index.ok_or("Work picker requires a page index")?;
                     if after.is_some() || selected_keys.is_some() || all_series == Some(true)

@@ -835,6 +835,55 @@ test('one metric and one work can be compared across three selected departments'
  assert.match(f.nodes.get('comparisonHelp').textContent,/Показатели сравнения/);
 });
 
+test('department totals, catalog pages, history and CSV carry the same group exclusions',async()=>{
+ const keys=['group:excluded'],selection={excludeGroups:keys};
+ const period={org:'A',complete:true,missing:0,total:{count:5,amount:10,average:2}};
+ const entry={key:'work:W',name:'W',kind:'work'};
+ const totals=[],windows=[],trends=[],history=[],exports=[],structure=[],changes=[];
+ const f=fixture({
+  nativeAnalysisOrganizations:async(...args)=>{totals.push(args);return [period];},
+  unifiedOrganizationWorkWindow:async(...args)=>{windows.push(args);return {total_rows:51,rows:[{entry,rows:[period]}]};},
+  nativeOrganizationTrends:async(...args)=>{trends.push(args);return {granularity:'day',series:[]};},
+  nativeWorkTimeline:async(...args)=>{history.push(args);return {granularity:'period',points:[]};},
+  chooseCsvPath:async()=>'/tmp/excluded-departments.csv',referenceDetailCsv:async(...args)=>exports.push(args),
+  nativeCompositionPage:async req=>{structure.push(req);return {rows:[],total:0,currentComplete:true,baseComplete:true};},
+  unifiedChangesPageAtPage:async req=>{changes.push(req);return page();}
+ });
+ const request=f.UI.request;
+ f.UI.request=(s,overrides)=>({...request(s,overrides),selectedNames:f.window.analysisSummary.workSelection(s)});
+ let pager;
+ f.window.sqlRowScroll={attach(root,config){if(root.id==='comparisonTable')pager=config;return root;},reset(){}};
+ f.window.referenceDetail={active:'comparison'};
+ f.UI.state.selectedMetrics=new Set(['amount']);
+ f.publish({selectedNames:[],selectedKeys:[],nameRows:[],allNames:true,excludedGroupKeys:keys});
+ f.nodes.get('comparisonMode').value='organizations';
+ await f.window.unifiedExtended.openComparison();
+ const plain=value=>JSON.parse(JSON.stringify(value));
+ assert.deepEqual(plain(totals.at(-1)[6]),selection);
+ assert.deepEqual(plain(trends.at(-1)[7]),selection);
+ assert.deepEqual(plain(windows[0][0].selectedNames),selection);
+ assert.match(f.nodes.get('comparisonHelp').textContent,/Все работы, кроме выбранных групп/);
+ await pager.go(1);
+ assert.equal(windows.at(-1)[1],1);
+ assert.deepEqual(plain(windows.at(-1)[0].selectedNames),selection);
+
+ const table=f.tables.findLast(t=>t.root==='comparisonTable');
+ await table.options.csvContext.export();
+ assert.deepEqual(plain(exports.at(-1)[0].request.selectedNames),selection);
+ table.rows[1][0].dispatch('click');
+ await settle();
+ assert.deepEqual(plain(history.at(-1)[9]),selection);
+
+ const structureScope=f.nodes.get('structureScope');
+ structureScope.dispatch('change');await settle();
+ assert.deepEqual(plain(structure.at(-1).selectedNames),selection);
+ structureScope.value='all';structureScope.dispatch('change');await settle();
+ assert.deepEqual(plain(structure.at(-1).selectedNames),[]);
+ f.window.referenceDetail.active='changes';
+ f.view('changes');await settle();
+ assert.deepEqual(plain(changes.at(-1).selectedNames),[]);
+});
+
 test('department comparison opens work history with the locally selected average',async()=>{
  const totals={count:2,amount:-10,average:-5};
  const f=fixture({

@@ -22,7 +22,7 @@ const today=()=>{const d=new Date();return C.dateAt(d.getFullYear(),d.getMonth()
 let initialized=false,scope=null,revision=null,snapshot=null,latestDay=null,lastTicket=0,latestType=null,userDates=false,syncFields=null;
 let refreshOpenWorkPicker=null;
 let workspaceKey=null;
-let orgs=new Set(),orgNames=[],allOrgs=true,allNames=true,nameRows=new Map(),nameCount=0,metric='amount',workCounts=null;
+let orgs=new Set(),orgNames=[],allOrgs=true,allNames=true,nameRows=new Map(),excludedGroups=new Map(),nameCount=0,metric='amount',workCounts=null;
 let workCountTicket=0,workCountNotice='';
 let kind='week',source='daily',mode='range',rule='prev',custom=null,customEnd=null,from,to;
 let importedWeekday=1,boundsPending=false,boundsFailed=false,nameMetadata=null;
@@ -139,15 +139,16 @@ function paint(lo,hi){
  one('[data-measure]').value=metric;one('#referenceSource').value=source;one('#referenceSource option[value=imported]').disabled=kind==='year';
  one('[data-pick=orgs]').textContent=orgs.size===1?[...orgs][0]:allOrgs&&orgs.size?'Все ('+orgs.size+')':'Выбрано '+orgs.size+' из '+orgNames.length;
  const workFilter=one('[data-pick=works]');
- const stagedWorks=draftStart&&nameRows!==draftStart.nameRows;
- workFilter.textContent=stagedWorks?(allNames?'Все работы и группы':'Выбрано позиций: '+nameRows.size):workCountNotice||(workCounts
-  ? window.analysisSummary.workSelectionText({selected:allNames?workCounts.total:workCounts.selected,total:workCounts.total})
-  : allNames?'Все работы и группы':'Выбрано '+nameRows.size+' из '+nameCount);
+ const stagedWorks=draftStart&&(nameRows!==draftStart.nameRows||excludedGroups!==draftStart.excludedGroups);
+ const allLabel=excludedGroups.size?excludedLabel(excludedGroups):'Все работы и группы';
+ workFilter.textContent=stagedWorks?(allNames?allLabel:'Выбрано позиций: '+nameRows.size):workCountNotice||(workCounts
+  ? window.analysisSummary.workSelectionText({selected:allNames&&!excludedGroups.size?workCounts.total:workCounts.selected,total:workCounts.total})
+  : allNames?allLabel:'Выбрано '+nameRows.size+' из '+nameCount);
  const currentCaption=rangeCaption(from,to);
  one('.filter-current-period').textContent='Период: '+currentCaption;
  const sameYear=lo.slice(0,4)===hi.slice(0,4)&&lo.slice(0,4)===from.slice(0,4)&&lo.slice(0,4)===to.slice(0,4);
  const summary=[allOrgs?'Все подразделения':'Подразделений '+orgs.size+' из '+orgNames.length];
- if(allNames)summary.push('Все работы');
+ if(allNames)summary.push(excludedGroups.size?'В аналитике исключено групп: '+excludedGroups.size:'Все работы');
  if(source!=='daily')summary.push({day:'Дневные отчёты',week:'Недельные отчёты',month:'Месячные отчёты'}[kind]);
  if(metric==='count')summary.push('количество');
  if(!allNames)summary.push('в аналитике: '+(nameRows.size===1?window.analysisSummary.workLabel([...nameRows.values()][0].name):'выбрано позиций '+nameRows.size));
@@ -165,7 +166,7 @@ function syncDetails(){
 }
 let draftStart=null,draftReset=false;
 function filterState(){
- return {kind,source,mode,rule,custom,customEnd,from,to,userDates,importedWeekday,metric,orgs,allOrgs,allNames,nameRows};
+ return {kind,source,mode,rule,custom,customEnd,from,to,userDates,importedWeekday,metric,orgs,allOrgs,allNames,nameRows,excludedGroups};
 }
 function stage(){
  if(!draftStart)return publish();
@@ -185,7 +186,7 @@ function stage(){
 }
 function discardDraft(){
  if(!draftStart)return;
- ({kind,source,mode,rule,custom,customEnd,from,to,userDates,importedWeekday,metric,orgs,allOrgs,allNames,nameRows}=draftStart);
+ ({kind,source,mode,rule,custom,customEnd,from,to,userDates,importedWeekday,metric,orgs,allOrgs,allNames,nameRows,excludedGroups}=draftStart);
  draftStart=null;draftReset=false;
  one('[data-apply-filters]').disabled=true;
  one('[data-filter-draft-status]').hidden=true;
@@ -194,7 +195,7 @@ function applyDraft(){
  if(!draftStart||one('[data-apply-filters]').disabled)return;
  const reload=source!==draftStart.source||source==='imported'&&kind!==draftStart.kind;
  if(draftReset)window.referenceResults.resetSelection?.();
- const worksChanged=nameRows!==draftStart.nameRows;
+ const worksChanged=nameRows!==draftStart.nameRows||excludedGroups!==draftStart.excludedGroups;
  draftStart=null;draftReset=false;
  one('[data-filter-draft-status]').hidden=true;
  if(!reload&&worksChanged)refreshWorkCount();
@@ -213,7 +214,8 @@ function publish(appliedInOverview=false){
  scope=revision===null?null:{revision,type:source==='daily'?'day':kind,displayType:kind,source,overviewMode:mode,
   from,to:source==='daily'?to:importedBound(to),baseFrom:source==='daily'||kind==='week'?baseFrom:importedBound(baseFrom),baseTo:source==='daily'?baseTo:kind==='week'?C.day(baseTo,-6):importedBound(baseTo),
   displayFrom:from,displayTo:to,displayBaseFrom:baseFrom,displayBaseTo:baseTo,organizations:[...orgs],metric,
-  allNames,nameRows:[...nameRows.values()],selectedNames:allNames?[]:[...nameRows.values()].map(row=>row.name),selectedKeys:allNames?[]:[...nameRows.keys()]};
+  allNames,nameRows:[...nameRows.values()],selectedNames:[...nameRows.values()].map(row=>row.name),selectedKeys:[...nameRows.keys()],
+  ...(excludedGroups.size?{excludedGroupKeys:[...excludedGroups.keys()]}:{})};
  if(one('.filter-fold').open)draftStart=filterState();
  const result=window.referenceResults.refresh(scope);
  // The overview can publish its own work selection without replaying every shared control.
@@ -238,33 +240,49 @@ function openImportedPeriod(range){
  }
  return boundsPending&&snapshot?readBounds(snapshot):publish();
 }
+function excludedLabel(exclusions){return 'Исключено групп: '+exclusions.size;}
+function countSelection(page,exclusions){
+ const counts=page.work_counts;
+ if(!exclusions.size||!counts)return counts;
+ // A group still filters by key if a renamed label becomes unsuitable for
+ // the positive name picker. Only show a count when every key was resolved.
+ if(page.rows?.length!==exclusions.size)return null;
+ return {total:counts.total,selected:counts.total-counts.selected};
+}
+function selectedWorkRows(){return allNames?excludedGroups:nameRows;}
 function refreshWorkCount(){
- const mine=++workCountTicket,opened=snapshot,selection=nameRows;
+ const mine=++workCountTicket,opened=snapshot,selection=selectedWorkRows(),exclusions=excludedGroups;
  workCountNotice='';
- if(!workCounts||allNames||!nameRows.size){
+ if(!workCounts||!selection.size){
   if(workCounts)workCounts={...workCounts,selected:allNames?workCounts.total:0};
   return;
  }
- const label=one('[data-pick=works]'),keys=[...nameRows.keys()];
+ const label=one('[data-pick=works]'),keys=[...selection.keys()];
  label.textContent=workCountNotice='Подсчёт работ…';
  Promise.resolve().then(()=>UI.api.unifiedSelectedNameOptions(opened.revision,keys)).then(page=>{
   if(mine!==workCountTicket||opened!==snapshot)return;
-  if(!page.work_counts)throw Error('Не удалось подсчитать работы');
-  workCounts=page.work_counts;
-  workCountNotice='';
-  if(nameRows===selection)label.textContent=window.analysisSummary.workSelectionText(workCounts);
+  const counts=countSelection(page,exclusions);
+  if(counts)workCounts=counts;
+  workCountNotice=counts?'':exclusions.size?excludedLabel(exclusions):'Не удалось подсчитать работы';
+  if(selectedWorkRows()===selection)label.textContent=workCountNotice||window.analysisSummary.workSelectionText(workCounts);
  }).catch(()=>{
   if(mine!==workCountTicket||opened!==snapshot)return;
-  workCountNotice='Не удалось подсчитать работы';
-  if(nameRows===selection)label.textContent=workCountNotice;
+  workCountNotice=exclusions.size?excludedLabel(exclusions):'Не удалось подсчитать работы';
+  if(selectedWorkRows()===selection)label.textContent=workCountNotice;
  });
 }
-function setWorks(everything,selection,appliedInOverview=false,fromDialog=false){
+function updateWorks(everything,selection,exclusions,appliedInOverview,fromDialog){
  if(!fromDialog)discardDraft();
- allNames=everything;nameRows=new Map(selection);
+ allNames=everything;
+ nameRows=everything?new Map():new Map(selection);
+ excludedGroups=everything?exclusions:new Map();
  if(fromDialog&&draftStart)return stage();
  refreshWorkCount();
  return publish(appliedInOverview);
+}
+function setWorks(everything,selection,appliedInOverview=false,fromDialog=false,excludedGroupKeys=[]){
+ const exclusions=new Map(excludedGroupKeys.map(key=>[key,excludedGroups.get(key)||{key}]));
+ return updateWorks(everything,selection,exclusions,appliedInOverview,fromDialog);
 }
 function setOrganizations(values,fromDialog=false){
  if(!fromDialog)discardDraft();
@@ -307,20 +325,11 @@ function chooseOrgs(anchor){
 function chooseWorks(anchor){
  const {box,query,actions,list,count,pages}=listShell('Работы и группы',anchor,'Для подробной аналитики. В сводке учитываются все работы.');
  query.placeholder='Найти работу';query.setAttribute('aria-label',query.placeholder);list.dataset.sqlScrollHost='reference-work-options';
- const opened=snapshot,selected=new Map(nameRows);
- let everything=allNames,rows=[],index=0,ticket=0,matchingTotal=0,hasUnselectable=false,changingAll=false,keepGroupsAction=null;
- const limit=50,entries=new WeakMap(),omission=make('p'),selectionProblem=make('p');
- const groupActions=make('div'),keepGroups=button('Оставить остальные доступные группы',()=>keepGroupsAction?.());
- groupActions.className='filter-list-actions';
- groupActions.hidden=true;
- groupActions.append(keepGroups);
- selectionProblem.setAttribute('role','status');
+ const opened=snapshot,selected=new Map(nameRows),exclusions=new Map(excludedGroups);
+ let everything=allNames,rows=[],index=0,ticket=0,matchingTotal=0,hasUnselectable=false;
+ const limit=50,entries=new WeakMap(),omission=make('p'),selectionProblem=statusLine('');
  selectionProblem.hidden=true;
- box.append(selectionProblem,groupActions);
- function clearSelectionProblem(){
-  selectionProblem.hidden=groupActions.hidden=true;
-  keepGroupsAction=null;
- }
+ box.append(selectionProblem);
  let branchId=0,searchTimer=null;
  const dialog=box.closest('dialog');
  const open=()=>box.isConnected&&dialog?.open!==false;
@@ -334,31 +343,40 @@ function chooseWorks(anchor){
   if(refreshOpenWorkPicker===onSnapshotChange)refreshOpenWorkPicker=null;
  },{once:true});
  let countTicket=0;
- const update=(resolvedCounts)=>{
+ const update=()=>{
   const mine=++countTicket;
-  if(changingAll){count.textContent='Обновление выбора…';return;}
-  if(!workCounts){count.textContent=everything?'Выбраны все работы и группы':'Выбрано '+selected.size+' из '+nameCount;return;}
+  const allText=exclusions.size?excludedLabel(exclusions):'Выбраны все работы и группы';
+  if(!workCounts){count.textContent=everything?allText:'Выбрано '+selected.size+' из '+nameCount;return;}
   const format=window.analysisSummary.workSelectionText;
-  if(everything||!selected.size){count.textContent=format({selected:everything?workCounts.total:0,total:workCounts.total});return;}
-  if(resolvedCounts){count.textContent=format(resolvedCounts);return;}
+  const keys=[...(everything?exclusions:selected).keys()];
+  if(!keys.length){count.textContent=format({selected:everything?workCounts.total:0,total:workCounts.total});return;}
   count.textContent='Подсчёт работ…';
-  UI.api.unifiedSelectedNameOptions(opened.revision,[...selected.keys()]).then(page=>{
-   if(mine===countTicket&&box.isConnected&&opened===snapshot)count.textContent=format(page.work_counts);
-  }).catch(()=>{if(mine===countTicket&&box.isConnected&&opened===snapshot)count.textContent='Не удалось подсчитать работы';});
+  const fallback=exclusions.size?allText:'Не удалось подсчитать работы';
+  UI.api.unifiedSelectedNameOptions(opened.revision,keys).then(page=>{
+   if(mine!==countTicket||!current())return;
+   const counts=countSelection(page,exclusions);
+   count.textContent=counts?format(counts):fallback;
+  }).catch(()=>{if(mine===countTicket&&current())count.textContent=fallback;});
  };
  const all=button('Выбрать все',()=>{
-  clearSelectionProblem();
-  if(!query.value.trim()){everything=true;selected.clear();}
-  else if(!everything){const added=new Map(selected);for(const row of rows)added.set(row.key,row);if(added.size>limit){UI.notice('Можно выбрать до 50 отдельных работ или все работы.',true);return;}for(const row of rows)selected.set(row.key,row);}
+  if(!current())return;
+  selectionProblem.hidden=true;
+  if(!query.value.trim()){everything=true;selected.clear();exclusions.clear();}
+  else if(everything){for(const row of rows)exclusions.delete(row.key);}
+  else{const added=new Map(selected);for(const row of rows)added.set(row.key,row);if(added.size>limit){UI.notice('Можно выбрать до 50 отдельных работ или все работы.',true);return;}for(const row of rows)selected.set(row.key,row);}
   updateSelection();
  });
  const clear=button('Снять выбор',()=>{
-  clearSelectionProblem();
-  if(query.value.trim()&&!everything){for(const row of rows)selected.delete(row.key);}else{everything=false;selected.clear();}
+  if(!current())return;
+  selectionProblem.hidden=true;
+  if(query.value.trim()&&!everything){for(const row of rows)selected.delete(row.key);}else{everything=false;selected.clear();exclusions.clear();}
   updateSelection();
  });
  actions.append(all,clear);
- const apply=button('Применить',()=>{if(changingAll)return;if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}close(box);setWorks(everything,selected,false,true);});window.referenceDesktop.setDialogApply(apply);
+ const apply=button('Применить',()=>{
+  if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}
+  close(box);updateWorks(everything,selected,exclusions,false,true);
+ });window.referenceDesktop.setDialogApply(apply);
  function statusLine(text){
   const message=make('p',text);
   message.setAttribute('role','status');
@@ -377,99 +395,46 @@ function chooseWorks(anchor){
  function onSnapshotChange(){
   if(!open()||opened===snapshot)return;
   cancelSearch();
-  clearSelectionProblem();
+  selectionProblem.hidden=true;
   all.disabled=clear.disabled=apply.disabled=query.disabled=true;
   const reopen=button('Открыть список заново',()=>chooseWorks(anchor));
   reopen.disabled=!snapshot||boundsPending||boundsFailed;
   showStatus('Данные изменились. Откройте список заново.',reopen);
  }
  refreshOpenWorkPicker=onSnapshotChange;
- function updateSelection(resolvedCounts){
+ function updateSelection(){
   const search=Boolean(query.value.trim());
-  const explicitOnly=search||nameCount>limit||matchingTotal<nameCount||hasUnselectable||Boolean(workCounts);
-  all.disabled=changingAll||search&&!rows.length;
-  query.disabled=clear.disabled=apply.disabled=changingAll;
+  const explicitOnly=search||nameCount>limit||matchingTotal<nameCount||hasUnselectable||Boolean(workCounts)||exclusions.size>0;
+  all.disabled=search&&(everything?!rows.some(row=>exclusions.has(row.key)):!rows.length);
+  clear.disabled=apply.disabled=false;
+  const partialGroups=new Set([...exclusions.values()].flatMap(row=>row.ancestor_keys||[]));
   for(const input of list.querySelectorAll('input[type=checkbox]')){
    const row=entries.get(input);
-   const inherited=row.ancestor_keys?.some(key=>selected.has(key));
-   input.checked=everything||inherited||selected.has(row.key);
-   input.disabled=changingAll||Boolean(inherited||(everything&&explicitOnly&&row.kind!=='group'));
-   if(inherited)input.setAttribute('aria-description','Входит в выбранную группу');
+   const inheritedSelection=row.ancestor_keys?.some(key=>selected.has(key));
+   const inheritedExclusion=row.ancestor_keys?.some(key=>exclusions.has(key));
+   input.checked=everything?!inheritedExclusion&&!exclusions.has(row.key):Boolean(inheritedSelection||selected.has(row.key));
+   input.indeterminate=input.checked&&partialGroups.has(row.key);
+   input.disabled=Boolean(inheritedExclusion||inheritedSelection||everything&&explicitOnly&&row.kind!=='group');
+   if(inheritedExclusion)input.setAttribute('aria-description','Входит в исключённую группу');
+   else if(inheritedSelection)input.setAttribute('aria-description','Входит в выбранную группу');
    else input.removeAttribute('aria-description');
   }
   clear.textContent=search&&!everything?'Снять выбор с показанных':'Снять выбор';
   if(hasUnselectable)omission.textContent=everything
    ?'В общий итог входят также работы и группы с совпадающими или слишком длинными названиями.'
    :'Для индивидуального выбора доступны только работы и группы с уникальными названиями допустимой длины.';
-  update(resolvedCounts);
+  update();
  }
- async function deselectFromAll(row,input,groupsOnly=false){
-  if(!current()||changingAll)return;
-  const restoreFocus=document.activeElement===input||document.activeElement===keepGroups;
-  clearSelectionProblem();
-  changingAll=true;
-  updateSelection();
-  const ancestors=new Set(row.ancestor_keys);
-  const remaining=[];
-  let found=false,counts;
-  async function collect(read){
-   const first=await read(0);
-   if(!current())return false;
-   if(first.total_rows>limit-remaining.length+1)return false;
-   const batch=[...first.rows];
-   if(first.total_rows>limit){
-    const last=await read(1);
-    if(!current())return false;
-    batch.push(...last.rows);
-   }
-   for(const entry of batch){
-    if(entry.key===row.key)found=true;
-    else if(ancestors.has(entry.key)){
-     // Keep the siblings of the excluded subgroup, including any direct works.
-     if(!await collect(page=>UI.api.unifiedGroupChildrenAtPage(opened.revision,entry.key,page)))return false;
-    }else{
-     if(remaining.length===limit)return false;
-     remaining.push(entry.key);
-    }
-   }
-   return true;
-  }
-  function showProblem(text){
-   selectionProblem.textContent=text;
+ function changeGroupExclusion(row,checked){
+  if(checked){exclusions.delete(row.key);return;}
+  const descendants=[...exclusions.values()].filter(entry=>entry.ancestor_keys?.includes(row.key));
+  if(exclusions.size-descendants.length>=limit){
+   selectionProblem.textContent='Можно исключить до 50 групп. Верните одну из исключённых групп, чтобы выбрать другую.';
    selectionProblem.hidden=false;
+   return;
   }
-  try{
-   const complete=await collect(groupsOnly
-    ?page=>UI.api.unifiedWorkPickerAtPage(opened.revision,'',page)
-    :page=>UI.api.unifiedNameOptionsAtPage(opened.revision,'',page,limit,true));
-   if(!current())return;
-   if(!complete){
-    if(groupsOnly)showProblem('Осталось больше 50 позиций. Нажмите «Снять выбор» и отметьте нужные позиции.');
-    else{
-     showProblem('Осталось больше 50 позиций. Можно оставить остальные доступные группы, исключив работы без группы.');
-     keepGroupsAction=()=>deselectFromAll(row,input,true);
-     groupActions.hidden=false;
-    }
-    return;
-   }
-   const resolved=remaining.length?await UI.api.unifiedSelectedNameOptions(opened.revision,remaining):{rows:[]};
-   if(!current())return;
-   if(!found||resolved.rows.length!==remaining.length){
-    showProblem('Нельзя сохранить остальные позиции для индивидуального выбора. Нажмите «Снять выбор» и отметьте нужные позиции.');
-    return;
-   }
-   everything=false;
-   for(const entry of resolved.rows)selected.set(entry.key,entry);
-   counts=resolved.work_counts;
-  }catch(error){
-   if(current())showProblem('Не удалось изменить выбор. '+(window.analizUserError?.(error)||error.message));
-  }finally{
-   changingAll=false;
-   if(current()){
-    updateSelection(counts);
-    if(restoreFocus&&document.activeElement===document.body&&input.isConnected)input.focus({preventScroll:true});
-   }
-  }
+  for(const entry of descendants)exclusions.delete(entry.key);
+  exclusions.set(row.key,row);
  }
  function drawRows(host,batch,insideGroup=false){
   for(const row of batch){
@@ -482,9 +447,13 @@ function chooseWorks(anchor){
    const line=row.has_children?make('div'):host;
    if(row.has_children){line.className='work-picker-row';host.append(line);}
    const input=checkbox(line,window.analysisSummary.itemLabel(row),false,field=>{
-    if(changingAll)return;
-    clearSelectionProblem();
-    if(everything&&group)return deselectFromAll(row,field);
+    if(!current())return;
+    selectionProblem.hidden=true;
+    if(everything&&group){
+     changeGroupExclusion(row,field.checked);
+     updateSelection();
+     return;
+    }
     if(everything){
      everything=false;
      for(const item of rows)selected.set(item.key,item);
@@ -579,7 +548,7 @@ function chooseWorks(anchor){
  }
  query.oninput=()=>{
   cancelSearch();
-  clearSelectionProblem();
+  selectionProblem.hidden=true;
   showLoading();
   searchTimer=setTimeout(()=>{
    searchTimer=null;
@@ -595,7 +564,7 @@ async function readBounds(snap){
  const reportType=source==='daily'?'day':kind;
  try{
   const daily=UI.api.unifiedPeriodOptions(snap.revision,'day',null,null,1);
-  const selectedKeys=allNames?[]:[...nameRows.keys()];
+  const selectedKeys=[...selectedWorkRows().keys()];
   const selection=JSON.stringify(selectedKeys);
   if(nameMetadata?.selection!==selection){
    const request=selectedKeys.length?UI.api.unifiedSelectedNameOptions(snap.revision,selectedKeys):UI.api.unifiedNameOptions(snap.revision,'',null,1);
@@ -610,11 +579,18 @@ async function readBounds(snap){
   if(selectedKeys.length){
    const available=new Map(names.rows.map(row=>[row.key,row]));
    // Preserve changes the user made while this metadata read was in flight.
-   for(const key of selectedKeys)if(nameRows.has(key)){
-    if(available.has(key))nameRows.set(key,available.get(key));else nameRows.delete(key);
+   const current=selectedWorkRows();
+   for(const key of selectedKeys)if(current.has(key)){
+    if(available.has(key))current.set(key,available.get(key));
+    else if(!allNames)current.delete(key);
    }
   }
-  if(selection!==JSON.stringify(allNames?[]:[...nameRows.keys()]))refreshWorkCount();
+  if(selection!==JSON.stringify([...selectedWorkRows().keys()]))refreshWorkCount();
+  else if(excludedGroups.size&&workCounts){
+   const counts=countSelection(names,excludedGroups);
+   if(counts)workCounts=counts;
+   else workCountNotice=excludedLabel(excludedGroups);
+  }
   if(!userDates){
    if(source==='imported'&&kind==='week')importedWeekday=latestType?C.dateOf(latestType).getUTCDay():1;
    dates(latestType||today());
@@ -652,7 +628,7 @@ function configure(snap){
  // reuse a group key for unrelated work even when the numeric revisions match.
  const workspace=window.sharedWorkspace?.state;
  const key=workspace?.mode==='shared'?workspace.folder:null;
- if(workspaceKey!==key){allNames=true;nameRows.clear();allOrgs=true;}
+ if(workspaceKey!==key){allNames=true;nameRows.clear();excludedGroups.clear();allOrgs=true;}
  workspaceKey=key;
  snapshot=snap;revision=snap.revision;
  orgNames=snap.org_names.slice();orgs=new Set(allOrgs?orgNames:[...orgs].filter(x=>orgNames.includes(x)));
@@ -661,7 +637,7 @@ function configure(snap){
 function reset(){
  if(draftStart)draftReset=true;else window.referenceResults.resetSelection?.();
  source='daily';kind='week';mode='range';rule='prev';metric='amount';custom=null;customEnd=null;userDates=false;
- allNames=true;nameRows=new Map();if(!draftStart)refreshWorkCount();orgs=new Set(orgNames);allOrgs=true;
+ allNames=true;nameRows=new Map();excludedGroups=new Map();if(!draftStart)refreshWorkCount();orgs=new Set(orgNames);allOrgs=true;
  dates(latestDay||today());return boundsPending&&snapshot&&!draftStart?readBounds(snapshot):stage();
 }
 function setPeriodSelection(value){

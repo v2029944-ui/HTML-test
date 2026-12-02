@@ -10,6 +10,7 @@ export interface UnifiedNameOptionsArgs {
   allSeries?: boolean | null;
   parentKey?: string | null;
   workPicker?: boolean | null;
+  excludedGroupKeys?: Array<string> | null;
   workspaceToken?: string | null;
 }
 

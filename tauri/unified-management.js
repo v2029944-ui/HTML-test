@@ -952,7 +952,8 @@ function init(){
  function auditRequest(){
   const range=U.range(U.scope.displayType,$('groupAuditFrom').value,$('groupAuditTo').value,U.scope.source);
   if(!range)throw Error('Укажите корректный диапазон проверки.');
-  return U.request({...U.scope,...range,selectedNames:[],selectedKeys:[],allNames:true});
+  const {excludedGroupKeys,...scope}=U.scope;
+  return U.request({...scope,...range,selectedNames:[],selectedKeys:[],allNames:true});
  }
  audit.fetch=async(expected,offset)=>{
   const request=auditRequest(),mode=auditMode(),search=workSearch.value;
