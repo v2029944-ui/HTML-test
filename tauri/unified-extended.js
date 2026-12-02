@@ -59,10 +59,15 @@ function schedule(name,fn){const s=invalidate(name);s.timer=setTimeout(()=>{s.ti
 function checkboxList(id,items,chosen,onChange){if(window.unifiedOriginal?.renderMultiFilter)return window.unifiedOriginal.renderMultiFilter(id,items,chosen,onChange);const root=$(id);if(!root)return;root.replaceChildren();
  for(const [key,label] of items){const row=UI.el('label',null,'multi-choice'),input=UI.el('input');input.type='checkbox';input.value=key;input.checked=chosen.has(key);input.addEventListener('change',()=>{if(input.checked)chosen.add(key);else chosen.delete(key);onChange();});row.append(input,UI.el('span',label));root.append(row);}
 }
-function nativeRange(kind,start,end,source){const range=UI.range(kind,start,end,source);if(!range)throw Error('Выберите корректный период: начало не позже конца.');return range;}
+function nativeRange(kind,start,end,source){
+ const range=UI.range(kind,start,end,source);
+ if(!range)throw Error('Выберите корректный период: начало не позже конца.');
+ if(window.nativePeriodSelection.exceedsAnalysisDuration(range.from,range.to))throw Error('Диапазон анализа не должен превышать десяти лет.');
+ return range;
+}
 function fieldsRange(start,end,kind=scope?.displayType,source=scope?.source){return nativeRange(kind,value(start),value(end||start),source);}
-function periodEnd(start,kind){const d=new Date(start+'T00:00:00Z');if(kind==='week')d.setUTCDate(d.getUTCDate()+6);if(kind==='month'){d.setUTCMonth(d.getUTCMonth()+1);d.setUTCDate(0);}if(kind==='year'){d.setUTCFullYear(d.getUTCFullYear()+1,0,1);d.setUTCDate(0);}return d.toISOString().slice(0,10);}
-function previous(date,kind){const d=new Date(date+'T00:00:00Z');if(kind==='month')d.setUTCMonth(d.getUTCMonth()-1);else if(kind==='year')d.setUTCFullYear(d.getUTCFullYear()-1);else d.setUTCDate(d.getUTCDate()-(kind==='week'?7:1));return d.toISOString().slice(0,10);}
+function periodEnd(start,kind){const d=new Date(start+'T00:00:00Z');if(kind==='week')d.setUTCDate(d.getUTCDate()+6);if(kind==='month'){d.setUTCMonth(d.getUTCMonth()+1);d.setUTCDate(0);}if(kind==='year'){d.setUTCFullYear(d.getUTCFullYear()+1,0,1);d.setUTCDate(0);}return window.nativePeriodSelection.toIsoDate(d);}
+function previous(date,kind){const d=new Date(date+'T00:00:00Z');if(kind==='month')d.setUTCMonth(d.getUTCMonth()-1);else if(kind==='year')d.setUTCFullYear(d.getUTCFullYear()-1);else d.setUTCDate(d.getUTCDate()-(kind==='week'?7:1));return window.nativePeriodSelection.toIsoDate(d);}
 function setDate(id,kind,date,force=false){const node=$(id);if(node&&(!node.dataset.unifiedTouched||force))UI.setPeriodInput(id,kind,date);}
 function copyScope(next){
  const result={...next,organizations:[...next.organizations],selectedNames:[...(next.selectedNames||[])],selectedKeys:[...(next.selectedKeys||[])]};
@@ -95,7 +100,7 @@ function fullExport(task,req,section,metric,fields={}){
   await api.referenceDetailCsv(spec,path);
  }};
 }
-function dateLabel(iso){return /^\d{4}-\d{2}-\d{2}$/.test(iso)?iso.slice(8,10)+'.'+iso.slice(5,7)+'.'+iso.slice(0,4):iso;}
+function dateLabel(iso){return /^\d{4}-\d{2}-\d{2}$/.test(iso)?iso.slice(8,10)+'.'+iso.slice(5,7)+'.'+iso.slice(0,4):iso||'—';}
 function visibleEnd(range){return range.source==='daily'?range.to:periodEnd(range.to,range.displayType);}
 const excludedWorksLabel='Все работы, кроме выбранных групп';
 function workScopeText(s){
@@ -708,7 +713,7 @@ function resetLocalPeriod(name){
 function resetScope(next){if(!next){scope=null;clearExtended();return;}scope=copyScope(next);for(const name of channels.keys())invalidate(name);$('analyticsDetails').hidden=true;$('changeDetails').hidden=true;
  const force=dateKind!==scope.displayType;dateKind=scope.displayType;
  if(force){for(const ids of Object.values(localPeriods))for(const id of ids)if($(id)?.dataset)delete $(id).dataset.unifiedTouched;for(const id of ['periodComparisonScope','comparisonScope'])if($(id)?.dataset)delete $(id).dataset.unifiedTouched;}
- const before=scope.baseFrom||previous(scope.from,scope.displayType),beforeEnd=scope.baseTo||before;
+ const before=scope.baseFrom||previous(scope.from,scope.displayType)||'',beforeEnd=scope.baseTo||before;
  for(const id of ['periodComparisonScope','comparisonScope'])if(!$(id)?.dataset.unifiedTouched)$(id).value=scope.overviewMode==='range'?'range':'single';
  for(const id of ['basePeriod','baseRangeStart','structureBase'])setDate(id,scope.displayType,before,force);
  setDate('baseRangeEnd',scope.displayType,beforeEnd,force);

@@ -322,11 +322,18 @@ def choose_calendar_date(page, trigger, value):
                            else 'Вперёд по календарю', exact=True).click()
     else:
         raise AssertionError('Calendar could not reach fixture year ' + value)
-    grid.locator(f'button[data-stamp="{value[:4]}-01-01"]').click()
+    def pick(stamp):
+        cell = grid.locator(f'button[data-stamp="{stamp}"]')
+        outside = dialog.get_by_role('button', name='Показать даты без отчётов', exact=True)
+        if cell.is_disabled() and outside.count() and outside.get_attribute('aria-pressed') == 'false':
+            outside.click()
+        cell.click()
+
+    pick(value[:4] + '-01-01')
     if grid.get_attribute('data-mode') == 'months':
-        grid.locator(f'button[data-stamp="{value[:7]}-01"]').click()
+        pick(value[:7] + '-01')
     if grid.get_attribute('data-mode') == 'days':
-        grid.locator(f'button[data-stamp="{value}"]').click()
+        pick(value)
     dialog.get_by_role('button', name='Подтвердить', exact=True).click()
     expect(page.locator('dialog.period-calendar[open]')).to_have_count(0)
 
