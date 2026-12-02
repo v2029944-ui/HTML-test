@@ -19,22 +19,84 @@ function chartPager(plot,key,options){
  plot.append(host);
  window.sqlRowScroll.attach(host,{...options,footer:host,controlsOnly:true});
 }
+const lineCursorControls=new WeakMap();
+function lineCursor(svg,points,{left,step,seriesColor,describe}){
+ const byPeriod=new Map();
+ for(const point of points){
+  if(!byPeriod.has(point.index))byPeriod.set(point.index,[]);
+  byPeriod.get(point.index).push(point);
+ }
+ const marker=make('circle',{r:4,visibility:'hidden',tabindex:-1,'pointer-events':'none','aria-describedby':'chartTooltip'});
+ svg.append(marker);
+ lineCursorControls.set(svg,wrap=>{
+  let selected=-1,keyboardPoint=null;
+  function move(point){
+   marker.setAttribute('cx',point.x);
+   marker.setAttribute('cy',point.y);
+   marker.setAttribute('fill',seriesColor(point.name));
+   marker.setAttribute('visibility','visible');
+   return describe(point,byPeriod.get(point.index));
+  }
+  function clearPointer(){
+   delete svg.dataset.chartTooltip;
+   if(keyboardPoint&&document.activeElement===marker)move(keyboardPoint);
+   else marker.setAttribute('visibility','hidden');
+  }
+  svg.addEventListener('pointermove',event=>{
+   const matrix=svg.getScreenCTM();
+   const hint=event.target.closest('[data-chart-tooltip]');
+   if(!matrix||event.clientX<wrap.getBoundingClientRect().left+left*matrix.a||
+      (hint&&hint!==svg)){clearPointer();return;}
+   const {x,y}=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
+   const candidates=byPeriod.get(Math.floor((x-left)/step))||[];
+   let closest,distance=100;
+   for(const point of candidates){
+    const delta=(x-point.x)**2+(y-point.y)**2;
+    if(delta<distance){closest=point;distance=delta;}
+   }
+   if(closest)svg.dataset.chartTooltip=move(closest);else clearPointer();
+  });
+  svg.addEventListener('pointerleave',clearPointer);
+  marker.addEventListener('blur',clearPointer);
+  wrap.addEventListener('keydown',event=>{
+   if(event.target!==wrap&&event.target!==marker)return;
+   const next=nextChartPoint(event.key,selected,points.length);
+   if(next===null)return;
+   event.preventDefault();
+   selected=next;keyboardPoint=points[next];
+   delete svg.dataset.chartTooltip;
+   marker.dataset.chartTooltip=move(keyboardPoint);
+   marker.setAttribute('aria-label',marker.dataset.chartTooltip);
+   marker.focus({preventScroll:true});
+   marker.scrollIntoView({block:'nearest',inline:'nearest'});
+   requestAnimationFrame(()=>{
+    if(document.activeElement===marker)marker.dispatchEvent(new CustomEvent('chart-point-focus',{bubbles:true,detail:marker}));
+   });
+  });
+ });
+}
+function nextChartPoint(key,index,total){
+ if(key==='Home')return 0;
+ if(key==='End')return total-1;
+ const forward=key==='ArrowRight'||key==='ArrowDown',backward=key==='ArrowLeft'||key==='ArrowUp';
+ if(!forward&&!backward)return null;
+ if(index<0)return forward?0:total-1;
+ return Math.max(0,Math.min(total-1,index+(forward?1:-1)));
+}
 function chartPlot(root,svg,className='chart-plot-scroll',left=0,top=0){
  const wrap=document.createElement('div');
  wrap.className=className;
  wrap.tabIndex=0;
  wrap.setAttribute('role','region');
  const marks=Array.from(svg.querySelectorAll('[data-chart-tooltip][tabindex]'));
- wrap.setAttribute('aria-label',marks.length?'Область графика. Для выбора точки используйте стрелки, Home и End.':'Область графика');
+ const compactCursor=lineCursorControls.get(svg);
+ wrap.setAttribute('aria-label',marks.length||compactCursor?'Область графика. Для выбора точки используйте стрелки, Home и End.':'Область графика');
  for(const mark of marks)mark.setAttribute('tabindex','-1');
- if(marks.length)wrap.addEventListener('keydown',event=>{
+ if(!compactCursor&&marks.length)wrap.addEventListener('keydown',event=>{
   const index=marks.indexOf(event.target);
   if(event.target!==wrap&&index<0)return;
-  const forward=event.key==='ArrowRight'||event.key==='ArrowDown';
-  const backward=event.key==='ArrowLeft'||event.key==='ArrowUp';
-  if(!forward&&!backward&&event.key!=='Home'&&event.key!=='End')return;
-  const next=event.key==='Home'?0:event.key==='End'?marks.length-1:
-   index<0?(forward?0:marks.length-1):Math.max(0,Math.min(marks.length-1,index+(forward?1:-1)));
+  const next=nextChartPoint(event.key,index,marks.length);
+  if(next===null)return;
   event.preventDefault();
   marks[next].focus();
  });
@@ -59,6 +121,7 @@ function chartPlot(root,svg,className='chart-plot-scroll',left=0,top=0){
   },{passive:true});
  }
  wrap.append(svg);root.append(wrap);
+ compactCursor?.(wrap);
 }
 function chartLegend(root,legend){
  root.append(legend);
@@ -144,6 +207,7 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
 }
 window.unifiedChartPager=chartPager;
 window.unifiedChartPlot=chartPlot;
+window.unifiedLineCursor=lineCursor;
 window.unifiedChartLegend=chartLegend;
 window.unifiedHorizontalBars=horizontalBars;
 if(typeof module==='object'&&module?.exports)module.exports={horizontalBars};

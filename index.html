@@ -3690,7 +3690,9 @@ function drawChart(periods,orgs,metric,root,options={}) {
       note.append(svgEl('title',{},customNotice||message+'. Общий итог не построен: нужны отчёты всех выбранных подразделений.'));svg.append(note);
     }
   });
-  const coincidentTooltips=bar?null:periods.map((period,i)=>{
+  const compactLine=!bar&&options.compactLine&&typeof window.unifiedLineCursor==='function';
+  const linePoints=compactLine?[]:null;
+  const coincidentTooltips=bar||compactLine?null:periods.map((period,i)=>{
     const points=data[i];
     if(!points)return null;
     const byValue=new Map(),periodLabel=displayPeriod(period);
@@ -3707,7 +3709,12 @@ function drawChart(periods,orgs,metric,root,options={}) {
   const numberMarks=[];
   shown.forEach((name,index)=>{
     let segment=[],number=seriesNumbers?.get(name);
-    const flush=()=>{if(segment.length>1)svg.append(svgEl('polyline',{points:segment.map(p=>p.join(',')).join(' '),fill:'none',stroke:seriesColor(name),'stroke-width':2.5,'class':'chart-series'}));segment=[];};
+    const subpaths=[];
+    const flush=()=>{
+      if(compactLine&&segment.length)subpaths.push('M'+segment.join(' ')+(segment.length===1?'h0':''));
+      else if(segment.length>1)svg.append(svgEl('polyline',{points:segment.map(p=>p.join(',')).join(' '),fill:'none',stroke:seriesColor(name),'stroke-width':2.5,'class':'chart-series'}));
+      segment=[];
+    };
     periods.forEach((p,i)=>{
       if(gapStarts.has(i))flush();
       if(!data[i]){flush();return;}
@@ -3717,18 +3724,28 @@ function drawChart(periods,orgs,metric,root,options={}) {
         const w=step*.8/shown.length,x=px(i)-step*.4+index*w;
         mark=svgEl('rect',{x:x+1,y:Math.min(y,py(0)),width:Math.max(1,w-2),height:Math.max(1,Math.abs(y-py(0))),fill:seriesColor(name)});
       }else{
-        segment.push([px(i),y]);mark=svgEl('circle',{cx:px(i),cy:y,r:4,fill:seriesColor(name)});
+        const x=px(i);
+        segment.push([x,y]);
+        if(compactLine)linePoints.push({index:i,x,y,name,value});
+        else mark=svgEl('circle',{cx:x,cy:y,r:4,fill:seriesColor(name)});
       }
       if(number){
         const x=bar?px(i)-step*.4+(index+.5)*step*.8/shown.length:px(i);
         numberMarks.push(departmentNumber(number,x,Math.max(12,y-7)));number=null;
       }
+      if(!mark)return;
       const label=bar?(options.label?options.label(name):name):'';
       mark.dataset.chartTooltip=coincidentTooltips?.[i].get(value)
         ?? (label??'')+' · '+displayPeriod(p)+': '+fmtNumber(value,metric);
       mark.setAttribute('tabindex','0');mark.setAttribute('aria-label',mark.dataset.chartTooltip);mark.setAttribute('aria-describedby','chartTooltip');svg.append(mark);
     });flush();
+    if(subpaths.length)svg.append(svgEl('path',{d:subpaths.join(' '),fill:'none',stroke:seriesColor(name),
+      'stroke-width':2.5,'stroke-linecap':'round','class':'chart-series'}));
   });
+  if(linePoints?.length)window.unifiedLineCursor(svg,linePoints,{left,step,seriesColor,describe:(point,points)=>{
+    const labels=points.filter(other=>other.value===point.value).map(other=>options.label?options.label(other.name):other.name);
+    return labels.join(', ')+' · '+displayPeriod(periods[point.index])+': '+fmtNumber(point.value,metric);
+  }});
   svg.append(...numberMarks);root.append(svg);
   const legend=elem('div',null,'chart-legend');
   shown.forEach(name=>{
@@ -5835,6 +5852,10 @@ function initChartTooltip() {
   document.addEventListener('focusin',event=>{
     const mark=event.target.closest?.('[data-chart-tooltip]');
     if(mark){const bounds=mark.getBoundingClientRect();show(mark,bounds.x,bounds.y);}else hide();
+  });
+  document.addEventListener('chart-point-focus',event=>{
+    const mark=event.detail,bounds=mark.getBoundingClientRect();
+    show(mark,bounds.x,bounds.y);
   });
   document.addEventListener('scroll',hide,true);
   document.addEventListener('keydown',event=>{if(event.key==='Escape')hide();});

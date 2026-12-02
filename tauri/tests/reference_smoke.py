@@ -87,6 +87,61 @@ def check_dynamics_scroll(page):
     return results
 
 
+def measure_compact_lines(page):
+    results = page.evaluate('''() => {
+        const o=window.unifiedOriginal, plot=o.el('div',null,'metric-plot');
+        plot.style.inlineSize='min(100%, 840px)';
+        const periods=Array.from({length:124},(_,i)=>({
+          type:'day',start:new Date(Date.UTC(2025,0,i+1)).toISOString().slice(0,10)
+        }));
+        const names=Array.from({length:50},(_,i)=>'Работа '+(i+1));
+        const data=periods.map((_,i)=>new Map(names.map((name,j)=>[
+          name,{count:i===17?null:i===0?0:((j+1)*i)%43}
+        ])));
+        const options={categories:names,data,chart:'line',limit:names.length,continuous:true};
+        const results={current:{times:[]},compact:{times:[]}};
+        const series=compactLine=>o.drawChart(periods,new Set(['Тест']),'count',plot,{...options,compactLine});
+        function measure(compactLine){
+          const sample=results[compactLine?'compact':'current'],start=performance.now();
+          series(compactLine);
+          const svg=plot.querySelector('svg');
+          svg.getBoundingClientRect();
+          sample.times.push(performance.now()-start);
+          sample.nodes=svg.querySelectorAll('*').length;
+        }
+        o.$('chartPanel').append(plot);
+        const focused=document.activeElement;
+        try {
+          series(false);series(true);
+          for(let round=0;round<7;round++)for(const compact of round%2?[true,false]:[false,true])measure(compact);
+          for(const sample of Object.values(results))sample.medianMs=sample.times.toSorted((a,b)=>a-b)[3];
+          const svg=plot.querySelector('svg'),paths=[...svg.querySelectorAll('path.chart-series')];
+          results.paths=paths.length;
+          results.breaks=paths.every(path=>path.getAttribute('d').split('M').length===3);
+          const wrap=svg.parentElement;
+          wrap.focus();
+          const press=key=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+          press('Home');
+          results.zero=document.activeElement.dataset.chartTooltip;
+          press('End');
+          results.last=document.activeElement.dataset.chartTooltip;
+          press('Home');
+          const mark=document.activeElement.getBoundingClientRect();
+          svg.dispatchEvent(new PointerEvent('pointermove',{clientX:mark.x+mark.width/2,clientY:mark.y+mark.height/2,bubbles:true}));
+          results.pointer=svg.dataset.chartTooltip;
+          return results;
+        } finally {
+          plot.remove();
+          focused?.focus({preventScroll:true});
+        }
+    }''')
+    assert results['paths'] == 50 and results['breaks'], results
+    assert results['zero'].endswith(': 0') and results['last'] != results['zero'], results
+    assert results['pointer'] == results['zero'], results
+    assert results['compact']['nodes'] < results['current']['nodes'] / 4, results
+    return results
+
+
 def check_reference(page, output, has_reports, *, screenshot_scope=None):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -619,6 +674,8 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 record('08-horizontal-chart', chart)
                 if has_reports:
                     inventory.append({'step': '08-dynamics-scroll', **check_dynamics_scroll(page)})
+                    if not screenshot_scope:
+                        inventory.append({'step': '08-compact-line-experiment', **measure_compact_lines(page)})
                 chart_hover(chart)
                 if orientation.is_enabled():
                     orientation.select_option('vertical')
