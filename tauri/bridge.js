@@ -408,7 +408,7 @@
         if(!active||busy)return;
         busy=true;
         try{
-          const result=await invoke('list_excel');
+          const result=await invoke('list_excel',{background:true});
           const fingerprint=JSON.stringify([
             result.folder,
             result.files.map(file=>[file.name,file.signature,file.nativeSignature])

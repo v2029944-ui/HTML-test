@@ -622,6 +622,29 @@ impl Runtime {
         Ok(())
     }
 
+    pub fn poll_excel_folder(&self, workspace_token: Option<&str>) -> Result<serde_json::Value, String> {
+        let _action = WorkspaceAction::enter(self)?;
+        let (config, revision) = {
+            let state = self.state.read().map_err(err)?;
+            Self::checked_workspace(&state, workspace_token)?;
+            if !state.available || state.pending.is_some() {
+                return Err("Общая база недоступна.".into());
+            }
+            let store = if state.selection.folder.is_none() {
+                &state.personal
+            } else {
+                &state.checkout.as_ref().ok_or("Общая база недоступна.")?.storage
+            };
+            store.excel_listing_source()?
+        };
+        // A watcher only needs a change hint. The explicit listing and
+        // import still verify the selected database and relevant revisions.
+        let listing = Storage::scan_excel_listing(config, revision)?;
+        let state = self.state.read().map_err(err)?;
+        Self::checked_workspace(&state, workspace_token)?;
+        Ok(listing)
+    }
+
     fn can_read_cached(state: &State) -> bool {
         state.available && state.pending.is_none()
             && state.last_read_check.is_some_and(|checked| checked.elapsed() < READ_CHECK_INTERVAL)

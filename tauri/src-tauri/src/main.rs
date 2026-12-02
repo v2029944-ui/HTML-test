@@ -673,8 +673,12 @@ async fn native_import_folder_context(
 async fn list_excel(
     app: tauri::AppHandle,
     workspace_token: Option<String>,
+    background: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        if background == Some(true) {
+            return app.state::<storage::shared_runtime::Runtime>().poll_excel_folder(workspace_token.as_deref());
+        }
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
