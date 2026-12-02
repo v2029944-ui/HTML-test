@@ -74,6 +74,10 @@ fn cached_checkout_syncs_over_the_shared_folder_and_recovers_from_a_bad_index() 
         assert_eq!(publish(name), number);
         let index = path(remote.path(), number).with_extension("blocks");
         assert!(index.is_file());
+        if number == 2 {
+            // A snapshot may be visible before its optional index is available.
+            fs::remove_file(&index).unwrap();
+        }
         if number == 3 {
             // The bad block is treated as an optimization failure; the full
             // snapshot digest must still agree before the update is installed.
@@ -85,6 +89,28 @@ fn cached_checkout_syncs_over_the_shared_folder_and_recovers_from_a_bad_index() 
         assert_eq!(checkout.storage.load().unwrap()["reports"][0]["id"], name);
         checkout.retain(None);
     }
+}
+
+#[test]
+fn failed_snapshot_install_leaves_no_block_index_and_can_be_retried() {
+    let remote = exchange_folder();
+    let client = tempfile::tempdir().unwrap();
+    let checkout = Checkout::open(remote.path(), client.path()).unwrap();
+    let publication = checkout.snapshot.prepare_publication(&checkout.storage).unwrap();
+    let target = path(remote.path(), 1);
+    let index = target.with_extension("blocks");
+    let staged = NamedTempFile::new_in(remote.path()).unwrap();
+    {
+        let _lock = lock_publication(remote.path()).unwrap();
+        fs::write(&target, b"unconfirmed snapshot").unwrap();
+        assert!(publication.finish_publication(staged, &target).is_err());
+        assert!(!index.exists());
+        assert_eq!(fs::read(&target).unwrap(), b"unconfirmed snapshot");
+        fs::remove_file(&target).unwrap();
+    }
+    assert_eq!(publication.publish().unwrap(), 1);
+    assert!(target.is_file());
+    assert!(index.is_file());
 }
 
 #[test]
