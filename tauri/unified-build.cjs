@@ -318,7 +318,8 @@ ${verticalStart}`,`    return;
  html=html.replace(originalChartModes,'')
   .replace('С периода<select id="groupAuditFrom">','Дата начала<select id="groupAuditFrom">')
   .replace('До периода<select id="groupAuditTo">','Дата окончания<select id="groupAuditTo">')
-  .replace('Поиск по всем названиям<input id="groupAuditSearch"','Поиск по названиям<input id="groupAuditSearch"');
+  .replace('Поиск по всем названиям<input id="groupAuditSearch"','Поиск по названиям<input id="groupAuditSearch"')
+  .replace(/<label>Отбор названий<select id="groupAuditMode">[\s\S]*?<\/select><\/label>/,'');
  html=html.replace('<div class="chart-view-controls">','<div class="chart-presentation">'+chartViewControls+'</div><div class="chart-view-controls">');
 
 

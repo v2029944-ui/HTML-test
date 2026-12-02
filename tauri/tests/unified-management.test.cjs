@@ -313,7 +313,25 @@ test('organization form tracks edits, reverting, a failed write and a successful
 test('organization rename validates exactly four names and backs up before native mutation',async()=>{const m=mount();m.snapshot(7);const inputs=m.nodes.organizationFields.querySelectorAll('input');inputs[0].value='Б';await m.nodes.saveOrganizations.fire();assert.equal(m.writes.length,0);assert.equal(m.messages.at(-1)[1],true);inputs[0].value='АА';m.setBackup('/org-backup.sqlite3');await m.nodes.saveOrganizations.fire();assert.deepEqual(JSON.parse(JSON.stringify(m.writes)),[['org',7,['АА','Б','В','Г'],'/org-backup.sqlite3']]);assert.equal(m.UI.state.reports.length,0);});
 test('group file import is previewed and hash-confirmed; cancelled picker and denial never write',async()=>{const m=mount();m.snapshot(7);await m.nodes.importGroups.fire();assert.equal(m.writes.length,0);m.setSource('/groups.json');m.setConfirm(false);await m.nodes.importGroups.fire();assert.equal(m.writes.length,0);m.setConfirm(true);await m.nodes.importGroups.fire();assert.deepEqual(m.writes,[['import',7,'/groups.json','hash',true]]);});
 
-test('audit uses whole-name SQL query, custom dates, scoped coverage and never moves unused group labels',async()=>{const m=mount(),calls=[];m.api.unifiedGroupAuditPage=async(...args)=>{calls.push(args);return {rows:[{key:'group:one',name:'Unused group',group:'9007199254740999',members:2,active:null}],total:1,coverage:{complete:false,periods:2,missing:1}};};m.snapshot(7);for(const fn of m.scopes)fn(m.UI.scope);m.nodes.groupAuditMode.value='unused';m.nodes.groupAuditFrom.value='2024-01-02';m.nodes.groupAuditTo.value='2024-01-20';m.nodes.workSearch.value='all search';m.nodes.groupAuditPanel.open=true;await m.nodes.groupAuditPanel.fire('toggle');await tick();assert.deepEqual(JSON.parse(JSON.stringify(calls[0])),[{revision:7,displayType:'day',source:'daily',organizations:['А'],selectedNames:[],selectedKeys:[],allNames:true,from:'2024-01-02',to:'2024-01-20'},'unused','all search',0,50]);assert.equal(m.nodes.groupAuditResults.querySelectorAll('select').length,0);assert.match(m.nodes.groupAuditCoverage.children.map(node=>node.textContent).join(" "),/Неполные данные/);});
+test('audit uses whole-name SQL query, custom dates, scoped coverage and never moves unused group labels',async()=>{
+ const m=mount(),calls=[];
+ m.api.unifiedGroupAuditPage=async(...args)=>{
+  calls.push(args);
+  return {rows:args[1]==='unused'?[{key:'group:one',name:'Unused group',group:'9007199254740999',members:2,active:null}]:[],
+   total:1,coverage:{complete:false,periods:2,missing:1}};
+ };
+ m.snapshot(7);for(const fn of m.scopes)fn(m.UI.scope);
+ m.nodes.groupAuditFrom.value='2024-01-02';m.nodes.groupAuditTo.value='2024-01-20';m.nodes.workSearch.value='all search';
+ m.nodes.groupAuditPanel.open=true;await m.nodes.groupAuditPanel.fire('toggle');await tick();
+ const groups=()=>actionByText(m.nodes.worksList,'Группы без выполнений');
+ await groups().fire();
+ assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),[{revision:7,displayType:'day',source:'daily',organizations:['А'],selectedNames:[],selectedKeys:[],allNames:true,from:'2024-01-02',to:'2024-01-20'},'unused','all search',0,50]);
+ assert.equal(groups()['aria-pressed'],'true');
+ assert.equal(actionByText(m.nodes.worksList,'Открыть группу').parentNode.tagName,'td');
+ assert.equal(m.nodes.worksList.querySelectorAll('input').length,0);
+ assert.match(m.nodes.groupAuditCoverage.children.map(node=>node.textContent).join(' '),/Неполные данные/);
+ await groups().fire();assert.equal(calls.at(-1)[1],'all');
+});
 
 test('successful mutation followed by refresh failure clears stale rows and prevents duplicate writes',async()=>{const m=mount();m.snapshot(7);m.views.groups();await tick();m.UI.refresh=async()=>{throw Error('read failure');};m.setBackup('/safe.sqlite3');await confirmClear(m);assert.equal(m.writes.length,1);assert.equal(m.nodes.groupList.children.length,0);await m.nodes.clearReports.fire();assert.equal(m.writes.length,1);assert.match(m.messages.at(-1)[0],/Отчёты удалены.*Не удалось обновить/);});
 
@@ -352,17 +370,15 @@ test('group rename inside an open workspace discards Cancel and Escape, restores
  const m=mount();m.snapshot(7);m.views.groups();await tick();
  const workspace=new Node('dialog');workspace.open=true;m.body.append(workspace);workspace.append(m.nodes.groupList.parentNode);
  const rename=actionByText(m.nodes.groupList,'Переименовать');
- const more=actionByText(m.nodes.groupList,'Ещё'),extra=rename.parentNode;
- assert.deepEqual(extra.children.map(action=>action.textContent),['Переименовать','Переместить','Удалить']);
- assert.equal(extra.hidden,true);await more.fire();assert.equal(extra.hidden,false);
- await extra.parentNode.fire('keydown',{key:'Escape'});assert.equal(extra.hidden,true);assert.equal(more.focused,true);
- await more.fire();
+ assert.deepEqual(rename.parentNode.children.filter(node=>node.tagName==='button').map(node=>node.textContent),
+  ['Изменить состав','Создать подгруппу','Переименовать','Переместить','Удалить']);
  assert.equal(rename.dataset.groupRename,'group-1');
  for(const method of ['cancel','escape']){
   rename.focused=false;const action=rename.fire();await tick();
   const dialog=workspace.querySelectorAll('dialog').find(n=>n.id==='groupRenameDialog');
   assert.equal(dialog.open,true);const input=dialog.querySelectorAll('input')[0];
-  assert.equal(input.value,'Группа');assert.equal(input.focused,true);input.value='Черновик';
+  assert.equal(input.value,'Группа');assert.equal(input.focused,true);assert.equal(input.parentNode.tagName,'label');
+  assert.equal(actionByText(dialog,'Сохранить').className,'button primary');input.value='Черновик';
   if(method==='cancel')await actionByText(dialog,'Отмена').fire();else await dialog.fire('cancel');
   await action;assert.equal(dialog.isConnected,false);assert.equal(workspace.open,true);
   assert.equal(rename.focused,true);assert.equal(rename.disabled,false);assert.equal(m.writes.length,0);
@@ -399,8 +415,9 @@ test('audit export captures the filter for all pages and rejects a stale destina
  const m=mount(),writes=[];m.api.unifiedGroupAuditPage=async()=>({rows:[],total:64,coverage:{complete:false}});
  m.api.chooseCsvPath=async()=>'/tmp/audit.csv';m.api.unifiedGroupAuditCsv=async(...args)=>writes.push(args);
  m.snapshot(7);for(const fn of m.scopes)fn(m.UI.scope);
- m.nodes.workSearch.value='игла';m.nodes.groupAuditMode.value='unused';
+ m.nodes.workSearch.value='игла';
  m.nodes.groupAuditPanel.open=true;await m.nodes.groupAuditPanel.fire('toggle');await tick();
+ await actionByText(m.nodes.worksList,'Группы без выполнений').fire();
  await actionByText(m.nodes.groupAuditPanel,'Скачать CSV').fire();
  assert.equal(writes[0][0].from,m.UI.scope.from);assert.deepEqual(writes[0].slice(1),['unused','игла','/tmp/audit.csv']);
  const picker=deferred();m.api.chooseCsvPath=()=>picker.promise;
@@ -571,6 +588,87 @@ test('audit combines status and group filters before paging, then assigns both s
  const picker=m.body.querySelectorAll('dialog').find(n=>n.id==='groupPickerDialog');
  await actionByText(picker,'Группа').fire();await assigning;
  assert.deepEqual(JSON.parse(JSON.stringify(assignments)),[[7,['Работа 0','Работа 50'],'g1']]);
+});
+test('audit can select every matching page and assign 15 000 works after excluding an excess row',async()=>{
+ const m=mount(),reads=[],assignments=[];
+ m.api.unifiedGroupAuditPage=async(_request,mode,search,offset,limit)=>{
+  reads.push([mode,search,offset,limit]);
+  return {rows:[{name:'Работа '+offset,group:null,active:true}],total:15001};
+ };
+ m.api.unifiedGroupAuditAssign=async(...args)=>{assignments.push(args);return {revision:8};};
+ m.snapshot(7);m.views.groups();m.nodes.groupAuditPanel.open=true;await m.nodes.groupAuditPanel.fire('toggle');await tick();
+ const list=m.nodes.worksList,check=()=>list.querySelectorAll('input')[0];
+ m.nodes.workSearch.value='Работа';await m.nodes.workSearch.fire('input');
+ assert.equal(actionByText(list,'Переместить').parentNode.tagName,'td');
+ assert.ok(list.querySelectorAll('th').some(node=>node.textContent==='Выполнения'));
+ await actionByText(list,'Выбрать все').fire();
+ assert.equal(check().checked,true);
+ assert.equal(actionByText(list,'Назначить группу…').disabled,true);
+ assert.deepEqual(reads.at(-1),['all','Работа',0,50]);
+ await list.scrollWindow.go(1);assert.equal(check().checked,true);
+ check().checked=false;await check().fire('change');
+ await list.scrollWindow.go(0);assert.equal(check().checked,true);
+ assert.equal(actionByText(list,'Назначить группу…').disabled,false);
+ const assigning=actionByText(list,'Назначить группу…').fire();await tick();
+ const picker=m.body.querySelectorAll('dialog').find(n=>n.id==='groupPickerDialog');
+ assert.match(picker.querySelectorAll('p')[0].textContent,/15000/);
+ await actionByText(picker,'Группа').fire();assert.equal(assignments.length,0);
+ await actionByText(picker,'Назначить группу').fire();await assigning;
+ assert.equal(assignments[0][0].revision,7);
+ assert.deepEqual(JSON.parse(JSON.stringify(assignments[0].slice(1))),['all','Работа',['Работа 50'],15000,'g1']);
+ assert.equal(assignments.length,1);
+});
+test('one click selects only ungrouped works across pages and preserves the other filters',async()=>{
+ const m=mount(),reads=[],assignments=[];
+ m.api.unifiedGroupAuditPage=async(_request,mode,search,offset,limit)=>{
+  reads.push([mode,search,offset,limit]);
+  const rows=[{name:'Работа '+offset,group:null,active:true}];
+  if(mode.startsWith('all'))rows.push({name:'Уже в группе',group:'g1',active:true});
+  return {rows,total:mode.startsWith('ungrouped')?101:102,
+   counts:{all:102,ungrouped:101,active:102,inactive:0,unknown:0}};
+ };
+ m.api.unifiedGroupAuditAssign=async(...args)=>{assignments.push(args);return {revision:8};};
+ m.snapshot(7);m.views.groups();m.nodes.groupAuditPanel.open=true;await m.nodes.groupAuditPanel.fire('toggle');
+ const list=m.nodes.worksList;
+ m.nodes.workSearch.value='Работа';await m.nodes.workSearch.fire('input');
+ await actionByText(list,'Есть выполнения (102)').fire();
+ await actionByText(list,'Выбрать все без группы').fire();
+ assert.deepEqual(reads.at(-1),['ungrouped:active','Работа',0,50]);
+ assert.equal(list.querySelectorAll('input').length,1);
+ assert.equal(list.querySelectorAll('input')[0].checked,true);
+ assert.equal(actionByText(list,'Снять выбор').focused,true);
+ await list.scrollWindow.go(2);
+ assert.equal(list.querySelectorAll('input')[0].checked,true);
+ const assigning=actionByText(list,'Назначить группу…').fire();await tick();
+ const picker=m.body.querySelectorAll('dialog').find(n=>n.id==='groupPickerDialog');
+ await actionByText(picker,'Группа').fire();
+ assert.equal(assignments.length,0);
+ await actionByText(picker,'Назначить группу').fire();await assigning;
+ assert.equal(assignments.length,1);
+ assert.deepEqual(JSON.parse(JSON.stringify(assignments[0].slice(1))),['ungrouped:active','Работа',[],101,'g1']);
+});
+test('audit can manually add more than 500 works and assign them together',async()=>{
+ const m=mount(),assignments=[];
+ m.api.unifiedGroupAuditPage=async(_request,_mode,_search,offset,limit)=>({
+  rows:Array.from({length:Math.min(limit,501-offset)},(_,index)=>({name:'Работа '+(offset+index),group:null})),
+  total:501
+ });
+ m.api.unifiedWorksAssign=async(...args)=>{assignments.push(args);return {revision:8};};
+ m.snapshot(7);m.views.groups();m.nodes.groupAuditPanel.open=true;await m.nodes.groupAuditPanel.fire('toggle');
+ const list=m.nodes.worksList;
+ for(let page=0;page<=10;page++){
+  if(page)await list.scrollWindow.go(page);
+  for(const checkbox of list.querySelectorAll('input')){
+   checkbox.checked=true;await checkbox.fire('change');
+  }
+ }
+ const assigning=actionByText(list,'Назначить группу…').fire();await tick();
+ const picker=m.body.querySelectorAll('dialog').find(n=>n.id==='groupPickerDialog');
+ await actionByText(picker,'Группа').fire();await assigning;
+ assert.equal(assignments.length,1);
+ const [revision,works,target]=assignments[0];
+ assert.equal(revision,7);assert.equal(target,'g1');
+ assert.equal(works.length,501);assert.equal(works[0],'Работа 0');assert.equal(works.at(-1),'Работа 500');
 });
 test('work dragging requires a current internal source, confirmation, and the exact target handle',async()=>{
  const m=mount();

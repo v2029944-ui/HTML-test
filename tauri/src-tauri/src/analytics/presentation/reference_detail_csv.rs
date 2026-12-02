@@ -71,7 +71,12 @@ fn context(
             headers(w, &[label, &values])?;
         }
     }
-    if s.names.is_none(){headers(w,&["Работы / группы","Все работы"])?;}
+    if s.names.is_none(){
+        let names = super::temporary_filters::excluded_group_labels(tx)?
+            .map(|labels| format!("Все работы, кроме групп: {labels}"))
+            .unwrap_or_else(|| "Все работы".to_owned());
+        headers(w,&["Работы / группы",&names])?;
+    }
     Ok(())
 }
 fn status(code: &str) -> &str {

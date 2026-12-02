@@ -6,7 +6,7 @@
   function read(api, scope, includeWorkLeaders=false) {
     const {revision,type,source,displayType,from,to,baseFrom,baseTo,organizations} = scope;
     const key = JSON.stringify([window.sharedWorkspace?.state?.workspace_token, revision, source, type, displayType,
-      from, to, baseFrom, baseTo, organizations, scope.allNames, scope.selectedNames, scope.selectedKeys]);
+      from, to, baseFrom, baseTo, organizations, scope.allNames, scope.selectedNames, scope.selectedKeys, scope.excludedGroupKeys]);
     if (current?.key === key && (!includeWorkLeaders || current.includeWorkLeaders)) return current.result;
     // These two dashboards both show totals over all works. The work selection
     // is still part of the identity so different filter actions cannot share a pending result.
@@ -41,6 +41,10 @@
     const works = total % 10 === 1 && total % 100 !== 11 ? 'работы' : 'работ';
     return 'Выбрано ' + selected + ' из ' + total + ' ' + works;
   }
+  function workSelection(scope) {
+    if (scope.excludedGroupKeys?.length) return {excludeGroups:[...scope.excludedGroupKeys]};
+    return scope.allNames ? [] : [...(scope.selectedNames || [])];
+  }
   function timelinePeriods(points, granularity, scope, periodEnd) {
     const type = granularity === 'period' ? scope.displayType : granularity;
     return points.map(point => {
@@ -72,5 +76,5 @@
     }
     return '';
   }
-  window.analysisSummary = Object.freeze({titles,read,timelinePeriods,displayedChange,workLabel,itemLabel,topLevelWorkRows,workSelectionText,observed,incomplete,averageNote});
+  window.analysisSummary = Object.freeze({titles,read,timelinePeriods,displayedChange,workLabel,itemLabel,topLevelWorkRows,workSelectionText,workSelection,observed,incomplete,averageNote});
 })();

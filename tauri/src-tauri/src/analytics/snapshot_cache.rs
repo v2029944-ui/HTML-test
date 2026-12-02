@@ -62,7 +62,9 @@ fn clear_preparation(
         .map_err(err)?;
     drop(statement);
     for (kind, name) in objects {
-        if matches!(name.as_str(), "analysis_filters" | "analysis_filter_items") {
+        if matches!(name.as_str(), "analysis_filters" | "analysis_filter_items")
+            || super::temporary_filters::group_exclusion_object(&name)
+        {
             continue;
         }
         if retain_scope && keep.contains(&name.as_str()) {
