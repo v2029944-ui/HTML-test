@@ -1,6 +1,7 @@
 //! Bounded settings domain; deliberately not registered as Tauri commands.
 use super::management_tree::{self as tree, label};
 use super::read_model::{check_metadata_bounds, check_revision};
+use super::work_group_hierarchy::MAX_GROUP_WORKS;
 use super::*;
 use fs2::FileExt;
 use rusqlite::OptionalExtension;
@@ -8,7 +9,6 @@ use std::{
     io::{BufReader, BufWriter, Read, Write},
     sync::{atomic::AtomicBool, Arc},
 };
-const MAX_GROUP_WORKS: usize = 10_000;
 const SESSION_MAGIC: &str = "analiz-management-v1\n";
 fn batch(n: usize) -> Result<(), String> {
     if (1..=500).contains(&n) {

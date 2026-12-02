@@ -49,6 +49,7 @@ pub async fn unified_name_options(
     all_series: Option<bool>,
     parent_key: Option<String>,
     work_picker: Option<bool>,
+    excluded_group_keys: Option<Vec<String>>,
     workspace_token: Option<String>,
 ) -> Result<UnifiedNameOptions, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -58,6 +59,18 @@ pub async fn unified_name_options(
             crate::storage::shared_runtime::Access::CachedRead,
             |routed_storage| {
                 let store = routed_storage;
+                if let Some(keys) = excluded_group_keys {
+                    if work_picker == Some(true) || !search.is_empty() || after.is_some()
+                        || selected_keys.is_some() || all_series.unwrap_or(false) == parent_key.is_some()
+                    {
+                        return Err("Group exclusions require a work series or group details".into());
+                    }
+                    let index = page_index.ok_or("Group exclusions require a page index")?;
+                    let keys = crate::native_name_selection::normalize_group_keys(keys)?;
+                    return store.unified_work_series_excluding_groups(
+                        revision, parent_key.as_deref(), index, limit, &keys,
+                    );
+                }
                 if work_picker == Some(true) {
                     let index = page_index.ok_or("Work picker requires a page index")?;
                     if after.is_some() || selected_keys.is_some() || all_series == Some(true)
@@ -358,6 +371,37 @@ pub async fn unified_group_audit_page(
                     analysis.unified_group_audit_page(
                         revision, scope, range, &mode, &search, offset, limit,
                     )
+                })
+            },
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn unified_group_audit_assign(
+    app: AppHandle,
+    request: AdvancedRequest,
+    mode: String,
+    search: String,
+    excluded: Vec<String>,
+    expected_count: usize,
+    group: String,
+    workspace_token: Option<String>,
+) -> Result<ManagementReceipt, String> {
+    let group = crate::unified_management::group_handle(Some(group))?.ok_or("Выберите группу.")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::native_shared_runtime::execute(
+            &app,
+            workspace_token.as_deref(),
+            crate::storage::shared_runtime::Access::Write,
+            |store| {
+                request.with_range_scope(store, |analysis, revision, scope, range, _| {
+                    let works = analysis.unified_group_audit_assignment(
+                        revision, scope, range, &mode, &search, &excluded, expected_count,
+                    )?;
+                    store.unified_assign_works(revision, &works, Some(group))
                 })
             },
         )

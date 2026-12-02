@@ -56,6 +56,30 @@ impl Analytics<'_> {
         })
     }
 
+    pub(crate) fn unified_group_audit_assignment(
+        &self, revision: i64, scope: &AnalysisScope, query: &RangeQuery, mode: &str,
+        search: &str, excluded: &[String], expected_count: usize,
+    ) -> Result<Vec<String>, String> {
+        use crate::storage::work_group_hierarchy::MAX_GROUP_WORKS;
+        if !(1..=MAX_GROUP_WORKS).contains(&expected_count) || excluded.len() > 500
+            || excluded.iter().any(|work| work.trim().is_empty() || work.len() > 4096)
+            || mode.split(':').next() == Some("unused")
+        {
+            return Err("Некорректный выбор работ для назначения группы.".into());
+        }
+        let excluded: std::collections::HashSet<_> = excluded.iter().map(String::as_str).collect();
+        let mut works = Vec::new();
+        let limit = expected_count + excluded.len() + 1;
+        let (total, _, _) = self.visit_group_audit(revision, scope, query, mode, search, 0, limit as i64, |row| {
+            if !excluded.contains(row.name.as_str()) { works.push(row.name); }
+            Ok(())
+        })?;
+        if total != (expected_count + excluded.len()) as i64 || works.len() != expected_count {
+            return Err("Выборка изменилась. Повторите назначение группы.".into());
+        }
+        Ok(works)
+    }
+
     fn visit_group_audit(&self,revision:i64,scope:&AnalysisScope,query:&RangeQuery,mode:&str,search:&str,offset:i64,limit:i64,mut visit:impl FnMut(UnifiedGroupAuditRow)->Result<(),String>)->Result<(i64,RangeSummary,AuditCounts),String>{
         let (mode, activity) = mode.split_once(':').unwrap_or((mode, "any"));
         if !matches!(activity, "any" | "active" | "inactive" | "unknown") || (mode == "unused" && activity != "any") { return Err("Invalid audit activity".into()); }

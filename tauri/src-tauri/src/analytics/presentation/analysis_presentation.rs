@@ -60,6 +60,14 @@ pub(super) fn fingerprint(
             }
         }
     }
+    let mut statement = c.prepare("SELECT item FROM analysis_filter_items WHERE id=?1 ORDER BY ordinal").map_err(err)?;
+    let mut excluded = statement.query([super::temporary_filters::EXCLUDED_GROUPS]).map_err(err)?;
+    while let Some(row) = excluded.next().map_err(err)? {
+        let key: String = row.get(0).map_err(err)?;
+        hash.update(b"excluded-group");
+        hash.update((key.len() as u64).to_le_bytes());
+        hash.update(key.as_bytes());
+    }
     Ok(format!("{:x}", hash.finalize()))
 }
 pub(super) fn page_offset(after: Option<&str>, fingerprint: &str) -> Result<i64, String> {

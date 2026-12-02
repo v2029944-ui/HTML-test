@@ -308,6 +308,50 @@ test('reports and their organizations request an arbitrary page directly and kee
  await root.scrollWindow.go(0);assert.deepEqual(calls.map(c=>c[2]),[0,3,0]);assert.ok(calls.every(c=>c[3]===50));
 });
 
+test('pagination reuses the list summary and refreshes it for a new snapshot',async()=>{
+ const pages=[],summaries=[];
+ const total=501;
+ const ui=mount({
+  managementReportWindow:async(revision,filter,index,limit)=>{
+   pages.push({revision,filter,index,limit});
+   const first=index*limit;
+   const rows=Array.from({length:Math.min(limit,total-first)},(_,i)=>({
+    id:'report-'+(first+i),start:'2024-01-01',end:'2024-01-01',
+    report_type:'day',rows:1,amount:2,warnings:0,organizations:1
+   }));
+   return {rows,total_rows:total};
+  },
+  managementReportSummary:async(revision,filter)=>{
+   summaries.push({revision,filter,token:ui.window.sharedWorkspace.state.workspace_token});
+   return {reports:total,rows:total,amount:total*summaries.length,latest:'2024-01-01'};
+  }
+ });
+ ui.window.sharedWorkspace={state:{mode:'personal',available:true,workspace_token:'personal'}};
+ await ui.window.unifiedReports.openView('list');
+ const root=ui.nodes.reports;
+ for(let index=1;index<=10;index++){
+  await root.scrollWindow.go(index);
+  assert.equal(root.scrollWindow.index,index);
+ }
+ assert.deepEqual(pages.map(page=>page.index),[0,1,2,3,4,5,6,7,8,9,10]);
+ assert.ok(pages.every(page=>page.revision===1&&page.limit===50));
+ assert.deepEqual(summaries.map(summary=>summary.token),['personal']);
+ assert.deepEqual(summaries[0].filter,pages[10].filter);
+ assert.match(ui.nodes.reportCount.textContent,/501/);
+
+ await ui.window.unifiedReports.refresh();
+ assert.equal(summaries.length,2,'an explicit refresh fetches a fresh summary even at the same revision');
+
+ const oldPage=root.scrollWindow.go;
+ ui.window.sharedWorkspace.state={mode:'shared',available:true,workspace_token:'shared'};
+ assert.equal(oldPage(0),false,'a pager from the previous workspace cannot reuse its summary');
+ await ui.window.unifiedReports.openView('list');
+ ui.UI.revision=2;
+ ui.snapshot();
+ await flush();
+ assert.deepEqual(summaries.map(summary=>[summary.revision,summary.token]),[[1,'personal'],[1,'personal'],[1,'shared'],[2,'shared']]);
+});
+
 test('connected-file picker preserves Windows verbatim separators and Unix paths',async()=>{
  for(const [folder,expected] of [[String.raw`\\?\C:\Excel`,String.raw`\\?\C:\Excel\B.xlsx`],['/tmp/excel','/tmp/excel/B.xlsx']]){
   let selected=null;const ui=mount({list:async()=>({folder,files:[{name:'B.xlsx'}],rules:{}}),chooseFolder:async()=>null,nativeImportSheets:async source=>{selected=source;return [{name:'Дни',component:'xl/worksheets/sheet1.xml'}];}});

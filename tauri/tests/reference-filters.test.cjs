@@ -36,7 +36,7 @@ async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,c
   one('#sharedHeader').querySelector = () => ({getBoundingClientRect: () => ({left:Math.max(32,(width-1480)/2+32)})});
   one('#refRoot').getBoundingClientRect = () => ({left:0});
   const document = {createElement: element, getElementById: id => id === 'refNative' ? null : one('#'+id)};
-  const calls = [], seen = [];
+  const calls = [], seen = [], notices = [];
   const weeks = ['2026-11-04','2026-11-06','2026-11-16'];
   const window = {addEventListener() {}, referenceResults: {beginScopeChange() {},failScopeChange() {},refresh(scope) {seen.push(scope);}}};
   const choices=[{key:'group:1',kind:'group',name:'Ремонт'},{key:'work:p',kind:'work',name:'Покраска'}];
@@ -57,7 +57,7 @@ async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,c
     const visit=node=>node.textContent===text||node.attrs?.['aria-label']===text?node:node.options.map(visit).find(Boolean);
     return visit(dialog);
   }
-  const ui = window.unifiedUI = {revision:1, notice() {}, onSnapshot(fn) {this.configure = fn;}, api:{
+  const ui = window.unifiedUI = {revision:1, notice(message) {notices.push(message);}, onSnapshot(fn) {this.configure = fn;}, api:{
     async unifiedNameOptions() { calls.push('catalog');return {total_rows:choices.length}; },
     async unifiedWorkPickerAtPage(revision,search,page,parent){
       calls.push(['picker',revision,search,page,parent]);
@@ -71,7 +71,10 @@ async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,c
       if (kind === 'week' && ui.fail) throw Error('fixture');
       if (day) return {rows:weeks.filter(start=>start<=window.referenceCalendar.period(day,'month')[1] && day<=window.referenceCalendar.day(start,6))
         .map(start=>({start,end:window.referenceCalendar.day(start,6)}))};
-      return {max: {day:'2026-11-29',week:'2026-11-16',month:'2025-02-01'}[kind]};
+      return ui.periodOptions?.[kind]||{
+        min:{day:'2024-01-03',week:weeks[0],month:'2024-12-01'}[kind],
+        max:{day:'2026-11-29',week:weeks.at(-1),month:'2025-02-01'}[kind]
+      };
     }
   }};
   window.localStorage={getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)};
@@ -83,6 +86,7 @@ async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,c
   const ctx={window,document,getComputedStyle,matchMedia:()=>({matches:width<=680}),ResizeObserver:observer,IntersectionObserver:observer,...timers};
   const run = name => vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../'+name+'.js'),'utf8'),ctx);
   run('analysis-summary');
+  run('native-period-selection');
   run('reference-calendar');
   let draft;
   window.referenceCalendar={...window.referenceCalendar,open:options=>{draft=options;}};
@@ -93,7 +97,7 @@ async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,c
   controls.init();await ui.configure({revision:1,org_names:['A']});
   const source = async val=>{const n=panel.querySelector('#referenceSource');n.value=val;n.onchange();await new Promise(r=>setImmediate(r));};
   const selectPeriod=value=>{const n=one('[data-period-selection]');n.value=value;return n.onchange();};
-  return {selectPeriod, controls, calls, ui, source, seen, one, panel, choices, window, findInDialog, checkboxInDialog, closeDialog:()=>modal.close(), draft:()=>draft, open:()=>{date.onclick();return draft;}};
+  return {selectPeriod, controls, calls, ui, source, seen, notices, one, panel, choices, window, findInDialog, checkboxInDialog, closeDialog:()=>modal.close(), draft:()=>draft, open:()=>{date.onclick();return draft;}};
 }
 
 test('an imported week and its comparison base can use different saved weekdays', async () => {
@@ -136,7 +140,7 @@ test('a failed bounds read retries before publishing; catalog reads stay tied to
 });
 
 test('a pending or failed source read cannot shift dates from the previous source', async () => {
-  const {controls,panel,source,ui,one} = await fixture();
+  const {controls,panel,source,ui,one,notices} = await fixture();
   let release;
   ui.hold=new Promise(resolve=>{release=resolve;});
   await source('imported');
@@ -145,11 +149,12 @@ test('a pending or failed source read cannot shift dates from the previous sourc
   release();await new Promise(r=>setImmediate(r));
   assert.equal(controls.scope.from,'2026-11-16');
   assert.equal(next.disabled,false);
-  await source('daily');ui.fail=true;await source('imported');
+  await source('daily');await ui.configure({revision:1,org_names:['A']});ui.fail=true;await source('imported');
   assert.equal(next.disabled,true);
   ui.fail=false;await one('[data-retry-periods]').onclick();
   assert.equal(controls.scope.from,'2026-11-16');
-  next.onclick();assert.equal(controls.scope.from,'2026-11-23');
+  next.onclick();assert.equal(controls.scope.from,'2026-11-16');
+  assert.match(notices.at(-1),/граница загруженных отчётов/);
 });
 
 test('a daily calendar draft cannot change a new snapshot with the same revision', async () => {
@@ -159,6 +164,49 @@ test('a daily calendar draft cannot change a new snapshot with the same revision
   const current=controls.scope;
   draft.apply('2026-11-05','week');
   assert.equal(controls.scope,current);
+});
+
+test('calendar bounds follow the source and still allow an explicit search for missing reports',async()=>{
+  const {controls,selectPeriod,open,one,draft,ui}=await fixture();
+  selectPeriod('day:range');
+  const calendar=open();
+  assert.equal(calendar.allowed.has('2024-01-02'),false);
+  assert.equal(calendar.allowed.has('2024-01-03'),true);
+  assert.equal(calendar.allowed.has('2025-01-01'),true);
+  assert.equal(calendar.allowed.has('2026-11-30'),false);
+  const before=controls.scope;
+  calendar.apply('2024-01-02','day');
+  assert.equal(controls.scope,before);
+  calendar.apply('2024-01-02','day',null,true);
+  assert.equal(controls.scope.from,'2024-01-02');
+  const end=one('[data-base-start]');
+  await end.onclick();
+  assert.equal(draft().allowed.has('2024-01-02'),false);
+  selectPeriod('month:single');
+  assert.equal(open().allowed.has('2024-01-01'),true,'a partly covered month stays selectable');
+  ui.periodOptions={day:{min:null,max:null}};
+  await ui.configure({revision:1,org_names:['B']});
+  assert.equal(open().outsideLabel,null,'an empty source keeps its calendar usable');
+});
+
+test('opening a calendar after a draft source switch reads only the new source bounds',async()=>{
+  const {controls,calls,source,one,selectPeriod,draft,panel}=await fixture();
+  const before=controls.scope;
+  controls.openFilters();
+  selectPeriod('month:single');
+  await source('imported');
+  assert.equal(calls.filter(call=>call[0]==='month').length,0);
+  await panel.querySelectorAll('[data-date]')[0].onclick();
+  const calendar=draft();
+  assert.equal(calendar.initial,'2025-02-28');
+  assert.equal(calendar.allowed.has('2024-11-01'),false);
+  assert.equal(calendar.allowed.has('2025-02-01'),true);
+  assert.equal(calendar.allowed.has('2025-03-01'),false);
+  calendar.apply('2024-12-01','month');
+  assert.equal(controls.scope,before);
+  await one('[data-apply-filters]').onclick();
+  assert.equal(controls.scope.from,'2024-12-01');
+  assert.equal(calls.filter(call=>call[0]==='month').length,1);
 });
 
 test('the all-works label does not undercount groups with names also used by works', async () => {
@@ -174,17 +222,111 @@ test('mixed work results mark only groups with a folder icon', async () => {
   assert.notEqual(findInDialog('Покраска').className,'work-group-option');
 });
 
-test('group-first results preserve selection of hidden works until the user clears it', async () => {
-  const {ui,one,findInDialog,checkboxInDialog,choices}=await fixture();
-  ui.api.unifiedWorkPickerAtPage=async()=>({rows:[choices[0]],total_rows:1});
+test('deselecting a group leaves thousands of other works in scope and passes only the excluded key', async () => {
+  const {ui,one,findInDialog,checkboxInDialog,choices,controls}=await fixture();
+  const groupRow=choices[0];
+  const requests=[];
+  ui.api.unifiedNameOptions=async()=>({total_rows:5871,work_counts:{selected:0,total:5870}});
+  ui.api.unifiedWorkPickerAtPage=async()=>({rows:[groupRow],total_rows:1});
+  ui.api.unifiedSelectedNameOptions=async(revision,keys)=>{
+    requests.push([revision,[...keys]]);
+    return {rows:[groupRow],work_counts:{selected:70,total:5870}};
+  };
+  await ui.configure({revision:1,org_names:['A'],work_group_hierarchy:true});
   one('[data-pick=works]').onclick();
   await new Promise(resolve=>setImmediate(resolve));
   const group=checkboxInDialog('Ремонт (группа)');
   assert.equal(group.checked,true);
-  assert.equal(group.disabled,true);
-  findInDialog('Снять выбор').onclick();
-  assert.equal(group.checked,false);
   assert.equal(group.disabled,false);
+  group.checked=false;
+  group.onchange();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(group.checked,false);
+  assert.ok(findInDialog('Выбрано 5800 из 5870 работ'));
+  findInDialog('Применить').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(controls.scope.allNames,true);
+  assert.deepEqual([...controls.scope.excludedGroupKeys],[groupRow.key]);
+  assert.deepEqual([...controls.scope.selectedKeys],[]);
+  assert.deepEqual([...controls.scope.selectedNames],[]);
+  assert.deepEqual(requests,[[1,[groupRow.key]],[1,[groupRow.key]]]);
+  assert.equal(one('[data-pick=works]').textContent,'Выбрано 5800 из 5870 работ');
+});
+
+test('excluding a subgroup checks its siblings and leaves an indeterminate parent', async () => {
+  const {ui,one,findInDialog,checkboxInDialog,choices,controls}=await fixture();
+  const root={...choices[0],has_children:true};
+  const subgroup={key:'group:2',kind:'group',name:'Подгруппа',ancestor_keys:[root.key],has_children:true};
+  const sibling={key:'work:direct',kind:'work',name:'Прямая работа',ancestor_keys:[root.key]};
+  const leaf={key:'work:leaf',kind:'work',name:'Вложенная работа',ancestor_keys:[root.key,subgroup.key]};
+  const outside=choices[1];
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  await ui.configure({revision:1,org_names:['A'],work_group_hierarchy:true});
+  ui.api.unifiedWorkPickerAtPage=async(revision,query,index,parent)=>{
+    const rows=parent===root.key?[subgroup,sibling]:parent===subgroup.key?[leaf]:[root,outside];
+    return {rows,total_rows:rows.length};
+  };
+  one('[data-pick=works]').onclick();
+  await flush();
+  findInDialog('Состав группы «Ремонт»').onclick();
+  await flush();
+  findInDialog('Состав группы «Подгруппа»').onclick();
+  await flush();
+  const parent=checkboxInDialog('Ремонт (группа)');
+  const target=checkboxInDialog('Подгруппа (группа)');
+  const child=checkboxInDialog('Вложенная работа');
+  target.checked=false;
+  target.onchange();
+  assert.equal(parent.indeterminate,true);
+  assert.equal(target.checked,false);
+  assert.equal(target.disabled,false);
+  assert.equal(child.checked,false);
+  assert.equal(child.disabled,true);
+  assert.equal(checkboxInDialog('Прямая работа').checked,true);
+  assert.equal(checkboxInDialog('Покраска').checked,true);
+  findInDialog('Применить').onclick();
+  assert.deepEqual([...controls.scope.excludedGroupKeys],[subgroup.key]);
+
+  one('[data-pick=works]').onclick();
+  await flush();
+  const reopened=checkboxInDialog('Ремонт (группа)');
+  assert.equal(reopened.indeterminate,true);
+  reopened.checked=false;
+  reopened.onchange();
+  findInDialog('Применить').onclick();
+  assert.deepEqual([...controls.scope.excludedGroupKeys],[root.key]);
+
+  one('[data-pick=works]').onclick();
+  await flush();
+  const excluded=checkboxInDialog('Ремонт (группа)');
+  assert.equal(excluded.checked,false);
+  excluded.checked=true;
+  excluded.onchange();
+  findInDialog('Применить').onclick();
+  assert.equal('excludedGroupKeys' in controls.scope,false);
+});
+
+test('work picker caps excluded keys independently of the size of the catalog', async () => {
+  const {ui,one,findInDialog,checkboxInDialog,controls,window}=await fixture();
+  const groups=Array.from({length:51},(_,index)=>({key:'group:'+index,kind:'group',name:'Группа '+index}));
+  let pager;
+  ui.api.unifiedWorkPickerAtPage=async(revision,query,index)=>({rows:groups.slice(index*50,index*50+50),total_rows:groups.length});
+  window.sqlRowScroll.attach=(root,options)=>{pager=options;};
+  one('[data-pick=works]').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  for(const row of groups.slice(0,50)){
+    const checkbox=checkboxInDialog(row.name+' (группа)');
+    checkbox.checked=false;
+    checkbox.onchange();
+  }
+  await pager.go(1);
+  const last=checkboxInDialog('Группа 50 (группа)');
+  last.checked=false;
+  last.onchange();
+  assert.equal(last.checked,true);
+  assert.ok(findInDialog('Можно исключить до 50 групп. Верните одну из исключённых групп, чтобы выбрать другую.'));
+  findInDialog('Применить').onclick();
+  assert.deepEqual([...controls.scope.excludedGroupKeys],groups.slice(0,50).map(row=>row.key));
 });
 
 test('an open work or organization picker cannot apply its draft to a replacement snapshot', async () => {
@@ -222,6 +364,45 @@ test('selected group keys survive refresh in the same shared folder and reset wh
   assert.equal(controls.scope.allNames,true);
   assert.deepEqual([...controls.scope.selectedKeys],[]);
   assert.deepEqual([...controls.scope.organizations],['Первое','Другое']);
+});
+
+test('group exclusions participate in the filter draft and stay tied to the same database', async () => {
+  const {controls,ui,one,findInDialog,checkboxInDialog,window,choices}=await fixture();
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  window.sharedWorkspace={state:{mode:'shared',folder:'A',workspace_token:'A:1'}};
+  ui.api.unifiedNameOptions=async()=>({total_rows:2,work_counts:{selected:0,total:2}});
+  await ui.configure({revision:1,org_names:['A'],work_group_hierarchy:true});
+  const key=choices[0].key;
+  async function exclude(){
+    one('[data-pick=works]').onclick();
+    await flush();
+    const check=checkboxInDialog('Ремонт (группа)');
+    check.checked=false;
+    check.onchange();
+    findInDialog('Применить').onclick();
+  }
+  controls.openFilters();
+  await exclude();
+  assert.equal('excludedGroupKeys' in controls.scope,false);
+  assert.equal(one('[data-pick=works]').textContent,'Исключено групп: 1');
+  controls.closeFilters();
+  assert.equal('excludedGroupKeys' in controls.scope,false);
+
+  controls.openFilters();
+  await exclude();
+  await one('[data-apply-filters]').onclick();
+  assert.deepEqual([...controls.scope.excludedGroupKeys],[key]);
+  // An ambiguous label is no longer available for explicit inclusion, while
+  // its stable group key remains meaningful for an existing exclusion.
+  ui.api.unifiedSelectedNameOptions=async()=>({total_rows:1,rows:[],work_counts:{selected:0,total:2}});
+  window.sharedWorkspace.state.workspace_token='A:2';
+  ui.revision=2;
+  await ui.configure({revision:2,org_names:['A'],work_group_hierarchy:true});
+  assert.deepEqual([...controls.scope.excludedGroupKeys],[key]);
+  assert.equal(one('[data-pick=works]').textContent,'Исключено групп: 1');
+  window.sharedWorkspace.state={mode:'shared',folder:'B',workspace_token:'B:2'};
+  await ui.configure({revision:2,org_names:['A'],work_group_hierarchy:true});
+  assert.equal('excludedGroupKeys' in controls.scope,false);
 });
 
 test('all works can be restored when no names are eligible for individual selection', async () => {
@@ -483,6 +664,45 @@ test('work picker loads group members only on expansion and inherits selection',
   assert.equal(calls.filter(call=>call[4]==='group:1').length,1);
   findInDialog('Применить').onclick();
   assert.deepEqual([...controls.scope.selectedKeys],['work:Монтаж']);
+});
+
+test('work picker keeps the old group page during loading and returns to the group heading', async () => {
+  const {one,ui,choices,findInDialog,window}=await fixture();
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  choices[0].has_children=true;
+  await ui.configure({revision:1,org_names:['A'],work_group_hierarchy:true});
+  let release, groupPager, list;
+  ui.api.unifiedWorkPickerAtPage=(revision,query,index,parent)=>{
+    if(!parent)return Promise.resolve({rows:[choices[0]],total_rows:1});
+    if(index===1)return new Promise(resolve=>{release=resolve;});
+    return Promise.resolve({rows:[{kind:'work',key:'work:first',name:'Первая работа'}],total_rows:70});
+  };
+  window.sqlRowScroll.attach=(root,options)=>{
+    if(!options.controlsOnly){
+      list=root;
+      return;
+    }
+    groupPager=options;
+  };
+  one('[data-pick=works]').onclick();
+  await flush();
+  const heading=list.options.find(node=>node.className==='work-picker-row');
+  const branch=list.options.find(node=>node.className==='work-picker-branch');
+  branch.contains=()=>false;
+  heading.getBoundingClientRect=()=>({top:-140});
+  list.getBoundingClientRect=()=>({top:30});
+  list.clientTop=1;
+  findInDialog('Состав группы «Ремонт»').onclick();
+  await flush();
+  list.scrollTop=320;
+  const page=groupPager.go(1);
+  assert.ok(findInDialog('Первая работа'));
+  assert.equal(list.scrollTop,320);
+  release({rows:[{kind:'work',key:'work:second',name:'Следующая работа'}],total_rows:70});
+  await page;
+  assert.equal(findInDialog('Первая работа'),undefined);
+  assert.ok(findInDialog('Следующая работа'));
+  assert.equal(list.scrollTop,149);
 });
 
 test('work picker coalesces typing and invalidates outstanding reads before the delay',async()=>{

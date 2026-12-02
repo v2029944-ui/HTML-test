@@ -1590,8 +1590,8 @@ def check_groups(page, confirmations):
     name.press('Escape')
     expect(editor).to_be_hidden()
     expect(edit).to_be_focused()
-    group.get_by_role('button',name='Ещё',exact=True).click()
     rename=group.locator('button[data-group-rename]')
+    expect(rename).to_be_visible()
     initial_revision=confirmations.revision()
     for how in ('button','escape'):
         rename.click()
@@ -1617,7 +1617,7 @@ def check_groups(page, confirmations):
     group=page.locator('#groupList details').filter(has_text='Переименованная группа CI')
     # Rename reloads the list, opens the replacement row, then restores focus.
     # Clicking its summary while that restoration is in flight can close the row.
-    expect(group.get_by_role('button',name='Ещё',exact=True)).to_be_focused(timeout=90_000)
+    expect(group.locator('button[data-group-rename]')).to_be_focused(timeout=90_000)
     expect(group).to_have_js_property('open',True)
     assert confirmations.revision()>initial_revision
     member=group.locator('.group-member').filter(has_text='Альфа')
@@ -1656,7 +1656,6 @@ def check_groups(page, confirmations):
     confirmations.cancel_only(page.get_by_role('button',name='Удалить выбранные',exact=True),
         'Удаляемых групп: 1.')
     page.get_by_role('button',name='Завершить выбор',exact=True).click()
-    group.get_by_role('button',name='Ещё',exact=True).click()
     confirmations.cancel_then_accept(group.get_by_role('button',name='Удалить',exact=True),
         'Удалить группу «Группа CI»? Исходные работы останутся.')
     wait_for_text(page,'#flash','Группа удалена.',90_000)

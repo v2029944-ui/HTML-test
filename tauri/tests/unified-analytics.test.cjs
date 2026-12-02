@@ -46,7 +46,9 @@ function fixture(overrides={}){
  const api=new Proxy(methods,{get(target,key){if(key==='load'||key==='save')throw Error('Forbidden full history');if(!(key in target))throw Error('Unexpected API '+key);return (...args)=>{calls.push({key,args});return target[key](...args);};}});
  const originalHelpers={displayDay:date=>date,departmentChartTitle:(n,m)=>n+' / '+m,periodEnd:(start,kind)=>{const d=new Date(start+'T00:00:00Z');if(kind==='week')d.setUTCDate(d.getUTCDate()+6);else if(kind==='month'){d.setUTCMonth(d.getUTCMonth()+1);d.setUTCDate(0);}return d.toISOString().slice(0,10);},displayPeriod:p=>p.start,renderMultiFilter:(id,items,selected,callback)=>multi.set(id,{items,selected,callback})};
  const UI={api,revision:1,snapshot:{revision:1,org_names:['A','B','C','D']},state:{selectedOrganizations:new Set(['A']),selectedMetrics:new Set(['amount','count']),chartMetrics:new Set(['amount','count']),chart:'bar'},$:id=>nodes.get(id),el:(tag,text,cls)=>{const n=new Element(tag,text);n.className=cls;return n;},fmt:n=>Number.isFinite(n)?String(n):'—',notice:(...args)=>notices.push(args),table:(root,metric,caption,headers,rows,options)=>{tables.push({root:root.id,metric,caption,rows,options});root.append(new Element('table',rows.map(r=>r.join('|')).join('\n')));},drawChart:(...args)=>draws.push(args),drawDepartments:(...args)=>draws.push(args),setPeriodInput:(id,kind,date)=>{const node=nodes.get(id);node.dataset.periodType=kind;if(date!==undefined)node.value=date;},range:(kind,from,to,source)=>from&&from<=to?{type:source==='daily'?'day':kind,displayType:kind,source,from,to}:null,publishScope:s=>published.push(s),onSnapshot:fn=>snapshotHook=fn,onView:(view,fn)=>viewHook=fn};
- const window={unifiedUI:UI,unifiedOriginal:originalHelpers,nativePeriodSelection:{fromIsoDate:date=>date,normalize:(_kind,date)=>date},print:()=>prints++};
+ const window={unifiedUI:UI,unifiedOriginal:originalHelpers,print:()=>prints++};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../native-period-selection.js'),'utf8'),{window});
+ window.nativePeriodSelection={...window.nativePeriodSelection,fromIsoDate:date=>date,normalize:(_kind,date)=>date};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window,AbortController});
  vm.runInNewContext(coverageScript,{window,Date,Map,Set});
  vm.runInNewContext(script,{window,document:{querySelectorAll:selector=>selector==='[data-chart]'?buttons:[]},Date,Map,Set,AbortController,AbortSignal,setTimeout,clearTimeout});window.unifiedAnalytics.init();
@@ -601,6 +603,54 @@ test('department trends with all performed works allow an empty individual selec
  assert.match(f.nodes.get('chartsContainer').textContent,/Нет отмеченных работ/);
  f.nodes.get('chartBreakdown').value='works';f.nodes.get('chartBreakdown').dispatch('change');await settle();
  assert.match(f.nodes.get('chartsContainer').textContent,/хотя бы одну работу/);
+});
+
+test('work chart rankings, table pages, CSV and organization scope share group exclusions',async()=>{
+ const keys=['group:excluded'],selection={excludeGroups:keys};
+ const options=new Map(),row={key:'work:W',name:'W',kind:'work'};
+ const f=fixture({
+  unifiedNameOptionsAtPage:async()=>({rows:[row],total_rows:51}),
+  nativeOrganizationTrends:async()=>({granularity:'period',series:[]}),
+  chooseCsvPath:async()=>'/tmp/excluded-work-chart.csv',referenceTrendCsv:async()=>{}
+ });
+ f.window.referenceDetail={active:'chartPanel'};
+ f.window.sqlRowScroll={
+  attach(root,config){options.set(root.id,config);return root;},
+  reset(root){options.delete(root.id);}
+ };
+ f.UI.request=s=>({selectedNames:f.window.analysisSummary.workSelection(s)});
+ await f.bootstrap();
+ f.nodes.get('advancedAnalytics').open=true;
+ await f.window.unifiedAnalytics.applyReferenceScope({
+  ...f.published.at(-1),metric:'amount',allNames:true,nameRows:[],excludedGroupKeys:keys
+ });
+ const args=method=>f.calls.findLast(c=>c.key===method).args;
+ const plain=value=>JSON.parse(JSON.stringify(value));
+ assert.deepEqual(plain(args('nativeAnalysisRanking')[9]),selection);
+ assert.deepEqual(plain(args('nativeAnalysisTimeline')[7]),selection);
+ assert.deepEqual(plain(args('nativeWorkTimelines')[7]),selection);
+ assert.equal(args('nativeAnalysisCompare')[8],null,'overview still calculates all works');
+ assert.match(f.nodes.get('chartDescription').textContent,/Все работы, кроме выбранных групп/);
+
+ f.buttons.find(b=>b.dataset.chart==='table').dispatch('click');
+ await settle();
+ await options.get('dataTable').go(1);
+ assert.deepEqual(plain(args('unifiedNameOptionsAtPage').slice(2)),[1,50,true,keys]);
+ await f.tables.findLast(t=>t.root==='dataTable').options.csvContext.export();
+ assert.deepEqual(plain(args('referenceTrendCsv')[0].selectedNames),selection);
+
+ f.nodes.get('chartBreakdown').value='organizations';
+ f.nodes.get('chartOrgScope').value='selected';
+ f.nodes.get('chartBreakdown').dispatch('change');
+ await settle();
+ assert.deepEqual(plain(args('nativeOrganizationTrends')[7]),selection);
+ assert.deepEqual(plain(args('nativeAnalysisOrganizations')[6]),selection);
+ f.nodes.get('chartOrgScope').value='all';
+ f.nodes.get('chartOrgScope').dispatch('change');
+ await settle();
+ assert.deepEqual(plain(args('nativeOrganizationTrends')[7]),[]);
+ assert.deepEqual(plain(args('nativeAnalysisOrganizations')[6]),[]);
+ assert.doesNotMatch(f.nodes.get('chartDescription').textContent,/кроме выбранных групп/);
 });
 
 test('overview scope, period label and KPIs follow the same completed SQL response through overlap and failure',async()=>{

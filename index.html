@@ -2366,6 +2366,11 @@ function number(value) {
 function round(value, decimals) { const p = 10 ** decimals; return Math.round((value + Number.EPSILON) * p) / p; }
 // A missing source amount invalidates the complete monetary total, not the quantity.
 function addAmount(total,value){return total===null||value===null?null:total+value;}
+function mergeAmounts(total,value){
+  total.amount=addAmount(total.amount,value.amount);
+  const known=value.knownAmount??value.amount;
+  if(known!==null)total.knownAmount=(total.knownAmount??0)+known;
+}
 function fmtNumber(value, metric) {
   if (!Number.isFinite(value)) return '—';
   return new Intl.NumberFormat('ru-RU', { maximumFractionDigits: metric === 'count' ? 3 : 2, minimumFractionDigits: ['amount','average'].includes(metric) ? 2 : 0 }).format(value);
@@ -2381,9 +2386,13 @@ function searchNames(items,query,nameOf=item=>item,extraOf=()=>[]){
   }).sort((a,b)=>Number(!normalized(nameOf(a)).startsWith(term))-Number(!normalized(nameOf(b)).startsWith(term))||String(nameOf(a)).localeCompare(String(nameOf(b)),'ru'));
 }
 function uuid() { return typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + '-' + Math.random().toString(36).slice(2); }
-function addDays(iso, n) { const dt = new Date(iso + 'T12:00:00Z'); dt.setUTCDate(dt.getUTCDate() + n); return dt.toISOString().slice(0,10); }
-function addMonths(iso, n) { const dt = new Date(iso.slice(0,7) + '-01T12:00:00Z'); dt.setUTCMonth(dt.getUTCMonth()+n); return dt.toISOString().slice(0,10); }
-function lastDayOfMonth(iso) { return addDays(addMonths(iso,1),-1); }
+function reportDateString(date){
+  const year=date.getUTCFullYear();
+  return year>=1&&year<=9999?date.toISOString().slice(0,10):null;
+}
+function addDays(iso, n) { const dt = new Date(iso + 'T12:00:00Z'); dt.setUTCDate(dt.getUTCDate() + n); return reportDateString(dt); }
+function addMonths(iso, n) { const dt = new Date(iso?.slice(0,7) + '-01T12:00:00Z'); dt.setUTCMonth(dt.getUTCMonth()+n); return reportDateString(dt); }
+function lastDayOfMonth(iso) { const dt=new Date(iso+'T12:00:00Z');dt.setUTCMonth(dt.getUTCMonth()+1,0);return reportDateString(dt); }
 function periodEnd(start, type) { return type==='day'?start:type==='month'?lastDayOfMonth(start):addDays(start,6); }
 function periodTitle(type){return {day:'День',week:'Неделя',month:'Месяц'}[type]||'Период';}
 function periodScale(type){return {day:'дни',week:'недели',month:'месяцы'}[type]||'периоды';}
@@ -3123,12 +3132,13 @@ function buildPending() {
     const date=raw?(type==='month'?raw+'-01':raw):suggested;
     if(!validReportDate(date))throw Error('Набор '+(i+1)+': укажите корректную дату периода.');
     const end=periodEnd(date,type);
+    if(!end)throw Error('Набор '+(i+1)+': конец периода выходит за пределы календаря.');
     for(const previous of seen){
       const [a,b]=previous.split('|');
       if(a<=end&&b>=date)throw Error('Даты наборов пересекаются. Проверьте период '+(i+1)+'.');
     }
     seen.add(date+'|'+end);
-    return {id:uuid(),type,start:date,end:periodEnd(date,type),fileName:state.fileName,
+    return {id:uuid(),type,start:date,end,fileName:state.fileName,
       ...folderImportMetadata(type,date,i,sheetName,manual),
       sheetName,sourceBlock:x.index,sourceCol:x.col,sourceCountCol:x.countCol,sourceAmountCol:x.amountCol,rows:x.rows,warnings:x.warnings,issues:x.issues,totals:x.totals,
       count:x.count,amount:x.amount,hasMismatch:x.hasMismatch,organizations:x.organizations,importedAt:new Date().toISOString()};
@@ -3450,7 +3460,7 @@ function summary(report,orgs) {
     if(!orgs.has(item.organization))continue;
     rows++;count+=item.count;amount=addAmount(amount,item.amount);
     const key=categoryOf(item.work),old=by.get(key)||{count:0,amount:0};
-    old.count+=item.count;old.amount=addAmount(old.amount,item.amount);by.set(key,old);
+    old.count+=item.count;mergeAmounts(old,item);by.set(key,old);
   }
   return {by,count,amount,rows};
 }
@@ -3492,9 +3502,8 @@ function reportHasOrganizations(report,orgs) {
   return [...orgs].every(x=>available.has(x));
 }
 function selectedSummary(report,orgs) {
-  const result=summary(report,orgs);let count=0,amount=0;
-  result.by.forEach((value,key)=>{if(state.selectedCategories.has(key)){count+=value.count;amount=addAmount(amount,value.amount);}});
-  return {...result,count,amount};
+  const result=summary(report,orgs);
+  return {...result,...valueTotals(result.by,state.selectedCategories)};
 }
 const chartRenders=new WeakMap(),chartViewports=new WeakMap();
 function chartViewport(plot){
@@ -3682,6 +3691,20 @@ function drawChart(periods,orgs,metric,root,options={}) {
       note.append(svgEl('title',{},customNotice||message+'. Общий итог не построен: нужны отчёты всех выбранных подразделений.'));svg.append(note);
     }
   });
+  const coincidentTooltips=bar?null:periods.map((period,i)=>{
+    const points=data[i];
+    if(!points)return null;
+    const byValue=new Map(),periodLabel=displayPeriod(period);
+    for(const name of shown){
+      const point=points.get(name),value=point?point[metric]:0;
+      if(value===null||value===undefined||Number.isNaN(value))continue;
+      if(!byValue.has(value))byValue.set(value,[]);
+      byValue.get(value).push(options.label?options.label(name):name);
+    }
+    for(const [value,labels] of byValue)
+      byValue.set(value,labels.join(', ')+' · '+periodLabel+': '+fmtNumber(value,metric));
+    return byValue;
+  });
   const numberMarks=[];
   shown.forEach((name,index)=>{
     let segment=[],number=seriesNumbers?.get(name);
@@ -3701,12 +3724,9 @@ function drawChart(periods,orgs,metric,root,options={}) {
         const x=bar?px(i)-step*.4+(index+.5)*step*.8/shown.length:px(i);
         numberMarks.push(departmentNumber(number,x,Math.max(12,y-7)));number=null;
       }
-      const samePoint=bar?[name]:shown.filter(other=>{
-        const point=data[i].get(other);
-        return (point?point[metric]:0)===value;
-      });
-      const labels=samePoint.map(key=>options.label?options.label(key):key);
-      mark.dataset.chartTooltip=labels.join(', ')+' · '+displayPeriod(p)+': '+fmtNumber(value,metric);
+      const label=bar?(options.label?options.label(name):name):'';
+      mark.dataset.chartTooltip=coincidentTooltips?.[i].get(value)
+        ?? (label??'')+' · '+displayPeriod(p)+': '+fmtNumber(value,metric);
       mark.setAttribute('tabindex','0');mark.setAttribute('aria-label',mark.dataset.chartTooltip);mark.setAttribute('aria-describedby','chartTooltip');svg.append(mark);
     });flush();
   });
@@ -3750,26 +3770,54 @@ function makeTable(root,metric,caption,headers,rows,options={}) {
   const body=elem('tbody');
   rows.forEach((values,i)=>{const row=elem('tr',null,i===0&&options.totalRow!==false?'total-row':'');values.forEach(value=>{const cell=elem('td');if(value?.nodeType)cell.append(value);else cell.textContent=String(value??'—');row.append(cell);});body.append(row);});
   table.append(body);scroll.append(table);section.append(scroll);
-  tableCsvButton(section,options.title||metricTitle(metric),options.csvMetric||metric,caption,headers,options.csvRows||rows,options.csvContext,options.csvUnit);root.append(section);
+  tableCsvButton(section,options.title||metricTitle(metric),options.csvMetric||metric,caption,options.csvHeaders||headers,options.csvRows||rows,options.csvContext,options.csvUnit);root.append(section);
+}
+function renderPeriodTables(root,periods,renderPage){
+  const pageSize=24;
+  if(periods.length<=pageSize){renderPage(root,periods,0);return;}
+  const control=elem('label',null,'chart-series-control');
+  const select=elem('select'),tables=elem('div');
+  control.append(elem('span','Периоды таблицы'),select);
+  for(let offset=0;offset<periods.length;offset+=pageSize){
+    const option=elem('option',(offset+1)+'–'+Math.min(offset+pageSize,periods.length)+' из '+periods.length);
+    option.value=String(offset);select.append(option);
+  }
+  const draw=offset=>{
+    tables.replaceChildren();
+    renderPage(tables,periods.slice(offset,offset+pageSize),offset);
+  };
+  select.addEventListener('change',()=>draw(Number(select.value)));
+  root.append(control,tables);
+  draw(0);
 }
 function renderTable(orgs,metrics) {
   const root=$('dataTable');root.replaceChildren();
   const periods=currentTypeReports().filter(r=>r.start>=$('rangeStart').value&&r.start<=$('rangeEnd').value);
   if(!periods.length||!state.selectedCategories.size){empty(root,!periods.length?'Нет отчётов в выбранном диапазоне':'Выберите работы');return;}
-  const data=periods.map(r=>reportHasOrganizations(r,orgs)?selectedSummary(r,orgs):null);
-  metrics.forEach(metric=>{
-    const rows=[['Итого по выбранным работам',...data.map(x=>x?fmtNumber(x[metric],metric):'—')]];
-    state.selectedCategories.forEach(name=>rows.push([name,...data.map(x=>x?fmtNumber(x.by.has(name)?x.by.get(name)[metric]:0,metric):'—')]));
-    makeTable(root,metric,[...orgs].join(', ')+'. Прочерк — нет отчёта хотя бы одного выбранного подразделения.',
-      ['Работа / группа',...periods.map(displayPeriod)],rows,{csvRows:[['Итого по выбранным работам',...data.map(x=>x?x[metric]:null)],
-        ...[...state.selectedCategories].map(name=>[name,...data.map(x=>x?(x.by.has(name)?x.by.get(name)[metric]:0):null)])]});
+  const names=[...state.selectedCategories];
+  const series=page=>page.map(r=>reportHasOrganizations(r,orgs)?selectedSummary(r,orgs):null);
+  const headers=page=>['Работа / группа',...page.map(displayPeriod)];
+  const values=(data,metric)=>[
+    ['Итого по выбранным работам',...data.map(item=>item?.[metric]??null)],
+    ...names.map(name=>[name,...data.map(item=>item?(item.by.has(name)?item.by.get(name)[metric]:0):null)])
+  ];
+  const csvHeaders=headers(periods);
+  renderPeriodTables(root,periods,(tables,page)=>{
+    const data=series(page);
+    for(const metric of metrics){
+      const rows=values(data,metric).map(([name,...cells],row)=>[name,
+        ...cells.map((value,index)=>row===0?formatTotal(data[index],metric):fmtNumber(value,metric))]);
+      makeTable(tables,metric,[...orgs].join(', ')+'. Прочерк — нет отчёта или значения показателя.',
+        headers(page),rows,{csvHeaders,csvRows:()=>values(series(periods),metric),
+          csvContext:metric==='amount'?[['Подразделения',[...orgs].join(', ')],['Сумма',PARTIAL_AMOUNT_NOTE]]:null});
+    }
   });
 }
 function renderKpis(now,base,orgs,metrics) {
   const root=$('kpis');root.replaceChildren();
   for(const metric of metrics){
-    const current=now.complete?now.total[metric]:null,previous=base.complete?base.total[metric]:null;
-    const card=elem('div',null,'kpi');card.append(elem('span',metricTitle(metric)+' · второй интервал'),elem('strong',formatMetric(current,metric)),elem('small',rangeCaption(now)));root.append(card);
+    const current=comparableTotal(now.total,metric),previous=comparableTotal(base.total,metric);
+    const card=elem('div',null,'kpi');card.append(elem('span',metricTitle(metric)+' · второй интервал'),elem('strong',formatTotal(now.total,metric)),elem('small',rangeCaption(now)));root.append(card);
     const change=elem('div',null,'kpi'),difference=differenceCells(current,previous,metric);
     const changeStyle=current===null||previous===null?'':numericChangeClass(current-previous);
     change.append(elem('span','Изменение · '+metricTitle(metric).toLowerCase()),elem('strong',difference[0],changeStyle),elem('small',difference[1]==='—'?'Нет сопоставимой ненулевой базы':difference[1]+' относительно первого интервала',changeStyle));root.append(change);
@@ -3778,6 +3826,14 @@ function renderKpis(now,base,orgs,metrics) {
 const extendedState={workPage:0,usualPage:0,regularityPage:0,groupAuditPage:0,usualMetrics:new Set(['count','amount','average']),qualityPage:0,contributionPage:0,comparisonMetrics:new Set(['amount']),customMetrics:false};
 function metricTitle(metric){return {count:'Количество',amount:'Сумма',average:'Средняя сумма на одну работу'}[metric]||metric;}
 function formatMetric(value,metric){return value===null||value===undefined?'—':fmtNumber(value,metric);}
+const PARTIAL_AMOUNT_NOTE='Частичные суммы включают заполненные значения. Среднее, разница и доли по ним не рассчитываются.';
+function formatTotal(total,metric){
+  const value=formatMetric(total?.[metric],metric);
+  return metric==='amount'&&total?.amountPartial?value+' (частично)':value;
+}
+function comparableTotal(total,metric){
+  return metric==='amount'&&total?.amountPartial?null:total?.[metric]??null;
+}
 function differenceCells(now,base,metric){
   if(now===null||base===null)return ['—','—'];
   const measure=changeMeasure(base,now,0,0);return [formatMetric(measure.delta,metric),measure.percent===null?'—':fmtNumber(measure.percent,'count')+'%'];
@@ -3898,7 +3954,9 @@ function renderContributions(index,orgs,metrics){
   const changed=result.rows.filter(row=>metrics.some(metric=>Number.isFinite(row[metric].delta)&&row[metric].delta!==0)).sort((a,b)=>Math.abs(b[rankMetric()].delta)-Math.abs(a[rankMetric()].delta));
   extendedState.contributionPage=updatePager('contribution',extendedState.contributionPage,changed.length);
   for(const metric of metrics){
-    const check=result[metric];$('contributionCheck').append(elem('p','Сумма вкладов · '+metricTitle(metric).toLowerCase()+': '+formatMetric(check.sum,metric)+
+    const check=result[metric];
+    if(check.delta===null){$('contributionCheck').append(elem('p','Вклады по сумме недоступны из-за незаполненных значений.','warn small'));continue;}
+    $('contributionCheck').append(elem('p','Сумма вкладов · '+metricTitle(metric).toLowerCase()+': '+formatMetric(check.sum,metric)+
       '; общее изменение: '+formatMetric(check.delta,metric)+' — '+(check.reconciled?'совпадает':'НЕ совпадает, расхождение '+formatMetric(check.residual,metric)),check.reconciled?'positive small':'negative small'));
     const top=sign=>changed.filter(row=>sign*row[metric].delta>0).sort((a,b)=>Math.abs(b[metric].delta)-Math.abs(a[metric].delta)).slice(0,3)
       .map(row=>row.name+' ('+(row[metric].delta>0?'+':'')+formatMetric(row[metric].delta,metric)+')').join('; ')||'нет';
@@ -3919,7 +3977,7 @@ function renderContributions(index,orgs,metrics){
       ],
       csvRows:changed.map(row=>[row.name+(row.kind==='group'?' (группа)':''),row[metric].base,row[metric].current,row[metric].delta,row[metric].percent,check.delta===0?null:row[metric].delta/check.delta*100])});
   }
-  if(!changed.length)empty(root,'Общие итоги не изменились. Вклады по всем работам равны нулю.');
+  if(!changed.length&&metrics.some(metric=>result[metric].delta!==null))empty(root,'Общие итоги не изменились. Вклады по всем работам равны нулю.');
 }
 function renderStructure(index){
   const root=$('structureResults');root.replaceChildren();const metric=$('structureMetric').value,orgs=[...state.selectedOrganizations];
@@ -3929,8 +3987,9 @@ function renderStructure(index){
   const after=aggregateReportRange(index,{from:$('structureCurrent').value,to:$('structureCurrent').value,organizations:orgs,names});
   const structure=analyzeStructure(before,after,metric,Number($('structureLimit').value));
   if(!structure.complete){empty(root,'Не у всех выбранных подразделений есть отчёт за анализируемый период. Доли не рассчитываются.');return;}
-  root.append(elem('p',(onlySelected?'Итог по отмеченным работам и группам':'Итог по всем выполненным работам')+' выбранных подразделений: '+formatMetric(structure.total,metric),'small'));
-  if(!structure.sharesValid)root.append(elem('p','Есть отрицательные значения или неположительный итог. Показаны значения; доли и накопленные проценты не рассчитываются.','warn small'));
+  root.append(elem('p',(onlySelected?'Итог по отмеченным работам и группам':'Итог по всем выполненным работам')+' выбранных подразделений: '+formatTotal(after.total,metric),'small'));
+  if(metric==='amount'&&(before.total.amountPartial||after.total.amountPartial))root.append(elem('p',PARTIAL_AMOUNT_NOTE,'warn small'));
+  if(!structure.sharesValid)root.append(elem('p','Для расчёта долей и накопленных процентов нужны заполненные неотрицательные значения и положительный итог.','warn small'));
   if(!before.complete)root.append(elem('p','Базовый период неполон: изменение долей недоступно.','warn small'));
   root.append(elem('p','Доля услуги считается от итога '+(onlySelected?'отмеченных работ и групп':'всех выполненных работ')+' выбранных подразделений за соответствующий период. Накопленная доля складывает строки сверху вниз. Изменение доли — разница в процентных пунктах (п. п.). Даже если значение услуги не изменилось, её доля может измениться из-за других услуг. Нажмите ? в заголовке для формулы.','muted small'));
   const percent=value=>value===null?'—':fmtNumber(value,'count')+'%';
@@ -3947,6 +4006,8 @@ function renderStructure(index){
       'Сумма текущих долей всех показанных строк от первой до этой включительно. Последняя строка «Остальные услуги» учитывает оставшиеся работы.',
       'Доля сейчас минус доля раньше. Единица — процентные пункты (п. п.), а не проценты изменения самой услуги.'
     ],
+    csvContext:metric==='amount'&&(before.total.amountPartial||after.total.amountPartial)
+      ?[['Подразделения',orgs.join(', ')],['Суммы',PARTIAL_AMOUNT_NOTE]]:null,
     csvRows:structure.rows.map(row=>[row.name+(row.kind==='group'?' (группа)':''),row.base,row.current,row.baseShare,row.share,row.cumulative,row.shareChange])});
   const plot=elem('div',null,'metric-plot');root.append(plot);
   drawChart([{type:after.type,start:after.from,end:after.periods.at(-1).end}],new Set(orgs),metric,plot,
@@ -3990,25 +4051,32 @@ function renderDepartmentComparison(index,orgs){
   const coverage=$('comparisonCoverage');coverage.replaceChildren();
   for(const org of orgs){const item=all.orgs.get(org);coverage.append(elem('p',org+': '+(item.complete?'Полные данные':'Неполные данные')+' · '+item.available.length+'/'+all.periods.length+' периодов'+
     (item.missing.length?' · отсутствуют: '+item.missing.map(displayDay).join(', '):''),item.complete?'muted small':'warn small'));}
+  const partialAmount=[...all.orgs.values()].some(item=>item.amountPartial);
+  if(metrics.includes('amount')&&partialAmount)coverage.append(elem('p',PARTIAL_AMOUNT_NOTE,'warn small'));
   if(!all.periods.length){empty(root,'Выберите корректный общий диапазон непересекающихся дней, недель или месяцев.');return;}
   const title=rangeCaption(all)+' · разница относительно '+baseOrg;
   for(const metric of metrics){
     const rows=entries.map(entry=>{
-      const key=entry?.key??null,base=rangeMetric(all,baseOrg,key,metric),row=[entry?entry.name+(entry.kind==='group'?' (группа)':''):'Итого по выбранным работам'];
-      for(const org of orgs){const value=rangeMetric(all,org,key,metric);row.push(formatMetric(value,metric));if(org!==baseOrg)row.push(...differenceCells(value,base,metric));}return row;
+      const key=entry?.key??null,base=rangeMetric(all,baseOrg,key,metric,true),row=[entry?entry.name+(entry.kind==='group'?' (группа)':''):'Итого по выбранным работам'];
+      for(const org of orgs){
+        row.push(entry?formatMetric(rangeMetric(all,org,key,metric),metric):formatTotal(all.orgs.get(org),metric));
+        if(org!==baseOrg)row.push(...differenceCells(rangeMetric(all,org,key,metric,true),base,metric));
+      }return row;
     });
-    makeTable(root,metric,title,['Работа / группа',...orgs.flatMap(org=>org===baseOrg?[org]:[org,org+' · разница',org+' · %'])],rows,{csvRows:entries.map(entry=>{
-      const key=entry?.key??null,base=rangeMetric(all,baseOrg,key,metric);return [entry?entry.name+(entry.kind==='group'?' (группа)':''):'Итого по выбранным работам',
-        ...orgs.flatMap(org=>{const value=rangeMetric(all,org,key,metric);return org===baseOrg?[value]:[value,...csvDifferences(value,base)];})];
+    makeTable(root,metric,title,['Работа / группа',...orgs.flatMap(org=>org===baseOrg?[org]:[org,org+' · разница',org+' · %'])],rows,{
+      csvContext:metric==='amount'&&partialAmount?[['Подразделения',orgs.join(', ')],['Суммы',PARTIAL_AMOUNT_NOTE]]:null,
+      csvRows:entries.map(entry=>{
+      const key=entry?.key??null,base=rangeMetric(all,baseOrg,key,metric,true);return [entry?entry.name+(entry.kind==='group'?' (группа)':''):'Итого по выбранным работам',
+        ...orgs.flatMap(org=>{const value=rangeMetric(all,org,key,metric);return org===baseOrg?[value]:[value,...csvDifferences(rangeMetric(all,org,key,metric,true),base)];})];
     })});
-    const valid=orgs.filter(org=>rangeMetric(all,org,null,metric)!==null),section=elem('section',null,'metric-chart');
+    const valid=orgs.filter(org=>rangeMetric(all,org,null,metric,true)!==null),section=elem('section',null,'metric-chart');
     section.append(elem('h3',metricTitle(metric)+' · общие итоги выбранных работ'));const plot=elem('div',null,'metric-plot');section.append(plot);charts.append(section);
     if(valid.length)drawChart([{type:index.type,start:from,end:all.periods.at(-1).end}],new Set(valid),metric,plot,{chart:'bar',seriesType:'organizations',categories:valid,
-      data:[new Map(valid.map(org=>[org,{[metric]:rangeMetric(all,org,null,metric)}]))]});else empty(plot,'Нет сопоставимых значений.');
+      data:[new Map(valid.map(org=>[org,{[metric]:rangeMetric(all,org,null,metric,true)}]))]});else empty(plot,'Нет сопоставимых значений.');
     if(valid.length!==orgs.length)section.append(elem('p','Прочерк / отсутствие столбца означает неполные данные или отсутствие среднего при количестве ≤ 0.','warn small'));
     const points=all.periods.map(period=>{
       const range=aggregateReportRange(index,{from:period.start,to:period.start,organizations:orgs,names:state.selectedCategories});
-      return new Map(orgs.map(org=>[org,{[metric]:rangeMetric(range,org,null,metric)}]));
+      return new Map(orgs.map(org=>[org,{[metric]:rangeMetric(range,org,null,metric,true)}]));
     });
     const dynamic=elem('section',null,'metric-chart');dynamic.append(elem('h3',metricTitle(metric)));const dynamicPlot=elem('div',null,'metric-plot');dynamic.append(dynamicPlot);dynamics.append(dynamic);
     drawChart(all.periods,new Set(orgs),metric,dynamicPlot,{chart:'line',seriesType:'organizations',categories:orgs,data:points});
@@ -4186,6 +4254,8 @@ function renderComparison(index=analyticsIndex()) {
   const root=$('comparisonTable');root.replaceChildren();$('comparisonCharts').replaceChildren();$('comparisonCoverage').replaceChildren();
   const {before,after}=periodComparisonRanges(index,orgs,state.selectedCategories);
   const coverage=$('comparisonCoverage');
+  const partialAmount=before.total.amountPartial||after.total.amountPartial;
+  if(metrics.includes('amount')&&partialAmount)coverage.append(elem('p',PARTIAL_AMOUNT_NOTE,'warn small'));
   if(ranges||!before.complete||!after.complete){
     for(const [label,range] of [['Первый интервал',before],['Второй интервал',after]]){
       const n=range.periods.length,unit=periodUnit(index.type,n);
@@ -4201,12 +4271,15 @@ function renderComparison(index=analyticsIndex()) {
   const entries=comparisonEntries([before,after],state.selectedCategories);
   for(const metric of metrics){
     const rows=entries.map(entry=>{
-      const key=entry?.key??null,old=rangeMetric(before,null,key,metric),now=rangeMetric(after,null,key,metric);
-      return [entry?entry.name+(entry.kind==='group'?' (группа)':''):'Итого по выбранным работам',formatMetric(old,metric),formatMetric(now,metric),...differenceCells(now,old,metric)];
+      const key=entry?.key??null,old=rangeMetric(before,null,key,metric,true),now=rangeMetric(after,null,key,metric,true);
+      return [entry?entry.name+(entry.kind==='group'?' (группа)':''):'Итого по выбранным работам',
+        entry?formatMetric(old,metric):formatTotal(before.total,metric),entry?formatMetric(now,metric):formatTotal(after.total,metric),...differenceCells(now,old,metric)];
     });
-    makeTable(root,metric,orgs.join(', '),['Работа / группа',rangeCaption(before),rangeCaption(after),'Разница','Изменение, %'],rows,{csvContext:[['Подразделения',orgs.join(', ')],['Первый интервал',rangeCaption(before)],['Второй интервал',rangeCaption(after)],['Число периодов',before.periods.length+' / '+after.periods.length]],csvRows:entries.map(entry=>{
+    makeTable(root,metric,orgs.join(', '),['Работа / группа',rangeCaption(before),rangeCaption(after),'Разница','Изменение, %'],rows,{csvContext:[['Подразделения',orgs.join(', ')],['Первый интервал',rangeCaption(before)],['Второй интервал',rangeCaption(after)],['Число периодов',before.periods.length+' / '+after.periods.length],
+      ...(metric==='amount'&&partialAmount?[['Суммы',PARTIAL_AMOUNT_NOTE]]:[])],csvRows:entries.map(entry=>{
       const key=entry?.key??null,old=rangeMetric(before,null,key,metric),now=rangeMetric(after,null,key,metric);
-      return [entry?entry.name+(entry.kind==='group'?' (группа)':''):'Итого по выбранным работам',old,now,...csvDifferences(now,old)];
+      return [entry?entry.name+(entry.kind==='group'?' (группа)':''):'Итого по выбранным работам',old,now,
+        ...csvDifferences(rangeMetric(after,null,key,metric,true),rangeMetric(before,null,key,metric,true))];
     })});
   }
 }
@@ -4267,15 +4340,17 @@ function buildPrintReport(){
   if(!current.periods.length){root.append(elem('p','Нет отчётов за выбранный период.'));return;}
   const measures=[['Сумма работ','amount'],['Количество работ','count'],['Средняя сумма на работу','average']];
   printReportTable(root,'Основные показатели',['Показатель','Текущий результат','Относительно предыдущего интервала'],
-    measures.map(([label,key])=>[label,formatMetric(current.total[key],key),
-      previous.complete?overviewDifference(current.total[key],previous.total[key],key):'Нет сопоставимого полного периода']));
+    measures.map(([label,key])=>[label,formatTotal(current.total,key),
+      previous.complete?overviewDifference(comparableTotal(current.total,key),comparableTotal(previous.total,key),key):'Нет сопоставимого полного периода']));
   if(!current.complete)root.append(elem('p','ВНИМАНИЕ: отчёты некоторых выбранных подразделений неполны. Итоговые значения недоступны или несопоставимы.'));
+  if(current.total.amountPartial||previous.total.amountPartial||[...current.orgs.values()].some(item=>item.amountPartial))
+    root.append(elem('p',PARTIAL_AMOUNT_NOTE));
   const sourceWarnings=orgs.some(org=>current.orgs.get(org)?.available.some(r=>r.warnings?.length||r.issues?.length));
   if(sourceWarnings)root.append(elem('p','В исходных Excel есть замечания; результаты рассчитаны по распознанной детализации. Перед использованием проверьте раздел «Контроль качества данных».'));
   printReportTable(root,'По подразделениям',['Подразделение','Сумма','Количество'],
     orgs.map(org=>{
       const item=current.orgs.get(org);
-      return [org,item?.complete?formatMetric(item.amount,'amount'):'Нет полного отчёта',
+      return [org,item?.complete?formatTotal(item,'amount'):'Нет полного отчёта',
         item?.complete?formatMetric(item.count,'count'):'Нет полного отчёта'];
     }));
   if(drivers?.complete){
@@ -4303,15 +4378,16 @@ function renderOverview(index){
     (current.periods.length===1?displayPeriod(current.periods[0]):rangeCaption(current))+
     ' · '+organizations.join(', '):
     'Для выбранного масштаба пока нет корректных периодов.';
-  const makeCard=(title,metric,value,previousValue)=>{
+  const makeCard=(title,metric)=>{
+    const value=comparableTotal(current.total,metric),previousValue=comparableTotal(previous.total,metric);
     const card=elem('div',null,'kpi');
-    card.append(elem('span',title),elem('strong',value===null?'—':formatMetric(value,metric)));
+    card.append(elem('span',title),elem('strong',formatTotal(current.total,metric)));
     card.append(elem('small',overviewDifference(value,previousValue,metric),overviewTrendClass(value,previousValue)));
     root.append(card);
   };
-  makeCard('Сумма выполненных работ','amount',current.total.amount,previous.total.amount);
-  makeCard('Количество выполненных работ','count',current.total.count,previous.total.count);
-  makeCard('Средняя сумма на работу','average',current.total.average,previous.total.average);
+  makeCard('Сумма выполненных работ','amount');
+  makeCard('Количество выполненных работ','count');
+  makeCard('Средняя сумма на работу','average');
   const count=elem('div',null,'kpi');
   count.append(elem('span','Выбрано подразделений'),elem('strong',String(organizations.length)),
     elem('small','Из '+state.settings.orgNames.length+' подразделений'));
@@ -4325,10 +4401,12 @@ function renderOverview(index){
     const item=current.orgs.get(org),line=elem('div',null,'overview-unit');
     line.append(elem('span',org));
     const value=item?.complete?
-      formatMetric(item.amount,'amount')+' · '+formatMetric(item.count,'count')+' работ':
+      formatTotal(item,'amount')+' · '+formatMetric(item.count,'count')+' работ':
       'Нет полного отчёта ('+(item?.available.length||0)+'/'+current.periods.length+')';
     line.append(elem('strong',value,item?.complete?'':'quality-bad'));departments.append(line);
   }
+  if(current.total.amountPartial||previous.total.amountPartial||[...current.orgs.values()].some(item=>item.amountPartial))
+    alerts.append(elem('p',PARTIAL_AMOUNT_NOTE,'overview-alert warn'));
   if(!current.complete){
     const missing=organizations.flatMap(org=>{
       const item=current.orgs.get(org);
@@ -4354,7 +4432,7 @@ function renderOverview(index){
   }
   insights.append(elem('p','Сравнение с предыдущим '+(current.periods.length===1?'периодом':'диапазоном той же длительности')+'.','muted small'));
   for(const [metric,label] of [['amount','Сумма работ'],['count','Количество работ']]){
-    const val=current.total[metric],old=previous.total[metric];
+    const val=comparableTotal(current.total,metric),old=comparableTotal(previous.total,metric);
     const line=elem('div',null,'overview-line');
     line.append(elem('strong',label+': '+overviewDifference(val,old,metric),overviewTrendClass(val,old)));
     insights.append(line);
@@ -4378,7 +4456,7 @@ function departmentTrendData(index,from,to,organizations,names=null){
   const data=periods.map(period=>{
     const range=aggregateReportRange(index,{from:period.start,to:period.start,organizations,names});
     return new Map(organizations.map(org=>[org,{
-      amount:rangeMetric(range,org,null,'amount'),
+      amount:rangeMetric(range,org,null,'amount',true),
       count:rangeMetric(range,org,null,'count'),
       average:rangeMetric(range,org,null,'average')
     }]));
@@ -4593,14 +4671,19 @@ function renderDepartmentTrend(index,orgs,metrics){
   }
   if(state.chart==='table'){
     const series=departmentMultiSeries(organizations,metrics,data);
-    const rows=series.map(entry=>[entry.organization,metricTitle(entry.metric),...entry.values.map(value=>formatMetric(value,entry.metric))]);
-    makeTable(table,'amount','По подразделениям · '+displayPeriod(periods[0])+' — '+displayPeriod(periods.at(-1)),
-      ['Подразделение','Показатель',...periods.map(displayPeriod)],rows,{
-        title:'Все выбранные показатели по подразделениям',totalRow:false,
-        csvMetric:'Подразделения и показатели',
-        csvUnit:'единицы указаны в столбце «Показатель»; пустое значение — нет полного отчёта',
-        csvRows:series.map(entry=>[entry.organization,metricTitle(entry.metric),...entry.values])
-      });
+    const headers=page=>['Подразделение','Показатель',...page.map(displayPeriod)];
+    const csvHeaders=headers(periods);
+    renderPeriodTables(table,periods,(tables,page,offset)=>{
+      const rows=series.map(entry=>[entry.organization,metricTitle(entry.metric),
+        ...entry.values.slice(offset,offset+page.length).map(value=>formatMetric(value,entry.metric))]);
+      makeTable(tables,'amount','По подразделениям · '+displayPeriod(periods[0])+' — '+displayPeriod(periods.at(-1)),
+        headers(page),rows,{
+          title:'Все выбранные показатели по подразделениям',totalRow:false,
+          csvMetric:'Подразделения и показатели',
+          csvUnit:'единицы указаны в столбце «Показатель»; пустое значение — нет полного отчёта',
+          csvHeaders,csvRows:()=>series.map(entry=>[entry.organization,metricTitle(entry.metric),...entry.values])
+        });
+    });
   }else if(metrics.length>1&&$('chartSeriesLayout').value==='combined'){
     const section=elem('section',null,'metric-chart'),plot=elem('div',null,'metric-plot');
     section.append(elem('h3',departmentChartTitle(organizations.length,metrics.length)),plot);
@@ -4617,12 +4700,14 @@ function renderDepartmentTrend(index,orgs,metrics){
   makeTable(totals,'amount','Итоги за '+displayPeriod(periods[0])+' — '+displayPeriod(periods.at(-1)),
     ['Подразделение',...metrics.map(metricTitle),'Полных периодов'],organizations.map(org=>{
       const item=all.orgs.get(org);
-      return [org,...metrics.map(metric=>formatMetric(rangeMetric(all,org,null,metric),metric)),
+      return [org,...metrics.map(metric=>formatTotal(item,metric)),
         (item?.available.length||0)+' / '+periods.length];
     }),{
       title:'Итог по подразделениям за диапазон',totalRow:false,
       csvMetric:'Сравнение подразделений',
       csvUnit:'единицы суммы, количества и средней указаны в заголовках; полнота — число периодов',
+      csvContext:metrics.includes('amount')&&[...all.orgs.values()].some(item=>item.amountPartial)
+        ?[['Подразделения',organizations.join(', ')],['Суммы',PARTIAL_AMOUNT_NOTE]]:null,
       headerHelp:[
         'Название подразделения из верхнего фильтра.',
         ...metrics.map(metric=>'Итоговый показатель «'+metricTitle(metric)+'» по всем выбранным периодам. Если хотя бы один отчёт подразделения отсутствует, показан прочерк.'),
@@ -5089,7 +5174,7 @@ function changeMeasure(base,current,minimum,percentThreshold) {
 }
 function validReportDate(value) {
   return typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value+'T12:00:00Z'))&&
-    new Date(value+'T12:00:00Z').toISOString().slice(0,10)===value;
+    reportDateString(new Date(value+'T12:00:00Z'))===value;
 }
 function reportIssue(type,reason,report=null,organization=null,row=null,extra={}) {
   return {type,reason,report,organization,row,period:report?{type:report.type,start:report.start,end:report.end}:null,...extra};
@@ -5129,7 +5214,7 @@ function buildReportIndex(reports,groups,{type,organizations}) {
         if(item.organization!==org)continue;
         const descriptor=membership.get(item.work)||{key:'work:'+item.work,name:item.work,kind:'work'};
         if(!values.has(descriptor.key))values.set(descriptor.key,{...descriptor,count:0,amount:0,active:false});
-        const value=values.get(descriptor.key);value.count+=item.count;value.amount=addAmount(value.amount,item.amount);value.active ||= item.count!==0||(item.amount!==null&&item.amount!==0);
+        const value=values.get(descriptor.key);value.count+=item.count;mergeAmounts(value,item);value.active ||= item.count!==0||(item.amount!==null&&item.amount!==0);
       }
       byPeriod.set(report.start,{report,values});
     }
@@ -5139,7 +5224,11 @@ function buildReportIndex(reports,groups,{type,organizations}) {
 function rangePeriods(type,from,to) {
   if(!REPORT_TYPES.includes(type)||!validReportDate(from)||!validReportDate(to)||from>to||(type==='month'&&(from.slice(8)!=='01'||to.slice(8)!=='01')))return [];
   const periods=[];
-  for(let date=from;date<=to;date=shiftPeriod(type,date,1))periods.push({type,start:date,end:periodEnd(date,type)});
+  for(let date=from;date&&date<=to;date=shiftPeriod(type,date,1)){
+    const end=periodEnd(date,type);
+    if(!end)return [];
+    periods.push({type,start:date,end});
+  }
   // A shifted weekly endpoint is not a full sequence of calendar windows.
   return periods.at(-1)?.start===to?periods:[];
 }
@@ -5147,12 +5236,19 @@ function mergeWorkValues(target,values,names=null) {
   for(const [key,value] of values){
     if(names&&!names.has(value.name))continue;
     if(!target.has(key))target.set(key,{key,name:value.name,kind:value.kind,count:0,amount:0});
-    const total=target.get(key);total.count+=value.count;total.amount=addAmount(total.amount,value.amount);total.active ||= value.active===true;
+    const total=target.get(key);total.count+=value.count;mergeAmounts(total,value);total.active ||= value.active===true;
   }
 }
-function valueTotals(values) {
-  let count=0,amount=0;for(const value of values.values()){count+=value.count;amount=addAmount(amount,value.amount);}
-  return {count,amount,average:count>0&&amount!==null?amount/count:null};
+function valueTotals(values,keys=null) {
+  const total={count:0,amount:0,knownAmount:null};
+  for(const [key,value] of values){
+    if(keys&&!keys.has(key))continue;
+    total.count+=value.count;mergeAmounts(total,value);
+  }
+  const {count,amount,knownAmount}=total;
+  const average=count>0&&amount!==null?amount/count:null;
+  return amount===null&&knownAmount!==null
+    ?{count,amount:knownAmount,average,amountPartial:true}:{count,amount,average};
 }
 function aggregateReportRange(index,{from,to,organizations,names=null}) {
   const periods=rangePeriods(index.type,from,to),by=new Map(),orgs=new Map(),issues=[];
@@ -5170,10 +5266,13 @@ function aggregateReportRange(index,{from,to,organizations,names=null}) {
   const complete=periods.length>0&&organizations.length>0&&[...orgs.values()].every(x=>x.complete);
   return {type:index.type,from,to,periods,orgs,by,issues,complete,total:complete?valueTotals(by):{count:null,amount:null,average:null}};
 }
-function rangeMetric(range,organization,key,metric) {
-  const scope=organization?range.orgs.get(organization):{complete:range.complete,by:range.by,...range.total};
+function rangeMetric(range,organization,key,metric,requireCompleteAmount=false) {
+  const scope=organization?range.orgs.get(organization):range;
   if(!scope?.complete)return null;
-  if(key===null)return scope[metric];
+  if(key===null){
+    const total=organization?scope:scope.total;
+    return requireCompleteAmount?comparableTotal(total,metric):total[metric];
+  }
   const value=scope.by.get(key)||{count:0,amount:0};
   return metric==='average'?(value.count>0&&value.amount!==null?value.amount/value.count:null):value[metric];
 }
@@ -5204,9 +5303,10 @@ function analyzeUsual(index,{period,window:windowSize,organizations,names=null,p
     const row={...entry};
     for(const metric of ['count','amount','average']){
       const aggregate=entry.key===null?means:(total.get(entry.key)||{count:0,amount:0});
-      const base=!valid.length?null:metric==='average'?(aggregate.count>0&&aggregate.amount!==null?aggregate.amount/aggregate.count:null):
-        aggregate[metric]===null?null:aggregate[metric]/valid.length;
-      const now=rangeMetric(current,null,entry.key,metric),delta=base===null||now===null?null:now-base;
+      const baseValue=comparableTotal(aggregate,metric);
+      const base=!valid.length?null:metric==='average'?(entry.key===null?means.average:
+        aggregate.count>0&&aggregate.amount!==null?aggregate.amount/aggregate.count:null):baseValue===null?null:baseValue/valid.length;
+      const now=rangeMetric(current,null,entry.key,metric,true),delta=base===null||now===null?null:now-base;
       const change=delta===null?null:changeMeasure(base,now,0,percent);
       let status='normal';
       if(valid.length<2||base===null||now===null)status='insufficient';
@@ -5282,7 +5382,8 @@ function tableCsvButton(root,title,metric,caption,headers,rows,context=null,unit
   button.addEventListener('click',()=>{
     const metadata=[['Раздел',title],['Показатель',metricTitle(metric)],['Единицы',unit],['Условия',caption],
       ...(context||[['Подразделения',[...state.selectedOrganizations].join(', ')]])];
-    const blob=new Blob([analyticsCsv([...metadata,[],headers,...rows.map(row=>row.map(csvDisplayCell))])],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob);
+    const csvRows=typeof rows==='function'?rows():rows;
+    const blob=new Blob([analyticsCsv([...metadata,[],headers,...csvRows.map(row=>row.map(csvDisplayCell))])],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob);
     const link=elem('a');link.href=url;link.download='analysis-'+new Date().toISOString().slice(0,10)+'.csv';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   });root.append(button);
 }
@@ -5296,18 +5397,19 @@ function analyzeContributions(before,after) {
       count:changeMeasure(a?.count||0,b?.count||0,0,0),amount:changeMeasure(a?a.amount:0,b?b.amount:0,0,0)});
   }
   for(const metric of ['count','amount']){
-    if(before.total[metric]===null||after.total[metric]===null){
+    const old=comparableTotal(before.total,metric),now=comparableTotal(after.total,metric);
+    if(old===null||now===null){
       result[metric]={delta:null,sum:null,residual:null,reconciled:false};continue;
     }
-    const delta=after.total[metric]-before.total[metric],sum=result.rows.reduce((n,row)=>n+row[metric].delta,0),residual=delta-sum;
-    const tolerance=Math.max(metric==='amount'?0.01:1e-6,Number.EPSILON*(Math.abs(before.total[metric])+Math.abs(after.total[metric]))*16);
+    const delta=now-old,sum=result.rows.reduce((n,row)=>n+row[metric].delta,0),residual=delta-sum;
+    const tolerance=Math.max(metric==='amount'?0.01:1e-6,Number.EPSILON*(Math.abs(old)+Math.abs(now))*16);
     result[metric]={delta,sum,residual,reconciled:Math.abs(residual)<=tolerance};
   }
   return result;
 }
 function analyzeStructure(before,after,metric,limit) {
   if(!after.complete)return {complete:false,rows:[],sharesValid:false};
-  const safe=scope=>scope.complete&&scope.total[metric]>0&&[...scope.by.values()].every(x=>x[metric]>=0);
+  const safe=scope=>scope.complete&&comparableTotal(scope.total,metric)>0&&[...scope.by.values()].every(x=>x[metric]>=0);
   const sharesValid=safe(after),baseSharesValid=safe(before);
   const all=[...new Set([...after.by.keys(),...before.by.keys()])].map(key=>{
     const a=before.by.get(key),b=after.by.get(key),descriptor=b||a;
@@ -5404,6 +5506,7 @@ function analyzeWorkChanges(reports,groups,options) {
   const currents=method==='previous'?[{type,start:to,end:periodEnd(to,type)}]:result.periods.filter(p=>p.start>=from&&p.start<=to);
   for(const currentPeriod of currents){
     const previousStart=shiftPeriod(type,currentPeriod.start,-1);
+    if(!currentPeriod.end||!previousStart){warn('Соседний период выходит за допустимые границы календаря.');continue;}
     if(method==='range'&&previousStart<from)continue;
     const basePeriod={type,start:previousStart,end:periodEnd(previousStart,type)};
     for(const org of wanted){
@@ -5511,7 +5614,7 @@ function renderChangeWarnings(analysis,options,root) {
   const current=analysis.periods.find(p=>p.start===options.to);
   if(options.method==='previous'&&current){
     const start=shiftPeriod(options.type,current.start,-1);
-    if(options.organizations.every(org=>!analysis.series.get(org)?.has(start))){
+    if(start&&options.organizations.every(org=>!analysis.series.get(org)?.has(start))){
       root.append(elem('p','Выбран период '+displayPeriod(current)+'. Для сравнения нужен предыдущий период '+
         displayPeriod({type:options.type,start,end:periodEnd(start,options.type)})+
         '. Загрузите его или выберите более поздний период, для которого есть соседний отчёт.','small'));

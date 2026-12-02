@@ -194,3 +194,70 @@ fn temporary_reference_changes_match_the_persistent_path() {
         before
     );
 }
+
+#[test]
+fn group_exclusion_retains_ungrouped_works_and_applies_to_cached_reads_and_csv() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Storage::new(dir.path().to_owned()).unwrap();
+    let mut rows: Vec<_> = (0..70).map(|i| json!({
+        "organization":"A", "work":format!("Ungrouped {i:02}"), "count":1, "amount":2
+    })).collect();
+    rows.extend([
+        json!({"organization":"A", "work":"Hidden", "count":2, "amount":4}),
+        json!({"organization":"A", "work":"Visible member", "count":3, "amount":15}),
+        json!({"organization":"A", "work":"Hidden member", "count":100, "amount":null}),
+        json!({"organization":"A", "work":"Grandchild member", "count":200, "amount":300}),
+    ]);
+    let date = "2024-01-01";
+    store.save(json!({"reports":[{"id":"d","type":"day","start":date,"end":date,"organizations":["A"],"rows":rows}],
+        "settings":{"orgNames":["A","B","C","D"],"catalog":[],
+        "groups":[
+            {"id":"root","name":"Root","works":["Visible member"]},
+            {"id":"hidden","name":"Hidden","works":["Hidden member"]},
+            {"id":"grand","name":"Grandchild","works":["Grandchild member"]}
+        ],
+        "workGroupTreeParents":[{"child":"hidden","parent":"root"},{"child":"grand","parent":"hidden"}]}})).unwrap();
+    let revision = store.revision().unwrap();
+    store.analysis_index_report("d", revision).unwrap();
+    store.analysis_index_settings(revision).unwrap();
+    let orgs = ["A".to_owned()];
+    let query = range(date);
+    let excluded = ["group:hidden".to_owned()];
+    let roots = store.unified_work_series_excluding_groups(revision, None, 1, 50, &excluded).unwrap();
+    assert_eq!(roots.total_rows, 72);
+    assert!(roots.rows.iter().any(|row| row.key == "work:Ungrouped 69"));
+    let child = store.unified_work_series_excluding_groups(revision, Some("group:root"), 0, 50, &excluded).unwrap();
+    assert_eq!(child.total_rows, 1);
+    assert_eq!(child.rows[0].key, "work:Visible member");
+
+    let summary = |groups: &[String]| store.with_analysis_work_selection(revision, "day", &orgs, &[], groups,
+        |analysis, scope| analysis.analysis_range_summary(revision, scope, &query)).unwrap();
+    assert_eq!(summary(&[]).total.count, Some(375.));
+    let selected = summary(&excluded);
+    assert!(selected.complete);
+    assert_eq!(selected.total.count, Some(75.));
+    assert_eq!(selected.total.amount, Some(159.));
+    assert_eq!(summary(&["group:root".into()]).total.count, Some(72.));
+    assert_eq!(summary(&excluded).total.count, Some(75.));
+    assert_eq!(summary(&[]).total.amount, None);
+
+    let csv = dir.path().join("trend.csv");
+    store.with_analysis_work_selection(revision, "day", &orgs, &[], &excluded,
+        |analysis, scope| -> Result<(), String> {
+            let trends = analysis.analysis_work_timelines_grouped(
+                revision, scope, &query, None, &["group:root".into(), "work:Hidden".into()], Some("day"))?;
+            assert_eq!(trends[0].points[0].total.count, Some(3.));
+            assert_eq!(trends[1].points[0].total.count, Some(2.));
+            let page = analysis.organization_work_window(revision, scope, &query, 1, 50, None)?;
+            assert_eq!(page.total_rows, 72);
+            assert_eq!(page.rows.len(), 22);
+            analysis.reference_trend_csv(revision, scope, &query, Some("day"),
+                &TrendCsvOptions {table:TrendTable::Works, metrics:vec![TrendMetric::Count], hide_empty:false, match_chart:true}, &csv)
+        }).unwrap();
+    let exported = std::fs::read_to_string(csv).unwrap();
+    assert!(exported.contains("Ungrouped 69"));
+    assert!(exported.contains("Visible member"));
+    assert!(!exported.contains("Hidden member"));
+    assert!(!exported.contains("Grandchild"));
+    assert_eq!(store.revision().unwrap(), revision);
+}
