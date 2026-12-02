@@ -605,6 +605,54 @@ test('department trends with all performed works allow an empty individual selec
  assert.match(f.nodes.get('chartsContainer').textContent,/хотя бы одну работу/);
 });
 
+test('work chart rankings, table pages, CSV and organization scope share group exclusions',async()=>{
+ const keys=['group:excluded'],selection={excludeGroups:keys};
+ const options=new Map(),row={key:'work:W',name:'W',kind:'work'};
+ const f=fixture({
+  unifiedNameOptionsAtPage:async()=>({rows:[row],total_rows:51}),
+  nativeOrganizationTrends:async()=>({granularity:'period',series:[]}),
+  chooseCsvPath:async()=>'/tmp/excluded-work-chart.csv',referenceTrendCsv:async()=>{}
+ });
+ f.window.referenceDetail={active:'chartPanel'};
+ f.window.sqlRowScroll={
+  attach(root,config){options.set(root.id,config);return root;},
+  reset(root){options.delete(root.id);}
+ };
+ f.UI.request=s=>({selectedNames:f.window.analysisSummary.workSelection(s)});
+ await f.bootstrap();
+ f.nodes.get('advancedAnalytics').open=true;
+ await f.window.unifiedAnalytics.applyReferenceScope({
+  ...f.published.at(-1),metric:'amount',allNames:true,nameRows:[],excludedGroupKeys:keys
+ });
+ const args=method=>f.calls.findLast(c=>c.key===method).args;
+ const plain=value=>JSON.parse(JSON.stringify(value));
+ assert.deepEqual(plain(args('nativeAnalysisRanking')[9]),selection);
+ assert.deepEqual(plain(args('nativeAnalysisTimeline')[7]),selection);
+ assert.deepEqual(plain(args('nativeWorkTimelines')[7]),selection);
+ assert.equal(args('nativeAnalysisCompare')[8],null,'overview still calculates all works');
+ assert.match(f.nodes.get('chartDescription').textContent,/Все работы, кроме выбранных групп/);
+
+ f.buttons.find(b=>b.dataset.chart==='table').dispatch('click');
+ await settle();
+ await options.get('dataTable').go(1);
+ assert.deepEqual(plain(args('unifiedNameOptionsAtPage').slice(2)),[1,50,true,keys]);
+ await f.tables.findLast(t=>t.root==='dataTable').options.csvContext.export();
+ assert.deepEqual(plain(args('referenceTrendCsv')[0].selectedNames),selection);
+
+ f.nodes.get('chartBreakdown').value='organizations';
+ f.nodes.get('chartOrgScope').value='selected';
+ f.nodes.get('chartBreakdown').dispatch('change');
+ await settle();
+ assert.deepEqual(plain(args('nativeOrganizationTrends')[7]),selection);
+ assert.deepEqual(plain(args('nativeAnalysisOrganizations')[6]),selection);
+ f.nodes.get('chartOrgScope').value='all';
+ f.nodes.get('chartOrgScope').dispatch('change');
+ await settle();
+ assert.deepEqual(plain(args('nativeOrganizationTrends')[7]),[]);
+ assert.deepEqual(plain(args('nativeAnalysisOrganizations')[6]),[]);
+ assert.doesNotMatch(f.nodes.get('chartDescription').textContent,/кроме выбранных групп/);
+});
+
 test('overview scope, period label and KPIs follow the same completed SQL response through overlap and failure',async()=>{
  const pending=[],f=fixture({nativeAnalysisCompare:()=>{const gate=deferred();pending.push(gate);return gate.promise;}});
  const filters={revision:1,type:'day',displayType:'day',source:'daily',overviewMode:'range',organizations:['A'],metric:'amount',allNames:true,nameRows:[]};

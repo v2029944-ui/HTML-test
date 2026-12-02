@@ -38,7 +38,6 @@
   --figma-compact-table-heading-height: 40px;
   --figma-compact-table-offset: 70px;
   --figma-metric-weight: 600;
-  --figma-result-height: 404px;
   --figma-compact-table-height: 484px;
   --figma-management-nav-width: 532px;
   --figma-management-nav-height: 48px;
@@ -141,7 +140,6 @@
     gap: var(--figma-section-gap) !important;
     margin-top: calc(var(--figma-section-gap) - var(--figma-screen-gap));
   }
-  #refRoot #s1 .insight-card { min-height: var(--figma-result-height) }
   #refRoot #s1 .data-card { padding: var(--figma-gap) !important }
   #refRoot #s1 .data-card .card-heading { padding: 0 var(--figma-gap-xs) !important; margin: 0 0 var(--figma-gap-xs) }
   #refRoot #s1 .data-card .table-viewport { border: 0; border-radius: var(--radius-control); max-height: none }
@@ -156,8 +154,10 @@
   #refRoot #s1 .data-card .bar { display: none }
 
   #refRoot #s1 .insight-card {
+    container: work-leaders / inline-size;
     display: flex;
     flex-direction: column;
+    align-self: stretch;
     gap: var(--figma-gap-sm) !important;
     padding: var(--figma-filter-inset) var(--figma-panel-inset) !important;
     align-items: stretch;
@@ -174,9 +174,24 @@
     padding-inline: var(--figma-gap-sm);
     border-radius: var(--figma-filter-corner);
   }
-  #refRoot #s1 .leader-list { flex: 1; padding-top: var(--figma-gap-sm) }
-  #refRoot #s1 .insight-row { gap: var(--figma-gap-xs); font-size: var(--figma-body-size) }
-  #refRoot #s1 .insight-row strong { font-size: var(--figma-compact-value); font-weight: 600; white-space:normal; text-align:start }
+  #refRoot #s1 .leader-list { flex: 1 }
+  #refRoot #s1 .insight-row {
+    grid-template-columns: minmax(0,1fr) fit-content(50%);
+    min-height: 0;
+    padding-block: var(--figma-gap-xs);
+    gap: var(--figma-gap-xs);
+    font-size: var(--figma-label-size);
+  }
+  #refRoot #s1 .insight-row strong {
+    font-size: inherit;
+    font-weight: 600;
+    white-space: normal;
+    text-align: end;
+  }
+  @container work-leaders (width < 22rem) {
+    #refRoot #s1 .insight-row { grid-template-columns: minmax(0,1fr); row-gap: 0 }
+    #refRoot #s1 .insight-row strong { text-align: start }
+  }
   #refRoot :is(#s1,#s2) .quality-notice.coverage-confirmed {background:var(--subtle)!important;border-color:var(--border)!important}
   #refRoot .quality-notice.coverage-confirmed :is(span,button) {color:var(--text)}
   #refRoot .quality-notice.coverage-confirmed > svg {display:none}

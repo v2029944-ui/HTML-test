@@ -40,7 +40,7 @@ function activate(name){
 }
 function request(value,overrides={}){
  if(!value||value.revision!==revision)throw Error('Данные изменились. Повторите расчёт.');
- return {revision,source:value.source,displayType:value.displayType,organizations:value.organizations.slice(),selectedNames:value.allNames?[]:value.selectedNames.slice(),query:{method:'range',from:value.from,to:value.to,percent:30,min_count:5,min_amount:1000,...overrides}};
+ return {revision,source:value.source,displayType:value.displayType,organizations:value.organizations.slice(),selectedNames:window.analysisSummary.workSelection(value),query:{method:'range',from:value.from,to:value.to,percent:30,min_count:5,min_amount:1000,...overrides}};
 }
 let helpId=0;
 function tableHelp(section,table,headers,help){

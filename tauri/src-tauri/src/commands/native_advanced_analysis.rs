@@ -9,7 +9,7 @@ pub struct AdvancedRequest {
     source: String,
     display_type: String,
     organizations: Vec<String>,
-    selected_names: Vec<String>,
+    selected_names: native_name_selection::Selection,
     query: ChangeQuery,
 }
 impl AdvancedRequest {
@@ -27,12 +27,13 @@ impl AdvancedRequest {
             ("imported", "day" | "week" | "month") => (display, None),
             _ => return Err("Invalid source or calendar period".to_owned().into()),
         };
-        let names = native_name_selection::normalize(None, Some(self.selected_names.clone()))?;
-        store.with_temporary_analysis_scope(
+        let (names, excluded) = native_name_selection::normalize_selection(None, Some(self.selected_names.clone()))?;
+        store.with_analysis_work_selection(
             self.revision,
             kind,
             &self.organizations,
             &names,
+            &excluded,
             |analysis, scope| action(analysis, self.revision, scope, &self.query, grouping),
         )
     }
@@ -236,7 +237,7 @@ mod contract_tests {
         let request: AdvancedRequest = from_value(raw.clone()).unwrap();
         assert_eq!(request.revision, 7);
         assert_eq!(request.query.min_amount, 0.);
-        assert!(request.selected_names.is_empty());
+        assert!(matches!(request.selected_names, native_name_selection::Selection::Names(names) if names.is_empty()));
         let mut unknown = raw.clone();
         unknown["selectedName"] = json!("ignored filter");
         assert!(from_value::<AdvancedRequest>(unknown).is_err());

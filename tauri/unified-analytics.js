@@ -2,7 +2,8 @@
 // SQLite returns metadata pages and bounded aggregates, never report JSON.
 (function(){
 'use strict';
-const {observed,incomplete,topLevelWorkRows,workSelectionText,workLabel}=window.analysisSummary;
+const {observed,incomplete,topLevelWorkRows,workSelection,workSelectionText,workLabel}=window.analysisSummary;
+const excludedWorksLabel='Все работы, кроме выбранных групп';
 const partialChartNote=' Частичные значения рассчитаны по доступным отчётам и заполненным суммам. Пропуски не считаются нулём.';
 const UI=window.unifiedUI,O=window.unifiedOriginal,api=UI.api,$=UI.$;
 const titles=window.analysisSummary.titles;
@@ -11,7 +12,7 @@ let chartRequest=null;
 let displayedOverviewScope=null,displayedChart=null,lastReferenceMetric=null,workTotal=null,workCountTicket=0;
 const overviewResults=['overviewKpis','overviewInsights','overviewOrganizations','overviewAlerts'];
 const chartResults=['chartsContainer','dataTable','chartOrgTotals'];
-let selectedRows=new Map(),namePage=null,nameIndex=0,seriesIndex=0,printCapture=null,lastRevision=null,searchTimer=null;
+let selectedRows=new Map(),excludedGroupKeys=[],namePage=null,nameIndex=0,seriesIndex=0,printCapture=null,lastRevision=null,lastWorkspaceToken=null,searchTimer=null;
 const state=UI.state;
 function clear(id,text='',reset=true){const node=$(id);if(!node)return;if(reset)window.sqlRowScroll?.reset(node);node.replaceChildren();if(text)node.append(UI.el('p',text,'muted small'));}
 function value(id){return $(id)?.value||'';}
@@ -77,10 +78,17 @@ function layout(){const single=value('overviewMode')==='single';$('overviewSingl
 }
 function filters(){O.renderMultiFilter('orgFilter',(UI.snapshot?.org_names||[]).map(n=>[n,n]),state.selectedOrganizations,()=>window.referenceDetail?.active==='overviewPanel'
  ?window.referenceFilters.setOrganizations(orgs()):calculate());O.renderMultiFilter('metric',[['amount','Сумма'],['count','Количество']],state.selectedMetrics,()=>{if(printCapture?.revision===UI.revision)drawOverview(printCapture.result,printCapture.organizations,printCapture.scope,printCapture.before);publish();renderCharts();});O.renderMultiFilter('chartMetrics',[['amount','Сумма'],['count','Количество'],['average','Сумма / количество']],state.chartMetrics,()=>renderCharts());}
-function publish(){if(!scope)return;scope={...scope,organizations:orgs(),allNames,selectedNames:allNames?[]:[...selectedRows.values()].map(r=>r.name),selectedKeys:allNames?[]:[...selectedRows.keys()],nameRows:[...selectedRows.values()]};state.selectedCategories=new Set(scope.selectedNames);UI.publishScope(scope);}
+function publish(){
+ if(!scope)return;
+ scope={...scope,organizations:orgs(),allNames,selectedNames:allNames?[]:[...selectedRows.values()].map(r=>r.name),selectedKeys:allNames?[]:[...selectedRows.keys()],nameRows:[...selectedRows.values()]};
+ if(excludedGroupKeys.length)scope.excludedGroupKeys=excludedGroupKeys;
+ else delete scope.excludedGroupKeys;
+ state.selectedCategories=new Set(scope.selectedNames);UI.publishScope(scope);
+}
 function selectionCount(){
  state.selectedCategories=new Set([...selectedRows.values()].map(r=>r.name));
  const label=$('categoryCount'),mine=++workCountTicket,revision=UI.revision;
+ if(excludedGroupKeys.length){label.textContent=excludedWorksLabel;return;}
  if(workTotal===null){label.textContent=allNames?'Все работы и группы':'Выбрано '+selectedRows.size+' из '+totalNames;return;}
  const format=selected=>workSelectionText({selected,total:workTotal});
  if(allNames||!selectedRows.size){label.textContent=format(allNames?workTotal:0);return;}
@@ -92,7 +100,10 @@ function selectionCount(){
 function changeWorks(refreshNames=false){
  ++selectionTicket;selectionReady=true;seriesIndex=0;selectionCount();
  publish();
- if(window.referenceDetail?.active==='overviewPanel')window.referenceFilters?.setWorks(allNames,selectedRows,true);
+ if(window.referenceDetail?.active==='overviewPanel'){
+  if(excludedGroupKeys.length)window.referenceFilters?.setWorks(allNames,selectedRows,true,false,excludedGroupKeys);
+  else window.referenceFilters?.setWorks(allNames,selectedRows,true);
+ }
  if(refreshNames)void names(nameIndex);
  return renderCharts();
 }
@@ -111,14 +122,15 @@ async function names(index=0,paging=false){
    label.append(box,caption);root.append(label);
   }
   if(!page.rows.length)root.append(UI.el('p','Совпадений нет.','muted small'));
-  if(allNames)root.append(UI.el('p','Выбраны все работы, включая строки, которые не отображаются сейчас. Чтобы отметить отдельные работы, нажмите «Снять всё».','muted small'));
+  if(excludedGroupKeys.length)root.append(UI.el('p',excludedWorksLabel+'.','muted small'));
+  else if(allNames)root.append(UI.el('p','Выбраны все работы, включая строки, которые не отображаются сейчас. Чтобы отметить отдельные работы, нажмите «Снять всё».','muted small'));
   pager(root,index,i=>names(i,true),{size:50,total:page.total_rows,count:page.rows.length,label:'Названия работ',current:()=>mine===nameTicket&&revision===UI.revision});selectionCount();
  }catch(error){if(mine===nameTicket&&revision===UI.revision)clear('categories','Не удалось загрузить названия. '+errorText(error));}
 }
 async function top(eager=false){
  if(!scope)return false;const mine=ticket,request=++selectionTicket,s={...scope,organizations:orgs()};
  const current=()=>valid(mine,s.revision)&&request===selectionTicket;
- try{const result=await api.nativeAnalysisRanking(s.revision,s.type,s.from,s.to,s.organizations,null,chosenMetrics()[0]||'amount','selectable',null,null);if(!current())return null;
+ try{const result=await api.nativeAnalysisRanking(s.revision,s.type,s.from,s.to,s.organizations,null,chosenMetrics()[0]||'amount','selectable',null,s.excludedGroupKeys?.length?workSelection(s):null);if(!current())return null;
   if(!result.complete&&!result.rows.length){if(!eager)UI.notice('Нет данных для рейтинга за выбранный диапазон.',true);return false;}
   if(!eager&&!result.complete)UI.notice('Рейтинг рассчитан по доступным отчётам. В выбранном диапазоне есть пропуски.',true);
   let rows=result.rows.slice(0,8);
@@ -128,7 +140,7 @@ async function top(eager=false){
    const metadata=new Map(options.rows.map(row=>[row.key,row]));
    rows=rows.flatMap(row=>metadata.has(row.key)?[metadata.get(row.key)]:[]);
   }
-  selectedRows=new Map(rows.map(row=>[row.key,row]));allNames=false;selectionReady=true;selectionCount();return true;
+  selectedRows=new Map(rows.map(row=>[row.key,row]));allNames=false;excludedGroupKeys=[];selectionReady=true;selectionCount();return true;
  }catch(error){if(!current())return null;if(!eager)UI.notice(errorText(error),true);return false;}
 }
 function changeValue(delta,metric){return window.analysisSummary.displayedChange(delta,metric,fmt);}
@@ -292,7 +304,7 @@ async function readWorkSeries(s,rows,current,signal){
  if(!rows.length||!current())return [];
  const keys=rows.map(row=>row.key);
  const series=await api.nativeWorkTimelines(s.revision,s.type,s.from,s.to,s.organizations,keys,
-  s.source==='daily'?s.displayType:null,s.selectedNames,signal);
+  s.source==='daily'?s.displayType:null,workSelection(s),signal);
  if(!current())return [];
  if(!Array.isArray(series)||series.length!==keys.length||series.some((item,i)=>item?.key!==keys[i])){
   throw Error('Несовпадающий набор рядов графика.');
@@ -333,7 +345,8 @@ function treeWorkLabel(row,depth,render){
   }
   status('Загрузка работ и подгрупп…');
   try{
-   const page=await api.unifiedGroupChildrenAtPage(render.scope.revision,row.key,index);
+   const exclusions=render.scope.excludedGroupKeys;
+   const page=await api.unifiedGroupChildrenAtPage(render.scope.revision,row.key,index,...(exclusions?.length?[exclusions]:[]));
    if(!current())return;
    const series=await readWorkSeries(render.scope,page.rows,current,signal);
    if(!current())return;
@@ -362,7 +375,7 @@ function treeWorkLabel(row,depth,render){
  label.clearTree=collapse;
  return label;
 }
-function printWorkTree(section,interval){
+function printWorkTree(section,interval,scope){
  const button=UI.el('button','Печать текущей страницы','button secondary');button.hidden=true;
  button.type='button';
  button.addEventListener('click',()=>{
@@ -375,7 +388,9 @@ function printWorkTree(section,interval){
   });
   root.id='referencePrintDocument';
   root.append(UI.el('h1','Динамика работ · '+section.querySelector('h3').textContent),
-   UI.el('p','Период '+interval+'. Текущая страница и раскрытые группы.'),table);
+   UI.el('p','Период '+interval+'. Текущая страница и раскрытые группы.'));
+  if(scope.excludedGroupKeys?.length)root.append(UI.el('p',excludedWorksLabel+'.'));
+  root.append(table);
   document.body.append(root);
   document.body.dataset.referencePrint='document';
   try{window.print();}finally{root.remove();delete document.body.dataset.referencePrint;}
@@ -398,7 +413,9 @@ async function renderCharts(index=seriesIndex,paging=false){
  window.referenceDetail?.resetEmpty?.('chartPanel');
  const commitView=(granularity,metrics=[])=>{
   const detail=granularity&&bucketLabel(granularity,s);
-  const caption=detail&&metrics.length?metrics.map(m=>titles[m]).join(', ')+' · '+detail:null;
+  const metricCaption=detail&&metrics.length?metrics.map(m=>titles[m]).join(', ')+' · '+detail:null;
+  const appliesExclusions=s.excludedGroupKeys?.length&&!(value('chartBreakdown')==='organizations'&&value('chartOrgScope')==='all');
+  const caption=[appliesExclusions?excludedWorksLabel:null,metricCaption].filter(Boolean).join(' · ')||null;
   displayedChart={scope:requestedScope,mode:state.chart,caption};layout();
   window.referenceDetail?.refreshChartCaption?.();
  };
@@ -409,15 +426,19 @@ async function renderCharts(index=seriesIndex,paging=false){
   const pageSize=state.chart==='table'?50:ranked?10:8;let rows,seriesTotal;
   if(ranked){
    const rankings=await Promise.all(metrics.map(metric=>api.nativeAnalysisRanking(
-    revision,s.type,s.from,s.to,s.organizations,null,metric,'chart')));
+    revision,s.type,s.from,s.to,s.organizations,null,metric,'chart',...(s.excludedGroupKeys?.length?[null,workSelection(s)]:[]))));
    if(!isCurrent())return;
    for(const [index,metric] of metrics.entries())chartRanks.set(metric,rankings[index].rows);
    rows=[...new Map(rankings.flatMap(ranking=>ranking.rows.map(row=>[row.key,row]))).values()];
-  }else if(allNames){const page=await api.unifiedNameOptionsAtPage(revision,'',index,pageSize,true);if(!isCurrent())return;rows=page.rows;seriesTotal=page.total_rows;}
+  }else if(allNames){
+   const exclusions=s.excludedGroupKeys;
+   const page=await api.unifiedNameOptionsAtPage(revision,'',index,pageSize,true,...(exclusions?.length?[exclusions]:[]));
+   if(!isCurrent())return;rows=page.rows;seriesTotal=page.total_rows;
+  }
   else {const roots=topLevelWorkRows([...selectedRows.values()]),offset=index*pageSize;seriesTotal=roots.length;rows=roots.slice(offset,offset+pageSize);}
   if(!rows.length){commitView();if(window.referenceDetail?.setEmpty?.('chartPanel','range'))return;clear('chartsContainer','Нет работ для графика.');clear('dataTable','Нет работ для таблицы.');clear('chartOrgTotals');return;}
   const [totals,series]=await Promise.all([
-   api.nativeAnalysisTimeline(revision,s.type,s.from,s.to,s.organizations,null,s.source==='daily'?s.displayType:null,s.selectedNames),
+   api.nativeAnalysisTimeline(revision,s.type,s.from,s.to,s.organizations,null,s.source==='daily'?s.displayType:null,workSelection(s)),
    readWorkSeries(s,rows,isCurrent,signal)
   ]);
   if(!isCurrent())return;
@@ -447,7 +468,7 @@ async function renderCharts(index=seriesIndex,paging=false){
    const contents=[[total[0],...total.slice(1).map(n=>fmt(n,metric))],
     ...visible.map(({row,values})=>[treeWorkLabel(row,0,detail),...values.map(n=>fmt(n,metric))])];
    UI.table($('dataTable'),metric,chartInterval(s)+(metric==='average'?' · прочерк означает неполные данные или неположительное количество.':' · прочерк означает неполные данные.'),['Работа / группа',...periods.map(O.displayPeriod)],contents,{tableClass:'chart-work-table',csvRows:raw,csvContext:chartExport(s,isCurrent,'works',[metric])});
-   if(rows.some(row=>row.has_children))printWorkTree($('dataTable').lastElementChild,chartInterval(s));
+   if(rows.some(row=>row.has_children))printWorkTree($('dataTable').lastElementChild,chartInterval(s),s);
   }else if(!filteredAll){
    const visible=chartRanks.get(metric)??rows;
    const plot=plotSection($('chartsContainer'),metric,titles[metric]+' · '+chartInterval(s));
@@ -460,7 +481,7 @@ async function renderCharts(index=seriesIndex,paging=false){
   commitView(totals.granularity,metrics);seriesIndex=index;
   if(ranked)root.prepend(UI.el('p','До 10 работ и групп по каждому показателю. Полный список доступен в таблице.','muted small'));
   else pager(root,index,i=>{seriesIndex=i;return renderCharts(i,true);},{size:pageSize,total:seriesTotal,count:rows.length,label:'Работы на графике',current:isCurrent});
-  chartStatus(s,totals.granularity,points.length,totals.points.length,totals.points.some(incomplete),'Показаны выбранные работы.');
+  chartStatus(s,totals.granularity,points.length,totals.points.length,totals.points.some(incomplete),s.excludedGroupKeys?.length?excludedWorksLabel+'.':'Показаны выбранные работы.');
  }catch(error){if(isCurrent()){for(const id of ['chartsContainer','dataTable'])clear(id,'Не удалось построить аналитику. '+errorText(error));clear('chartOrgTotals');clear('chartHelp');commitView();}}
  finally{if(isCurrent())chartBusy(false);}
 }
@@ -475,13 +496,14 @@ function chartStatus(s,granularity,shown,total,partial,selection){
   UI.el('span',total===0?'Нет данных':partial?'Частичные значения':'Полные данные',partial?'warn':''),info,note);
 }
 async function departmentCharts(base,isCurrent){
- const all=value('chartOrgScope')==='all',s={...base,selectedNames:all?[]:base.selectedNames},chosen=[...state.chartMetrics];
+ const all=value('chartOrgScope')==='all',s=all?{...base,selectedNames:[],selectedKeys:[],excludedGroupKeys:[],allNames:true}:base,chosen=[...state.chartMetrics];
  if(!all&&!base.allNames&&!selectedRows.size)throw Error('Нет отмеченных работ. Выберите работы или учитывайте все выполненные работы.');
- const [trends,organizations]=await Promise.all([api.nativeOrganizationTrends(s.revision,s.type,s.from,s.to,s.organizations.slice(0,8),null,s.source==='daily'?s.displayType:null,s.selectedNames),api.nativeAnalysisOrganizations(s.revision,s.type,s.from,s.to,s.organizations,null,s.selectedNames)]);
+ const selection=workSelection(s);
+ const [trends,organizations]=await Promise.all([api.nativeOrganizationTrends(s.revision,s.type,s.from,s.to,s.organizations.slice(0,8),null,s.source==='daily'?s.displayType:null,selection),api.nativeAnalysisOrganizations(s.revision,s.type,s.from,s.to,s.organizations,null,selection)]);
  if(!isCurrent())return;
  let buckets=reportBuckets(trends);
  for(let offset=8;offset<s.organizations.length;offset+=8){
-  const page=await api.nativeOrganizationTrends(s.revision,s.type,s.from,s.to,s.organizations.slice(offset,offset+8),null,s.source==='daily'?s.displayType:null,s.selectedNames);
+  const page=await api.nativeOrganizationTrends(s.revision,s.type,s.from,s.to,s.organizations.slice(offset,offset+8),null,s.source==='daily'?s.displayType:null,selection);
   if(!isCurrent())return;
   trends.series.push(...page.series);
   const extra=reportBuckets(page);
@@ -529,13 +551,15 @@ async function departmentCharts(base,isCurrent){
    (m==='average'?'Сумма / количество':'Итоговый показатель «'+titles[m]+'»')+' за выбранный диапазон. При пропусках итог учитывает доступные данные.'),
    'Полнота отчётов этого подразделения за диапазон. При неполных данных показано число пропущенных периодов.'],
   csvContext:chartExport(s,isCurrent,'organizationTotals',chosen)});
- chartStatus(s,trends.granularity,points.length,first.length,rawSeries.some(series=>series.points.some(incomplete)),all?'Учитываются все выполненные работы.':'Учитываются отмеченные работы и группы.');
+ chartStatus(s,trends.granularity,points.length,first.length,rawSeries.some(series=>series.points.some(incomplete)),s.excludedGroupKeys?.length?excludedWorksLabel+'.':all?'Учитываются все выполненные работы.':'Учитываются отмеченные работы и группы.');
  return trends.granularity;
 }
 async function configure(snapshot){
  if(!snapshot){ticket++;nameTicket++;invalidateScope();clear('overviewAlerts','Подготовка данных…');clear('categories');return;}
- const mine=++ticket,revision=snapshot.revision;workTotal=null;++workCountTicket;invalidateScope();
- if(lastRevision!==null&&lastRevision!==revision){selectionReady=false;allNames=false;selectedRows.clear();}lastRevision=revision;
+ const mine=++ticket,revision=snapshot.revision,workspaceToken=window.sharedWorkspace?.state?.workspace_token;
+ workTotal=null;++workCountTicket;invalidateScope();
+ if(lastRevision!==null&&(lastRevision!==revision||lastWorkspaceToken!==workspaceToken)){selectionReady=false;allNames=false;excludedGroupKeys=[];selectedRows.clear();}
+ lastRevision=revision;lastWorkspaceToken=workspaceToken;
  filters();const kind=value('periodType')||'week',source=value('unifiedSource')||'daily';
  if(kind==='year'&&source!=='daily'){$('unifiedSource').value='daily';UI.notice('Для календарного года используются дневные отчёты.');}
  try{const actualSource=value('unifiedSource'),reportType=actualSource==='daily'?'day':kind,options=await api.unifiedPeriodOptions(revision,reportType,actualSource==='daily'?kind:null,null,1);if(!valid(mine,revision))return;
@@ -565,8 +589,8 @@ function init(){if(initialized)return;initialized=true;state.selectedMetrics=sta
  $('workViewMode').addEventListener('change',()=>{void renderCharts();});
  document.querySelectorAll('[data-chart]').forEach(button=>button.addEventListener('click',()=>{state.chart=button.dataset.chart;seriesIndex=0;void renderCharts();}));
  $('categorySearch').addEventListener('input',()=>{nameTicket++;window.sqlRowScroll?.reset($('categories'));if(searchTimer)clearTimeout(searchTimer);searchTimer=setTimeout(()=>{searchTimer=null;void names();},160);});
- $('selectAll').addEventListener('click',()=>{allNames=true;selectedRows.clear();void changeWorks(true);});
- $('clearAll').addEventListener('click',()=>{allNames=false;selectedRows.clear();void changeWorks(true);});
+ $('selectAll').addEventListener('click',()=>{allNames=true;excludedGroupKeys=[];selectedRows.clear();void changeWorks(true);});
+ $('clearAll').addEventListener('click',()=>{allNames=false;excludedGroupKeys=[];selectedRows.clear();void changeWorks(true);});
  $('selectTop').addEventListener('click',async()=>{if(await top())await changeWorks(true);});
  $('advancedAnalytics').addEventListener('toggle',()=>{if($('advancedAnalytics').open)void renderCharts();});$('printSummary').addEventListener('click',print);
  UI.onSnapshot(configure);UI.onView('dashboard',()=>{if(!scope&&UI.snapshot)void configure(UI.snapshot);});
@@ -583,7 +607,7 @@ function applyReferenceScope(shared){
  if(window.referenceDetail?.active!=='overviewPanel'||lastReferenceMetric!==shared.metric)state.selectedMetrics=new Set([shared.metric]);
  lastReferenceMetric=shared.metric;
  selectedRows=new Map(shared.nameRows.map(row=>[row.key,row]));
- allNames=shared.allNames;selectionReady=true;seriesIndex=0;nameIndex=0;
+ allNames=shared.allNames;excludedGroupKeys=[...(shared.excludedGroupKeys||[])];selectionReady=true;seriesIndex=0;nameIndex=0;
  filters();selectionCount();return calculate(shared);
 }
 window.unifiedAnalytics=Object.freeze({init,applyReferenceScope,get displayedOverviewScope(){return displayedOverviewScope;},get displayedChartScope(){return displayedChart?.scope||null;}});
