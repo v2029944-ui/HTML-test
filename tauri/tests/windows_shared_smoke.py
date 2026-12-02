@@ -251,7 +251,9 @@ class InstalledClient:
         self.port = port
         self.env['ANALIZ_SMOKE_CDP_PORT'] = str(port)
         self.env['WEBVIEW2_USER_DATA_FOLDER'] = str(self.root / f'webview-{port}')
+        started = time.monotonic()
         self.start(reports, shared=True)
+        return (time.monotonic() - started) * 1000
 
     def state(self):
         return self.page.evaluate('''() => {
@@ -661,8 +663,17 @@ def run():
                 assert generations(folder) == committed
                 assert summary(a) == summary(b)
                 note('repeat-source-is-replacement-not-duplicate', reader=b.state(), totals=summary(b))
-                a.restart(366, 9234)
-                b.restart(366, 9235)
+                startup = {}
+                for client, port in ((a, 9234), (b, 9235)):
+                    launch_ms = client.restart(366, port)
+                    timings = client.page.evaluate('''() => ({
+                        ...window.sharedWorkspace.state.startup,
+                        bootstrap_ms: performance.getEntriesByName('analiz-startup-bootstrap', 'measure')[0]?.duration,
+                        indexing_ms: performance.getEntriesByName('analiz-startup-indexing', 'measure')[0]?.duration
+                    })''')
+                    for phase in ('verification_ms', 'checkout_ms', 'bootstrap_ms', 'indexing_ms'):
+                        assert 0 <= timings[phase] < float('inf'), (phase, timings)
+                    startup[client.name] = {**timings, 'launch_ms': launch_ms}
                 for client in (a, b):
                     state = client.state()
                     assert state['mode'] == 'shared' and state['available'] and not state['pending'], state
@@ -674,7 +685,8 @@ def run():
                         assert personal.execute('SELECT COUNT(*) FROM reports').fetchone() == (0,), 'Shared writes leaked into personal DB'
                     client.page.screenshot(path=str(output / ('shared-smb-' + client.name + '-reopened.png')))
                 assert generations(folder) == committed, 'Reopen modified an immutable shared generation'
-                note('both-clients-reopened-in-persisted-shared-workspace', writer=a.state(), reader=b.state())
+                note('both-clients-reopened-in-persisted-shared-workspace', writer=a.state(), reader=b.state(),
+                     startup=startup)
                 navigate(b.page, 'databases')
                 trigger = b.page.locator('#sharedWorkspaceDisconnect')
                 prompt = 'Перейти в личную базу на этом компьютере? Отчёты останутся в своих базах. Автоимпорт из папки в этом сеансе остановится.'

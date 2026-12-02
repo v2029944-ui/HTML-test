@@ -1,6 +1,6 @@
 use crate::storage::{
     shared_runtime::{Access, Runtime, WorkspaceResetPreview, WorkspaceStatus},
-    Storage, TransferDirection, TransferPeriod,
+    AnalysisReadError, Storage, TransferDirection, TransferPeriod,
 };
 use tauri::{Manager, Runtime as TauriRuntime};
 use tauri_plugin_dialog::DialogExt;
@@ -12,6 +12,16 @@ pub fn execute<T, R: TauriRuntime, M: Manager<R>>(
     action: impl FnOnce(&Storage) -> Result<T, String>,
 ) -> Result<T, String> {
     manager.state::<Runtime>().execute(token, access, action)
+}
+
+pub fn execute_cached_read<T, R: TauriRuntime, M: Manager<R>>(
+    manager: &M,
+    token: Option<&str>,
+    action: impl FnOnce(&Storage) -> Result<T, String>,
+) -> Result<T, AnalysisReadError> {
+    manager.state::<Runtime>().execute_cached_read(token, None, |store| {
+        action(store).map_err(AnalysisReadError::from)
+    })
 }
 #[tauri::command]
 pub async fn shared_workspace_status(app: tauri::AppHandle) -> Result<WorkspaceStatus, String> {
