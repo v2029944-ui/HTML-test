@@ -11,6 +11,19 @@ function mount(){
  return {picker:window.nativePeriodSelection,nodes};
 }
 // Distribution coverage moved to unified-entry.test.cjs (sole canonical entry).
+test('short years are padded and overflow is rejected before serializing native dates',()=>{
+ const {picker}=mount();
+ assert.equal(picker.normalize('year','1'),'0001-01-01');
+ assert.equal(picker.normalize('year','202'),'0202-01-01');
+ assert.equal(picker.normalize('year','0'),null);
+ assert.equal(picker.normalize('year','10000'),null);
+ assert.equal(picker.normalize('month','0000-02'),null);
+ assert.equal(picker.normalize('week','9999-W52'),null);
+ assert.equal(picker.fromIsoDate('9999-12-31','week'),'');
+ assert.equal(picker.toIsoDate(new Date(NaN)),null);
+ assert.equal(picker.exceedsAnalysisDuration('2000-01-01','2010-01-08'),false);
+ assert.equal(picker.exceedsAnalysisDuration('2000-01-01','2010-01-09'),true);
+});
 test('calendar months and ISO calendar weeks resolve to actual period starts',()=>{
  const {picker}=mount();
  assert.equal(picker.normalize('month','2024-02'),'2024-02-01');

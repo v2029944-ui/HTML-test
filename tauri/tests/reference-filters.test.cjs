@@ -83,6 +83,7 @@ async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,c
   const ctx={window,document,getComputedStyle,matchMedia:()=>({matches:width<=680}),ResizeObserver:observer,IntersectionObserver:observer,...timers};
   const run = name => vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../'+name+'.js'),'utf8'),ctx);
   run('analysis-summary');
+  run('native-period-selection');
   run('reference-calendar');
   let draft;
   window.referenceCalendar={...window.referenceCalendar,open:options=>{draft=options;}};

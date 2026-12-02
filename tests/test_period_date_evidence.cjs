@@ -6,7 +6,7 @@ assert.ok(begin>=0,'explicit ordinary period evidence helper exists');
 const ctx={Date};vm.createContext(ctx);
 vm.runInContext(html.slice(html.indexOf('function validReportDate('),html.indexOf('function reportIssue('))+
   html.slice(html.indexOf('function excelColumnName('),html.indexOf('function parseSheet('))+
-  html.slice(html.indexOf('function addDays('),html.indexOf('function displayDay('))+
+  html.slice(html.indexOf('function reportDateString('),html.indexOf('function displayDay('))+
   html.slice(begin,html.indexOf('function importBlockMappings(')),ctx);
 const infer=(matrix,type='week',mappings=[{col:0,headerRow:matrix.length-1}])=>JSON.parse(JSON.stringify(ctx.ordinaryDateEvidence(matrix,mappings,type)));
 test('explicit first-block label yields date and source; arbitrary dates and filename are not inputs',()=>{
