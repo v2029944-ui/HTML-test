@@ -53,7 +53,8 @@ def check_dynamics_scroll(page):
             }
             charts.push({kind,direction,left:scroll.scrollLeft,top:scroll.scrollTop,
               axisX:left.getBoundingClientRect().x-x,axisY:top?top.getBoundingClientRect().y-y:null,
-              points:scroll.querySelectorAll('[data-chart-tooltip]').length,legend:[...rows.values()],
+              marks:scroll.querySelectorAll(kind==='line'?'path.chart-series':'[data-chart-tooltip]').length,
+              legend:[...rows.values()],
               page:!!plot.querySelector('[data-sql-scroll-host]')});
           }
           tableRoot.hidden=false;
@@ -76,7 +77,7 @@ def check_dynamics_scroll(page):
         }
     }''')
     for chart in results['charts']:
-        assert chart['points'] == 350 and not chart['page'], chart
+        assert chart['marks'] == (10 if chart['kind'] == 'line' else 350) and not chart['page'], chart
         assert chart['left'] > 0 and abs(chart['axisX']) <= 1, chart
         assert sum(chart['legend']) == 10 and max(chart['legend']) <= 5, chart
         if chart['direction'] == 'horizontal':
@@ -100,7 +101,7 @@ def measure_compact_lines(page):
         ])));
         const options={categories:names,data,chart:'line',limit:names.length,continuous:true};
         const results={current:{times:[]},compact:{times:[]}};
-        const series=compactLine=>o.drawChart(periods,new Set(['Тест']),'count',plot,{...options,compactLine});
+        const series=compactLine=>o.drawChart(periods,new Set(['Тест']),'count',plot,compactLine?options:{...options,compactLine:false});
         function measure(compactLine){
           const sample=results[compactLine?'compact':'current'],start=performance.now();
           series(compactLine);
@@ -140,6 +141,64 @@ def measure_compact_lines(page):
     assert results['pointer'] == results['zero'], results
     assert results['compact']['nodes'] < results['current']['nodes'] / 4, results
     return results
+
+
+def compact_line_values(region):
+    return region.evaluate('''wrap => {
+      wrap.focus({preventScroll:true});
+      const points=[];
+      const press=key=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+      press('Home');
+      let previous;
+      // Each position in these small import fixtures has a distinct label or x/y coordinate.
+      for(let i=0;i<50;i++){
+        const mark=document.activeElement,label=mark.dataset.chartTooltip;
+        const position=[label,mark.getAttribute('cx'),mark.getAttribute('cy')].join('|');
+        if(position===previous)break;
+        if(mark.matches('.chart-line-cursor'))points.push(label);
+        previous=position;
+        press('ArrowRight');
+      }
+      wrap.focus({preventScroll:true});
+      return points;
+    }''')
+
+
+def check_compact_print(page, output):
+    button = page.get_by_role('button', name='Печать графиков / PDF', include_hidden=True)
+    expect(button).to_be_visible()
+    page.emulate_media(media='print')
+    try:
+        result = button.evaluate('''button => {
+          const realPrint=window.print;
+          let result;
+          window.print=()=>{
+            const root=document.querySelector('#referencePrintDocument');
+            const sheets=[...root.querySelectorAll('.print-line-chart')];
+            result={visible:root.getBoundingClientRect().width>0,
+              contained:sheets.every(svg=>svg.getBoundingClientRect().right<=root.getBoundingClientRect().right+1),
+              rendered:sheets.every(svg=>[...svg.querySelectorAll('use')].every(use=>use.getBBox().width>0)),
+              dates:root.textContent,paths:[...root.querySelectorAll('path.chart-series')].map(path=>path.getAttribute('d')),
+              cursor:!!root.querySelector('.chart-line-cursor')};
+            window.__printedCompactLine=root.cloneNode(true);
+          };
+          try{button.click();}finally{window.print=realPrint;}
+          return {...result,clean:!document.querySelector('#referencePrintDocument')&&!document.body.dataset.referencePrint};
+        }''')
+        assert result['visible'] and result['contained'] and result['rendered'] and result['clean'], result
+        assert not result['cursor'] and result['paths'] and all(path.count('M') == 2 for path in result['paths']), result
+        assert '02.01.2019' in result['dates'] and '03.01.2019' in result['dates'], result
+        page.evaluate('''() => {
+          document.body.append(window.__printedCompactLine);
+          document.body.dataset.referencePrint='document';
+        }''')
+        page.screenshot(path=str(output / 'windows-compact-line-print.png'))
+    finally:
+        page.evaluate('''() => {
+          window.__printedCompactLine?.remove();delete window.__printedCompactLine;
+          delete document.body.dataset.referencePrint;
+        }''')
+        page.emulate_media(media='screen')
 
 
 def check_reference(page, output, has_reports, *, screenshot_scope=None):
@@ -675,7 +734,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 if has_reports:
                     inventory.append({'step': '08-dynamics-scroll', **check_dynamics_scroll(page)})
                     if not screenshot_scope:
-                        inventory.append({'step': '08-compact-line-experiment', **measure_compact_lines(page)})
+                        inventory.append({'step': '08-compact-line-performance', **measure_compact_lines(page)})
                 chart_hover(chart)
                 if orientation.is_enabled():
                     orientation.select_option('vertical')

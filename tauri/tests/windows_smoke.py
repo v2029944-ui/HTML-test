@@ -12,7 +12,7 @@ sys.path.insert(0,str(ROOT/'tauri'/'examples'))
 from make_metric_xlsx import create_example
 from shared_period_controls import common_filters, common_period
 from reference_control_layout import check_control_layout
-from reference_smoke import check_reference
+from reference_smoke import check_compact_print, check_reference, compact_line_values
 from reference_catalog import check_reference_catalog
 from reference_import_flow import check_reference_import_flow
 from reference_window_size import set_client_width
@@ -997,17 +997,23 @@ def check_filtered_zero_chart(page, temporary, output):
     toggle=page.locator('#hideEmptyPeriods')
     toggle.uncheck()
     chart=page.locator('#chartsContainer')
-    expect(chart.locator('svg [data-chart-tooltip*="000 Проверка нуля"]').first).to_be_visible()
-    expect(chart.locator('svg [data-chart-tooltip*="02.01.2019"]').first).to_be_visible()
-    expect(chart.locator('svg [data-chart-tooltip*="03.01.2019"]').first).to_be_visible()
+    region=chart.locator('.chart-plot-scroll').first
+    expect(chart).to_have_attribute('aria-busy','false')
+    expect(region.locator('path.chart-series').first).to_be_visible()
+    expect(region.locator('svg [data-chart-tooltip*="03.01.2019"]').first).to_be_visible()
+    values=compact_line_values(region)
+    assert any('000 Проверка нуля' in label and label.endswith('02.01.2019: 0') for label in values),values
+    assert all('03.01.2019' not in label for label in values),values
     toggle.check()
     gap=chart.locator('svg text').filter(has_text='Пропуск').first
     expect(gap).to_be_visible()
     expect(gap.locator('title')).to_contain_text('Нет данных за 03.01.2019')
     expect(gap.locator('title')).to_contain_text('Скрыты подтверждённые нулевые периоды: 02.01.2019')
-    expect(chart.locator('svg [data-chart-tooltip*="02.01.2019"]')).to_have_count(0)
-    expect(chart.locator('svg [data-chart-tooltip*="03.01.2019"]')).to_have_count(0)
-    expect(chart.locator('svg polyline.chart-series')).to_have_count(0)
+    paths=region.locator('path.chart-series').evaluate_all('nodes=>nodes.map(node=>node.getAttribute("d"))')
+    assert paths and all(path.count('M')==2 and path.count('h0')==2 for path in paths),paths
+    values=compact_line_values(region)
+    assert values and all('02.01.2019' not in label and '03.01.2019' not in label for label in values),values
+    check_compact_print(page,output)
     chart.screenshot(path=str(output/'windows-sql-filtered-zero.png'))
     page.locator('#chartPanel [data-chart="table"]').click()
     table=page.locator('#dataTable table').first
@@ -1117,7 +1123,10 @@ def check_filtered_zero_chart(page, temporary, output):
     expect(line).to_be_visible(timeout=90_000)
     expect(line).to_be_enabled()
     expect(line).to_have_attribute('aria-pressed', 'true')
-    expect(chart.locator('svg [data-chart-tooltip*="04.01.2019"]').first).to_be_visible()
+    expect(chart).to_have_attribute('aria-busy','false')
+    expect(region.locator('path.chart-series').first).to_be_visible()
+    values=compact_line_values(region)
+    assert any('04.01.2019' in label for label in values),values
 
 
 def check_partial_amount_charts(page, temporary, output):
@@ -1161,11 +1170,14 @@ def check_partial_amount_charts(page, temporary, output):
     if line.get_attribute('aria-pressed')!='true':
         line.click()
     chart=page.locator('#chartsContainer')
-    expect(chart.locator('svg polyline.chart-series').first).to_be_visible()
+    region=chart.locator('.chart-plot-scroll').first
+    expect(chart).to_have_attribute('aria-busy','false')
+    expect(region.locator('path.chart-series').first).to_be_visible()
+    values=compact_line_values(region)
     fmt=lambda n:page.evaluate('n=>window.unifiedUI.fmt(n,"amount")',n)
     for name,amount in [(first,20),(second,30)]:
-        expect(chart.locator(f'svg circle[data-chart-tooltip*="{name}"][data-chart-tooltip*="01.01.2018: {fmt(amount)}"]').first).to_be_visible()
-    expect(chart.locator('svg circle[data-chart-tooltip*="03.01.2018"]')).to_have_count(0)
+        assert any(name in label and label.endswith(f'01.01.2018: {fmt(amount)}') for label in values),values
+    assert all('03.01.2018' not in label for label in values),values
     expect(page.locator('#chartHelp')).to_contain_text('Частичные значения')
     chart.screenshot(path=str(output/'windows-sql-partial-amount-chart.png'))
     page.locator('#chartPanel [data-chart="table"]').click()
@@ -2319,7 +2331,7 @@ def run():
                 check_source_evidence(page,tmp,output)
                 report['checks'].append('Saved source evidence distinguishes zero provenance, source-day gaps, unknown organization and acknowledgment without changing source XLSX or read-only revision')
                 check_filtered_zero_chart(page,tmp,output)
-                report['checks'].append('Imported 10, 0, 20 into SQLite and verified hidden zero in the installed chart and table')
+                report['checks'].append('Imported 10, 0, 20 into SQLite and verified the compact line, print layout, and hidden zero in the installed chart and table')
                 check_partial_amount_charts(page,tmp,output)
                 report['checks'].append('Partial Excel amounts appear in installed lines and tables; comparison shows one work across two departments over a date range with no value for a missing day')
                 check_omitted_detail_evidence(page,tmp,output)

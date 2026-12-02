@@ -425,6 +425,7 @@ async function renderCharts(index=seriesIndex,paging=false){
   const appliesExclusions=s.excludedGroupKeys?.length&&!(value('chartBreakdown')==='organizations'&&value('chartOrgScope')==='all');
   const caption=[appliesExclusions?excludedWorksLabel:null,metricCaption].filter(Boolean).join(' · ')||null;
   displayedChart={scope:requestedScope,mode:state.chart,caption};layout();
+  if(granularity&&state.chart==='line')window.unifiedChartPrint?.($('chartsContainer'));
   window.referenceDetail?.refreshChartCaption?.();
  };
  try{if(value('chartBreakdown')==='organizations'){const granularity=await departmentCharts(s,isCurrent);if(isCurrent())commitView(granularity,[...state.chartMetrics]);return;}

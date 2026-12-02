@@ -19,16 +19,18 @@ function chartPager(plot,key,options){
  plot.append(host);
  window.sqlRowScroll.attach(host,{...options,footer:host,controlsOnly:true});
 }
-const lineCursorControls=new WeakMap();
-function lineCursor(svg,points,{left,step,seriesColor,describe}){
+const lineCursorControls=new WeakMap(),compactLineLayouts=new WeakMap();
+function lineCursor(svg,points,{left,step,periodCount,seriesColor,describe}){
+ compactLineLayouts.set(svg,{left,step,periodCount});
+ if(!points.length)return;
  const byPeriod=new Map();
  for(const point of points){
   if(!byPeriod.has(point.index))byPeriod.set(point.index,[]);
   byPeriod.get(point.index).push(point);
  }
- const marker=make('circle',{r:4,visibility:'hidden',tabindex:-1,'pointer-events':'none','aria-describedby':'chartTooltip'});
+ const marker=make('circle',{class:'chart-line-cursor',r:4,visibility:'hidden',tabindex:-1,'pointer-events':'none','aria-describedby':'chartTooltip'});
  svg.append(marker);
- lineCursorControls.set(svg,wrap=>{
+ lineCursorControls.set(svg,(wrap,notices)=>{
   let selected=-1,keyboardPoint=null;
   function move(point){
    marker.setAttribute('cx',point.x);
@@ -59,11 +61,13 @@ function lineCursor(svg,points,{left,step,seriesColor,describe}){
   svg.addEventListener('pointerleave',clearPointer);
   marker.addEventListener('blur',clearPointer);
   wrap.addEventListener('keydown',event=>{
-   if(event.target!==wrap&&event.target!==marker)return;
-   const next=nextChartPoint(event.key,selected,points.length);
+   const notice=notices.indexOf(event.target);
+   if(event.target!==wrap&&event.target!==marker&&notice<0)return;
+   const next=nextChartPoint(event.key,event.target===marker?selected:notice,notices.length+points.length);
    if(next===null)return;
    event.preventDefault();
-   selected=next;keyboardPoint=points[next];
+   if(next<notices.length){notices[next].focus();return;}
+   selected=next;keyboardPoint=points[next-notices.length];
    delete svg.dataset.chartTooltip;
    marker.dataset.chartTooltip=move(keyboardPoint);
    marker.setAttribute('aria-label',marker.dataset.chartTooltip);
@@ -121,7 +125,7 @@ function chartPlot(root,svg,className='chart-plot-scroll',left=0,top=0){
   },{passive:true});
  }
  wrap.append(svg);root.append(wrap);
- compactCursor?.(wrap);
+ compactCursor?.(wrap,marks);
 }
 function chartLegend(root,legend){
  root.append(legend);
@@ -138,6 +142,60 @@ function chartLegend(root,legend){
   legend.style.setProperty('--legend-columns',String(Math.ceil(items.length/rows)));
  });
  observer.observe(legend);
+}
+function printableLine(plot,source,index){
+ const section=document.createElement('section'),heading=document.createElement('h2');
+ heading.textContent=plot.parentElement.querySelector('h3').textContent;
+ section.append(heading);
+ const legend=plot.querySelector('.chart-legend').cloneNode(true);
+ legend.style.removeProperty('--legend-columns');
+ section.append(legend);
+ const {left,step,periodCount}=compactLineLayouts.get(source);
+ const height=source.viewBox.baseVal.height;
+ // Reuse the vector paths, clipping each paper-width range independently.
+ // The scale stays the same and appears alongside each range of dates.
+ const plotId='print-line-'+index,axisId=plotId+'-axis';
+ const definitions=make('svg',{width:0,height:0,'aria-hidden':'true'}),defs=make('defs');
+ const content=make('g',{id:plotId}),copy=source.cloneNode(true);
+ copy.querySelector('.chart-line-cursor')?.remove();
+ const axis=copy.querySelector('[data-plot-axis="left"]');
+ axis.id=axisId;axis.removeAttribute('transform');
+ axis.remove();
+ content.append(...copy.children);
+ defs.append(content,axis);definitions.append(defs);section.append(definitions);
+ const paperPlotWidth=720,periodsPerPlot=Math.max(1,Math.floor((paperPlotWidth-left)/step));
+ for(let start=0;start<periodCount;start+=periodsPerPlot){
+  const width=Math.min(periodsPerPlot,periodCount-start)*step,fullWidth=left+width;
+  const fragment=make('svg',{class:'print-line-chart',width:fullWidth,viewBox:`0 0 ${fullWidth} ${height}`,
+   role:'img','aria-label':source.getAttribute('aria-label')});
+  const clip=make('svg',{x:left,width,height,overflow:'hidden',viewBox:`${left+start*step} 0 ${width} ${height}`});
+  clip.append(make('use',{href:'#'+plotId}));
+  fragment.append(clip,make('use',{href:'#'+axisId}));
+  section.append(fragment);
+ }
+ const notices=plot.querySelector('.chart-period-notices ul');
+ if(notices)section.append(notices.cloneNode(true));
+ const gaps=plot.querySelector('p.warn');
+ if(gaps)section.append(gaps.cloneNode(true));
+ return section;
+}
+function chartPrint(container){
+ const charts=()=>[...container.querySelectorAll('.metric-plot .chart-plot-scroll > svg')]
+  .filter(svg=>compactLineLayouts.has(svg)&&svg.querySelector('.chart-series'));
+ if(!charts().length)return;
+ const button=document.createElement('button');
+ button.type='button';button.className='button secondary';button.textContent='Печать графиков / PDF';
+ button.addEventListener('click',()=>{
+  const sources=charts();
+  if(!sources.length||document.getElementById('referencePrintDocument'))return;
+  const print=document.createElement('section'),heading=document.createElement('h1');
+  print.id='referencePrintDocument';print.className='print-line-document';
+  heading.textContent='Динамика';print.append(heading);
+  for(const [index,source] of sources.entries())print.append(printableLine(source.closest('.metric-plot'),source,index));
+  document.body.append(print);document.body.dataset.referencePrint='document';
+  try{window.print();}finally{print.remove();delete document.body.dataset.referencePrint;}
+ });
+ container.append(button);
 }
 function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seriesNumbers){
  if(!periods.length||!shown.length)return;
@@ -209,6 +267,7 @@ window.unifiedChartPager=chartPager;
 window.unifiedChartPlot=chartPlot;
 window.unifiedLineCursor=lineCursor;
 window.unifiedChartLegend=chartLegend;
+window.unifiedChartPrint=chartPrint;
 window.unifiedHorizontalBars=horizontalBars;
 if(typeof module==='object'&&module?.exports)module.exports={horizontalBars};
 })();

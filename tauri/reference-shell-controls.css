@@ -193,6 +193,11 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
  #referencePrintDocument thead {display:table-header-group}
  #referencePrintDocument tr {break-inside:avoid}
  #referencePrintDocument .num {text-align:right;font-variant-numeric:tabular-nums}
+ .print-line-document {--plot-axis-background:#fff;--plot-label:#111;--grid:#d1d5db;--axis:#4b5563;--warning:#713800}
+ .print-line-document .chart-legend {display:flex;flex-wrap:wrap;max-height:none;overflow:visible;margin:0 0 6pt}
+ .print-line-document .chart-legend span {white-space:normal;overflow-wrap:anywhere;print-color-adjust:exact}
+ .print-line-document .chart-series,.print-line-document .chart-legend span::before {filter:brightness(.72);print-color-adjust:exact}
+ .print-line-document .print-line-chart {display:block;max-width:100%;height:auto;margin:0 0 9pt;break-inside:avoid}
 }
 
 #personalDatabasePath {overflow-wrap:anywhere;user-select:text}
