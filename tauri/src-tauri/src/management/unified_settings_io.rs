@@ -755,6 +755,16 @@ impl Storage {
         })
     }
 
+    pub fn unified_groups_import_without_recovery(
+        &self,
+        revision: i64,
+        source: &Path,
+        hash: &str,
+        confirmed: bool,
+    ) -> Result<ManagementReceipt, String> {
+        self.replace_groups_checked(revision, source, hash, confirmed, || Ok(()))
+    }
+
     pub fn unified_groups_import_with_recovery(
         &self,
         revision: i64,
@@ -931,6 +941,35 @@ mod group_tree_file_tests {
         let restore = store.unified_groups_preview(receipt.revision, &backup).unwrap();
         store.unified_groups_import_with_recovery(receipt.revision, &backup, &restore.hash, true, &backups).unwrap();
         assert_eq!(store.load().unwrap(), before);
+    }
+
+    #[test]
+    fn group_replacement_without_recovery_keeps_confirmation_hash_and_revision_checks() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Storage::new(root.path().join("store")).unwrap();
+        store.save(serde_json::json!({
+            "reports":[{"id":"retained","type":"day","start":"2026-09-01","end":"2026-09-01","rows":[]}],
+            "settings":{"orgNames":["A","B","C","D"],"catalog":[],"groups":[
+                {"id":"old","name":"Old","works":["First"]}]}
+        })).unwrap();
+        let before = store.load().unwrap();
+        let revision = store.revision().unwrap();
+        store.management_index_settings(revision, &ManagementJob::new()).unwrap();
+        let source = root.path().join("new.json");
+        fs::write(&source, r#"{"format":"work-groups","version":1,"groups":[{"id":"new","name":"New","works":[]}]}"#).unwrap();
+        let review = store.unified_groups_preview(revision, &source).unwrap();
+        assert!(review.requires_backup);
+        assert!(store.unified_groups_import_without_recovery(revision, &source, &review.hash, false).is_err());
+        assert!(store.unified_groups_import_without_recovery(revision, &source, "bad-hash", true).is_err());
+        assert!(store.unified_groups_import_without_recovery(revision + 1, &source, &review.hash, true).is_err());
+        assert_eq!(store.load().unwrap(), before);
+        assert_eq!(store.revision().unwrap(), revision);
+
+        let receipt = store.unified_groups_import_without_recovery(revision, &source, &review.hash, true).unwrap();
+        let after = store.load().unwrap();
+        assert_eq!(after["settings"]["groups"][0]["id"], "new");
+        assert_eq!(after["reports"], before["reports"]);
+        assert_eq!(receipt.revision, store.revision().unwrap());
     }
 
     #[test]
