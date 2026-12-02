@@ -20,6 +20,40 @@ fn read(runtime: &Runtime, token: &str) -> serde_json::Value {
 }
 
 #[test]
+fn background_excel_poll_uses_the_local_configuration_without_an_exclusive_lock() {
+    let (_root, runtime) = runtime_fixture();
+    let network = tempfile::tempdir().unwrap();
+    let folder = network.path().join("team");
+    fs::create_dir(&folder).unwrap();
+    let source = tempfile::tempdir().unwrap();
+    fs::write(source.path().join("Day.xlsx"), b"Only metadata is needed").unwrap();
+    let selected = connect(&runtime, &folder);
+    let token = Some(selected.workspace_token.as_str());
+    runtime.execute(token, Access::Local, |store| {
+        store.set_folder(source.path().to_string_lossy().into_owned())
+    }).unwrap();
+    runtime.state.write().unwrap().last_read_check = None;
+    let away = network.path().join("offline");
+    fs::rename(&folder, &away).unwrap();
+
+    std::thread::scope(|threads| {
+        let another_read = runtime.state.read().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let runtime = &runtime;
+        threads.spawn(move || send.send(runtime.poll_excel_folder(token)).unwrap());
+        let result = receive.recv_timeout(Duration::from_secs(5));
+        drop(another_read);
+        let listing = result.unwrap().unwrap();
+        assert_eq!(listing["files"][0]["name"], "Day.xlsx");
+    });
+
+    assert!(runtime.poll_excel_folder(Some("other-workspace")).is_err());
+    assert!(runtime.execute(token, Access::Read, Storage::list_excel).is_err());
+    fs::rename(away, folder).unwrap();
+    assert!(runtime.sync().unwrap().available);
+}
+
+#[test]
 fn nested_workspace_action_fails_without_locking_the_runtime_again() {
     let (_root, runtime) = runtime_fixture();
     let status = runtime.status().unwrap();
