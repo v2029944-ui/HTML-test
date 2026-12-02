@@ -526,12 +526,11 @@ pub async fn unified_report_summary(
     revision: i64,
     filter: ManagementReportFilter,
     workspace_token: Option<String>,
-) -> Result<ManagementReportSummary, String> {
+) -> Result<ManagementReportSummary, AnalysisReadError> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
+        crate::native_shared_runtime::execute_cached_read(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
             |routed_storage| routed_storage.management_report_summary(revision, &filter),
         )
     })

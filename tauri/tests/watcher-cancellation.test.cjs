@@ -7,11 +7,14 @@ const path=require('node:path');
 
 test('folder watcher does not notify after unsubscribe while scan is in flight',async()=>{
   let calls=0,resolvePending,poll,changes=0;
+  const listingOptions=[];
   const window={__TAURI__:{
-    core:{invoke:async name=>{
+    core:{invoke:async (name,args)=>{
       if(name!=='list_excel')return {ok:true};
+      listingOptions.push(args.background ?? false);
       if(++calls===1)return {folder:'C:/Reports',files:[{name:'Day.xlsx',signature:'old'}]};
-      return new Promise(resolve=>{resolvePending=resolve;});
+      if(args.background)return new Promise(resolve=>{resolvePending=resolve;});
+      return {folder:'C:/Reports',files:[]};
     }},
     dialog:{open:async()=>null}
   }};
@@ -27,4 +30,6 @@ test('folder watcher does not notify after unsubscribe while scan is in flight',
   resolvePending({folder:'C:/Reports',files:[{name:'Day.xlsx',signature:'new'}]});
   await pendingPoll;
   assert.equal(changes,0,'Unsubscribed watcher must not emit delayed change');
+  await window.desktopAPI.list();
+  assert.deepEqual(listingOptions,[true,true,false]);
 });

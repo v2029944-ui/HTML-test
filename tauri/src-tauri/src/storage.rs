@@ -886,15 +886,22 @@ impl Storage {
     }
 
     pub fn list_excel(&self) -> Result<Value, String> {
+        let (config, revision) = self.excel_listing_source()?;
+        Self::scan_excel_listing(config, revision)
+    }
+
+    fn excel_listing_source(&self) -> Result<(Config, i64), String> {
         let _guard = self.gate.lock().map_err(err)?;
         let conn = self.connect()?;
-        // Read the config and revision under one SQLite read transaction.
-        // Release it before filesystem enumeration so large directories do
-        // not hold a database read lock while their metadata is scanned.
+        // The configuration and revision must describe the same snapshot.
         let snapshot = conn.unchecked_transaction().map_err(err)?;
         let config = self.config(&snapshot)?;
         let current_revision = read_model::revision(&snapshot)?;
         snapshot.commit().map_err(err)?;
+        Ok((config, current_revision))
+    }
+
+    fn scan_excel_listing(config: Config, current_revision: i64) -> Result<Value, String> {
         let mut files = Vec::new();
         if let Some(ref folder) = config.folder {
             for entry in fs::read_dir(folder).map_err(err)? {

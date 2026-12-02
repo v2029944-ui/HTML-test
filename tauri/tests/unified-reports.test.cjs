@@ -182,8 +182,27 @@ test('old deferred calendar replies cannot replace a newer snapshot',async()=>{
  let resolve;const ui=mount({unifiedCalendar:(rev,year)=>rev===1?new Promise(r=>resolve=r):Promise.resolve({year,days:[]})});const pending=ui.refresh();await flush();ui.UI.revision=2;await ui.refresh();resolve({year:2024,days:[{date:'2024-02-29',day_reports:1,warnings:999}]});await pending;assert.equal(ui.nodes.reportCalendar.children.length,12);assert.doesNotMatch(text(ui.nodes.reportCalendar),/999/);
 });
 test('canonical XLSX chooser cancellation never previews or saves',async()=>{let previews=0,applies=0;const ui=mount({nativeLegacyImportPreview:async()=>{previews++;},nativeLegacyImportApply:async()=>{applies++;}});await ui.nodes.excelFile.click();assert.match(ui.nodes.unifiedImportStatus.textContent,/отменён|Настройки/);assert.equal(ui.nodes.inspectFile.disabled,true);assert.equal(previews,0);assert.equal(applies,0);});
-test('reviewed replacement needs acknowledgement and a chosen backup before apply',async()=>{
- let applies=0;const ui=mount({chooseWideXlsx:async()=>'/tmp/book.xlsx',nativeLegacyImportPreview:async()=>({reviewToken:'a'.repeat(64),reportCount:2,rowCount:3,conflicts:{replacements:1},quality:{issues:1},sampleReports:[]}),nativeLegacyImportApply:async()=>{applies++;}});await ui.nodes.excelFile.click();ui.nodes.sheetSelect.value='xl/worksheets/sheet1.xml';await ui.nodes.inspectFile.click();assert.equal(ui.nodes.saveImport.disabled,false);await ui.nodes.saveImport.click();assert.equal(applies,0);assert.match(ui.nodes.unifiedImportStatus.textContent,/Подтвердите/);ui.nodes.replaceExisting.checked=true;ui.nodes.unifiedAcceptQuality.checked=true;await ui.nodes.saveImport.click();assert.equal(applies,0);assert.match(ui.nodes.unifiedImportStatus.textContent,/резервная копия/);
+test('reviewed replacements in both formats require acknowledgements and apply without a backup dialog',async()=>{
+ for(const format of ['legacy','daily-wide']){
+  const writes=[],token='a'.repeat(64);
+  const preview=async()=>({reviewToken:token,reportCount:2,rowCount:3,conflicts:{replacements:1,cross_type_overlaps:2},quality:{issues:1},sampleReports:[]});
+  const apply=async(_source,_options,reviewToken,flags)=>{writes.push({reviewToken,flags});return {reports:2,rows:3,revision:2};};
+  const ui=mount({chooseWideXlsx:async()=>'/tmp/book.xlsx',nativeLegacyImportPreview:preview,nativeWideImportPreview:preview,nativeLegacyImportApply:apply,nativeWideImportApply:apply,chooseSqliteBackupPath:undefined});
+  await ui.nodes.excelFile.click();
+  ui.nodes.importFormat.value=format;await ui.nodes.importFormat.fire('change');
+  if(format==='daily-wide')ui.nodes.dailyYear.value='2024';
+  await ui.nodes.inspectFile.click();
+  assert.equal(ui.nodes.saveImport.disabled,false);
+  for(const name of ['replaceExisting','unifiedAcceptOverlap','unifiedAcceptQuality']){
+   await ui.nodes.saveImport.click();
+   assert.equal(writes.length,0);
+   assert.match(ui.nodes.unifiedImportStatus.textContent,/Подтвердите/);
+   ui.nodes[name].checked=true;
+  }
+  await ui.nodes.saveImport.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(writes)),[{reviewToken:token,flags:{replaceExact:true,acceptCrossType:true,acceptQuality:true}}]);
+  assert.match(ui.nodes.unifiedImportStatus.textContent,/Сохранено отчётов: 2/);
+ }
 });
 test('import acknowledgements are hidden until current SQL preview identifies a matching reason',async()=>{
  let result={reviewToken:'a'.repeat(64),reportCount:1,rowCount:2,conflicts:{},quality:{},sampleReports:[]};
@@ -308,6 +327,50 @@ test('reports and their organizations request an arbitrary page directly and kee
  await root.scrollWindow.go(0);assert.deepEqual(calls.map(c=>c[2]),[0,3,0]);assert.ok(calls.every(c=>c[3]===50));
 });
 
+test('pagination reuses the list summary and refreshes it for a new snapshot',async()=>{
+ const pages=[],summaries=[];
+ const total=501;
+ const ui=mount({
+  managementReportWindow:async(revision,filter,index,limit)=>{
+   pages.push({revision,filter,index,limit});
+   const first=index*limit;
+   const rows=Array.from({length:Math.min(limit,total-first)},(_,i)=>({
+    id:'report-'+(first+i),start:'2024-01-01',end:'2024-01-01',
+    report_type:'day',rows:1,amount:2,warnings:0,organizations:1
+   }));
+   return {rows,total_rows:total};
+  },
+  managementReportSummary:async(revision,filter)=>{
+   summaries.push({revision,filter,token:ui.window.sharedWorkspace.state.workspace_token});
+   return {reports:total,rows:total,amount:total*summaries.length,latest:'2024-01-01'};
+  }
+ });
+ ui.window.sharedWorkspace={state:{mode:'personal',available:true,workspace_token:'personal'}};
+ await ui.window.unifiedReports.openView('list');
+ const root=ui.nodes.reports;
+ for(let index=1;index<=10;index++){
+  await root.scrollWindow.go(index);
+  assert.equal(root.scrollWindow.index,index);
+ }
+ assert.deepEqual(pages.map(page=>page.index),[0,1,2,3,4,5,6,7,8,9,10]);
+ assert.ok(pages.every(page=>page.revision===1&&page.limit===50));
+ assert.deepEqual(summaries.map(summary=>summary.token),['personal']);
+ assert.deepEqual(summaries[0].filter,pages[10].filter);
+ assert.match(ui.nodes.reportCount.textContent,/501/);
+
+ await ui.window.unifiedReports.refresh();
+ assert.equal(summaries.length,2,'an explicit refresh fetches a fresh summary even at the same revision');
+
+ const oldPage=root.scrollWindow.go;
+ ui.window.sharedWorkspace.state={mode:'shared',available:true,workspace_token:'shared'};
+ assert.equal(oldPage(0),false,'a pager from the previous workspace cannot reuse its summary');
+ await ui.window.unifiedReports.openView('list');
+ ui.UI.revision=2;
+ ui.snapshot();
+ await flush();
+ assert.deepEqual(summaries.map(summary=>[summary.revision,summary.token]),[[1,'personal'],[1,'personal'],[1,'shared'],[2,'shared']]);
+});
+
 test('connected-file picker preserves Windows verbatim separators and Unix paths',async()=>{
  for(const [folder,expected] of [[String.raw`\\?\C:\Excel`,String.raw`\\?\C:\Excel\B.xlsx`],['/tmp/excel','/tmp/excel/B.xlsx']]){
   let selected=null;const ui=mount({list:async()=>({folder,files:[{name:'B.xlsx'}],rules:{}}),chooseFolder:async()=>null,nativeImportSheets:async source=>{selected=source;return [{name:'Дни',component:'xl/worksheets/sheet1.xml'}];}});
@@ -326,7 +389,7 @@ test('native Promise import confirmation denies without picker/write and blocks 
  assert.equal(ui.nodes.saveImport.focused,true);
 });
 test('native Promise import confirmation accepts exactly once after answering',async()=>{
- const {ui,calls,answer}=await reviewedReplacement();const pending=ui.nodes.saveImport.click();await flush();assert.equal(calls.pickers,0);assert.equal(calls.applies,0);answer.resolve(true);await pending;assert.equal(calls.prompts,1);assert.equal(calls.pickers,1);assert.equal(calls.applies,1);
+ const {ui,calls,answer}=await reviewedReplacement();const pending=ui.nodes.saveImport.click();await flush();assert.equal(calls.pickers,0);assert.equal(calls.applies,0);answer.resolve(true);await pending;assert.equal(calls.prompts,1);assert.equal(calls.pickers,0);assert.equal(calls.applies,1);
 });
 test('rejected native import confirmation is caught without picker or write',async()=>{
  const {ui,calls,answer}=await reviewedReplacement();const pending=ui.nodes.saveImport.click();await flush();answer.reject(Error('dialog unavailable'));await pending;assert.equal(calls.pickers,0);assert.equal(calls.applies,0);assert.match(ui.nodes.unifiedImportStatus.textContent,/dialog unavailable/);assert.equal(ui.nodes.excelFile.disabled,false);
@@ -351,9 +414,8 @@ test('native delete confirmation awaits deny/accept and prevents duplicate promp
 test('native delete confirmation rejects safely and rechecks revision before deletion',async()=>{
  for(const stale of [false,true]){const {ui,calls,answer,notices,action}=await deletableReport();const pending=action.click();await flush();if(stale){ui.UI.revision=2;answer.resolve(true);}else answer.reject(Error('dialog unavailable'));await pending;assert.equal(calls.pickers,0);assert.equal(calls.deletes,0);assert.equal(action.disabled,false);assert.match(notices.at(-1),stale?/изменились/:/dialog unavailable/);}
 });
-test('confirmed import rejects parameter edits and revision changes during backup selection',async()=>{
- {const {ui,calls,answer}=await reviewedReplacement();const pending=ui.nodes.saveImport.click();await flush();ui.nodes.unifiedWideMapping.value='Data; 2; A; B';await ui.nodes.unifiedWideMapping.fire('input');answer.resolve(true);await pending;assert.equal(calls.pickers,0);assert.equal(calls.applies,0);}
- {const {ui,calls,answer}=await reviewedReplacement(),backup=deferred();ui.UI.api.chooseSqliteBackupPath=()=>{calls.pickers++;return backup.promise;};const pending=ui.nodes.saveImport.click();answer.resolve(true);await flush();assert.equal(calls.pickers,1);assert.equal(calls.applies,0);ui.UI.revision=2;backup.resolve('/tmp/backup.sqlite3');await pending;assert.equal(calls.applies,0);}
+test('confirmed import rejects parameter edits while the confirmation waits',async()=>{
+ const {ui,calls,answer}=await reviewedReplacement();const pending=ui.nodes.saveImport.click();await flush();ui.nodes.unifiedWideMapping.value='Data; 2; A; B';await ui.nodes.unifiedWideMapping.fire('input');answer.resolve(true);await pending;assert.equal(calls.pickers,0);assert.equal(calls.applies,0);
 });
 test('confirmed report delete uses only its revision and id even when no backup picker is available',async()=>{const {ui,calls,answer,action}=await deletableReport();delete ui.UI.api.chooseSqliteBackupPath;const args=[];ui.UI.api.nativeDeleteReport=async(...values)=>args.push(values);const pending=action.click();answer.resolve(true);await pending;assert.equal(calls.pickers,0);assert.deepEqual(JSON.parse(JSON.stringify(args)),[[1,'r']]);});
 
