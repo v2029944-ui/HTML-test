@@ -345,6 +345,8 @@ impl Storage {
         let filter = ReadFilter { report_type: Some(report_type), ..ReadFilter::default() };
         let _guard = self.gate.lock().map_err(err)?;
         let c = self.connect()?;
+        // Keep projection writes in this batch's short-lived page cache.
+        c.pragma_update(None, "cache_size", -32_768_i64).map_err(err)?;
         job.run(&c, || {
             let tx = c.unchecked_transaction().map_err(err)?;
             check_revision(&tx, revision)?;
