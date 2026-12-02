@@ -17,8 +17,9 @@ class Node{
  fire(type='click',event={}){return this.events[type]?.({preventDefault(){},stopPropagation(){},...event});}
 }
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-function mount(){
+function mount({groupPanel=false}={}){
  const html=fs.readFileSync(path.resolve(__dirname,'../../index.html'),'utf8'),nodes={};for(const [,id]of html.matchAll(/id="([^"]+)"/g))nodes[id]=new Node();
+ if(groupPanel){nodes.refNative=new Node();nodes.refNative.dataset.panel='groups';}
  const body=new Node(),groupsParent=new Node(),backupPanel=new Node(),backupActions=new Node(),backupLabel=new Node();body.append(groupsParent,backupPanel);groupsParent.append(nodes.groupList,nodes.groupSearchCount,nodes.groupCoverage,nodes.groupEditor,nodes.groupAuditPanel);
  const editListParent=new Node(),editSearchParent=new Node(),auditFilters=new Node(),auditSearchLabel=new Node('label'),searchLabel=new Node('label');
  nodes.groupEditor.append(editSearchParent,editListParent);editSearchParent.append(searchLabel);nodes.workSearch.tagName='input';searchLabel.append(nodes.workSearch);editListParent.append(nodes.worksList);
@@ -32,8 +33,16 @@ function mount(){
  const window={sharedWorkspace,sqlRowScroll:require('./scroll-window-fixture.cjs'),unifiedUI:UI,confirm:text=>{questions.push(text);return confirm;},prompt:(...args)=>{questions.push(args[0]);return prompt;},crypto:{randomUUID:()=> 'new-id'}};
  function snapshot(revision,reports=12,work_group_hierarchy=false,groups){UI.revision=revision;UI.snapshot={revision,reports,work_group_hierarchy,groups};for(const fn of snapshots)fn(UI.snapshot);}
  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../analysis-summary.js'),'utf8'),{window});
- vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../unified-management.js'),'utf8'),{window,document:{body}});window.unifiedManagement.init();window.unifiedManagement.init();
- return {nodes,body,backupPanel,UI,sharedWorkspace,api,reads,writes,messages,questions,pickers,snapshot,views,scopes,setConfirm:v=>confirm=v,setPrompt:v=>prompt=v,setBackup:v=>backup=v,setSource:v=>source=v,setHandler:fn=>handler=fn};
+ const searchTimers=new Map();
+ let nextSearchTimer=0;
+ const setTimeout=run=>{const id=++nextSearchTimer;searchTimers.set(id,run);return id;};
+ const clearTimeout=id=>searchTimers.delete(id);
+ async function finishSearch(){
+  for(const [id,run] of searchTimers){searchTimers.delete(id);run();}
+  await tick();
+ }
+ vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../unified-management.js'),'utf8'),{window,document:{body},setTimeout,clearTimeout});window.unifiedManagement.init();window.unifiedManagement.init();
+ return {nodes,body,backupPanel,UI,sharedWorkspace,api,reads,writes,messages,questions,pickers,snapshot,views,scopes,finishSearch,setConfirm:v=>confirm=v,setPrompt:v=>prompt=v,setBackup:v=>backup=v,setSource:v=>source=v,setHandler:fn=>handler=fn};
 }
 test('no snapshot causes no reads or writes, and search/pagination stay on server',async()=>{const m=mount();await m.nodes.saveGroup.fire();assert.equal(m.writes.length,0);assert.equal(m.reads.length,0);m.snapshot(7);m.views.groups();await tick();m.nodes.workSearch.value='вся база';await m.nodes.workSearch.fire('input');assert.deepEqual(m.reads.at(-1),[7,'works','вся база',null,0,50]);await m.nodes.worksList.scrollWindow.go(1);assert.deepEqual(m.reads.at(-1),[7,'works','вся база',null,50,50]);});
 test('empty group list distinguishes initial setup from an unsuccessful search',async()=>{
@@ -41,7 +50,7 @@ test('empty group list distinguishes initial setup from an unsuccessful search',
  m.setHandler(()=>({rows:[],total:0,grouped:0,ungrouped:0}));
  m.snapshot(7);m.views.groups();await tick();
  assert.equal(m.nodes.groupSearchCount.textContent,'Групп пока нет');
- m.nodes.groupSearch.value='Ремонт';await m.nodes.groupSearch.fire('input');await tick();
+ m.nodes.groupSearch.value='Ремонт';await m.nodes.groupSearch.fire('input');await m.finishSearch();
  assert.equal(m.nodes.groupSearchCount.textContent,'По запросу групп не найдено');
 });
 test('catalog search and labelled editor precede the bounded list and keep SQL search on each page',async()=>{
@@ -52,9 +61,51 @@ test('catalog search and labelled editor precede the bounded list and keep SQL s
  assert.equal(search.parentNode.tagName,'label');
  assert.equal(panel.querySelectorAll('input').find(n=>n.id==='catalogWorkName').parentNode.tagName,'label');
  m.setHandler((rev,kind,query,group,offset)=>({rows:kind==='catalog_services'?[{handle:'c1',name:'Работа '+offset,members:1,variants:[{handle:'c1',organization:'А'}]}]:[],total:kind==='catalog_services'?101:0}));
- m.snapshot(7);panel.open=true;await panel.fire('toggle');await tick();search.value='Точное название';await search.fire('input');await tick();
+ m.snapshot(7);panel.open=true;await panel.fire('toggle');await tick();search.value='Точное название';await search.fire('input');await m.finishSearch();
  assert.deepEqual(m.reads.at(-1),[7,'catalog_services','Точное название',null,0,50]);
  await list.scrollWindow.go(2);assert.deepEqual(m.reads.at(-1),[7,'catalog_services','Точное название',null,100,50]);
+});
+test('group and catalog searches coalesce typing, discard stale results and cancel on closing the catalog',async()=>{
+ const m=mount({groupPanel:true}),panel=m.nodes.groupCatalog;
+ const catalog=panel.querySelectorAll('input').find(node=>node.id==='catalogSearch');
+ const stale=deferred();
+ m.setHandler((_revision,kind,query)=>{
+  if(kind==='groups'&&query==='С')return stale.promise;
+  return {rows:[],total:0,grouped:0,ungrouped:0};
+ });
+ m.snapshot(7);m.views.groups();panel.open=true;await panel.fire('toggle');await tick();
+ m.nodes.groupSearch.value='С';await m.nodes.groupSearch.fire('input');await m.finishSearch();
+ const readsBeforeTyping=m.reads.length;
+ for(const query of ['СМ','СМУ','СМУ1','СМУ16']){
+  m.nodes.groupSearch.value=query;await m.nodes.groupSearch.fire('input');
+  catalog.value=query;await catalog.fire('input');
+ }
+ stale.resolve({total:1,rows:[{handle:'stale',id:'stale',name:'Устаревшая группа',members:0}]});
+ await tick();
+ assert.equal(m.reads.length,readsBeforeTyping);
+ assert.equal(m.nodes.groupList.children.length,0);
+ await m.finishSearch();
+ assert.deepEqual(m.reads.slice(readsBeforeTyping),[
+  [7,'groups','СМУ16',null,0,50],
+  [7,'catalog_services','СМУ16',null,0,50]
+ ]);
+ const beforeClose=m.reads.length;
+ catalog.value='Новый';await catalog.fire('input');
+ panel.open=false;await panel.fire('toggle');
+ await m.finishSearch();
+ assert.equal(m.reads.length,beforeClose);
+ panel.open=true;await panel.fire('toggle');await tick();
+ assert.deepEqual(m.reads.at(-1),[7,'catalog_services','Новый',null,0,50]);
+ const beforeClear=m.reads.length;
+ catalog.value='Не отправлять';await catalog.fire('input');
+ catalog.value='';await catalog.fire('input');
+ await m.finishSearch();
+ assert.deepEqual(m.reads.slice(beforeClear),[[7,'catalog_services','',null,0,50]]);
+ const beforeLeaving=m.reads.length;
+ m.nodes.groupSearch.value='После ухода';await m.nodes.groupSearch.fire('input');
+ delete m.nodes.refNative.dataset.panel;
+ await m.finishSearch();
+ assert.equal(m.reads.length,beforeLeaving);
 });
 test('catalog validation, cancelled confirmation and failed writes retain the draft; reset clears edit and organization',async()=>{
  const m=mount(),panel=m.nodes.groupCatalog;
@@ -105,9 +156,16 @@ test('group picker returns focus on Escape and selecting the current group does 
   assignment.focused=false;
   const opening=assignment.fire();await tick();
   const picker=m.body.querySelectorAll('dialog').find(n=>n.id==='groupPickerDialog');
-  assert.equal(picker.querySelectorAll('input')[0].focused,true);
+  const search=picker.querySelectorAll('input')[0];
+  assert.equal(search.focused,true);
+  const beforeClose=m.reads.length;
   if(action==='cancel')await picker.fire('cancel');
-  else if(action==='escape')await picker.fire('keydown',{key:'Escape'});
+  else if(action==='escape'){
+   search.value='Север';await search.fire('input');
+   await picker.fire('keydown',{key:'Escape'});
+   await m.finishSearch();
+   assert.equal(m.reads.length,beforeClose);
+  }
   else {await actionByText(picker,'Группа').fire();await actionByText(picker,'Перенести').fire();}
   await opening;
   assert.equal(assignment.focused,true);
@@ -176,7 +234,12 @@ test('group picker searches across SQLite pages and applies only an explicit cho
  const search=picker.querySelectorAll('input')[0];
  await actionByText(picker,'Показать ещё').fire();
  assert.deepEqual(m.reads.at(-1),[7,'groups','',null,50,50]);
+ const beforeSearch=m.reads.length;
+ search.value='Се';await search.fire('input');
  search.value='Север';await search.fire('input');
+ assert.equal(m.reads.length,beforeSearch);
+ await m.finishSearch();
+ assert.equal(m.reads.length,beforeSearch+1);
  assert.deepEqual(m.reads.at(-1),[7,'groups','Север',null,0,50]);
  assert.equal(m.writes.length,0);
  await actionByText(picker,'Север').fire();assert.equal(m.writes.length,0);
@@ -447,7 +510,7 @@ test('bulk selection spans search pages, and deletion confirms the active worksp
  m.sharedWorkspace.state={mode:'shared',folder:'//team/data',workspace_token:'shared',available:true};
  m.snapshot(7);m.views.groups();await tick();
  await actionByText(m.body,'Выбрать группы для удаления').fire();
- m.nodes.groupSearch.value='Ремонт';await m.nodes.groupSearch.fire('input');
+ m.nodes.groupSearch.value='Ремонт';await m.nodes.groupSearch.fire('input');await m.finishSearch();
  await actionByText(m.body,'Выбрать все найденные (52)').fire();
  await m.nodes.groupList.scrollWindow.go(1);
  assert.equal(m.nodes.groupList.querySelectorAll('input').length,2);
@@ -463,7 +526,7 @@ test('clear all counts the entire workspace and skips the backup picker after co
  const m=mount();
  m.api.unifiedGroupsDelete=async(...args)=>{m.writes.push(args);return {revision:8};};
  m.snapshot(7);m.views.groups();await tick();
- m.nodes.groupSearch.value='поиск';await m.nodes.groupSearch.fire('input');
+ m.nodes.groupSearch.value='поиск';await m.nodes.groupSearch.fire('input');await m.finishSearch();
  await actionByText(m.body,'Удалить все группы…').fire();
  assert.equal(m.pickers.length,0);
  assert.equal(m.questions.length,1);
