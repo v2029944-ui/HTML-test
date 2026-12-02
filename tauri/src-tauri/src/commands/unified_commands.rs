@@ -367,6 +367,37 @@ pub async fn unified_group_audit_page(
 }
 
 #[tauri::command]
+pub async fn unified_group_audit_assign(
+    app: AppHandle,
+    request: AdvancedRequest,
+    mode: String,
+    search: String,
+    excluded: Vec<String>,
+    expected_count: usize,
+    group: String,
+    workspace_token: Option<String>,
+) -> Result<ManagementReceipt, String> {
+    let group = crate::unified_management::group_handle(Some(group))?.ok_or("Выберите группу.")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::native_shared_runtime::execute(
+            &app,
+            workspace_token.as_deref(),
+            crate::storage::shared_runtime::Access::Write,
+            |store| {
+                request.with_range_scope(store, |analysis, revision, scope, range, _| {
+                    let works = analysis.unified_group_audit_assignment(
+                        revision, scope, range, &mode, &search, &excluded, expected_count,
+                    )?;
+                    store.unified_assign_audit_works(revision, &works, group)
+                })
+            },
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn unified_rename_organizations(
     app: AppHandle,
     revision: i64,

@@ -64,6 +64,7 @@ async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,c
       const rows=parent?ui.groupMembers:choices;
       return {total_rows:rows.length,rows,has_omitted_names:ui.hiddenNames===true};
     },
+    async unifiedNameOptionsAtPage(){return {total_rows:choices.length,rows:choices};},
     async unifiedSelectedNameOptions(rev,keys){return {total_rows:choices.length,rows:choices.filter(row=>keys.includes(row.key))};},
     async unifiedPeriodOptions(revision,kind,group,after,limit,day) {
       calls.push([kind,day]);
@@ -174,17 +175,112 @@ test('mixed work results mark only groups with a folder icon', async () => {
   assert.notEqual(findInDialog('Покраска').className,'work-group-option');
 });
 
-test('group-first results preserve selection of hidden works until the user clears it', async () => {
-  const {ui,one,findInDialog,checkboxInDialog,choices}=await fixture();
+test('deselecting a group from all preserves ungrouped works missing from group-first results', async () => {
+  const {ui,one,findInDialog,checkboxInDialog,choices,controls}=await fixture();
   ui.api.unifiedWorkPickerAtPage=async()=>({rows:[choices[0]],total_rows:1});
   one('[data-pick=works]').onclick();
   await new Promise(resolve=>setImmediate(resolve));
   const group=checkboxInDialog('Ремонт (группа)');
   assert.equal(group.checked,true);
-  assert.equal(group.disabled,true);
-  findInDialog('Снять выбор').onclick();
-  assert.equal(group.checked,false);
   assert.equal(group.disabled,false);
+  group.checked=false;
+  await group.onchange();
+  assert.equal(group.checked,false);
+  findInDialog('Применить').onclick();
+  assert.deepEqual([...controls.scope.selectedKeys],['work:p']);
+});
+
+test('deselecting a subgroup keeps its siblings and ungrouped works', async () => {
+  const {ui,one,findInDialog,checkboxInDialog,choices,controls}=await fixture();
+  const root={...choices[0],has_children:true};
+  const subgroup={key:'group:2',kind:'group',name:'Подгруппа',ancestor_keys:[root.key]};
+  const sibling={key:'work:direct',kind:'work',name:'Прямая работа',ancestor_keys:[root.key]};
+  const outside=choices[1];
+  await ui.configure({revision:1,org_names:['A'],work_group_hierarchy:true});
+  ui.api.unifiedWorkPickerAtPage=async(revision,query,index,parent)=>parent?
+    {rows:[subgroup,sibling],total_rows:2}:{rows:[root],total_rows:1};
+  ui.api.unifiedNameOptionsAtPage=async()=>({rows:[root,outside],total_rows:2});
+  ui.api.unifiedGroupChildrenAtPage=async(revision,key,index)=>{
+    assert.deepEqual([revision,key,index],[1,root.key,0]);
+    return {rows:[subgroup,sibling],total_rows:2};
+  };
+  ui.api.unifiedSelectedNameOptions=async(revision,keys)=>{
+    assert.deepEqual(new Set(keys),new Set([sibling.key,outside.key]));
+    return {rows:[sibling,outside]};
+  };
+  one('[data-pick=works]').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  findInDialog('Состав группы «Ремонт»').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  const target=checkboxInDialog('Подгруппа (группа)');
+  target.checked=false;
+  await target.onchange();
+  findInDialog('Применить').onclick();
+  assert.deepEqual([...controls.scope.selectedKeys],[sibling.key,outside.key]);
+});
+
+test('a group complement needs a complete, selectable set of at most 50 remaining positions', async () => {
+  const {ui,one,findInDialog,checkboxInDialog,choices,controls}=await fixture();
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  let reads=0;
+  ui.api.unifiedNameOptionsAtPage=async()=>{
+    reads++;
+    return {rows:choices,total_rows:52};
+  };
+  one('[data-pick=works]').onclick();
+  await flush();
+  const group=checkboxInDialog('Ремонт (группа)');
+  group.checked=false;
+  await group.onchange();
+  assert.equal(reads,1);
+  assert.equal(group.checked,true);
+  assert.ok(findInDialog('Осталось больше 50 позиций. Можно оставить остальные доступные группы, исключив работы без группы.'));
+  ui.api.unifiedNameOptionsAtPage=async()=>({rows:[...choices,{key:'work:ambiguous'}],total_rows:3});
+  group.checked=false;
+  await group.onchange();
+  assert.equal(group.checked,true);
+  assert.ok(findInDialog('Нельзя сохранить остальные позиции для индивидуального выбора. Нажмите «Снять выбор» и отметьте нужные позиции.'));
+  findInDialog('Применить').onclick();
+  assert.equal(controls.scope.allNames,true);
+});
+
+test('with a large catalog a user can explicitly keep the other groups only', async () => {
+  const {ui,one,findInDialog,checkboxInDialog,choices,controls}=await fixture();
+  const other={key:'group:2',kind:'group',name:'Другая группа'};
+  choices.push(other);
+  ui.api.unifiedWorkPickerAtPage=async()=>({rows:[choices[0],other],total_rows:2});
+  ui.api.unifiedNameOptionsAtPage=async()=>({rows:choices,total_rows:5870});
+  one('[data-pick=works]').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  const target=checkboxInDialog('Ремонт (группа)');
+  target.checked=false;
+  await target.onchange();
+  assert.equal(target.checked,true);
+  await findInDialog('Оставить остальные доступные группы').onclick();
+  assert.equal(target.checked,false);
+  findInDialog('Применить').onclick();
+  assert.deepEqual([...controls.scope.selectedKeys],[other.key]);
+});
+
+test('deselecting a group can keep exactly 50 positions from two catalog pages', async () => {
+  const {ui,one,findInDialog,checkboxInDialog,choices,controls}=await fixture();
+  const groupRow=choices[0];
+  choices.push(...Array.from({length:49},(_,index)=>({key:'work:'+index,kind:'work',name:'Работа '+index})));
+  const pages=[];
+  ui.api.unifiedWorkPickerAtPage=async()=>({rows:[groupRow],total_rows:1});
+  ui.api.unifiedNameOptionsAtPage=async(revision,search,index,limit,allSeries)=>{
+    assert.deepEqual([revision,search,limit,allSeries],[1,'',50,true]);
+    pages.push(index);
+    return {rows:choices.slice(index*limit,(index+1)*limit),total_rows:choices.length};
+  };
+  one('[data-pick=works]').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  const group=checkboxInDialog('Ремонт (группа)');
+  group.checked=false;
+  await group.onchange();
+  assert.deepEqual(pages,[0,1]);
+  findInDialog('Применить').onclick();
+  assert.deepEqual([...controls.scope.selectedKeys],choices.slice(1).map(row=>row.key));
 });
 
 test('an open work or organization picker cannot apply its draft to a replacement snapshot', async () => {
@@ -483,6 +579,45 @@ test('work picker loads group members only on expansion and inherits selection',
   assert.equal(calls.filter(call=>call[4]==='group:1').length,1);
   findInDialog('Применить').onclick();
   assert.deepEqual([...controls.scope.selectedKeys],['work:Монтаж']);
+});
+
+test('work picker keeps the old group page during loading and returns to the group heading', async () => {
+  const {one,ui,choices,findInDialog,window}=await fixture();
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  choices[0].has_children=true;
+  await ui.configure({revision:1,org_names:['A'],work_group_hierarchy:true});
+  let release, groupPager, list;
+  ui.api.unifiedWorkPickerAtPage=(revision,query,index,parent)=>{
+    if(!parent)return Promise.resolve({rows:[choices[0]],total_rows:1});
+    if(index===1)return new Promise(resolve=>{release=resolve;});
+    return Promise.resolve({rows:[{kind:'work',key:'work:first',name:'Первая работа'}],total_rows:70});
+  };
+  window.sqlRowScroll.attach=(root,options)=>{
+    if(!options.controlsOnly){
+      list=root;
+      return;
+    }
+    groupPager=options;
+  };
+  one('[data-pick=works]').onclick();
+  await flush();
+  const heading=list.options.find(node=>node.className==='work-picker-row');
+  const branch=list.options.find(node=>node.className==='work-picker-branch');
+  branch.contains=()=>false;
+  heading.getBoundingClientRect=()=>({top:-140});
+  list.getBoundingClientRect=()=>({top:30});
+  list.clientTop=1;
+  findInDialog('Состав группы «Ремонт»').onclick();
+  await flush();
+  list.scrollTop=320;
+  const page=groupPager.go(1);
+  assert.ok(findInDialog('Первая работа'));
+  assert.equal(list.scrollTop,320);
+  release({rows:[{kind:'work',key:'work:second',name:'Следующая работа'}],total_rows:70});
+  await page;
+  assert.equal(findInDialog('Первая работа'),undefined);
+  assert.ok(findInDialog('Следующая работа'));
+  assert.equal(list.scrollTop,149);
 });
 
 test('work picker coalesces typing and invalidates outstanding reads before the delay',async()=>{

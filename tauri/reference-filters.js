@@ -308,8 +308,19 @@ function chooseWorks(anchor){
  const {box,query,actions,list,count,pages}=listShell('Работы и группы',anchor,'Для подробной аналитики. В сводке учитываются все работы.');
  query.placeholder='Найти работу';query.setAttribute('aria-label',query.placeholder);list.dataset.sqlScrollHost='reference-work-options';
  const opened=snapshot,selected=new Map(nameRows);
- let everything=allNames,rows=[],index=0,ticket=0,matchingTotal=0,hasUnselectable=false;
- const limit=50,entries=new WeakMap(),omission=make('p');
+ let everything=allNames,rows=[],index=0,ticket=0,matchingTotal=0,hasUnselectable=false,changingAll=false,keepGroupsAction=null;
+ const limit=50,entries=new WeakMap(),omission=make('p'),selectionProblem=make('p');
+ const groupActions=make('div'),keepGroups=button('Оставить остальные доступные группы',()=>keepGroupsAction?.());
+ groupActions.className='filter-list-actions';
+ groupActions.hidden=true;
+ groupActions.append(keepGroups);
+ selectionProblem.setAttribute('role','status');
+ selectionProblem.hidden=true;
+ box.append(selectionProblem,groupActions);
+ function clearSelectionProblem(){
+  selectionProblem.hidden=groupActions.hidden=true;
+  keepGroupsAction=null;
+ }
  let branchId=0,searchTimer=null;
  const dialog=box.closest('dialog');
  const open=()=>box.isConnected&&dialog?.open!==false;
@@ -323,24 +334,31 @@ function chooseWorks(anchor){
   if(refreshOpenWorkPicker===onSnapshotChange)refreshOpenWorkPicker=null;
  },{once:true});
  let countTicket=0;
- const update=()=>{
+ const update=(resolvedCounts)=>{
   const mine=++countTicket;
+  if(changingAll){count.textContent='Обновление выбора…';return;}
   if(!workCounts){count.textContent=everything?'Выбраны все работы и группы':'Выбрано '+selected.size+' из '+nameCount;return;}
   const format=window.analysisSummary.workSelectionText;
   if(everything||!selected.size){count.textContent=format({selected:everything?workCounts.total:0,total:workCounts.total});return;}
+  if(resolvedCounts){count.textContent=format(resolvedCounts);return;}
   count.textContent='Подсчёт работ…';
   UI.api.unifiedSelectedNameOptions(opened.revision,[...selected.keys()]).then(page=>{
    if(mine===countTicket&&box.isConnected&&opened===snapshot)count.textContent=format(page.work_counts);
   }).catch(()=>{if(mine===countTicket&&box.isConnected&&opened===snapshot)count.textContent='Не удалось подсчитать работы';});
  };
  const all=button('Выбрать все',()=>{
+  clearSelectionProblem();
   if(!query.value.trim()){everything=true;selected.clear();}
   else if(!everything){const added=new Map(selected);for(const row of rows)added.set(row.key,row);if(added.size>limit){UI.notice('Можно выбрать до 50 отдельных работ или все работы.',true);return;}for(const row of rows)selected.set(row.key,row);}
   updateSelection();
  });
- const clear=button('Снять выбор',()=>{if(query.value.trim()&&!everything){for(const row of rows)selected.delete(row.key);}else{everything=false;selected.clear();}updateSelection();});
+ const clear=button('Снять выбор',()=>{
+  clearSelectionProblem();
+  if(query.value.trim()&&!everything){for(const row of rows)selected.delete(row.key);}else{everything=false;selected.clear();}
+  updateSelection();
+ });
  actions.append(all,clear);
- const apply=button('Применить',()=>{if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}close(box);setWorks(everything,selected,false,true);});window.referenceDesktop.setDialogApply(apply);
+ const apply=button('Применить',()=>{if(changingAll)return;if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}close(box);setWorks(everything,selected,false,true);});window.referenceDesktop.setDialogApply(apply);
  function statusLine(text){
   const message=make('p',text);
   message.setAttribute('role','status');
@@ -359,28 +377,99 @@ function chooseWorks(anchor){
  function onSnapshotChange(){
   if(!open()||opened===snapshot)return;
   cancelSearch();
+  clearSelectionProblem();
   all.disabled=clear.disabled=apply.disabled=query.disabled=true;
   const reopen=button('Открыть список заново',()=>chooseWorks(anchor));
   reopen.disabled=!snapshot||boundsPending||boundsFailed;
   showStatus('Данные изменились. Откройте список заново.',reopen);
  }
  refreshOpenWorkPicker=onSnapshotChange;
- function updateSelection(){
+ function updateSelection(resolvedCounts){
   const search=Boolean(query.value.trim());
   const explicitOnly=search||nameCount>limit||matchingTotal<nameCount||hasUnselectable||Boolean(workCounts);
+  all.disabled=changingAll||search&&!rows.length;
+  query.disabled=clear.disabled=apply.disabled=changingAll;
   for(const input of list.querySelectorAll('input[type=checkbox]')){
    const row=entries.get(input);
    const inherited=row.ancestor_keys?.some(key=>selected.has(key));
    input.checked=everything||inherited||selected.has(row.key);
-   input.disabled=Boolean(inherited||(everything&&explicitOnly));
+   input.disabled=changingAll||Boolean(inherited||(everything&&explicitOnly&&row.kind!=='group'));
    if(inherited)input.setAttribute('aria-description','Входит в выбранную группу');
    else input.removeAttribute('aria-description');
   }
   clear.textContent=search&&!everything?'Снять выбор с показанных':'Снять выбор';
   if(hasUnselectable)omission.textContent=everything
-   ?'В общий итог входят также работы и группы с совпадающими или слишком длинными названиями. Для индивидуального выбора нажмите «Снять выбор».'
+   ?'В общий итог входят также работы и группы с совпадающими или слишком длинными названиями.'
    :'Для индивидуального выбора доступны только работы и группы с уникальными названиями допустимой длины.';
-  update();
+  update(resolvedCounts);
+ }
+ async function deselectFromAll(row,input,groupsOnly=false){
+  if(!current()||changingAll)return;
+  const restoreFocus=document.activeElement===input||document.activeElement===keepGroups;
+  clearSelectionProblem();
+  changingAll=true;
+  updateSelection();
+  const ancestors=new Set(row.ancestor_keys);
+  const remaining=[];
+  let found=false,counts;
+  async function collect(read){
+   const first=await read(0);
+   if(!current())return false;
+   if(first.total_rows>limit-remaining.length+1)return false;
+   const batch=[...first.rows];
+   if(first.total_rows>limit){
+    const last=await read(1);
+    if(!current())return false;
+    batch.push(...last.rows);
+   }
+   for(const entry of batch){
+    if(entry.key===row.key)found=true;
+    else if(ancestors.has(entry.key)){
+     // Keep the siblings of the excluded subgroup, including any direct works.
+     if(!await collect(page=>UI.api.unifiedGroupChildrenAtPage(opened.revision,entry.key,page)))return false;
+    }else{
+     if(remaining.length===limit)return false;
+     remaining.push(entry.key);
+    }
+   }
+   return true;
+  }
+  function showProblem(text){
+   selectionProblem.textContent=text;
+   selectionProblem.hidden=false;
+  }
+  try{
+   const complete=await collect(groupsOnly
+    ?page=>UI.api.unifiedWorkPickerAtPage(opened.revision,'',page)
+    :page=>UI.api.unifiedNameOptionsAtPage(opened.revision,'',page,limit,true));
+   if(!current())return;
+   if(!complete){
+    if(groupsOnly)showProblem('Осталось больше 50 позиций. Нажмите «Снять выбор» и отметьте нужные позиции.');
+    else{
+     showProblem('Осталось больше 50 позиций. Можно оставить остальные доступные группы, исключив работы без группы.');
+     keepGroupsAction=()=>deselectFromAll(row,input,true);
+     groupActions.hidden=false;
+    }
+    return;
+   }
+   const resolved=remaining.length?await UI.api.unifiedSelectedNameOptions(opened.revision,remaining):{rows:[]};
+   if(!current())return;
+   if(!found||resolved.rows.length!==remaining.length){
+    showProblem('Нельзя сохранить остальные позиции для индивидуального выбора. Нажмите «Снять выбор» и отметьте нужные позиции.');
+    return;
+   }
+   everything=false;
+   for(const entry of resolved.rows)selected.set(entry.key,entry);
+   counts=resolved.work_counts;
+  }catch(error){
+   if(current())showProblem('Не удалось изменить выбор. '+(window.analizUserError?.(error)||error.message));
+  }finally{
+   changingAll=false;
+   if(current()){
+    updateSelection(counts);
+    if(restoreFocus&&document.activeElement===document.body&&input.isConnected)input.focus({preventScroll:true});
+   }
+  }
  }
  function drawRows(host,batch,insideGroup=false){
   for(const row of batch){
@@ -393,6 +482,9 @@ function chooseWorks(anchor){
    const line=row.has_children?make('div'):host;
    if(row.has_children){line.className='work-picker-row';host.append(line);}
    const input=checkbox(line,window.analysisSummary.itemLabel(row),false,field=>{
+    if(changingAll)return;
+    clearSelectionProblem();
+    if(everything&&group)return deselectFromAll(row,field);
     if(everything){
      everything=false;
      for(const item of rows)selected.set(item.key,item);
@@ -424,22 +516,29 @@ function chooseWorks(anchor){
   async function read(pageIndex,restoreFocus=false){
    if(!current()||!branch.isConnected)return false;
    requested=true;
-   items.replaceChildren(make('p','Загрузка состава…'));
+   // Keep the current page in place while the pager is fetching its replacement.
+   // Shrinking the branch here clamps the outer list's scroll position.
+   if(!restoreFocus)items.replaceChildren(statusLine('Загрузка состава…'));
    try{
     const page=await UI.api.unifiedWorkPickerAtPage(opened.revision,'',pageIndex,row.key);
     if(!current()||!branch.isConnected)return false;
     items.replaceChildren();
     drawRows(items,page.rows,true);
     if(!page.rows.length)items.append(make('p','Нет доступных работ и подгрупп.'));
-    const pager=page.total_rows>limit?window.sqlRowScroll.attach(items,{
+    if(page.total_rows>limit)window.sqlRowScroll.attach(items,{
      index:pageIndex,size:limit,count:page.rows.length,total:page.total_rows,
      controlsOnly:true,footer,label:'Страницы группы '+row.name,go:i=>read(i,true)
-    }):null;
-    if(restoreFocus&&!branch.hidden)(pager?.querySelector('[data-page-action=choose]')||toggle).focus({preventScroll:true});
+    });
+    if(restoreFocus&&!branch.hidden){
+     const zoom=list.currentCSSZoom||1;
+     list.scrollTop+=(line.getBoundingClientRect().top-list.getBoundingClientRect().top)/zoom-list.clientTop;
+     if(document.activeElement===document.body||branch.contains(document.activeElement))toggle.focus({preventScroll:true});
+    }
     updateSelection();
     return true;
    }catch(error){
     if(current()&&branch.isConnected){
+     if(restoreFocus)throw error;
      requested=false;window.sqlRowScroll.reset(items);
      items.replaceChildren(make('p','Не удалось открыть группу. '+(window.analizUserError?.(error)||error.message)),
       button('Повторить',()=>read(pageIndex)));
@@ -450,9 +549,9 @@ function chooseWorks(anchor){
  }
  function draw(){
   list.replaceChildren();
+  list.scrollTop=0;
   const search=Boolean(query.value.trim());
   all.textContent=search?(matchingTotal>limit?'Выбрать показанные':'Выбрать найденные'):'Выбрать все';
-  all.disabled=search&&!rows.length;
   if(hasUnselectable)list.append(omission);
   drawRows(list,rows);
   updateSelection();
@@ -470,7 +569,7 @@ function chooseWorks(anchor){
   try{
    const page=!opened?{rows:[],total_rows:0}:await UI.api.unifiedWorkPickerAtPage(opened.revision,query.value.trim(),requested);
    if(mine!==ticket||!current())return;
-   rows=page.rows;matchingTotal=page.total_rows;hasUnselectable=page.has_omitted_names===true;index=requested;clear.disabled=apply.disabled=false;draw();
+   rows=page.rows;matchingTotal=page.total_rows;hasUnselectable=page.has_omitted_names===true;index=requested;draw();
   }catch(error){
    if(mine===ticket&&current()){
     showStatus('Не удалось открыть список. '+(window.analizUserError?.(error)||error.message),
@@ -480,6 +579,7 @@ function chooseWorks(anchor){
  }
  query.oninput=()=>{
   cancelSearch();
+  clearSelectionProblem();
   showLoading();
   searchTimer=setTimeout(()=>{
    searchTimer=null;

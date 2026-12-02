@@ -37,10 +37,10 @@ function init(){
   const dialog=el('dialog'),form=el('form'),heading=el('h2',create?'Создать подгруппу в «'+group.name+'»':'Переименовать группу');
   dialog.id='groupRenameDialog';heading.id='groupRenameTitle';dialog.setAttribute('aria-labelledby',heading.id);
   const label=el('label',create?'Название подгруппы':'Новое название группы'),input=el('input');
-  input.id='groupRenameName';input.type='text';input.required=true;input.value=create?'':group.name;label.htmlFor=input.id;
-  const actions=el('div',null,'actions'),cancel=el('button','Отмена','button secondary'),save=el('button','Сохранить','button');
+  input.id='groupRenameName';input.type='text';input.required=true;input.value=create?'':group.name;label.append(input);
+  const actions=el('div',null,'actions'),cancel=el('button','Отмена','button secondary'),save=el('button','Сохранить','button primary');
   cancel.id='groupRenameCancel';cancel.type='button';save.id='groupRenameSubmit';save.type='submit';
-  actions.append(cancel,save);form.append(heading,label,input,actions);dialog.append(form);
+  actions.append(cancel,save);form.append(heading,label,actions);dialog.append(form);
   const host=anchor.closest('dialog[open]')||anchor.closest('#refNative')||document.body;
   return new Promise(resolve=>{
    let answer=null;
@@ -302,7 +302,8 @@ function init(){
   const label=el('label','Поиск по группам'),search=el('input'),status=el('p','','muted small');
   const choices=el('div',null,'group-picker-choices'),more=el('button','Показать ещё','button secondary');
   const cancel=el('button','Отмена','button secondary');
-  const confirmMove=!movingGroup&&!assigning?el('button','Перенести','button primary'):null;
+  const confirmName=assigning==='filtered'?'Назначить группу':!movingGroup&&!assigning?'Перенести':null;
+  const confirmMove=confirmName?el('button',confirmName,'button primary'):null;
   const actions=el('div',null,'actions');actions.append(cancel);
   if(confirmMove){confirmMove.type='button';confirmMove.disabled=true;actions.append(confirmMove);}
   dialog.id='groupPickerDialog';heading.id='groupPickerTitle';search.id='groupPickerSearch';choices.id='groupPickerChoices';
@@ -367,13 +368,12 @@ function init(){
   node.addEventListener('dragend',()=>{draggedWork=null;});
  }
  function moveControl(row,expected,sourceGroup,compact=false){
-  const box=el('div',null,'group-member');
   const pick=button('Переместить',async()=>{
    if(!valid(expected))return;
    let moved=false;
    await guard(async()=>{
     const opened=U.generation,workspace=window.sharedWorkspace?.state?.workspace_token;
-    const current=()=>valid(expected)&&opened===U.generation&&workspace===window.sharedWorkspace?.state?.workspace_token&&box.isConnected!==false;
+    const current=()=>valid(expected)&&opened===U.generation&&workspace===window.sharedWorkspace?.state?.workspace_token&&pick.isConnected!==false;
     const target=await requestGroupSelection(pick,row,expected,current);
     if(target===undefined||target===(row.group||null))return;
     if(!current())throw Error('База изменилась. Повторите действие.');
@@ -391,7 +391,9 @@ function init(){
   });
   pick.className='button secondary group-assign';pick.setAttribute('aria-haspopup','dialog');
   pick.setAttribute('aria-label','Перенести работу «'+row.name+'» в другую группу');
-  if(!compact){const name=el('span',displayWork(row.name));allowWorkDrag(name,row,expected);box.append(name);}box.append(pick);return box;
+  if(compact)return pick;
+  const box=el('div',null,'group-member'),name=el('span',displayWork(row.name));
+  allowWorkDrag(name,row,expected);box.append(name,pick);return box;
  }
  function expandMembers(details,root,group,expected,openChildren){
   const pageTicket=groups.ticket,status=el('p','','muted small');
@@ -483,7 +485,7 @@ function init(){
     if(active&&valid(revision))await load(groups,groups.offset);
    })();
    if(rename.isConnected!==false&&!rename.disabled){rename.focus({preventScroll:true});return;}
-   const current=Array.from(groups.root.querySelectorAll('button')).find(item=>item.dataset.groupMore===group.id);
+   const current=Array.from(groups.root.querySelectorAll('button')).find(item=>item.dataset.groupRename===group.id);
    if(current){current.closest('details').open=true;current.focus({preventScroll:true});}else $('groupSearch').focus({preventScroll:true});
   });
   rename.dataset.groupRename=group.id;
@@ -525,17 +527,7 @@ function init(){
    }),'Группа удалена.');
   }));
   remove.className='button danger-button';
-  const extra=el('div',null,'group-extra-actions');
-  const more=button('Ещё',()=>showExtra(extra.hidden));
-  function showExtra(open){
-   extra.hidden=!open;more.setAttribute('aria-expanded',String(open));
-  }
-  more.dataset.groupMore=group.id;showExtra(false);
-  function dismissExtra(event){
-   if(event.key==='Escape'&&!extra.hidden){event.stopPropagation();showExtra(false);more.focus();}
-  }
-  actions.addEventListener('keydown',dismissExtra);more.addEventListener('keydown',dismissExtra);
-  extra.append(rename,move,remove);actions.append(edit,create,more,editStatus,extra);
+  actions.append(edit,create,rename,move,remove,editStatus);
   if(exchange){
    edit.dataset.groupIcon='members';create.dataset.groupIcon='subgroup';
   }
@@ -612,7 +604,7 @@ function init(){
   resetEditor();
   if(editorDialog?.open){editorHeading.textContent='Создать группу';$('saveGroup').textContent='Сохранить группу';editorError.hidden=true;}
  });bind('saveGroup',guard(async expected=>{const name=$('groupName').value.trim();if(!name||selected.size>maxGroupWorks)throw Error('Введите название и выберите не более 10 000 работ.');const id=editing?.id||window.crypto.randomUUID();await mutate(expected,()=>api.unifiedGroupSave(expected,editing?.handle||null,id,name,[...selected]),'Группа сохранена.');if(editorDialog?.open)editorDialog.close();}));
- bind('groupSearch',()=>load(groups),'input');bind('workSearch',()=>{if(workMode==='audit')auditSelected.clear();return load(workMode==='audit'?audit:works);},'input');
+ bind('groupSearch',()=>load(groups),'input');bind('workSearch',()=>{if(workMode==='audit')clearAuditSelection();return load(workMode==='audit'?audit:works);},'input');
  const catalogRoot=el('div',null,'catalog-list'),catalogPanel=$('groupCatalog'),catalogControls=el('div',null,'catalog-controls');catalogRoot.id='catalogList';catalogControls.id='catalogControls';
  const catalogSearch=el('input'),searchLabel=el('label','Поиск в справочнике','catalog-field');catalogSearch.id='catalogSearch';catalogSearch.type='search';catalogSearch.placeholder='Введите название услуги';searchLabel.append(catalogSearch);catalogControls.append(searchLabel);
  const form=el('div',null,'catalog-form'),workInput=el('input'),orgInput=el('select'),catalogWorkLabel=el('label','Название услуги','catalog-field'),orgLabel=el('label','Подразделение','catalog-field');workInput.id='catalogWorkName';orgInput.id='catalogOrganization';workInput.placeholder='Название услуги';catalogWorkLabel.append(workInput);orgLabel.append(orgInput);let catalogEdit=null;
@@ -846,46 +838,66 @@ function init(){
  });
  audit.actions=el('div',null,'actions');$('groupAuditPanel').append(audit.actions);
  const auditSelected=new Set(),activityNames={any:'Все состояния',active:'Есть выполнения',inactive:'Нет выполнений',unknown:'Недостаточно данных'};
- let activity='any';
- function auditMode(){const mode=$('groupAuditMode').value||'all';return mode==='unused'||activity==='any'?mode:mode+':'+activity;}
- function drawAuditToolbar(result,expected){
+ let mode='all',activity='any',showUnused=false,auditAll=false;
+ const clearAuditSelection=()=>{auditAll=false;auditSelected.clear();};
+ function auditMode(){return showUnused?'unused':activity==='any'?mode:mode+':'+activity;}
+ function drawAuditToolbar(result,expected,checks){
   const tools=el('div',null,'audit-tools'),states=el('div',null,'actions');
   const chooseState=(name,selected,count,run)=>{
-   const control=button(name+' ('+count+')',run);control.setAttribute('aria-pressed',String(selected));if(count===0&&!selected)control.className+=' audit-zero';states.append(control);
+   const control=button(count===undefined?name:name+' ('+count+')',run);control.setAttribute('aria-pressed',String(selected));if(count===0&&!selected)control.className+=' audit-zero';states.append(control);
   };
-  const mode=$('groupAuditMode'),counts=result.counts;
-  if(counts){
-   chooseState('Без группы',mode.value==='ungrouped',counts.ungrouped,()=>{
-    mode.value=mode.value==='ungrouped'?'all':'ungrouped';auditSelected.clear();return load(audit);
+  const counts=result.counts;
+  if(!showUnused){
+   chooseState('Без группы',mode==='ungrouped',counts?.ungrouped,()=>{
+    mode=mode==='ungrouped'?'all':'ungrouped';clearAuditSelection();return load(audit);
    });
    for(const [key,label] of Object.entries(activityNames)){
-    chooseState(label,activity===key,counts[key==='any'?'all':key],()=>{activity=key;auditSelected.clear();return load(audit);});
+    chooseState(label,activity===key,counts?.[key==='any'?'all':key],()=>{activity=key;clearAuditSelection();return load(audit);});
    }
   }
+  chooseState('Группы без выполнений',showUnused,undefined,()=>{
+   showUnused=!showUnused;clearAuditSelection();return load(audit);
+  });
+  tools.append(states);audit.root.append(tools);
+  if(showUnused)return;
   const selection=el('div',null,'actions'),status=el('span',null,'muted small');
   status.setAttribute('role','status');
+  const selectedCount=()=>auditAll?result.total-auditSelected.size:auditSelected.size;
+  const selectAll=button('Выбрать все',()=>{clearAuditSelection();auditAll=true;updateSelection();});
+  const clear=button('Снять выбор',()=>{clearAuditSelection();updateSelection();});
   const assign=button('Назначить группу…',guard(async()=>{
-   if(!auditSelected.size||!valid(expected))return;
+   const count=selectedCount();
+   if(!count||!valid(expected))return;
    const generation=U.generation,token=window.sharedWorkspace?.state?.workspace_token,ticket=audit.ticket;
    const current=()=>valid(expected)&&generation===U.generation&&token===window.sharedWorkspace?.state?.workspace_token&&ticket===audit.ticket;
-   const works=[...auditSelected],description={name:'Выбрано работ: '+works.length+'. Группа изменится во всех подразделениях.'};
-   const target=await requestGroupSelection(assign,description,expected,current,false,true);
+   const all=auditAll,works=[...auditSelected],description={name:'Выбрано работ: '+count};
+   const target=await requestGroupSelection(assign,description,expected,current,false,all?'filtered':true);
    if(target===undefined)return;
    if(!current())throw Error('База или выборка изменилась. Повторите назначение.');
-   await mutate(expected,()=>api.unifiedWorksAssign(expected,works,target),'Группа назначена.');
+   await mutate(expected,()=>all
+    ?api.unifiedGroupAuditAssign(result.request,result.mode,result.search,works,count,target)
+    :api.unifiedWorksAssign(expected,works,target),'Группа назначена.');
   }));
   assign.setAttribute('aria-haspopup','dialog');
   function updateSelection(){
-   assign.disabled=busy||!auditSelected.size||!valid(expected);assign.dataset.needsSelection=String(!auditSelected.size);
-   status.textContent='Выбрано: '+auditSelected.size;
+   const count=selectedCount();
+   const disableAssignment=!count||count>maxGroupWorks;
+   assign.dataset.needsSelection=String(disableAssignment);
+   selectAll.dataset.needsSelection=String(!result.total||count===result.total);
+   clear.dataset.needsSelection=String(!count);
+   lock();
+   for(const [name,check] of checks)check.checked=auditAll!==auditSelected.has(name);
+   status.textContent='Выбрано: '+count+(count>maxGroupWorks?' · Для назначения одной группы отберите не более 10 000 работ.':'');
   }
-  selection.append(assign,status);tools.append(states,selection);audit.root.append(tools);updateSelection();return updateSelection;
+  selection.append(selectAll,clear,assign,status);tools.append(selection);
+  return updateSelection;
  }
  audit.render=(result,expected)=>{
-  const unused=$('groupAuditMode').value==='unused';
-  const updateSelection=unused?null:drawAuditToolbar(result,expected);
+  const unused=showUnused,checks=new Map();
+  const updateSelection=drawAuditToolbar(result,expected,checks);
   const table=el('table',null,'audit-table'),head=el('thead'),titles=el('tr'),body=el('tbody');
-  for(const text of (unused?['Группа','Работ','Статус','Действия']:['Работа','Группа','Статус','Действия'])){
+  table.dataset.auditKind=unused?'groups':'works';
+  for(const text of (unused?['Группа','Работ','Выполнения','Действия']:['Работа','Группа','Выполнения','Действия'])){
    const th=el('th',text);th.setAttribute('scope','col');titles.append(th);
   }
   head.append(titles);table.append(head,body);audit.root.append(table);
@@ -899,20 +911,23 @@ function init(){
    }
    const state=row.active===true?'active':row.active===false?'inactive':'unknown';
    const status=el('td',activityNames[state]);status.dataset.activity=state;
-   const actions=el('td'),menu=el('details',null,'catalog-menu'),trigger=el('summary','⋯');
-   trigger.setAttribute('aria-label','Действия · '+row.name);menu.append(trigger);
+   const actions=el('td');
    if(unused){
-    name.textContent=displayWork(row.name);menu.append(button('Открыть группу',()=>openAuditGroup(row,expected)));
+    name.textContent=displayWork(row.name);actions.append(button('Открыть группу',()=>openAuditGroup(row,expected)));
    }else{
-    const label=el('label'),check=el('input');check.type='checkbox';check.checked=auditSelected.has(row.name);controls.add(check);
+    const label=el('label'),check=el('input');check.type='checkbox';controls.add(check);checks.set(row.name,check);
     check.addEventListener('change',()=>{
-     if(check.checked&&auditSelected.size>=500&&!auditSelected.has(row.name)){check.checked=false;fail(Error('Можно выбрать не более 500 работ.'));return;}
-     if(check.checked)auditSelected.add(row.name);else auditSelected.delete(row.name);updateSelection();
+     const add=check.checked!==auditAll;
+     if(add&&auditSelected.size>=500&&!auditSelected.has(row.name)){
+      updateSelection();fail(Error(auditAll?'Можно исключить до 500 работ. Уточните отбор.':'Можно выбрать до 500 работ вручную.'));return;
+     }
+     if(add)auditSelected.add(row.name);else auditSelected.delete(row.name);updateSelection();
     });
-    const title=el('span',displayWork(row.name));allowWorkDrag(title,row,expected);label.append(check,title);name.append(label);menu.append(moveControl(row,expected,undefined,true));
+    const title=el('span',displayWork(row.name));allowWorkDrag(title,row,expected);label.append(check,title);name.append(label);actions.append(moveControl(row,expected,undefined,true));
    }
-   actions.append(menu);line.append(name,group,status,actions);body.append(line);
+   line.append(name,group,status,actions);body.append(line);
   }
+  updateSelection?.();
   if(!result.rows.length)audit.root.append(el('p','Совпадений нет','muted small'));
   if(result.total){
   const ticket=audit.ticket,save=button('Скачать CSV',async()=>{
@@ -954,7 +969,7 @@ function init(){
   }
   return true;
  }
- for(const id of ['groupAuditMode','groupAuditFrom','groupAuditTo'])bind(id,()=>{auditSelected.clear();if(workMode==='audit')return load(audit);},'change');
+ for(const id of ['groupAuditFrom','groupAuditTo'])bind(id,()=>{clearAuditSelection();if(workMode==='audit')return load(audit);},'change');
  editor.addEventListener('toggle',()=>{
   if(!editor.open&&!editor.hidden){
    editor.hidden=true;
@@ -969,7 +984,7 @@ function init(){
    if(valid(expected)&&generation===U.generation)showWorkTotals(result);
   },error=>{if(valid(expected)&&generation===U.generation)fail(error);});
  }
- U.onScope(scope=>{auditSelected.clear();
+ U.onScope(scope=>{clearAuditSelection();
   const type={day:'День',week:'Неделя',month:'Месяц',year:'Год'};
   $('groupAuditScope').textContent=scope?(type[scope.displayType]||scope.displayType)+' · '+scope.organizations.join(', '):'';
   if(scope){U.setPeriodInput('groupAuditFrom',scope.displayType,scope.from);U.setPeriodInput('groupAuditTo',scope.displayType,scope.to);}
@@ -978,7 +993,7 @@ function init(){
  });
  U.onSnapshot(snapshot=>{
   if(editorDialog?.open&&editorRevision!==snapshot?.revision)editorDialog.close();
-  auditSelected.clear();markedGroups.clear();selectingGroups=false;revision=Number.isSafeInteger(snapshot?.revision)?snapshot.revision:null;editTicket++;editing=null;selected=new Set();resetCatalogEditor();for(const p of pages)clear(p);found.textContent='';coverage.textContent='';$('catalogStatus').textContent='';$('groupAuditCoverage').textContent=U.scope?'':auditEmptyPeriod;organizationFields();lock();if(active&&valid(revision)){void reloadGroups();if(auditPanel.open)void load(audit);else if(!exchange||editor.open)void load(works);if(exchange||auditPanel.open)void readGroupTotals(revision);if(catalogPanel.open)void load(catalog);}});
+  clearAuditSelection();markedGroups.clear();selectingGroups=false;revision=Number.isSafeInteger(snapshot?.revision)?snapshot.revision:null;editTicket++;editing=null;selected=new Set();resetCatalogEditor();for(const p of pages)clear(p);found.textContent='';coverage.textContent='';$('catalogStatus').textContent='';$('groupAuditCoverage').textContent=U.scope?'':auditEmptyPeriod;organizationFields();lock();if(active&&valid(revision)){void reloadGroups();if(auditPanel.open)void load(audit);else if(!exchange||editor.open)void load(works);if(exchange||auditPanel.open)void readGroupTotals(revision);if(catalogPanel.open)void load(catalog);}});
  U.onView('groups',()=>{
   active=true;
   if(valid(revision))void reloadGroups(groups.offset);

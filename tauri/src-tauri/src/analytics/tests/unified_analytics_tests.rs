@@ -970,3 +970,47 @@ fn group_audit_facets_count_before_paging_and_export_the_same_intersection() {
         assert_eq!(moved.rows[0].group_name.as_deref(), Some("Группа"));
     }
 }
+
+#[test]
+fn group_audit_assigns_all_matching_pages_atomically_and_keeps_excluded_works() {
+    let (_root, store, _, _) = fixture_with_works(1);
+    let mut data = store.load().unwrap();
+    data["settings"]["groups"] = json!([
+        {"id":"source", "name":"Источник", "works":["Задача 000", "Задача 001"]},
+        {"id":"target", "name":"Назначение", "works":["Другая работа", "Задача 002"]}
+    ]);
+    data["settings"]["catalog"] = json!((0..550).map(|n| json!({
+        "work":format!("Задача {n:03}"), "organization":"A"
+    })).collect::<Vec<_>>());
+    store.save(data).unwrap();
+    let revision = store.revision().unwrap();
+    for id in ["d0", "d1"] {
+        store.analysis_index_report(id, revision).unwrap();
+    }
+    store.analysis_index_settings(revision).unwrap();
+    store.management_index_settings(revision, &ManagementJob::new()).unwrap();
+    let orgs = vec!["A".to_owned()];
+    let excluded = vec!["Задача 001".to_owned()];
+    let range = RangeQuery {from:"2024-01-01".into(),to:"2024-01-02".into()};
+    let read = |revision, count| store.with_temporary_analysis_scope(
+        revision, "day", &orgs, &[], |analysis, scope| {
+            analysis.unified_group_audit_assignment(revision, scope, &range, "all", "Задача", &excluded, count)
+        },
+    );
+    assert!(read(revision, 550).is_err());
+    let works: Vec<String> = read(revision, 549).unwrap();
+    assert_eq!(works.len(), 549);
+    assert!(works.iter().any(|work| work == "Задача 549"));
+    let target = store.management_group_page(revision, "Назначение", None, 50).unwrap()[0].handle;
+    assert!(store.unified_assign_audit_works(revision, &works, -1).is_err());
+    assert_eq!(store.revision().unwrap(), revision);
+    let receipt = store.unified_assign_audit_works(revision, &works, target).unwrap();
+    assert!(receipt.revision > revision);
+    assert!(store.unified_assign_audit_works(revision, &works, target).is_err());
+    let groups = store.load().unwrap()["settings"]["groups"].as_array().unwrap().clone();
+    assert_eq!(groups[0]["works"], json!(["Задача 001"]));
+    let target_works = groups[1]["works"].as_array().unwrap();
+    assert_eq!(target_works.len(), 550);
+    assert!(target_works.contains(&json!("Другая работа")));
+    assert!(!target_works.contains(&json!("Задача 001")));
+}

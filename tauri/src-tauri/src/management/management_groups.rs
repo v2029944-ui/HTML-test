@@ -224,6 +224,49 @@ impl Storage {
         editor.assign_works(works, group)?;
         self.management_commit_settings(editor)
     }
+
+    pub(crate) fn unified_assign_audit_works(&self, revision: i64, works: &[String], group: i64) -> Result<ManagementReceipt, String> {
+        if !(1..=MAX_GROUP_WORKS).contains(&works.len()) || works.iter().any(|work| work.trim().is_empty() || work.len() > 4096) {
+            return Err("Для назначения группы выберите от 1 до 10 000 работ.".into());
+        }
+        let mut editor = self.management_begin_settings(revision, 256 * 1024 * 1024, Arc::new(ManagementJob::new()))?;
+        editor.assign_audit_works(works, group)?;
+        self.management_commit_settings(editor)
+    }
+}
+
+impl SettingsEditor {
+    fn assign_audit_works(&mut self, works: &[String], group: i64) -> Result<(), String> {
+        self.mutate(|c| {
+            let groups = settings(c)?.1;
+            let target = works_node(c, group)?;
+            c.execute_batch("CREATE TEMP TABLE audit_selected_works(work TEXT PRIMARY KEY) WITHOUT ROWID;
+                CREATE TEMP TABLE unified_touched_groups(handle INTEGER PRIMARY KEY);").map_err(err)?;
+            let mut selected = c.prepare("INSERT INTO audit_selected_works VALUES(?1)").map_err(err)?;
+            for work in works { selected.execute([work]).map_err(err)?; }
+            drop(selected);
+            let kept: usize = c.query_row("SELECT COUNT(*) FROM management_nodes
+                WHERE parent=?1 AND value NOT IN (SELECT work FROM audit_selected_works)", [target], |row| row.get(0)).map_err(err)?;
+            if kept + works.len() > MAX_GROUP_WORKS {
+                return Err("В группе допускается до 10 000 работ. Уточните отбор.".into());
+            }
+            c.execute("INSERT OR IGNORE INTO unified_touched_groups
+                SELECT g.handle FROM management_nodes g
+                JOIN management_nodes w ON w.parent=g.handle AND w.field='works' AND w.kind='array'
+                JOIN management_nodes n ON n.parent=w.handle AND n.kind='string'
+                JOIN audit_selected_works s ON s.work=n.value WHERE g.parent=?1", [groups]).map_err(err)?;
+            c.execute("DELETE FROM management_nodes WHERE kind='string'
+                AND value IN (SELECT work FROM audit_selected_works)
+                AND parent IN (SELECT w.handle FROM management_nodes w
+                    JOIN unified_touched_groups g ON w.parent=g.handle WHERE w.field='works' AND w.kind='array')",
+                []).map_err(err)?;
+            c.execute("INSERT INTO management_nodes(parent,ordinal,field,kind,value)
+                SELECT ?1,(SELECT COALESCE(MAX(ordinal),-1) FROM management_nodes WHERE parent=?1)
+                    + row_number() OVER (ORDER BY work),NULL,'string',work FROM audit_selected_works",
+                [target]).map_err(err)?;
+            unified_remove_empty_groups(c, Some(group))
+        })
+    }
 }
 
 fn unified_remove_work(c:&Connection, work:&str) -> Result<(),String> {

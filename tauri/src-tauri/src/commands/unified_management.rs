@@ -4,7 +4,7 @@ use crate::storage::{
 };
 use tauri::{AppHandle, Manager};
 
-fn group_handle(value: Option<String>) -> Result<Option<i64>, String> {
+pub(crate) fn group_handle(value: Option<String>) -> Result<Option<i64>, String> {
     value
         .map(|s| {
             s.parse::<i64>()
