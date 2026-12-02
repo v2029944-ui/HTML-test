@@ -210,6 +210,8 @@
   #refRoot #sheet .filter-list-dialog {display:grid;gap:8px}
   #refRoot #sheet .filter-list-dialog > :is(output,p,.filter-search-label) {color:var(--muted);font-size:14px}
   #refRoot #sheet .filter-search-label {margin-top:12px;font-weight:500}
+  #refRoot #sheet .filter-table-rows {display:grid;gap:4px;min-width:0;font-size:14px}
+  #refRoot #sheet .filter-table-rows select {margin:0;width:100%;min-width:0}
   #refRoot #sheet .filter-list-dialog > input {
     width:100%;height:42px;padding-inline:12px;border:1px solid var(--field-border);
     border-radius:6px;background:var(--field-bg);color:var(--text);font-size:14px;

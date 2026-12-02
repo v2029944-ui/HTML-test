@@ -81,7 +81,9 @@ function buildUnified(source){
       periodNotices.push(description);
       `+script.slice(noteEnd);
  script=script.replace('  const missingRanges=[];','  const missingRanges=[],periodNotices=[];')
-  .replace(appendChart,`  svg.append(...numberMarks);window.unifiedChartPlot(root,svg);
+  .replace("x:left-9,y:y+4,'text-anchor'", "x:left-9,y:y+4,'data-fixed-axis':'left','text-anchor'")
+  .replace("});root.append(legend);\n  if(missingRanges.length)", "});window.unifiedChartLegend(root,legend);\n  if(missingRanges.length)")
+  .replace(appendChart,`  svg.append(...numberMarks);window.unifiedChartPlot(root,svg,'chart-plot-scroll',left);
   if(periodNotices.length){
     const details=elem('details',null,'chart-period-notices'),list=elem('ul');
     details.append(elem('summary','! Замечания по периодам ('+periodNotices.length+')'),list);
@@ -98,8 +100,10 @@ function buildUnified(source){
   .replace(comparisonTitle,"'aria-label':options.comparison?'Сравнение периодов':'Динамика по периодам'");
  const departmentPlot='  svg.append(...numbers);root.append(svg);';
  if(!script.includes(departmentPlot))throw Error('Original department chart plot changed');
- script=script.replace(departmentPlot,`  svg.append(...numbers);
-  window.unifiedChartPlot(root,svg);
+ script=script.replace("y:horizontal?16:y+4,'text-anchor'", "y:horizontal?16:y+4,'data-fixed-axis':horizontal?'top':'left','text-anchor'")
+  .replace("y:horizontal?top+i*rowHeight+14:height-49,'text-anchor'", "y:horizontal?top+i*rowHeight+14:height-49,'data-fixed-axis':horizontal?'left':'','text-anchor'")
+  .replace(departmentPlot,`  svg.append(...numbers);
+  window.unifiedChartPlot(root,svg,horizontal?'horizontal-bar-scroll':'chart-plot-scroll',left,horizontal?top:0);
   const periodPager=root.querySelector('[data-sql-scroll-host="chart-periods"]');
   if(periodPager)root.append(periodPager);`);
  const seriesStart=script.indexOf('  if(pages>1){',script.indexOf('function drawChart('));
@@ -113,8 +117,7 @@ function buildUnified(source){
  const horizontalMarker="  const data=options.data||periods.map(p=>reportHasOrganizations(p,orgs)?summary(p,orgs).by:null);\n  if(periods.length===1){";
  if(!script.includes(horizontalMarker))throw Error('Original chart geometry changed');
  script=script.replace(horizontalMarker,"  const data=options.data||periods.map(p=>reportHasOrganizations(p,orgs)?summary(p,orgs).by:null);\n  if(bar&&options.orientation==='horizontal'){\n    if(typeof window.unifiedHorizontalBars!=='function')throw Error('Не загружена горизонтальная диаграмма.');\n    window.unifiedHorizontalBars(periods,shown,data,metric,root,options,seriesColor,()=>drawChart(periods,orgs,metric,root,options),seriesNumbers);\n    return;\n  }\n  if(periods.length===1){");
- // The portable renderer still accepts all dates. In Tauri long charts
- // mount only one period page and keep an identical scale across pages.
+ // Keep the limited layout for other callers. Dynamics opts into continuous plots.
  const verticalStart="  if(periods.length===1){";
  const verticalData=horizontalMarker.split('\n')[0];
  const multiPage="const pageSize=12,page=horizontal?Math.min(Math.floor((periods.length-1)/pageSize),options.page||0):0;";
@@ -132,7 +135,7 @@ ${verticalStart}`,`    return;
   const scaleData=data;
   let periodOffset=0, periodPager=null;
   const pageSize=24;
-  if(!options.comparison&&periods.length>pageSize){
+  if(!options.continuous&&!options.comparison&&periods.length>pageSize){
     const total=periods.length,index=Math.min(Math.ceil(total/pageSize)-1,options.verticalPeriodPage||0);
     periodOffset=index*pageSize;
     periods=periods.slice(periodOffset,periodOffset+pageSize);
@@ -143,9 +146,9 @@ ${verticalStart}`,`    return;
   if(periods.length===1&&!periodPager){`],
   ['const values=shown.flatMap(k=>data.filter(Boolean)', 'const values=shown.flatMap(k=>scaleData.filter(Boolean)'],
   ['chartPointNotice(data[i],shown,metric,options,i)', 'chartPointNotice(data[i],shown,metric,options,i+periodOffset)'],
-  ['window.unifiedChartPlot(root,svg);\n  if(periodNotices.length)',
-   "window.unifiedChartPlot(root,svg);\n  if(periodPager)window.unifiedChartPager(root,'chart-vertical-periods',periodPager);\n  if(periodNotices.length)"],
-  [multiPage,'const pageSize=horizontal?12:24,page=Math.min(Math.floor((periods.length-1)/pageSize),options.page||0);'],
+  ["window.unifiedChartPlot(root,svg,'chart-plot-scroll',left);\n  if(periodNotices.length)",
+   "window.unifiedChartPlot(root,svg,'chart-plot-scroll',left);\n  if(periodPager)window.unifiedChartPager(root,'chart-vertical-periods',periodPager);\n  if(periodNotices.length)"],
+  [multiPage,'const pageSize=options.continuous?periods.length:horizontal?12:24,page=Math.min(Math.floor((periods.length-1)/pageSize),options.page||0);'],
   ['shown=horizontal?periods.slice(start,start+pageSize):periods','shown=periods.slice(start,start+pageSize)'],
   ['if(horizontal&&periods.length>pageSize&&window.unifiedChartPager)','if(periods.length>pageSize&&window.unifiedChartPager)'],
   ["label:'Периоды горизонтальной диаграммы'", "label:'Периоды диаграммы подразделений'"],

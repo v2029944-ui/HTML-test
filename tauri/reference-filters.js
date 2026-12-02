@@ -24,6 +24,7 @@ let initialized=false,scope=null,revision=null,snapshot=null,latestDay=null,last
 let refreshOpenWorkPicker=null;
 let workspaceKey=null;
 let orgs=new Set(),orgNames=[],allOrgs=true,allNames=true,nameRows=new Map(),excludedGroups=new Map(),nameCount=0,metric='amount',workCounts=null;
+let chartGroupDetails=false;
 let workCountTicket=0,workCountNotice='';
 let kind='week',source='daily',mode='range',rule='prev',custom=null,customEnd=null,from,to;
 let importedWeekday=1,boundsPending=false,boundsFailed=false,nameMetadata=null;
@@ -213,7 +214,7 @@ function syncDetails(){
 }
 let draftStart=null,draftReset=false;
 function filterState(){
- return {kind,source,mode,rule,custom,customEnd,from,to,userDates,importedWeekday,metric,orgs,allOrgs,allNames,nameRows,excludedGroups};
+ return {kind,source,mode,rule,custom,customEnd,from,to,userDates,importedWeekday,metric,orgs,allOrgs,allNames,nameRows,excludedGroups,chartGroupDetails};
 }
 function periodIssue(baseFrom,baseTo){
  if(!validRange(from,to)||!validRange(baseFrom,baseTo))return 'Период за пределами поддерживаемого календаря.';
@@ -243,7 +244,7 @@ function stage(){
 }
 function discardDraft(){
  if(!draftStart)return;
- ({kind,source,mode,rule,custom,customEnd,from,to,userDates,importedWeekday,metric,orgs,allOrgs,allNames,nameRows,excludedGroups}=draftStart);
+ ({kind,source,mode,rule,custom,customEnd,from,to,userDates,importedWeekday,metric,orgs,allOrgs,allNames,nameRows,excludedGroups,chartGroupDetails}=draftStart);
  draftStart=null;draftReset=false;
  one('[data-apply-filters]').disabled=true;
  one('[data-filter-draft-status]').hidden=true;
@@ -273,7 +274,7 @@ function publish(appliedInOverview=false){
  scope=revision===null?null:{revision,type:source==='daily'?'day':kind,displayType:kind,source,overviewMode:mode,
   from,to:source==='daily'?to:importedBound(to),baseFrom:source==='daily'||kind==='week'?baseFrom:importedBound(baseFrom),baseTo:source==='daily'?baseTo:kind==='week'?C.day(baseTo,-6):importedBound(baseTo),
   displayFrom:from,displayTo:to,displayBaseFrom:baseFrom,displayBaseTo:baseTo,organizations:[...orgs],metric,
-  allNames,nameRows:[...nameRows.values()],selectedNames:[...nameRows.values()].map(row=>row.name),selectedKeys:[...nameRows.keys()],
+  allNames,chartGroupDetails,nameRows:[...nameRows.values()],selectedNames:[...nameRows.values()].map(row=>row.name),selectedKeys:[...nameRows.keys()],
   ...(excludedGroups.size?{excludedGroupKeys:[...excludedGroups.keys()]}:{})};
  if(one('.filter-fold').open)draftStart=filterState();
  const result=window.referenceResults.refresh(scope);
@@ -385,6 +386,17 @@ function chooseWorks(anchor){
  const {box,query,actions,list,count,pages}=listShell('Работы и группы',anchor,'Для подробной аналитики. В сводке учитываются все работы.');
  query.placeholder='Найти работу';query.setAttribute('aria-label',query.placeholder);list.dataset.sqlScrollHost='reference-work-options';
  const opened=snapshot,selected=new Map(nameRows),exclusions=new Map(excludedGroups);
+ let tableRows=null;
+ if(window.referenceDetail?.active==='chartPanel'){
+  const label=make('label','Строки таблицы по работам');
+  label.className='filter-table-rows';
+  tableRows=make('select');
+  for(const [value,title] of [['groups','Итоги по группам'],['details','Работы внутри групп']]){
+   const option=make('option',title);option.value=value;tableRows.append(option);
+  }
+  tableRows.value=chartGroupDetails?'details':'groups';
+  label.append(tableRows);box.prepend(label);
+ }
  let everything=allNames,rows=[],index=0,ticket=0,matchingTotal=0,hasUnselectable=false;
  const limit=50,entries=new WeakMap(),omission=make('p'),selectionProblem=statusLine('');
  selectionProblem.hidden=true;
@@ -434,6 +446,7 @@ function chooseWorks(anchor){
  actions.append(all,clear);
  const apply=button('Применить',()=>{
   if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}
+  if(tableRows)chartGroupDetails=tableRows.value==='details';
   close(box);updateWorks(everything,selected,exclusions,false,true);
  });window.referenceDesktop.setDialogApply(apply);
  function statusLine(text){
@@ -690,7 +703,7 @@ function configure(snap){
  // reuse a group key for unrelated work even when the numeric revisions match.
  const workspace=window.sharedWorkspace?.state;
  const key=workspace?.mode==='shared'?workspace.folder:null;
- if(workspaceKey!==key){allNames=true;nameRows.clear();excludedGroups.clear();allOrgs=true;}
+ if(workspaceKey!==key){allNames=true;nameRows.clear();excludedGroups.clear();allOrgs=true;chartGroupDetails=false;}
  workspaceKey=key;
  snapshot=snap;revision=snap.revision;
  orgNames=snap.org_names.slice();orgs=new Set(allOrgs?orgNames:[...orgs].filter(x=>orgNames.includes(x)));
@@ -699,7 +712,7 @@ function configure(snap){
 function reset(){
  if(draftStart)draftReset=true;else window.referenceResults.resetSelection?.();
  source='daily';kind='week';mode='range';rule='prev';metric='amount';custom=null;customEnd=null;userDates=false;
- allNames=true;nameRows=new Map();excludedGroups=new Map();if(!draftStart)refreshWorkCount();orgs=new Set(orgNames);allOrgs=true;
+ allNames=true;nameRows=new Map();excludedGroups=new Map();chartGroupDetails=false;if(!draftStart)refreshWorkCount();orgs=new Set(orgNames);allOrgs=true;
  dates(latestDay||today());return boundsPending&&snapshot&&!draftStart?readBounds(snapshot):stage();
 }
 function setPeriodSelection(value){
