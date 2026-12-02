@@ -509,7 +509,7 @@ function init(){
   }
   return card;
  }
- async function loadReports(index=reportIndex){
+ async function loadReports(index=reportIndex,pageSummary){
   const rev=UI.revision,ticket=++reportTicket,root=$('reports'),token=workspaceState()?.workspace_token;
   updatePageSelection=null;
   const current=()=>live(rev,ticket,reportTicket)&&workspaceReady()&&workspaceState()?.workspace_token===token;
@@ -521,7 +521,10 @@ function init(){
   if(!Number.isSafeInteger(rev)){reportPageStatus.textContent='Данные обновляются';return;}
   try{
    const filter=reportFilter();
-   const [{rows,total_rows:total},summary]=await Promise.all([api.managementReportWindow(rev,filter,index,LIMIT),api.managementReportSummary(rev,filter)]);
+   const [{rows,total_rows:total},summary]=await Promise.all([
+    api.managementReportWindow(rev,filter,index,LIMIT),
+    pageSummary??api.managementReportSummary(rev,filter)
+   ]);
    if(!current())return;
    if(!Array.isArray(rows)||rows.length>LIMIT)throw Error('Некорректная страница отчётов');
    reportSummary=summary;syncDeletionActions();
@@ -561,7 +564,8 @@ function init(){
    reportPageStatus.textContent=complete?(total===1?'Показан 1 отчёт.':'Показаны все '+total+' '+reportNoun(total)+'.')+
     ' Замечания можно проверить в разделе «Контроль качества».':'';
    if(complete)window.sqlRowScroll.reset(root);
-   else window.sqlRowScroll.attach(root,{index,size:LIMIT,count:rows.length,total,controlsOnly:true,edgeLinks:true,footer:reportPager,label:'Страницы загруженных отчётов',go:i=>current()&&loadReports(i)});
+   // Only the current pager can reuse its summary. Refreshes start a new list read.
+   else window.sqlRowScroll.attach(root,{index,size:LIMIT,count:rows.length,total,controlsOnly:true,edgeLinks:true,footer:reportPager,label:'Страницы загруженных отчётов',go:i=>current()&&loadReports(i,summary)});
    if(year===null)year=Number((summary.latest||new Date().toISOString()).slice(0,4));
   }catch(error){if(current()){reportSummary=null;syncDeletionActions();window.sqlRowScroll.reset(root);reportPageStatus.textContent='Список недоступен';status('reportCount','Не удалось прочитать отчёты: '+String(error.message||error));root.replaceChildren();}}
  }
