@@ -44,9 +44,8 @@ function fmt(n,m='count'){return UI.fmt(n,m);}
 function errorText(e){return window.analizUserError?window.analizUserError(e):(e?.message||String(e));}
 function chosenMetrics(){return [...state.selectedMetrics].filter(m=>titles[m]);}
 function orgs(){return [...state.selectedOrganizations];}
-function serialize(d){return d.toISOString().slice(0,10);}
-function shift(date,kind,n){const d=new Date(date+'T00:00:00Z');if(kind==='month')d.setUTCMonth(d.getUTCMonth()+n);else if(kind==='year')d.setUTCFullYear(d.getUTCFullYear()+n);else d.setUTCDate(d.getUTCDate()+n*(kind==='week'?7:1));return serialize(d);}
-function rangeFromIso(kind,from,to,source){return UI.range(kind,window.nativePeriodSelection.fromIsoDate(from,kind),window.nativePeriodSelection.fromIsoDate(to,kind),source);}
+function shift(date,kind,n){const d=new Date(date+'T00:00:00Z');if(kind==='month')d.setUTCMonth(d.getUTCMonth()+n);else if(kind==='year')d.setUTCFullYear(d.getUTCFullYear()+n);else d.setUTCDate(d.getUTCDate()+n*(kind==='week'?7:1));return window.nativePeriodSelection.toIsoDate(d);}
+function rangeFromIso(kind,from,to,source){if(!from||!to)return null;return UI.range(kind,window.nativePeriodSelection.fromIsoDate(from,kind),window.nativePeriodSelection.fromIsoDate(to,kind),source);}
 function previousRange(current){
  const kind=current.displayType,from=current.from,to=current.to;
  const periods=kind==='month'?(Number(to.slice(0,4))-Number(from.slice(0,4)))*12+Number(to.slice(5,7))-Number(from.slice(5,7))+1:kind==='year'?Number(to.slice(0,4))-Number(from.slice(0,4))+1:Math.floor((Date.parse(to)-Date.parse(from))/(86400000*(kind==='week'?7:1)))+1;
@@ -55,10 +54,9 @@ function previousRange(current){
 
 function chosenBaseRange(current){
  const suggested=previousRange(current);
- if(!suggested)return null;
  const kind=current.displayType,node=$('analysisBasePeriod');
- if(node.dataset.periodType!==kind){delete node.dataset.userSelected;UI.setPeriodInput('analysisBasePeriod',kind,suggested.from);}
- else if(!node.dataset.userSelected)UI.setPeriodInput('analysisBasePeriod',kind,suggested.from);
+ if(node.dataset.periodType!==kind){delete node.dataset.userSelected;UI.setPeriodInput('analysisBasePeriod',kind,suggested?.from||'');}
+ else if(!node.dataset.userSelected)UI.setPeriodInput('analysisBasePeriod',kind,suggested?.from||'');
  if(!node.dataset.userSelected)return suggested;
  const from=window.nativePeriodSelection.normalize(kind,node.value);
  if(!from)throw Error('Выберите корректный базовый период.');
@@ -236,7 +234,19 @@ async function calculate(shared=null){
   for(const id of overviewResults)clear(id,'Загрузка…');
  }
  for(const id of overviewResults){$(id).inert=true;$(id).setAttribute('aria-busy','true');}
- try{if(!Number.isSafeInteger(revision))throw Error('Дождитесь подготовки данных.');layout();const displayType=value('periodType'),source=value('unifiedSource'),range=shared?{displayType,source,type:shared.type,from:shared.from,to:shared.to}:UI.range(displayType,value('rangeStart'),value('rangeEnd'),source);if(!range||!orgs().length)throw Error('Выберите корректный период и подразделения.');const s={...range,revision,organizations:orgs(),selectedNames:[],selectedKeys:[],allNames:false,nameRows:[]},before=shared?{...range,from:shared.baseFrom,to:shared.baseTo}:chosenBaseRange(s);if(!before)throw Error('Базовый период выходит за допустимые календарные границы.');s.baseFrom=before.from;s.baseTo=before.to;s.overviewMode=value('overviewMode');scope=s;
+ try{
+  if(!Number.isSafeInteger(revision))throw Error('Дождитесь подготовки данных.');
+  layout();
+  const displayType=value('periodType'),source=value('unifiedSource');
+  const range=shared?{displayType,source,type:shared.type,from:shared.from,to:shared.to}:UI.range(displayType,value('rangeStart'),value('rangeEnd'),source);
+  if(!range||!orgs().length)throw Error('Выберите корректный период и подразделения.');
+  const {exceedsAnalysisDuration}=window.nativePeriodSelection;
+  if(exceedsAnalysisDuration(range.from,range.to))throw Error('Диапазон анализа не должен превышать десяти лет.');
+  const s={...range,revision,organizations:orgs(),selectedNames:[],selectedKeys:[],allNames:false,nameRows:[]};
+  const before=shared?{...range,from:shared.baseFrom,to:shared.baseTo}:chosenBaseRange(s);
+  if(!before)throw Error('Базовый период выходит за допустимые календарные границы.');
+  if(exceedsAnalysisDuration(before.from,before.to))throw Error('Базовый период не должен превышать десяти лет.');
+  s.baseFrom=before.from;s.baseTo=before.to;s.overviewMode=value('overviewMode');scope=s;
   // Reference selections already include the work filters and exact period bounds.
   if(shared)publish();
   const [overview,organizations]=await window.analysisSummary.read(api,shared||s);
