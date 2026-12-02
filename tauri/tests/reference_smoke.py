@@ -21,6 +21,72 @@ from shared_period_controls import common_filters, common_period
 TIMEOUT = 90_000
 
 
+def check_dynamics_scroll(page):
+    results = page.evaluate('''async () => {
+        const o=window.unifiedOriginal, chart=o.$('chartPanel'), tableRoot=o.$('dataTable');
+        const plot=o.el('div',null,'metric-plot'), tableHost=o.el('div');
+        for(const node of [plot,tableHost])node.style.inlineSize='min(100%, 620px)';
+        const hidden=tableRoot.hidden;
+        const periods=Array.from({length:35},(_,i)=>({
+          type:'day',start:new Date(Date.UTC(2025,0,i+1)).toISOString().slice(0,10)
+        }));
+        const names=Array.from({length:10},(_,i)=>'Техническое обслуживание участка '+(i+1));
+        const data=periods.map((_,i)=>new Map(names.map((name,j)=>[name,{count:i*j+1}])));
+        const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const charts=[];
+        chart.append(plot);
+        try {
+          for(const [kind,direction] of [['line','vertical'],['bar','vertical'],['bar','horizontal']]){
+            o.drawChart(periods,new Set(['Тест']),'count',plot,{
+              categories:names,data,chart:kind,orientation:direction,limit:names.length,continuous:true
+            });
+            const scroll=plot.querySelector('.chart-plot-scroll,.horizontal-bar-scroll');
+            const left=scroll.querySelector('[data-plot-axis=left] text');
+            const top=scroll.querySelector('[data-plot-axis=top] text');
+            const x=left.getBoundingClientRect().x,y=top?.getBoundingClientRect().y;
+            scroll.scrollLeft=130;
+            if(top)scroll.scrollTop=180;
+            await frame();
+            const rows=new Map();
+            for(const item of plot.querySelectorAll('.chart-legend > span')){
+              rows.set(item.offsetTop,(rows.get(item.offsetTop)||0)+1);
+            }
+            charts.push({kind,direction,left:scroll.scrollLeft,top:scroll.scrollTop,
+              axisX:left.getBoundingClientRect().x-x,axisY:top?top.getBoundingClientRect().y-y:null,
+              points:scroll.querySelectorAll('[data-chart-tooltip]').length,legend:[...rows.values()],
+              page:!!plot.querySelector('[data-sql-scroll-host]')});
+          }
+          tableRoot.hidden=false;
+          tableRoot.append(tableHost);
+          o.makeTable(tableHost,'count','Период',['Работа / группа',...periods.map(p=>p.start)],
+            Array.from({length:50},(_,i)=>[names[i%10],...periods.map(()=>100)]),{tableClass:'chart-work-table'});
+          const scroll=tableHost.querySelector('.table-scroll');
+          const head=scroll.querySelector('thead'), first=scroll.querySelector('tbody td');
+          const x=first.getBoundingClientRect().x, next=first.nextElementSibling;
+          const nextX=next.getBoundingClientRect().x;
+          scroll.scrollLeft=140;
+          scroll.scrollTop=160;
+          return {charts,table:{position:scroll.scrollTop,first:first.getBoundingClientRect().x-x,
+            next:next.getBoundingClientRect().x-nextX,
+            head:head.getBoundingClientRect().top-scroll.getBoundingClientRect().top}};
+        } finally {
+          plot.remove();
+          tableHost.remove();
+          tableRoot.hidden=hidden;
+        }
+    }''')
+    for chart in results['charts']:
+        assert chart['points'] == 350 and not chart['page'], chart
+        assert chart['left'] > 0 and abs(chart['axisX']) <= 1, chart
+        assert sum(chart['legend']) == 10 and max(chart['legend']) <= 5, chart
+        if chart['direction'] == 'horizontal':
+            assert chart['top'] > 0 and abs(chart['axisY']) <= 1, chart
+    table = results['table']
+    assert table['position'] == 160 and abs(table['first']) <= 1, table
+    assert abs(table['head']) <= 2 and table['next'] < -50, table
+    return results
+
+
 def check_reference(page, output, has_reports, *, screenshot_scope=None):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -551,14 +617,8 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 else:
                     expect(chart.locator('#chartOrientationHint')).to_be_visible()
                 record('08-horizontal-chart', chart)
-                # The work chart has a scroll wrapper inside the plot. Check it
-                # directly, since the outer container can fit while this clips.
-                for wrapper in chart.locator('.horizontal-bar-scroll:visible').all():
-                    size = wrapper.evaluate('''node => ({
-                        maxHeight:getComputedStyle(node).maxHeight,
-                        overflow:node.scrollHeight-node.clientHeight
-                    })''')
-                    assert size['maxHeight'] == 'none' and size['overflow'] <= 1, size
+                if has_reports:
+                    inventory.append({'step': '08-dynamics-scroll', **check_dynamics_scroll(page)})
                 chart_hover(chart)
                 if orientation.is_enabled():
                     orientation.select_option('vertical')
@@ -669,7 +729,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                                 assert results['isolatedScroll'], results
                                 assert results['scroll'] <= 1 and results['legendScroll'] <= 1, results
                                 assert results['keyboardStops'], results
-                                region = plot.locator('.chart-plot-scroll')
+                                region = plot.locator('.chart-plot-scroll,.horizontal-bar-scroll')
                                 marks = region.locator('svg[role=img] [data-chart-tooltip]')
                                 region.focus()
                                 focused(region)

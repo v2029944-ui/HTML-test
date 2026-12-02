@@ -1,4 +1,4 @@
-/* Period-page horizontal bar renderer. SQL values and missing periods remain unchanged. */
+/* Horizontal bar rendering and shared desktop plot controls. */
 (function(){
 'use strict';
 const NS='http://www.w3.org/2000/svg';
@@ -19,7 +19,7 @@ function chartPager(plot,key,options){
  plot.append(host);
  window.sqlRowScroll.attach(host,{...options,footer:host,controlsOnly:true});
 }
-function chartPlot(root,svg,className='chart-plot-scroll'){
+function chartPlot(root,svg,className='chart-plot-scroll',left=0,top=0){
  const wrap=document.createElement('div');
  wrap.className=className;
  wrap.tabIndex=0;
@@ -38,11 +38,47 @@ function chartPlot(root,svg,className='chart-plot-scroll'){
   event.preventDefault();
   marks[next].focus();
  });
+ const viewBox=svg.getAttribute?.('viewBox');
+ if(left&&viewBox){
+  const [,,width,height]=viewBox.split(' ').map(Number);
+  const fill='var(--plot-axis-background, var(--surface))';
+  const leftAxis=moveAxis('left',left,height);
+  const topAxis=top?moveAxis('top',width,top):null;
+  function moveAxis(side,width,height){
+   const labels=svg.querySelectorAll('[data-fixed-axis="'+side+'"]');
+   const axis=make('g',{'pointer-events':'none','data-plot-axis':side});
+   axis.append(make('rect',{width,height,fill}),...labels);
+   svg.append(axis);
+   return axis;
+  }
+  wrap.style.scrollPaddingLeft=left+'px';
+  if(top)wrap.style.scrollPaddingTop=top+'px';
+  wrap.addEventListener('scroll',()=>{
+   if(svg.clientWidth)leftAxis.setAttribute('transform','translate('+wrap.scrollLeft*width/svg.clientWidth+' 0)');
+   if(topAxis&&svg.clientHeight)topAxis.setAttribute('transform','translate(0 '+wrap.scrollTop*height/svg.clientHeight+')');
+  },{passive:true});
+ }
  wrap.append(svg);root.append(wrap);
+}
+function chartLegend(root,legend){
+ root.append(legend);
+ const items=[...legend.children];
+ if(items.length<2||items.length>10||typeof ResizeObserver!=='function')return;
+ const observer=new ResizeObserver(([entry])=>{
+  if(!legend.isConnected){observer.disconnect();return;}
+  if(!entry.contentRect.width)return;
+  legend.style.removeProperty('--legend-columns');
+  if(items.every(item=>item.offsetTop===items[0].offsetTop))return;
+  const gap=parseFloat(getComputedStyle(legend).columnGap)||0;
+  const fit=Math.max(1,Math.floor((entry.contentRect.width+gap)/(88+gap)));
+  const rows=Math.max(2,Math.ceil(items.length/fit));
+  legend.style.setProperty('--legend-columns',String(Math.ceil(items.length/rows)));
+ });
+ observer.observe(legend);
 }
 function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seriesNumbers){
  if(!periods.length||!shown.length)return;
- const pageSize=12,pageCount=Math.ceil(periods.length/pageSize);
+ const pageSize=options.continuous?periods.length:12,pageCount=Math.ceil(periods.length/pageSize);
  const page=Math.max(0,Math.min(pageCount-1,Number.isSafeInteger(options.periodPage)?options.periodPage:0));
  const start=page*pageSize,visible=periods.slice(start,start+pageSize);
  const presentation=window.unifiedOriginal;
@@ -56,7 +92,7 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
  svg.style.minWidth=width+'px';
  const ticks=scale.ticks.map(v=>[px(v),presentation.chartTickLabel(v,scale.step)]);
  for(const [x,label] of ticks){
-  svg.append(make('text',{x,y:16,'text-anchor':'middle',fill:'var(--plot-label)','font-size':11},label));
+  svg.append(make('text',{x,y:16,'text-anchor':'middle',fill:'var(--plot-label)','font-size':11,'data-fixed-axis':'top'},label));
  }
  const zero=px(0);
  const numbered=new Set();
@@ -64,7 +100,7 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
  visible.forEach((period,index)=>{
   const originalIndex=start+index,y=top+index*groupHeight,point=data[originalIndex];
   const caption=presentation.displayPeriod(period);
-  const heading=make('text',{x:8,y:y+14,fill:'var(--plot-label)','font-size':12},caption);
+  const heading=make('text',{x:8,y:y+14,fill:'var(--plot-label)','font-size':12,'data-fixed-axis':'left'},caption);
   heading.append(make('title',{},caption));svg.append(heading);
   const gridTop=y+18,gridBottom=gridTop+shown.length*rowHeight;
   for(const [x] of ticks)svg.append(make('line',{x1:x,y1:gridTop,x2:x,y2:gridBottom,stroke:'var(--grid)'}));
@@ -92,7 +128,7 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
    mark.dataset.chartTooltip=accessible;mark.setAttribute('aria-describedby','chartTooltip');mark.setAttribute('aria-label',accessible);mark.append(make('title',{},accessible));svg.append(mark);
   });
  });
- chartPlot(root,svg,'horizontal-bar-scroll');
+ chartPlot(root,svg,'horizontal-bar-scroll',left,top);
  if(pageCount>1){
   chartPager(root,'chart-periods',{index:page,size:pageSize,count:visible.length,total:periods.length,
    axis:'x',label:'Периоды горизонтальной диаграммы',go:index=>{options.periodPage=index;redraw();}});
@@ -103,11 +139,12 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
   item.textContent=seriesNumbers?seriesNumbers.get(name)+' · '+label:label;item.title=label;
   item.style.setProperty('--series',color(name));legend.append(item);
  }
- root.append(legend);
+ chartLegend(root,legend);
  if(!hasCompleteValue){const message=document.createElement('p');message.className='muted small';message.textContent='Нет полных данных за показанные периоды. Пропуски не заменены нулями.';root.append(message);}
 }
 window.unifiedChartPager=chartPager;
 window.unifiedChartPlot=chartPlot;
+window.unifiedChartLegend=chartLegend;
 window.unifiedHorizontalBars=horizontalBars;
 if(typeof module==='object'&&module?.exports)module.exports={horizontalBars};
 })();

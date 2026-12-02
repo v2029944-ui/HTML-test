@@ -473,7 +473,7 @@ function init(){
    })();
   });
   summary.append(el('small',(group.children?'Работ напрямую: ':'Работ: ')+group.members+(group.children?' · Подгрупп: '+group.children:'')));
-  details.append(summary,actions,memberRoot);
+  details.append(summary,actions);
   const rename=button('Переименовать',async()=>{
    if(busy||!valid(expected))return;
    await guard(async()=>{
@@ -563,6 +563,7 @@ function init(){
    }
    openChildren=()=>{if(!offset)void loadChildren();};
   }
+  details.append(memberRoot);
   expandMembers(details,memberRoot,group,expected,openChildren);
   root.append(details);
  }
@@ -842,7 +843,7 @@ function init(){
  let mode='all',activity='any',showUnused=false;
  function auditMode(){return showUnused?'unused':activity==='any'?mode:mode+':'+activity;}
  function drawAuditToolbar(result,expected,checks){
-  const tools=el('div',null,'audit-tools'),states=el('div',null,'actions');
+  const tools=el('div',null,'audit-tools'),states=el('div',null,'audit-filters');
   const chooseState=(name,selected,count,run)=>{
    const control=button(count===undefined?name:name+' ('+count+')',run);control.setAttribute('aria-pressed',String(selected));if(count===0&&!selected)control.className+=' audit-zero';states.append(control);
   };
@@ -851,9 +852,24 @@ function init(){
    chooseState('Без группы',mode==='ungrouped',counts?.ungrouped,()=>{
     mode=mode==='ungrouped'?'all':'ungrouped';auditSelected.clear();return load(audit);
    });
-   for(const [key,label] of Object.entries(activityNames)){
-    chooseState(label,activity===key,counts?.[key==='any'?'all':key],()=>{activity=key;auditSelected.clear();return load(audit);});
+   const label=el('label','Состояние'),select=el('select');
+   select.id='groupAuditActivity';
+   for(const [key,name] of Object.entries(activityNames)){
+    const count=counts?.[key==='any'?'all':key];
+    const option=el('option',count===undefined?name:name+' ('+count+')');
+    option.value=key;
+    option.disabled=count===0&&key!==activity;
+    select.append(option);
    }
+   select.value=activity;
+   controls.add(select);
+   select.addEventListener('change',async()=>{
+    activity=select.value;auditSelected.clear();
+    const loading=load(audit),ticket=audit.ticket;
+    await loading;
+    if(valid(expected)&&ticket===audit.ticket&&document.activeElement===document.body)$('groupAuditActivity')?.focus({preventScroll:true});
+   });
+   label.append(select);states.append(label);
   }
   chooseState('Группы без выполнений',showUnused,undefined,()=>{
    showUnused=!showUnused;auditSelected.clear();return load(audit);
@@ -867,7 +883,6 @@ function init(){
   const selectAll=button('Выбрать все',()=>{selectWholeResult();updateSelection();});
   const selectUngrouped=button('Выбрать все без группы',async()=>{
    selectWholeResult();
-   if(mode==='ungrouped'){updateSelection();clear.focus();return;}
    mode='ungrouped';
    const loading=load(audit),ticket=audit.ticket;
    await loading;
@@ -895,13 +910,15 @@ function init(){
    const disableAssignment=!count||count>maxGroupWorks;
    assign.dataset.needsSelection=String(disableAssignment);
    selectAll.dataset.needsSelection=String(!result.total||count===result.total);
-   selectUngrouped.dataset.needsSelection=String(counts?.ungrouped===0||mode==='ungrouped'&&(!result.total||count===result.total));
+   selectUngrouped.dataset.needsSelection=String(counts?.ungrouped===0);
    clear.dataset.needsSelection=String(!count);
    lock();
    for(const [name,check] of checks)check.checked=auditSelected.all!==auditNames.has(name);
    status.textContent='Выбрано: '+count+(count>maxGroupWorks?' · Для назначения одной группы отберите не более '+groupWorksLimit+' работ.':'');
   }
-  selection.append(selectAll,selectUngrouped,clear,assign,status);tools.append(selection);
+  selection.append(selectAll);
+  if(mode!=='ungrouped')selection.append(selectUngrouped);
+  selection.append(clear,assign,status);tools.append(selection);
   return updateSelection;
  }
  audit.render=(result,expected)=>{

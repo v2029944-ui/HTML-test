@@ -10,7 +10,8 @@ async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,c
   const lists = new Map();
   function element(tag) {
     return {tag,value:'',dataset:{}, options: [], style: {setProperty() {},removeProperty() {}}, classList: {toggle() {}},
-      append(...children) { this.options.push(...children); }, replaceChildren(...children) { this.options = children; },
+      append(...children) { this.options.push(...children); }, prepend(...children) { this.options.unshift(...children); },
+      replaceChildren(...children) { this.options = children; },
       querySelectorAll(selector) {
         return this.options.flatMap(child=>[
           ...(selector==='input[type=checkbox]'&&child.tag==='input'&&child.type==='checkbox'?[child]:[]),
@@ -364,6 +365,29 @@ test('selected group keys survive refresh in the same shared folder and reset wh
   assert.equal(controls.scope.allNames,true);
   assert.deepEqual([...controls.scope.selectedKeys],[]);
   assert.deepEqual([...controls.scope.organizations],['Первое','Другое']);
+});
+
+test('Dynamics group detail follows the work picker and the shared filter draft',async()=>{
+  const {controls,window,one,findInDialog,closeDialog}=await fixture();
+  window.referenceDetail={active:'chartPanel'};
+  window.unifiedAnalytics={applyReferenceScope() {}};
+  function choose(mode){
+    one('[data-pick=works]').onclick();
+    findInDialog('Строки таблицы по работам').options[0].value=mode;
+  }
+  controls.openFilters();
+  choose('details');
+  closeDialog();
+  assert.equal(controls.scope.chartGroupDetails,false);
+  choose('details');
+  findInDialog('Применить').onclick();
+  assert.equal(controls.scope.chartGroupDetails,false);
+  controls.closeFilters();
+  controls.openFilters();
+  choose('details');
+  findInDialog('Применить').onclick();
+  await one('[data-apply-filters]').onclick();
+  assert.equal(controls.scope.chartGroupDetails,true);
 });
 
 test('group exclusions participate in the filter draft and stay tied to the same database', async () => {

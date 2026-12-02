@@ -68,7 +68,7 @@ function chosenBaseRange(current){
 }
 function layout(){const single=value('overviewMode')==='single';$('overviewSingle').hidden=!single;$('overviewRange').hidden=single;if(single){$('rangeStart').value=value('overviewPeriod');$('rangeEnd').value=value('overviewPeriod');}
  const departments=value('chartBreakdown')==='organizations',chosen=departments?[...state.chartMetrics]:chosenMetrics();
- $('chartOrgScopeLabel').hidden=!departments;$('chartMetricsWrap').hidden=!departments;$('chartSeriesLayoutLabel').hidden=!departments||chosen.length<2;$('chartNotes').hidden=!departments&&window.referenceDetail?.active!=='chartPanel';$('chartComparisonHint').hidden=!departments;$('chartReadGuide').hidden=!departments||state.chart==='table';
+ $('chartOrgScopeLabel').hidden=!departments;$('chartMetricsWrap').hidden=!departments;$('chartSeriesLayoutLabel').hidden=!departments||chosen.length<2;$('chartNotes').hidden=!departments||window.referenceDetail?.active==='chartPanel';$('chartComparisonHint').hidden=!departments;$('chartReadGuide').hidden=!departments||state.chart==='table';
  $('chartDescription').textContent=displayedChart?.scope.revision===UI.revision && displayedChart?.caption || (departments?'Выбранные подразделения.':'Отмеченные работы и группы из общих фильтров.');
  $('chartComparisonHint').textContent='Подразделения выбираются вверху страницы. Показатели этого графика задаются независимо от показателей обзора и работ.';
  $('chartReadGuide').textContent=chosen.length>1&&value('chartSeriesLayout')==='combined'?'Цвет обозначает подразделение. В совместной диаграмме значения показаны в % от максимума каждого показателя, а не как процент изменения.':'У каждого показателя своя шкала в исходных единицах. Цвет обозначает подразделение.';
@@ -254,7 +254,8 @@ async function calculate(shared=null){
   if(!range||!orgs().length)throw Error('Выберите корректный период и подразделения.');
   const {exceedsAnalysisDuration}=window.nativePeriodSelection;
   if(exceedsAnalysisDuration(range.from,range.to))throw Error('Диапазон анализа не должен превышать десяти лет.');
-  const s={...range,revision,organizations:orgs(),selectedNames:[],selectedKeys:[],allNames:false,nameRows:[]};
+  const s={...range,revision,organizations:orgs(),selectedNames:[],selectedKeys:[],allNames:false,nameRows:[],
+   chartGroupDetails:shared?.chartGroupDetails===true};
   const before=shared?{...range,from:shared.baseFrom,to:shared.baseTo}:chosenBaseRange(s);
   if(!before)throw Error('Базовый период выходит за допустимые календарные границы.');
   if(exceedsAnalysisDuration(before.from,before.to))throw Error('Базовый период не должен превышать десяти лет.');
@@ -351,11 +352,17 @@ function treeWorkLabel(row,depth,render){
    const series=await readWorkSeries(render.scope,page.rows,current,signal);
    if(!current())return;
    validateWorkSeries(series,render.totals);clearRows();
+   const groupPath=render.csvRows?[...render.groupPath,row.name]:null;
+   const childRender=groupPath?{...render,groupPath}:render;
    for(const [i,entry] of page.rows.entries()){
     const tr=UI.el('tr'),first=UI.el('td');
-    const child=treeWorkLabel(entry,depth+1,render);
+    const child=treeWorkLabel(entry,depth+1,childRender);
     if(typeof child==='string')first.textContent=child;else first.append(child);
-    tr.append(first,...render.indices.map(p=>UI.el('td',fmt(observed(series[i].points[p])?.[render.metric],render.metric))));
+    const values=render.indices.map(p=>observed(series[i].points[p])?.[render.metric]);
+    const detailGroup=groupPath&&entry.has_children;
+    tr.append(first,...values.map(n=>UI.el('td',detailGroup?'':fmt(n,render.metric))));
+    if(detailGroup)tr.classList.add('chart-detail-group');
+    if(groupPath)render.csvRows.set(tr,[[...groupPath,entry.name].join(' / '),...values.map(n=>detailGroup?null:n)]);
     append(tr);
    }
    if(!page.rows.length)status('В группе нет работ или подгрупп.');
@@ -372,6 +379,7 @@ function treeWorkLabel(row,depth,render){
   finally{if(request===active)request=null;}
  }
  label.addEventListener('click',()=>{if(expanded)collapse();else void open(0);});
+ label.openTree=()=>open(0);
  label.clearTree=collapse;
  return label;
 }
@@ -421,9 +429,10 @@ async function renderCharts(index=seriesIndex,paging=false){
  };
  try{if(value('chartBreakdown')==='organizations'){const granularity=await departmentCharts(s,isCurrent);if(isCurrent())commitView(granularity,[...state.chartMetrics]);return;}
   if(!allNames&&!selectedRows.size){if(window.referenceDetail?.setEmpty?.('chartPanel','selection')){commitView();return;}throw Error('Выберите хотя бы одну работу или группу.');}
-  const ranked=allNames&&state.chart!=='table'&&window.referenceDetail?.active==='chartPanel';
+  const continuous=state.chart!=='table'&&window.referenceDetail?.active==='chartPanel';
+  const ranked=continuous&&allNames;
   const chartRanks=new Map(),metrics=chosenMetrics();
-  const pageSize=state.chart==='table'?50:ranked?10:8;let rows,seriesTotal;
+  const pageSize=state.chart==='table'?50:ranked?10:continuous?selectedRows.size:8;let rows,seriesTotal;
   if(ranked){
    const rankings=await Promise.all(metrics.map(metric=>api.nativeAnalysisRanking(
     revision,s.type,s.from,s.to,s.organizations,null,metric,'chart',...(s.excludedGroupKeys?.length?[null,workSelection(s)]:[]))));
@@ -463,24 +472,45 @@ async function renderCharts(index=seriesIndex,paging=false){
     return {row,values,zero:values.length>0&&values.every(n=>n===0)};
    }).sort((a,b)=>Number(a.zero)-Number(b.zero));
    const total=['Итого по выбранным работам',...points.map(p=>observed(p)?.[metric]??null)];
-   const detail={scope:s,metric,totals,indices,columns:periods.length+1,current:isCurrent,signal};
-   const raw=[total,...visible.map(({row,values})=>[row.name,...values])];
-   const contents=[[total[0],...total.slice(1).map(n=>fmt(n,metric))],
-    ...visible.map(({row,values})=>[treeWorkLabel(row,0,detail),...values.map(n=>fmt(n,metric))])];
-   UI.table($('dataTable'),metric,chartInterval(s)+(metric==='average'?' · прочерк означает неполные данные или неположительное количество.':' · прочерк означает неполные данные.'),['Работа / группа',...periods.map(O.displayPeriod)],contents,{tableClass:'chart-work-table',csvRows:raw,csvContext:chartExport(s,isCurrent,'works',[metric])});
-   if(rows.some(row=>row.has_children))printWorkTree($('dataTable').lastElementChild,chartInterval(s),s);
+   const detailed=s.chartGroupDetails,root=$('dataTable'),csvRows=detailed?new WeakMap():null;
+   const detail={scope:s,metric,totals,indices,columns:periods.length+1,current:isCurrent,signal,csvRows,groupPath:[]};
+   const raw=[total],contents=[[total[0],...total.slice(1).map(n=>fmt(n,metric))]];
+   let firstGroup;
+   for(const {row,values} of visible){
+    const label=treeWorkLabel(row,0,detail),detailGroup=detailed&&row.has_children;
+    if(detailGroup&&!firstGroup)firstGroup=label;
+    raw.push([row.name,...values.map(n=>detailGroup?null:n)]);
+    contents.push([label,...values.map(n=>detailGroup?'':fmt(n,metric))]);
+   }
+   let table;
+   const rowsForCsv=detailed?()=>Array.from(table.tBodies[0].rows).flatMap(tr=>csvRows.has(tr)?[csvRows.get(tr)]:[]):raw;
+   const caption=chartInterval(s)+(detailed?' · Работы внутри групп. Раскройте группу для детализации.':'')
+    +(metric==='average'?' · прочерк означает неполные данные или неположительное количество.':' · прочерк означает неполные данные.');
+   UI.table(root,metric,caption,['Работа / группа',...periods.map(O.displayPeriod)],contents,{
+    title:detailed?titles[metric]+' · Работы внутри групп':undefined,
+    tableClass:'chart-work-table',csvRows:rowsForCsv,csvContext:detailed?null:chartExport(s,isCurrent,'works',[metric])
+   });
+   if(detailed){
+    table=root.lastElementChild.querySelector('table');
+    Array.from(table.tBodies[0].rows).forEach((tr,i)=>{
+     csvRows.set(tr,raw[i]);
+     if(visible[i-1]?.row.has_children)tr.classList.add('chart-detail-group');
+    });
+    void firstGroup?.openTree();
+   }
+   if(rows.some(row=>row.has_children))printWorkTree(root.lastElementChild,chartInterval(s),s);
   }else if(!filteredAll){
    const visible=chartRanks.get(metric)??rows;
    const plot=plotSection($('chartsContainer'),metric,titles[metric]+' · '+chartInterval(s));
    if(!visible.length){plot.append(UI.el('p','Нет ненулевых значений по показателю за выбранный диапазон.','muted small'));continue;}
-   UI.drawChart(periods,new Set(s.organizations),metric,plot,{chart:state.chart,orientation:orientation(),
+   UI.drawChart(periods,new Set(s.organizations),metric,plot,{chart:state.chart,orientation:orientation(),continuous,
     hiddenPeriods,categories:visible.map(row=>row.key),limit:pageSize,data,
     label:key=>window.analysisSummary.itemLabel(visible.find(row=>row.key===key)),
     pointNotice:i=>incomplete(points[i])?(points[i].missing?'Неполные данные: пропусков '+points[i].missing:'В некоторых строках сумма не указана.'):''});
   }
   commitView(totals.granularity,metrics);seriesIndex=index;
   if(ranked)root.prepend(UI.el('p','До 10 работ и групп по каждому показателю. Полный список доступен в таблице.','muted small'));
-  else pager(root,index,i=>{seriesIndex=i;return renderCharts(i,true);},{size:pageSize,total:seriesTotal,count:rows.length,label:'Работы на графике',current:isCurrent});
+  else if(!continuous)pager(root,index,i=>{seriesIndex=i;return renderCharts(i,true);},{size:pageSize,total:seriesTotal,count:rows.length,label:state.chart==='table'?'Страницы таблицы':'Работы на графике',current:isCurrent});
   chartStatus(s,totals.granularity,points.length,totals.points.length,totals.points.some(incomplete),s.excludedGroupKeys?.length?excludedWorksLabel+'.':'Показаны выбранные работы.');
  }catch(error){if(isCurrent()){for(const id of ['chartsContainer','dataTable'])clear(id,'Не удалось построить аналитику. '+errorText(error));clear('chartOrgTotals');clear('chartHelp');commitView();}}
  finally{if(isCurrent())chartBusy(false);}
@@ -543,8 +573,11 @@ async function departmentCharts(base,isCurrent){
    if(raw.length>pageSize)pager(root,index,drawPage,{size:pageSize,total:raw.length,count:rows.length,label:'Страницы подразделений',current:isCurrent});
   }
   if(!filteredAll)drawPage(0);
- }else if(!filteredAll&&chosen.length>1&&value('chartSeriesLayout')==='combined')UI.drawDepartments(periods,s.organizations,chosen,data,plotSection($('chartsContainer'),'amount',O.departmentChartTitle(s.organizations.length,chosen.length)+' · '+chartInterval(s)),{orientation:orientation()});
- else if(!filteredAll)for(const metric of chosen)UI.drawChart(periods,new Set(s.organizations),metric,plotSection($('chartsContainer'),metric,titles[metric]+' · '+chartInterval(s)),{chart:state.chart,orientation:orientation(),hiddenPeriods,seriesType:'organizations',categories:s.organizations,data,pointNotice});
+ }else if(!filteredAll){
+  const continuous=window.referenceDetail?.active==='chartPanel';
+  if(chosen.length>1&&value('chartSeriesLayout')==='combined')UI.drawDepartments(periods,s.organizations,chosen,data,plotSection($('chartsContainer'),'amount',O.departmentChartTitle(s.organizations.length,chosen.length)+' · '+chartInterval(s)),{orientation:orientation(),continuous});
+  else for(const metric of chosen)UI.drawChart(periods,new Set(s.organizations),metric,plotSection($('chartsContainer'),metric,titles[metric]+' · '+chartInterval(s)),{chart:state.chart,orientation:orientation(),continuous,limit:continuous?s.organizations.length:undefined,hiddenPeriods,seriesType:'organizations',categories:s.organizations,data,pointNotice});
+ }
  const raw=organizations.map(org=>[org.org,...chosen.map(metric=>observed(org)?.[metric]??null),incomplete(org)?(org.missing?'Пропусков: '+org.missing:'Есть строки без суммы'):'Полные данные']);
  UI.table($('chartOrgTotals'),'amount',chartInterval(s),['Подразделение',...chosen.map(m=>titles[m]),'Полнота данных'],raw.map(row=>[row[0],...row.slice(1,-1).map((n,i)=>fmt(n,chosen[i])),row.at(-1)]),{title:'Итог по подразделениям за диапазон',totalRow:false,csvRows:raw,
   headerHelp:['Подразделение из выбранного списка.',...chosen.map(m=>

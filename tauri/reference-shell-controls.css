@@ -381,6 +381,9 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
 #groupAuditPanel .audit-table [data-activity=active] {color:var(--positive)}
 #groupAuditPanel .audit-table [data-activity=unknown] {color:var(--warning)}
 #groupAuditPanel .audit-tools {display:grid;gap:6px;margin:8px 0}
+#groupAuditPanel .audit-filters {display:flex;flex-wrap:wrap;align-items:end;gap:8px 12px}
+#groupAuditPanel .audit-filters label {display:grid;gap:4px;max-width:100%;font-size:var(--figma-label-size)}
+#groupAuditPanel .audit-filters select {margin:0}
 #groupAuditPanel .audit-tools [aria-pressed=true] {border-color:var(--focus);font-weight:700}
 #groupWorkspace .button.secondary,
 #groupWorkspace:has(#groupEditor[open],#catalogForm:not([hidden])) #createGroup,
