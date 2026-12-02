@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) const GROUP_PARENTS_FIELD: &str = "workGroupTreeParents";
 pub(super) const MAX_GROUPS: usize = 20_000;
-pub(super) const MAX_GROUP_WORKS: usize = 10_000;
+pub(super) const MAX_GROUP_WORKS: usize = 15_000;
 const MAX_GROUP_DEPTH: usize = 64;
 
 #[derive(Deserialize, Serialize)]

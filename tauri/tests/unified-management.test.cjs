@@ -589,11 +589,11 @@ test('audit combines status and group filters before paging, then assigns both s
  await actionByText(picker,'Группа').fire();await assigning;
  assert.deepEqual(JSON.parse(JSON.stringify(assignments)),[[7,['Работа 0','Работа 50'],'g1']]);
 });
-test('audit can select every matching page, exclude a row, and assign the filtered set once',async()=>{
+test('audit can select every matching page and assign 15 000 works after excluding an excess row',async()=>{
  const m=mount(),reads=[],assignments=[];
  m.api.unifiedGroupAuditPage=async(_request,mode,search,offset,limit)=>{
   reads.push([mode,search,offset,limit]);
-  return {rows:[{name:'Работа '+offset,group:null,active:true}],total:5870};
+  return {rows:[{name:'Работа '+offset,group:null,active:true}],total:15001};
  };
  m.api.unifiedGroupAuditAssign=async(...args)=>{assignments.push(args);return {revision:8};};
  m.snapshot(7);m.views.groups();m.nodes.groupAuditPanel.open=true;await m.nodes.groupAuditPanel.fire('toggle');await tick();
@@ -603,17 +603,19 @@ test('audit can select every matching page, exclude a row, and assign the filter
  assert.ok(list.querySelectorAll('th').some(node=>node.textContent==='Выполнения'));
  await actionByText(list,'Выбрать все').fire();
  assert.equal(check().checked,true);
+ assert.equal(actionByText(list,'Назначить группу…').disabled,true);
  assert.deepEqual(reads.at(-1),['all','Работа',0,50]);
  await list.scrollWindow.go(1);assert.equal(check().checked,true);
  check().checked=false;await check().fire('change');
  await list.scrollWindow.go(0);assert.equal(check().checked,true);
+ assert.equal(actionByText(list,'Назначить группу…').disabled,false);
  const assigning=actionByText(list,'Назначить группу…').fire();await tick();
  const picker=m.body.querySelectorAll('dialog').find(n=>n.id==='groupPickerDialog');
- assert.match(picker.querySelectorAll('p')[0].textContent,/5869/);
+ assert.match(picker.querySelectorAll('p')[0].textContent,/15000/);
  await actionByText(picker,'Группа').fire();assert.equal(assignments.length,0);
  await actionByText(picker,'Назначить группу').fire();await assigning;
  assert.equal(assignments[0][0].revision,7);
- assert.deepEqual(JSON.parse(JSON.stringify(assignments[0].slice(1))),['all','Работа',['Работа 50'],5869,'g1']);
+ assert.deepEqual(JSON.parse(JSON.stringify(assignments[0].slice(1))),['all','Работа',['Работа 50'],15000,'g1']);
  assert.equal(assignments.length,1);
 });
 test('one click selects only ungrouped works across pages and preserves the other filters',async()=>{

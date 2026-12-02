@@ -996,7 +996,7 @@ mod group_tree_file_tests {
         assert!(check(&groups).unwrap_err().contains("200000"));
         groups.truncate(1);
         groups[0]["works"].as_array_mut().unwrap().push(serde_json::json!("extra"));
-        assert!(check(&groups).unwrap_err().contains("10000"));
+        assert!(check(&groups).unwrap_err().contains("15000"));
     }
 
     #[test]

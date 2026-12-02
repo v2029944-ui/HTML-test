@@ -101,7 +101,7 @@ function init(){
  const groupPagination=el('div',null,'group-list-pagination');$('groupList').parentNode.insertBefore(groupPagination,$('groupList').nextSibling);
  const groups=pager(groupPagination,'unifiedGroup');groups.root=$('groupList');groups.kind='groups';groups.query=()=>$('groupSearch').value;
  groups.fetch=(expected,offset,query=groups.query())=>api.unifiedManagementPage(expected,U.snapshot?.work_group_hierarchy?'group_tree':'groups',query,null,offset,LIMIT);
- const maxGroupWorks=10000;
+ const maxGroupWorks=15_000,groupWorksLimit=maxGroupWorks.toLocaleString('ru-RU');
  const markedGroups=new Set(),maxGroupSelection=10000;
  let selectingGroups=false;
  const removalBar=el('div',null,'actions group-removal');
@@ -286,7 +286,7 @@ function init(){
    const names=await api.unifiedGroupMemberNames(expected,group.handle);
    if(!current())return;
    if(!Array.isArray(names)||names.length>maxGroupWorks||names.some(name=>typeof name!=='string'))
-    throw Error('Не удалось загрузить состав группы (лимит 10 000 работ).');
+    throw Error('Не удалось загрузить состав группы (лимит '+groupWorksLimit+' работ).');
    editing=group;selected=new Set(names);restoreAudit=auditPanel.open;
    showWorkMode('edit');openEditor(opener);opened=true;
    $('groupName').value=group.name;workSearch.value='';$('groupName').focus();
@@ -603,7 +603,7 @@ function init(){
   if(busy)return;
   resetEditor();
   if(editorDialog?.open){editorHeading.textContent='Создать группу';$('saveGroup').textContent='Сохранить группу';editorError.hidden=true;}
- });bind('saveGroup',guard(async expected=>{const name=$('groupName').value.trim();if(!name||selected.size>maxGroupWorks)throw Error('Введите название и выберите не более 10 000 работ.');const id=editing?.id||window.crypto.randomUUID();await mutate(expected,()=>api.unifiedGroupSave(expected,editing?.handle||null,id,name,[...selected]),'Группа сохранена.');if(editorDialog?.open)editorDialog.close();}));
+ });bind('saveGroup',guard(async expected=>{const name=$('groupName').value.trim();if(!name||selected.size>maxGroupWorks)throw Error('Введите название и выберите не более '+groupWorksLimit+' работ.');const id=editing?.id||window.crypto.randomUUID();await mutate(expected,()=>api.unifiedGroupSave(expected,editing?.handle||null,id,name,[...selected]),'Группа сохранена.');if(editorDialog?.open)editorDialog.close();}));
  bind('groupSearch',()=>load(groups),'input');bind('workSearch',()=>{if(workMode==='audit')auditSelected.clear();return load(workMode==='audit'?audit:works);},'input');
  const catalogRoot=el('div',null,'catalog-list'),catalogPanel=$('groupCatalog'),catalogControls=el('div',null,'catalog-controls');catalogRoot.id='catalogList';catalogControls.id='catalogControls';
  const catalogSearch=el('input'),searchLabel=el('label','Поиск в справочнике','catalog-field');catalogSearch.id='catalogSearch';catalogSearch.type='search';catalogSearch.placeholder='Введите название услуги';searchLabel.append(catalogSearch);catalogControls.append(searchLabel);
@@ -899,7 +899,7 @@ function init(){
    clear.dataset.needsSelection=String(!count);
    lock();
    for(const [name,check] of checks)check.checked=auditSelected.all!==auditNames.has(name);
-   status.textContent='Выбрано: '+count+(count>maxGroupWorks?' · Для назначения одной группы отберите не более 10 000 работ.':'');
+   status.textContent='Выбрано: '+count+(count>maxGroupWorks?' · Для назначения одной группы отберите не более '+groupWorksLimit+' работ.':'');
   }
   selection.append(selectAll,selectUngrouped,clear,assign,status);tools.append(selection);
   return updateSelection;
@@ -932,7 +932,7 @@ function init(){
      const add=check.checked!==auditSelected.all;
      const limit=auditSelected.all?500:maxGroupWorks;
      if(add&&auditNames.size>=limit&&!auditNames.has(row.name)){
-      updateSelection();fail(Error(auditSelected.all?'Можно исключить до 500 работ. Уточните отбор.':'Можно выбрать до 10 000 работ вручную.'));return;
+      updateSelection();fail(Error(auditSelected.all?'Можно исключить до 500 работ. Уточните отбор.':'Можно выбрать до '+groupWorksLimit+' работ вручную.'));return;
      }
      if(add)auditNames.add(row.name);else auditNames.delete(row.name);updateSelection();
     });

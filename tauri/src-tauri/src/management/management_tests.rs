@@ -59,7 +59,7 @@ fn unified_group_json_round_trips_empty_groups_and_extension_metadata() {
 fn unified_group_member_names_are_bounded_and_use_the_requested_revision() {
     let dir = tempdir().unwrap();
     let store = Storage::new(dir.path().into()).unwrap();
-    let works: Vec<_> = (0..10_000).map(|index| format!("Работа {index}")).collect();
+    let works: Vec<_> = (0..15_000).map(|index| format!("Работа {index}")).collect();
     let data = json!({"reports":[],"settings":{"orgNames":["A","B","C","D"],"catalog":[],"groups":[
         {"id":"large","name":"Large group","works":works},
         {"id":"empty","name":"Empty group","works":[]},
@@ -1326,14 +1326,14 @@ fn bulk_assignment_is_atomic_and_moves_each_exact_name_once() {
 }
 
 #[test]
-fn bulk_assignment_accepts_ten_thousand_names_and_preserves_a_full_group_on_error() {
+fn bulk_assignment_accepts_fifteen_thousand_names_and_preserves_a_full_group_on_error() {
     let dir = tempdir().unwrap();
     let store = Storage::new(dir.path().into()).unwrap();
     let original = management_data();
     let revision = management_setup(&store, &original);
     let target = store.management_group_page(revision, "", None, 50).unwrap()
         .into_iter().find(|group| group.name == "Empty").unwrap().handle;
-    let mut works: Vec<_> = (0..=10_000).map(|index| format!("Новая работа {index}")).collect();
+    let mut works: Vec<_> = (0..=15_000).map(|index| format!("Новая работа {index}")).collect();
     assert!(store.unified_assign_works(revision, &works, Some(target)).is_err());
     assert_eq!(store.revision().unwrap(), revision);
     let extra = works.pop().unwrap();

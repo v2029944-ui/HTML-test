@@ -220,7 +220,7 @@ impl Storage {
     pub fn unified_assign_works(&self, revision:i64, works:&[String], group:Option<i64>) -> Result<ManagementReceipt,String> {
         if group.is_some() {
             if !(1..=MAX_GROUP_WORKS).contains(&works.len()) {
-                return Err("Для назначения группы выберите от 1 до 10 000 работ.".into());
+                return Err(format!("Для назначения группы выберите от 1 до {MAX_GROUP_WORKS} работ."));
             }
         } else {
             batch(works.len())?;
@@ -257,7 +257,7 @@ impl SettingsEditor {
             let kept: usize = c.query_row("SELECT COUNT(*) FROM management_nodes
                 WHERE parent=?1 AND value NOT IN (SELECT work FROM unified_selected_works)", [target], |row| row.get(0)).map_err(err)?;
             if kept + count > MAX_GROUP_WORKS {
-                return Err("В группе допускается до 10 000 работ. Уточните отбор.".into());
+                return Err(format!("В группе допускается до {MAX_GROUP_WORKS} работ. Уточните отбор."));
             }
             c.execute("INSERT OR IGNORE INTO unified_touched_groups
                 SELECT g.handle FROM management_nodes g
