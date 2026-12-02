@@ -1002,7 +1002,8 @@ def check_filtered_zero_chart(page, temporary, output):
     expect(region.locator('path.chart-series').first).to_be_visible()
     expect(region.locator('svg [data-chart-tooltip*="03.01.2019"]').first).to_be_visible()
     values=compact_line_values(region)
-    assert any('000 Проверка нуля' in label and label.endswith('02.01.2019: 0') for label in values),values
+    zero=next((label.rsplit(': ',1)[1] for label in values if '000 Проверка нуля · 02.01.2019: ' in label),None)
+    assert zero is not None and float(zero.replace(',','.'))==0,values
     assert all('03.01.2019' not in label for label in values),values
     toggle.check()
     gap=chart.locator('svg text').filter(has_text='Пропуск').first
@@ -1170,7 +1171,8 @@ def check_partial_amount_charts(page, temporary, output):
     if line.get_attribute('aria-pressed')!='true':
         line.click()
     chart=page.locator('#chartsContainer')
-    region=chart.locator('.chart-plot-scroll').first
+    amount_chart=chart.locator('.metric-chart').filter(has=page.locator('h3').filter(has_text='Сумма · '))
+    region=amount_chart.locator('.chart-plot-scroll')
     expect(chart).to_have_attribute('aria-busy','false')
     expect(region.locator('path.chart-series').first).to_be_visible()
     values=compact_line_values(region)
