@@ -48,7 +48,7 @@ function savedWeeksForDay(api, revision, current) {
   return page.rows.filter(row=>row.start<=value&&value<=row.end);
  };
 }
-function openCalendar({anchor, title, initial, unit='day', allowed, variants, allLabel, allSelected=false, spanFor=period, weeksForDay, apply}){
+function openCalendar({anchor, title, initial, unit='day', allowed, variants, allLabel, allSelected=false, outsideLabel, spanFor=period, weeksForDay, apply}){
  if(!valid(initial))initial=serial(new Date());
  const dialog=make('dialog');dialog.className='period-calendar';dialog.setAttribute('aria-label',title);
  const heading=make('div',title);heading.className='cal-title';
@@ -60,6 +60,8 @@ function openCalendar({anchor, title, initial, unit='day', allowed, variants, al
  const summary=make('output');summary.setAttribute('aria-live','polite');
  const actions=make('div');actions.className='cal-actions';
  let selected=initial,view=initial,mode=unit==='year'?'years':unit==='month'?'months':'days';
+ let allowOutside=false;
+ const isAllowed=value=>allowOutside||!allowed||allowed.has(value);
  const monthName=new Intl.DateTimeFormat('ru-RU',{month:'long',timeZone:'UTC'});
  const fullDate=new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',year:'numeric',timeZone:'UTC'});
  const dateOf=v=>new Date(v+'T12:00Z');
@@ -120,7 +122,7 @@ function openCalendar({anchor, title, initial, unit='day', allowed, variants, al
   else if(!weekField.hidden&&!weekStart)summary.textContent='На эту дату приходится несколько отчётных недель.';
   if(allSelected)summary.textContent=allLabel;
   if(allButton)allButton.setAttribute('aria-pressed',String(allSelected));
-  confirm.disabled=Boolean(weekStatus||(!weekField.hidden&&!weekStart)||(!allSelected&&(!completeSpan||allowed&&!allowed.has(selected))));
+  confirm.disabled=Boolean(weekStatus||(!weekField.hidden&&!weekStart)||(!allSelected&&(!completeSpan||!isAllowed(selected))));
   for(const button of variantRow.children)button.setAttribute('aria-pressed',String(!allSelected&&button.dataset.unit===unit));
   const firstDayOffset=(dateOf(iso(y,m)).getUTCDay()+6)%7;
   const count=mode==='days'?42:12;
@@ -135,7 +137,7 @@ function openCalendar({anchor, title, initial, unit='day', allowed, variants, al
     else choose(stamp);
    });
    item.dataset.stamp=stamp;const selectable=mode==='days'||(mode==='months'&&unit==='month')||(mode==='years'&&unit==='year');
-   if(selectable&&(allowed&&!allowed.has(stamp)||unit==='week'&&!weeksForDay&&!spanFor(stamp,unit).every(valid)))item.disabled=true;
+   if(selectable&&(!isAllowed(stamp)||unit==='week'&&!weeksForDay&&!spanFor(stamp,unit).every(valid)))item.disabled=true;
    const match=!allSelected&&(mode==='days'?stamp>=lo&&stamp<=hi:mode==='months'?stamp.slice(0,7)===selected.slice(0,7):stamp.slice(0,4)===selected.slice(0,4));
    item.setAttribute('aria-pressed',String(match));if(mode==='days'){item.setAttribute('aria-label',fullDate.format(dateOf(stamp)));item.classList.toggle('adjacent',stamp.slice(0,7)!==view.slice(0,7))}
    grid.append(item);
@@ -159,10 +161,14 @@ function openCalendar({anchor, title, initial, unit='day', allowed, variants, al
   });button.dataset.unit=kind;variantRow.append(button);
  }
  const allButton=allLabel?press(allLabel,()=>{allSelected=true;draw()}):null;
- const confirm=press('Подтвердить',()=>{apply(allSelected?null:selected,unit,weekStart);dialog.close()});confirm.className='cal-confirm';
+ const outside=outsideLabel?press(outsideLabel,()=>{
+  allowOutside=!allowOutside;outside.setAttribute('aria-pressed',String(allowOutside));draw();
+ }):null;
+ outside?.setAttribute('aria-pressed','false');
+ const confirm=press('Подтвердить',()=>{apply(allSelected?null:selected,unit,weekStart,allowOutside);dialog.close()});confirm.className='cal-confirm';
  actions.append(press('Отмена',()=>dialog.close()),confirm);footer.append(summary,actions);
  const body=make('div');body.className='cal-body';body.append(weekdays,grid);
- dialog.append(heading);if(variantRow.childElementCount>1)dialog.append(variantRow);if(allButton)dialog.append(allButton);dialog.append(toolbar,body);if(weeksForDay)dialog.append(weekField);dialog.append(footer);(document.getElementById('refRoot')||document.body).append(dialog);draw();dialog.showModal();position();
+ dialog.append(heading);if(variantRow.childElementCount>1)dialog.append(variantRow);if(allButton)dialog.append(allButton);if(outside)dialog.append(outside);dialog.append(toolbar,body);if(weeksForDay)dialog.append(weekField);dialog.append(footer);(document.getElementById('refRoot')||document.body).append(dialog);draw();dialog.showModal();position();
  if(weeksForDay)void loadWeeks(spanFor(initial,unit)[0]);
  const focus=grid.querySelector('[aria-pressed=true]:not(:disabled)')||grid.querySelector('button:not(:disabled)');focus?.focus({preventScroll:true});
  window.addEventListener('resize',position);dialog.addEventListener('click',e=>{if(e.target!==dialog)return;const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close()});

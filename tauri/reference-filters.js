@@ -27,6 +27,8 @@ let orgs=new Set(),orgNames=[],allOrgs=true,allNames=true,nameRows=new Map(),nam
 let workCountTicket=0,workCountNotice='';
 let kind='week',source='daily',mode='range',rule='prev',custom=null,customEnd=null,from,to;
 let importedWeekday=1,boundsPending=false,boundsFailed=false,nameMetadata=null;
+const periodOptions=new Map();
+let dateTicket=0;
 const detailPanels=['chartPanel','structurePanel','comparison','usualPanel','regularityPanel','overviewPanel','changes'];
 function previousYear(value){
  const d=C.dateOf(value),y=d.getUTCFullYear()-1,m=d.getUTCMonth();
@@ -34,6 +36,23 @@ function previousYear(value){
 }
 function filterPeriod(value,unit=kind){return C.period(value,unit,source==='imported'?importedWeekday:1);}
 function importedBound(value){return filterPeriod(value)[0];}
+function reportBounds(options){
+ if(!C.valid(options?.min)||!C.valid(options.max))return null;
+ const weekly=source==='imported'&&kind==='week';
+ const lo=weekly?options.min:filterPeriod(options.min)[0];
+ const end=filterPeriod(options.max)[1];
+ const hi=weekly?C.day(options.max,6):end||filterPeriod(C.day(options.max,-7))[1];
+ return validRange(lo,hi)?{lo,hi}:null;
+}
+function readPeriodOptions(snap,type){
+ if(periodOptions.has(type))return periodOptions.get(type);
+ const entry={request:UI.api.unifiedPeriodOptions(snap.revision,type,null,null,1)};
+ periodOptions.set(type,entry);
+ void entry.request.then(options=>{entry.options=options;},()=>{
+  if(periodOptions.get(type)===entry)periodOptions.delete(type);
+ });
+ return entry;
+}
 function baseRange(){
  const n=size(from,to);
  if(rule==='custom'&&custom&&customEnd)return [custom,customEnd];
@@ -75,17 +94,35 @@ function shift(direction){
   const delta=direction*((b.getUTCFullYear()-a.getUTCFullYear())*12+b.getUTCMonth()-a.getUTCMonth()+1);
   lo=C.dateAt(a.getUTCFullYear(),a.getUTCMonth()+delta);hi=C.dateAt(b.getUTCFullYear(),b.getUTCMonth()+delta);
  }else{const delta=direction*size(from,to);lo=C.day(from,delta);hi=C.day(to,delta);}
+ const bounds=reportBounds(periodOptions.get(source==='daily'?'day':kind)?.options);
+ if(bounds&&(!validRange(lo,hi)||filterPeriod(lo)[0]<bounds.lo||filterPeriod(hi)[1]>bounds.hi)){
+  UI.notice('Достигнута граница загруженных отчётов.',true);return;
+ }
  if(C.valid(lo)&&C.valid(hi)&&dates(lo,hi)){userDates=true;stage();}
 }
-function chooseDate(target,anchor){
+async function chooseDate(target,anchor){
  if(!snapshot||boundsPending||boundsFailed)return;
- const opened=snapshot,openedDraft=draftStart,openedKind=kind,openedSource=source,weekly=source==='imported'&&kind==='week';
- const weeksForDay=weekly?C.savedWeeksForDay(UI.api,opened.revision,()=>snapshot===opened&&source===openedSource&&kind===openedKind):undefined;
+ const mine=++dateTicket,opened=snapshot,openedDraft=draftStart,openedKind=kind,openedMode=mode,openedSource=source;
+ const weekly=source==='imported'&&kind==='week';
+ const currentFilters=()=>mine===dateTicket&&snapshot===opened&&draftStart===openedDraft&&kind===openedKind&&mode===openedMode&&source===openedSource&&!boundsPending&&!boundsFailed;
+ const entry=readPeriodOptions(opened,source==='daily'?'day':kind);
+ let options=entry.options;
+ try{if(!options)options=await entry.request;}catch(error){
+  if(currentFilters())UI.notice('Не удалось прочитать периоды. '+(window.analizUserError?.(error)||error.message),true);
+  return;
+ }
+ if(!currentFilters())return;
+ const bounds=reportBounds(options);
+ const weeksForDay=weekly?C.savedWeeksForDay(UI.api,opened.revision,currentFilters):undefined;
  const [baseStart,baseEnd]=baseRange();
- const current=(target==='base'?baseStart:target==='baseEnd'?baseEnd:target==='end'?to:from)||from;
+ const selected=(target==='base'?baseStart:target==='baseEnd'?baseEnd:target==='end'?to:from)||from;
+ const current=bounds?(selected<bounds.lo?bounds.lo:selected>bounds.hi?bounds.hi:selected):selected;
+ const inBounds=value=>!bounds||value>=bounds.lo&&value<=bounds.hi;
  const weekday=C.valid(baseStart)?C.dateOf(baseStart).getUTCDay():importedWeekday;
- C.open({anchor,title:target==='base'?'Начало базового периода':target==='baseEnd'?'Конец базового периода':mode==='single'?'Период':target==='start'?'Начало диапазона':'Конец диапазона',unit:kind,initial:current,spanFor:(target==='base'||target==='baseEnd')&&weekly?(v,k)=>C.period(v,k,weekday):filterPeriod,weeksForDay,apply(value,unit,weekStart){
-  if(snapshot!==opened||draftStart!==openedDraft||kind!==openedKind||source!==openedSource||boundsPending||boundsFailed){UI.notice('Периоды изменились. Откройте календарь повторно.',true);return;}
+ C.open({anchor,title:target==='base'?'Начало базового периода':target==='baseEnd'?'Конец базового периода':mode==='single'?'Период':target==='start'?'Начало диапазона':'Конец диапазона',unit:kind,initial:current,allowed:{has:inBounds},outsideLabel:bounds?'Показать даты без отчётов':null,spanFor:(target==='base'||target==='baseEnd')&&weekly?(v,k)=>C.period(v,k,weekday):filterPeriod,weeksForDay,apply(value,unit,weekStart,allowOutside){
+  if(!currentFilters()){UI.notice('Периоды изменились. Откройте календарь повторно.',true);return;}
+  const canSelect=date=>C.valid(date)&&(allowOutside||inBounds(date));
+  if(!canSelect(value))return;
   if(weekly){
    if(target==='base'){rule='custom';custom=weekStart||C.period(value,'week',C.dateOf(current).getUTCDay())[0];customEnd=null;stage();return;}
    if(target==='baseEnd'){
@@ -108,7 +145,14 @@ function chooseDate(target,anchor){
    const start=baseRange()[0],end=filterPeriod(value)[1];
    if(!validRange(start,end)){UI.notice('Укажите начало базы и выберите конец не раньше него.',true);return;}
    rule='custom';custom=start;customEnd=end;
-  }else {userDates=true;if(target==='end')dates(value<from?value:from,value);else dates(value,value>to?value:to);}
+  }else {
+   const changedSource=draftStart&&(source!==draftStart.source||source==='imported'&&kind!==draftStart.kind);
+   const first=changedSource&&!userDates&&!canSelect(from)?value:from;
+   const last=changedSource&&!userDates&&!canSelect(to)?value:to;
+   userDates=true;
+   if(target==='end')dates(value<first?value:first,value);
+   else dates(value,value>last?value:last);
+  }
   stage();
  }});
 }
@@ -518,8 +562,9 @@ async function readBounds(snap){
    Promise.resolve(request).catch(()=>{if(nameMetadata===cached)nameMetadata=null;});
   }
   const metadata=nameMetadata.request;
-  const [last,selected,names]=await Promise.all([daily,reportType==='day'?daily:UI.api.unifiedPeriodOptions(snap.revision,reportType,null,null,1),metadata]);
+  const [last,selected,names]=await Promise.all([daily,reportType==='day'?daily:readPeriodOptions(snap,reportType).request,metadata]);
   if(mine!==lastTicket||UI.revision!==snap.revision)return;
+  periodOptions.set('day',{options:last});
   latestDay=last.max;latestType=selected.max;nameCount=names.total_rows;
   workCounts=names.work_counts||null;workCountNotice='';
   if(selectedKeys.length){
@@ -532,7 +577,7 @@ async function readBounds(snap){
   if(selection!==JSON.stringify(allNames?[]:[...nameRows.keys()]))refreshWorkCount();
   if(!userDates){
    if(source==='imported'&&kind==='week')importedWeekday=latestType?C.dateOf(latestType).getUTCDay():1;
-   dates(latestType||today());
+   if(!dates(latestType||today()))dates(reportBounds(selected)?.hi||today());
   }
   boundsFailed=false;setBoundsPending(false);return publish();
  }catch(error){
@@ -561,6 +606,8 @@ function setBoundsPending(busy){
 }
 function configure(snap){
  discardDraft();
+ ++dateTicket;
+ periodOptions.clear();
  ++lastTicket;++workCountTicket;nameMetadata=null;workCounts=null;workCountNotice='';boundsFailed=false;
  if(!snap){snapshot=null;revision=null;scope=null;setBoundsPending(false);window.referenceResults.refresh(null);return;}
  // A new shared generation can keep the same catalog. A different database can
