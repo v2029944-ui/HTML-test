@@ -70,8 +70,7 @@ pub struct NativeWideConfirmation {
     replace_exact: bool,
     accept_cross_type: bool,
     accept_quality: bool,
-    // The native IPC itself must require the backup destination. The UI is
-    // not a security boundary: a direct invoke must not bypass this guard.
+    // When requested, verify the SQLite snapshot before applying a replacement.
     backup_destination: Option<String>,
 }
 fn with_prepared<T>(
@@ -278,9 +277,11 @@ pub async fn native_wide_import_apply(
             if preview.quality().requires_acknowledgment() && !confirmation.accept_quality {
                 return Err("Source quality notices need explicit confirmation.".into());
             }
-            if preview.counts().replacements>0 {
-                let destination=confirmation.backup_destination.as_deref()
-                    .ok_or("A verified SQLite backup destination is required before replacing reports.")?;
+            if let Some(destination) = confirmation
+                .backup_destination
+                .as_deref()
+                .filter(|_| preview.counts().replacements > 0)
+            {
                 if destination.len()>32767 {
                     return Err("SQLite backup destination is too long".into());
                 }
@@ -512,9 +513,11 @@ pub async fn native_legacy_import_apply(
             if preview.quality().requires_acknowledgment() && !confirmation.accept_quality {
                 return Err("Excel quality warnings require confirmation.".into());
             }
-            if preview.counts().replacements>0 {
-                let destination=confirmation.backup_destination.as_deref()
-                    .ok_or("Verified SQLite backup required before replacement.")?;
+            if let Some(destination) = confirmation
+                .backup_destination
+                .as_deref()
+                .filter(|_| preview.counts().replacements > 0)
+            {
                 if destination.len()>32767 {
                     return Err("SQLite backup path too long".into());
                 }

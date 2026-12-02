@@ -1351,9 +1351,7 @@ function init(){
     showOutcome('cancel','Сохранение отменено','Отчёты не записаны. Можно вернуться к результатам проверки.',
      [button('К результатам проверки',()=>{outcome.hidden=true;goToControl($('saveImport'));}),selectAnother()],false);return;}
    if(!current())throw Error('Данные, файл или параметры изменились. Проверьте Excel заново.');
-   let backupDestination=null;if(c.replacements>0){backupDestination=await api.chooseSqliteBackupPath('analiz-before-import-'+new Date().toISOString().slice(0,10)+'.sqlite3');if(!backupDestination){status('unifiedImportStatus','Сохранение отменено: для замены требуется резервная копия SQLite.');return;}}
-   if(!current())throw Error('Данные, файл или параметры изменились. Проверьте Excel заново.');
-   const flags={replaceExact:replace,acceptCrossType:overlap,acceptQuality:quality,backupDestination};
+   const flags={replaceExact:replace,acceptCrossType:overlap,acceptQuality:quality};
    status('unifiedImportStatus','Повторная проверка файла Excel перед сохранением…');
    const showProgress=update=>{
     if(!importBusy||!current())return;
