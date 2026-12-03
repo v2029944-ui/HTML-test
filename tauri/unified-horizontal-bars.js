@@ -20,11 +20,13 @@ function chartPager(plot,key,options){
  window.sqlRowScroll.attach(host,{...options,footer:host,controlsOnly:true});
 }
 const periodCursorControls=new WeakMap(),compactLineLayouts=new WeakMap();
-function periodCursor(svg,{left,step,top,bottom,periodCount,labelAt,noticeAt,rowsAt,points,seriesColor,describe}){
- if(points)compactLineLayouts.set(svg,{left,step,periodCount});
+function periodCursor(svg,{left,step,top,bottom,periodCount,labelAt,noticeAt,rowsAt,points,bars,seriesColor,describe}){
+ if(points&&!bars)compactLineLayouts.set(svg,{left,step,periodCount});
  svg.setAttribute('data-period-cursor','');
  const guide=make('line',{class:'chart-period-guide',y1:top,y2:bottom,visibility:'hidden','aria-hidden':'true'});
- const marker=points?.length?make('circle',{class:'chart-line-cursor',r:4,visibility:'hidden',tabindex:-1,'pointer-events':'none'}):null;
+ const marker=points?.length?make(bars?'rect':'circle',{
+  ...(bars?{class:'chart-bar-cursor'}:{class:'chart-line-cursor',r:4}),visibility:'hidden',tabindex:-1,'pointer-events':'none'
+ }):null;
  svg.append(guide);
  if(marker)svg.append(marker);
  periodCursorControls.set(svg,{keyboard:Boolean(marker),mount(root,wrap,notices){
@@ -92,7 +94,11 @@ function periodCursor(svg,{left,step,top,bottom,periodCount,labelAt,noticeAt,row
    event.preventDefault();
    if(next<notices.length){notices[next].focus();return;}
    selected=next;keyboardPoint=points[next-notices.length];pointer=null;
-   marker.setAttribute('cx',keyboardPoint.x);marker.setAttribute('cy',keyboardPoint.y);
+   if(bars){
+    for(const attribute of ['x','y','width','height'])marker.setAttribute(attribute,keyboardPoint[attribute]);
+   }else{
+    marker.setAttribute('cx',keyboardPoint.x);marker.setAttribute('cy',keyboardPoint.y);
+   }
    marker.setAttribute('fill',seriesColor(keyboardPoint.name));marker.setAttribute('visibility','visible');
    marker.setAttribute('aria-label',describe(keyboardPoint));
    marker.focus({preventScroll:true});marker.scrollIntoView({block:'nearest',inline:'nearest'});schedule();
