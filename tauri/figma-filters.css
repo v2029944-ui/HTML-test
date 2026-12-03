@@ -202,7 +202,8 @@
 
   #refRoot #sheet:has(.filter-list-dialog) {
     width:min(620px,calc((100vw - 16px) / var(--desktop-ui-scale,1)));
-    max-height:calc((100dvh - 16px) / var(--desktop-ui-scale,1));
+    /* The modal's containing block accounts for inherited CSS zoom. */
+    max-height:calc(100% - 16px / var(--desktop-ui-scale,1));
     padding:clamp(12px,2vw,24px);border:1px solid var(--border);border-radius:10px;
   }
   #refRoot #sheet:has([data-sql-scroll-host="reference-work-options"]) {width:min(650px,calc((100vw - 16px) / var(--desktop-ui-scale,1)))}

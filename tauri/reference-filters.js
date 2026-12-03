@@ -187,7 +187,7 @@ function paint(lo,hi){
  one('[data-measure]').value=metric;one('#referenceSource').value=source;one('#referenceSource option[value=imported]').disabled=kind==='year';
  one('[data-pick=orgs]').textContent=orgs.size===1?[...orgs][0]:allOrgs&&orgs.size?'Все ('+orgs.size+')':'Выбрано '+orgs.size+' из '+orgNames.length;
  const workFilter=one('[data-pick=works]');
- const stagedWorks=draftStart&&(nameRows!==draftStart.nameRows||excludedGroups!==draftStart.excludedGroups);
+ const stagedWorks=draftStart&&!sameWorkSelection(draftStart);
  const allLabel=excludedGroups.size?excludedLabel(excludedGroups):'Все работы и группы';
  workFilter.textContent=stagedWorks?(allNames?allLabel:'Выбрано позиций: '+nameRows.size):workCountNotice||(workCounts
   ? window.analysisSummary.workSelectionText({selected:allNames&&!excludedGroups.size?workCounts.total:workCounts.selected,total:workCounts.total})
@@ -199,7 +199,7 @@ function paint(lo,hi){
  if(allNames)summary.push(excludedGroups.size?'В аналитике исключено групп: '+excludedGroups.size:'Все работы');
  if(source!=='daily')summary.push({day:'Дневные отчёты',week:'Недельные отчёты',month:'Месячные отчёты'}[kind]);
  if(metric==='count')summary.push('количество');
- if(!allNames)summary.push('в аналитике: '+(nameRows.size===1?window.analysisSummary.workLabel([...nameRows.values()][0].name):'выбрано позиций '+nameRows.size));
+ if(!allNames)summary.push('в аналитике: '+(nameRows.size===1?[...nameRows.values()][0].name:'выбрано позиций '+nameRows.size));
  one('.filter-summary').textContent='Сравнение: '+(hasBase?rangeCaption(lo,hi,!sameYear):'период не выбран')+'\u00a0·\u00a0'+summary.join(', ');
  const note=one('.period-length-note');note.hidden=!hasBase||size(lo,hi)===size(from,to);note.textContent=note.hidden?'':'Интервалы разной длительности. Сравниваются итоги за каждый интервал.';
 }
@@ -215,6 +215,12 @@ function syncDetails(){
 let draftStart=null,draftReset=false;
 function filterState(){
  return {kind,source,mode,rule,custom,customEnd,from,to,userDates,importedWeekday,metric,orgs,allOrgs,allNames,nameRows,excludedGroups,chartGroupDetails};
+}
+function sameKeys(first,second){
+ return first===second||first.size===second.size&&[...first.keys()].every(key=>second.has(key));
+}
+function sameWorkSelection(previous){
+ return allNames===previous.allNames&&sameKeys(nameRows,previous.nameRows)&&sameKeys(excludedGroups,previous.excludedGroups);
 }
 function periodIssue(baseFrom,baseTo){
  if(!validRange(from,to)||!validRange(baseFrom,baseTo))return 'Период за пределами поддерживаемого календаря.';
@@ -235,12 +241,15 @@ function stage(){
   return;
  }
  paint(lo,hi);
- const current=filterState();
+ const unchanged=Object.entries(filterState()).every(([key,value])=>{
+  const previous=draftStart[key];
+  return value instanceof Map||value instanceof Set?sameKeys(value,previous):value===previous;
+ });
  apply.disabled=boundsPending||!snapshot||boundsFailed&&source===draftStart.source||
-  !draftReset&&Object.keys(draftStart).every(key=>draftStart[key]===current[key]);
+  !draftReset&&unchanged;
  const status=one('[data-filter-draft-status]');
  status.hidden=apply.disabled;
- status.textContent=apply.disabled?'':'Изменения не применены'+(orgs!==draftStart.orgs&&orgs.size&&orgs.size<=3?' · '+[...orgs].join(', '):'');
+ status.textContent=apply.disabled?'':'Нажмите «Применить», чтобы обновить результаты'+(!sameKeys(orgs,draftStart.orgs)&&orgs.size&&orgs.size<=3?' · '+[...orgs].join(', '):'');
 }
 function discardDraft(){
  if(!draftStart)return;
@@ -253,7 +262,7 @@ function applyDraft(){
  if(!draftStart||one('[data-apply-filters]').disabled)return;
  const reload=source!==draftStart.source||source==='imported'&&kind!==draftStart.kind;
  if(draftReset)window.referenceResults.resetSelection?.();
- const worksChanged=nameRows!==draftStart.nameRows||excludedGroups!==draftStart.excludedGroups;
+ const worksChanged=!sameWorkSelection(draftStart);
  draftStart=null;draftReset=false;
  one('[data-filter-draft-status]').hidden=true;
  if(!reload&&worksChanged)refreshWorkCount();
@@ -383,7 +392,7 @@ function chooseOrgs(anchor){
  query.oninput=draw;const apply=button('Применить',()=>{if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}close(box);setOrganizations([...selected],true);});window.referenceDesktop.setDialogApply(apply);draw();if(!query.hidden)query.focus();
 }
 function chooseWorks(anchor){
- const {box,query,actions,list,count,pages}=listShell('Работы и группы',anchor,'Для подробной аналитики. В сводке учитываются все работы.');
+ const {box,query,actions,list,count,pages}=listShell('Работы и группы',anchor,'Выбор применяется к подробной аналитике и итогам по выборке в сводке.');
  query.placeholder='Найти работу';query.setAttribute('aria-label',query.placeholder);list.dataset.sqlScrollHost='reference-work-options';
  const opened=snapshot,selected=new Map(nameRows),exclusions=new Map(excludedGroups);
  let tableRows=null;
@@ -444,7 +453,7 @@ function chooseWorks(anchor){
   updateSelection();
  });
  actions.append(all,clear);
- const apply=button('Применить',()=>{
+ const apply=button(draftStart?'Готово':'Применить',()=>{
   if(!opened||opened!==snapshot){UI.notice('Данные изменились. Откройте выбор повторно.',true);close(box);return;}
   if(tableRows)chartGroupDetails=tableRows.value==='details';
   close(box);updateWorks(everything,selected,exclusions,false,true);
@@ -518,7 +527,7 @@ function chooseWorks(anchor){
    }
    const line=row.has_children?make('div'):host;
    if(row.has_children){line.className='work-picker-row';host.append(line);}
-   const input=checkbox(line,window.analysisSummary.itemLabel(row),false,field=>{
+   const input=checkbox(line,window.analysisSummary.itemLabel(row,true),false,field=>{
     if(!current())return;
     selectionProblem.hidden=true;
     if(everything&&group){

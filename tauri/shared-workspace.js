@@ -130,16 +130,20 @@
   async function check(manual) {
     if (busy) return;
     if (window.tauriOperations?.updating) { schedule(); return; }
+    const previous = state;
     busy = true;
     let error = '';
     try {
       let result;
       try { result = await raw('shared_workspace_sync'); }
       catch (failure) {
-        if (state?.mode !== 'shared') throw failure;
+        if (state !== previous) return;
+        if (previous?.mode !== 'shared') throw failure;
         // Preserve the configured folder on transport failure and block stale reads/writes.
-        result = {...state, available: false, error: statusMessage(failure)};
+        result = {...previous, available: false, error: statusMessage(failure)};
       }
+      // A typed workspace change can refresh status while this IPC is pending.
+      if (state !== previous) return;
       await apply(result, manual && !window.unifiedUI.snapshot);
     } catch (failure) {
       error = statusMessage(failure);
@@ -284,11 +288,12 @@
     const list=node('personalTransferList');
     const page=transfer?.preview;
     const hasPage=Boolean(page);
+    const pageChanged=renderedTransferPage!==page;
     allButton.hidden=!hasPage;
     applyButton.hidden=!hasPage;
     pager.hidden=!hasPage||page.totalReports<=page.pageSize;
     pager.inert=!available;
-    if (renderedTransferPage!==page) {
+    if (pageChanged) {
       renderedTransferPage=page;
       if (pager.hidden) window.sqlRowScroll.reset(list);
       else window.sqlRowScroll.attach(list,{
@@ -299,7 +304,7 @@
     if(!hasPage){
       applyButton.disabled=true;
       summary.textContent='';
-      list.replaceChildren?.();
+      if(pageChanged)list.replaceChildren?.();
       return;
     }
     const availableRows=page.rows.filter(row=>row.status==='ready');
@@ -307,33 +312,41 @@
     const newRows=availableRows.filter(row=>!selectedTransferIds.has(row.id)).length;
     allButton.textContent=remaining>0&&newRows>remaining?'Выбрать новых на странице: '+remaining:
       transfer.period&&page.totalReports<=page.pageSize?'Выбрать новые за период':'Выбрать новые на странице';
-    summary.textContent=(toPersonal?'Общая база: ':'Личная база: ')+page.totalReports+' отчётов · новых на этой странице: '+
+    const summaryText=(toPersonal?'Общая база: ':'Личная база: ')+page.totalReports+' отчётов · новых на этой странице: '+
       availableRows.length+' · выбрано: '+selectedTransferIds.size+' из '+transferBatchLimit+' за один перенос.'+
       (page.organizationWarning?' '+page.organizationWarning:'');
+    if(summary.textContent!==summaryText)summary.textContent=summaryText;
     applyButton.disabled=!available||!selectedTransferIds.size;
     allButton.disabled=!available||!newRows||remaining===0;
     if(!list?.replaceChildren||typeof document.createElement!=='function')return;
-    list.replaceChildren();
-    for(const entry of page.rows){
-      const label=document.createElement('label');
-      label.className='personal-transfer-row'+(entry.status!=='ready'?' personal-transfer-conflict':'');
-      const cb=document.createElement('input');
-      cb.type='checkbox';cb.disabled=!available||entry.status!=='ready'||(!selectedTransferIds.has(entry.id)&&remaining===0);
+    // Selection and background sync update the current controls in place so
+    // keyboard focus stays on the report until the preview page changes.
+    if(pageChanged){
+      list.replaceChildren(...page.rows.map(entry=>{
+        const label=document.createElement('label');
+        label.className='personal-transfer-row'+(entry.status!=='ready'?' personal-transfer-conflict':'');
+        const cb=document.createElement('input');
+        cb.type='checkbox';
+        cb.addEventListener('change',()=>{
+          if(cb.checked){if(selectedTransferIds.size>=transferBatchLimit){cb.checked=false;return;}selectedTransferIds.add(entry.id);}
+          else selectedTransferIds.delete(entry.id);
+          renderTransfer();
+        });
+        const text=document.createElement('span');
+        text.textContent=[entry.reportType,entry.start===entry.end?entry.start:entry.start+' — '+entry.end,
+          entry.sourceName||'Импортированный отчёт',
+          entry.status==='conflict'?'Конфликт идентификатора или периода — перенос недоступен':
+          entry.status==='organization_conflict'?'Подразделение отсутствует в '+(toPersonal?'личной':'общей')+' базе — перенос недоступен':
+          entry.status==='duplicate'?'Уже есть в '+(toPersonal?'личной':'общей')+' базе — перенос не требуется':'Можно перенести'].join(' · ');
+        label.title=entry.id;
+        label.append(cb,text);
+        return label;
+      }));
+    }
+    for(const [index,entry] of page.rows.entries()){
+      const cb=list.children[index].children[0];
       cb.checked=selectedTransferIds.has(entry.id);
-      cb.addEventListener('change',()=>{
-        if(cb.checked){if(selectedTransferIds.size>=transferBatchLimit){cb.checked=false;return;}selectedTransferIds.add(entry.id);}
-        else selectedTransferIds.delete(entry.id);
-        renderTransfer();
-      });
-      const text=document.createElement('span');
-      text.textContent=[entry.reportType,entry.start===entry.end?entry.start:entry.start+' — '+entry.end,
-        entry.sourceName||'Импортированный отчёт',
-        entry.status==='conflict'?'Конфликт идентификатора или периода — перенос недоступен':
-        entry.status==='organization_conflict'?'Подразделение отсутствует в '+(toPersonal?'личной':'общей')+' базе — перенос недоступен':
-        entry.status==='duplicate'?'Уже есть в '+(toPersonal?'личной':'общей')+' базе — перенос не требуется':'Можно перенести'].join(' · ');
-      label.title=entry.id;
-      label.append(cb,text);
-      list.append(label);
+      cb.disabled=!available||entry.status!=='ready'||(!cb.checked&&remaining===0);
     }
   }
 

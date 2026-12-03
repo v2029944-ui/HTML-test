@@ -162,7 +162,7 @@
     padding: var(--figma-filter-inset) var(--figma-panel-inset) !important;
     align-items: stretch;
   }
-  #refRoot #s1 :is(.insight-card,.data-card) h2 {
+  #refRoot #s1 :is(.insight-card,.data-card,#selectedWorkSummary) h2 {
     margin: 0;
     color: var(--text);
     font-size: var(--figma-heading-size) !important;

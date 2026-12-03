@@ -5,11 +5,10 @@
   let current = null;
   function read(api, scope, includeWorkLeaders=false) {
     const {revision,type,source,displayType,from,to,baseFrom,baseTo,organizations} = scope;
+    // Both summaries query all works, so group changes can reuse an in-flight read.
     const key = JSON.stringify([window.sharedWorkspace?.state?.workspace_token, revision, source, type, displayType,
-      from, to, baseFrom, baseTo, organizations, scope.allNames, scope.selectedNames, scope.selectedKeys, scope.excludedGroupKeys]);
+      from, to, baseFrom, baseTo, organizations]);
     if (current?.key === key && (!includeWorkLeaders || current.includeWorkLeaders)) return current.result;
-    // These two dashboards both show totals over all works. The work selection
-    // is still part of the identity so different filter actions cannot share a pending result.
     if (current?.key !== key) {
       current?.control.abort();
       current = {key, control:new AbortController(), pending:0};
@@ -32,7 +31,9 @@
    return {value:signed,label:(delta>0?'▲ ':'▼ ')+signed,direction:delta>0?'up':'down'};
   }
   function workLabel(name) { const text = String(name).trimEnd(); return text.replace(/,$/, '').trimEnd() || text; }
-  function itemLabel(row) { return workLabel(row.name) + (row.kind === 'group' ? ' (группа)' : ''); }
+  function itemLabel(row, exactName=false) {
+    return (exactName ? row.name : workLabel(row.name)) + (row.kind === 'group' ? ' (группа)' : '');
+  }
   function topLevelWorkRows(rows) {
     const keys = new Set(rows.map(row => row.key));
     return rows.filter(row => !row.ancestor_keys?.some(key => keys.has(key)));

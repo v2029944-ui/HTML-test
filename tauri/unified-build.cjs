@@ -187,7 +187,7 @@ ${verticalStart}`,`    return;
  // Never allow a paged UI to reach an old whole-database writer by accident.
  script+='\nmain=wire=loadData=saveSettings=storeReports=storeAllData=saveImport=saveGroup=moveWork=saveOrganizations=importGroupFile=importBackupFile=()=>{throw Error("Полная загрузка истории и старые обработчики отключены.");};\n';
  script+='notice=(message,error)=>window.showDesktopNotice(message,error);\n';
- script+='window.unifiedOriginal=Object.freeze({state,$,el:elem,notice,fmt:formatMetric,fmtNumber,averageQuantityReason,chartNiceScale,chartTickLabel,drawChart,drawDepartments:drawDepartmentMultiChart,makeTable,tableCsvButton,initTheme,initChartTooltip,redrawCharts,renderMultiFilter,periodEnd,shiftPeriod,displayDay,displayPeriod,metricTitle,departmentChartTitle,chartRenders});\n';
+ script+='window.unifiedOriginal=Object.freeze({state,$,el:elem,notice,fmt:formatMetric,fmtNumber,averageQuantityReason,chartNiceScale,chartTickLabel,drawChart,drawDepartments:drawDepartmentMultiChart,makeTable,tableCsvButton,renderPeriodTables,initTheme,initChartTooltip,redrawCharts,renderMultiFilter,periodEnd,shiftPeriod,displayDay,displayPeriod,metricTitle,departmentChartTitle,chartRenders});\n';
  let html=source.replace(/<script>[\s\S]*?<\/script>/g,'');
  const historyControls=[
   ['usualWindow','Окон для среднего','Длина каждого окна равна анализируемому диапазону.'],
@@ -391,7 +391,7 @@ ${verticalStart}`,`    return;
   html=html.slice(0,start)+section+html.slice(end);
  }
 
- html=html.replace('</head>','<meta name="analiz-unified-sql" content="true"><link rel="stylesheet" href="tauri-app-status.css"><link rel="stylesheet" href="tauri-unified.css"><link rel="stylesheet" href="tauri-sql-row-scroll.css">'+headScripts.map(name=>'<script src="tauri-'+name+'.js"></script>').join('')+'</head>');
+ html=html.replace('</head>','<meta name="analiz-unified-sql" content="true"><link rel="stylesheet" href="tauri-app-status.css"><link rel="stylesheet" href="tauri-unified.css"><link rel="stylesheet" href="tauri-sql-row-scroll.css">'+headScripts.map(name=>'<script defer src="tauri-'+name+'.js"></script>').join('')+'</head>');
  // Derive option samples from the same theme tokens as the analytical charts.
  const paletteCss=Array.from(source.matchAll(/:root\[data-palette="([^"]+)"\]\[data-theme="([^"]+)"\]\{([^}]+)\}/g),([,palette,theme,tokens])=>{
   const colors=[0,1,2].map(i=>'--sample-'+i+':'+tokens.match(new RegExp('--plot-'+i+':(#[0-9a-f]+);','i'))[1]);
@@ -460,7 +460,7 @@ ${verticalStart}`,`    return;
  html=html.replace('</head>','<style>#refRoot[hidden],#startupStatus[hidden]{display:none!important}</style></head>');
  html=html.replace('</head>',referenceStyles.map(name=>'<link rel="stylesheet" href="tauri-'+name+'.css">').join('')+'</head>');
 
- html=html.replace('</body>',bodyScripts.map(name=>'<script src="tauri-'+name+'.js"></script>').join('\n')+'\n</body>');
+ html=html.replace('</body>',bodyScripts.map(name=>'<script defer src="tauri-'+name+'.js"></script>').join('\n')+'\n</body>');
  const fonts=new Map();
  let fontIndex=0;
  html=html.replace(/<style>[\s\S]*?<\/style>/g,css=>css.replace(/data:font\/woff2;base64,([A-Za-z0-9+/=]+)/g,(_uri,encoded)=>{

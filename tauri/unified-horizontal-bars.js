@@ -120,8 +120,11 @@ function chartPlot(root,svg,className='chart-plot-scroll',left=0,top=0){
   wrap.style.scrollPaddingLeft=left+'px';
   if(top)wrap.style.scrollPaddingTop=top+'px';
   wrap.addEventListener('scroll',()=>{
-   if(svg.clientWidth)leftAxis.setAttribute('transform','translate('+wrap.scrollLeft*width/svg.clientWidth+' 0)');
-   if(topAxis&&svg.clientHeight)topAxis.setAttribute('transform','translate(0 '+wrap.scrollTop*height/svg.clientHeight+')');
+   const clientWidth=svg.clientWidth,clientHeight=topAxis?svg.clientHeight:0;
+   const x=clientWidth?wrap.scrollLeft*width/clientWidth:0;
+   const y=clientHeight?wrap.scrollTop*height/clientHeight:0;
+   if(clientWidth)leftAxis.setAttribute('transform','translate('+x+' 0)');
+   if(clientHeight)topAxis.setAttribute('transform','translate(0 '+y+')');
   },{passive:true});
  }
  wrap.append(svg);root.append(wrap);

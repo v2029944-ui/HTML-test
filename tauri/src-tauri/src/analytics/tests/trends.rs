@@ -683,6 +683,42 @@ fn work_tree_timeline_rolls_up_descendant_works_once_and_can_open_an_individual_
 }
 
 #[test]
+fn work_tree_trend_csv_distinguishes_a_root_group_from_its_namesake() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Storage::new(dir.path().join("data")).unwrap();
+    let day = "2024-02-29";
+    let data = json!({
+        "reports":[{"id":"report","type":"day","start":day,"end":day,"organizations":["A"],"rows":[
+            {"organization":"A","work":"Ремонт","count":2,"amount":20},
+            {"organization":"A","work":"Монтаж","count":5,"amount":50}
+        ]}],
+        "settings":{"orgNames":["A","B","C","D"],"catalog":[],"groups":[
+            {"id":"head","name":"Ремонт","works":[]},
+            {"id":"child","name":"Участок","works":["Монтаж"]}
+        ],"workGroupTreeParents":[{"child":"child","parent":"head"}]}
+    });
+    let revision = prepare(&store, &data);
+    let scope = scope(&store, revision, "day", &["A"], None);
+    let range = query(day, day);
+    let options = TrendCsvOptions {
+        table: TrendTable::Works, metrics: vec![TrendMetric::Amount],
+        hide_empty: false, match_chart: false,
+    };
+    let path = dir.path().join("trend.csv");
+    store.reference_trend_csv(revision, &scope, &range, Some("day"), &options, &path).unwrap();
+    let csv = std::fs::read_to_string(path).unwrap();
+    for line in [
+        r#""Итого по выбранным работам";"70""#,
+        r#""Ремонт (группа)";"50""#,
+        r#""  ↳ Участок";"50""#,
+        r#""    ↳ Монтаж";"50""#,
+        r#""Ремонт (работа)";"20""#,
+    ] {
+        assert!(csv.lines().any(|row| row == line), "Missing {line} in {csv}");
+    }
+}
+
+#[test]
 fn work_tree_exact_name_keeps_group_and_excludes_unrelated_namesake() {
     let dir = tempfile::tempdir().unwrap();
     let store = Storage::new(dir.path().to_owned()).unwrap();

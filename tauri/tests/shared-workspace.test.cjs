@@ -204,6 +204,20 @@ test('reviewed personal reports migrate only selected new rows and preserve conf
  assert.match(f.node('personalTransferResult').textContent,/резервная копия/i);
  assert.equal(f.refreshes.length,1,'shared SQL views refreshed after confirmed publication');
 });
+test('transfer selection and unchanged sync preserve focusable report checkboxes',async()=>{
+ const f=fixture(team);await f.window.sharedWorkspace.init();
+ await f.click('personalTransferPreview');
+ const list=f.node('personalTransferList');
+ const checkbox=list.children[0].children[0];
+ checkbox.checked=true;checkbox.listeners.change();
+ assert.equal(list.children[0].children[0],checkbox,'selection must keep the focused checkbox');
+ assert.match(f.node('personalTransferSummary').textContent,/выбрано: 1/);
+ assert.equal(f.node('personalTransferApply').disabled,false);
+ await f.tick();
+ assert.equal(list.children[0].children[0],checkbox,'unchanged sync must keep the focused checkbox');
+ assert.equal(checkbox.checked,true);
+ assert.equal(list.children[1].children[0].disabled,true);
+});
 test('confirmed transfer stays successful if refreshing the shared dashboard fails',async()=>{
  const f=fixture(team);
  await f.window.sharedWorkspace.init();
@@ -374,3 +388,34 @@ test('a typed workspace change refreshes status immediately and coalesces failed
  assert.equal(f.calls.filter(call=>call.name==='shared_workspace_status').length,2);
  assert.equal(f.calls.filter(call=>call.name==='native_read_revision').length,2);
 });
+
+for(const syncFails of [false,true]){
+ const outcome=syncFails?'failed':'successful';
+ test('a late '+outcome+' sync cannot overwrite a refreshed workspace',async()=>{
+  const f=fixture(team);await f.window.sharedWorkspace.init();
+  let finishSync;
+  f.scenario.syncResult=new Promise((resolve,reject)=>{
+   finishSync=()=>syncFails?reject(Error('Сбой синхронизации')):resolve(team);
+  });
+  const poll=f.tick();
+  f.scenario.server={...team,generation:1,workspace_token:'team-1'};
+  f.scenario.readError={code:'workspace_changed',message:'Сменилась база'};
+  await assert.rejects(f.window.desktopAPI.nativeRevision(),{code:'workspace_changed'});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.window.sharedWorkspace.state.workspace_token,'team-1');
+
+  finishSync();await poll;
+  assert.equal(f.window.sharedWorkspace.state.workspace_token,'team-1');
+  assert.equal(f.window.sharedWorkspace.state.available,true);
+  assert.deepEqual(f.refreshes.map(state=>state.workspace_token),['team-1']);
+  assert.equal(f.node('sharedWorkspaceMessage').hidden,true);
+
+  f.scenario.syncResult=null;
+  f.scenario.readError=null;
+  f.scenario.server={...team,generation:2,workspace_token:'team-2'};
+  await f.tick();
+  assert.equal(f.window.sharedWorkspace.state.workspace_token,'team-2');
+  assert.equal(await f.window.desktopAPI.nativeRevision(),7);
+  assert.equal(f.calls.at(-1).args.workspaceToken,'team-2');
+ });
+}

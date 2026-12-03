@@ -24,6 +24,10 @@ class Element{
  get textContent(){return this._text+this.children.map(c=>typeof c==='string'?c:c.textContent).join('');}set textContent(v){this._text=String(v);this.children=[];}
  addEventListener(e,fn){(this.listeners[e]??=[]).push(fn);}dispatch(e){for(const fn of this.listeners[e]||[])fn({target:this});}setAttribute(){}
 }
+const renderPeriodTables=vm.runInNewContext(
+ original.slice(original.indexOf('function renderPeriodTables('),original.indexOf('function renderTable('))+'\nrenderPeriodTables',
+ {elem:(tag,text)=>new Element(tag,text)},
+);
 const settle=()=>new Promise(r=>setImmediate(r));
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
 function matrixPage(revision,kind,from,to,organizations,missing=()=>true){
@@ -44,7 +48,7 @@ function fixture(overrides={}){
  methods.nativeWorkTimelines??=(revision,type,from,to,orgs,keys,grouping,selectedNames)=>Promise.all(
   keys.map(async key=>({...await methods.nativeWorkTimeline(revision,type,from,to,orgs,null,key,null,grouping,selectedNames),key})));
  const api=new Proxy(methods,{get(target,key){if(key==='load'||key==='save')throw Error('Forbidden full history');if(!(key in target))throw Error('Unexpected API '+key);return (...args)=>{calls.push({key,args});return target[key](...args);};}});
- const originalHelpers={displayDay:date=>date,departmentChartTitle:(n,m)=>n+' / '+m,periodEnd:(start,kind)=>{const d=new Date(start+'T00:00:00Z');if(kind==='week')d.setUTCDate(d.getUTCDate()+6);else if(kind==='month'){d.setUTCMonth(d.getUTCMonth()+1);d.setUTCDate(0);}return d.toISOString().slice(0,10);},displayPeriod:p=>p.start,renderMultiFilter:(id,items,selected,callback)=>multi.set(id,{items,selected,callback})};
+ const originalHelpers={renderPeriodTables,displayDay:date=>date,departmentChartTitle:(n,m)=>n+' / '+m,periodEnd:(start,kind)=>{const d=new Date(start+'T00:00:00Z');if(kind==='week')d.setUTCDate(d.getUTCDate()+6);else if(kind==='month'){d.setUTCMonth(d.getUTCMonth()+1);d.setUTCDate(0);}return d.toISOString().slice(0,10);},displayPeriod:p=>p.start,renderMultiFilter:(id,items,selected,callback)=>multi.set(id,{items,selected,callback})};
  const UI={api,revision:1,snapshot:{revision:1,org_names:['A','B','C','D']},state:{selectedOrganizations:new Set(['A']),selectedMetrics:new Set(['amount','count']),chartMetrics:new Set(['amount','count']),chart:'bar'},$:id=>nodes.get(id),el:(tag,text,cls)=>{const n=new Element(tag,text);n.className=cls;return n;},fmt:n=>Number.isFinite(n)?String(n):'—',notice:(...args)=>notices.push(args),table:(root,metric,caption,headers,rows,options)=>{tables.push({root:root.id,metric,caption,rows,options});root.append(new Element('table',rows.map(r=>r.join('|')).join('\n')));},drawChart:(...args)=>draws.push(args),drawDepartments:(...args)=>draws.push(args),setPeriodInput:(id,kind,date)=>{const node=nodes.get(id);node.dataset.periodType=kind;if(date!==undefined)node.value=date;},range:(kind,from,to,source)=>from&&from<=to?{type:source==='daily'?'day':kind,displayType:kind,source,from,to}:null,publishScope:s=>published.push(s),onSnapshot:fn=>snapshotHook=fn,onView:(view,fn)=>viewHook=fn};
  const window={unifiedUI:UI,unifiedOriginal:originalHelpers,print:()=>prints++};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../native-period-selection.js'),'utf8'),{window});
@@ -108,15 +112,49 @@ test('work chart keeps a zero-total day with nonzero work on another page',async
  assert.equal(f.draws.at(-1)?.[0].length,1);
 });
 
-test('hiding every reported period explains the empty chart and retains table export',async()=>{
+test('the works table switches period columns locally and keeps the full CSV interval',async()=>{
+ const points=Array.from({length:49},(_,i)=>({
+  start:new Date(Date.UTC(2024,0,1+i)).toISOString().slice(0,10),missing:0,total:{count:1,amount:i+1,average:i+1},
+ }));
+ const timeline=async()=>({granularity:'day',points});
+ const saves=[],f=fixture({
+  nativeAnalysisTimeline:timeline,nativeWorkTimeline:timeline,
+  chooseCsvPath:async()=>'/tmp/dynamics.csv',referenceTrendCsv:async(scope)=>saves.push(scope),
+ });
+ f.window.referenceDetail={active:'chartPanel'};
+ f.UI.request=scope=>scope;
+ f.UI.state.chart='table';f.nodes.get('advancedAnalytics').open=true;
+ const filters={revision:1,type:'day',displayType:'day',source:'daily',overviewMode:'range',
+  from:points[0].start,to:points.at(-1).start,baseFrom:'2023-10-01',baseTo:'2023-11-18',
+  organizations:['A'],metric:'amount',allNames:false,nameRows:[{key:'work:W',name:'W',kind:'work'}]};
+ await f.window.unifiedAnalytics.applyReferenceScope(filters);
+ const first=f.tables.at(-1),reads=f.calls.length;
+ assert.equal(first.rows[1].length,25);
+ assert.equal(first.rows[1].at(-1),'24');
+ const select=f.nodes.get('dataTable').children[0].children[1];
+ select.value='48';select.dispatch('change');
+ const last=f.tables.at(-1);
+ assert.deepEqual(Array.from(last.rows[1]),['W','49']);
+ assert.equal(last.options.csvRows[1].length,50);
+ assert.equal(last.options.csvHeaders.length,50);
+ assert.equal(f.calls.length,reads);
+ await last.options.csvContext.export();
+ assert.deepEqual([saves[0].from,saves[0].to],[filters.from,filters.to]);
+});
+
+test('hiding every reported period shows an empty result without a table or chart',async()=>{
  const points=[{start:'2024-01-01',periods:1,missing:0,has_activity:false,total:{count:0,amount:0,average:null}}];
  const timeline=async()=>({granularity:'period',points});
  const f=fixture({nativeAnalysisTimeline:timeline,nativeWorkTimeline:timeline});
  await f.bootstrap();f.nodes.get('advancedAnalytics').open=true;f.nodes.get('advancedAnalytics').dispatch('toggle');await settle();
+ const drawn=f.draws.length;
  f.nodes.get('hideEmptyPeriods').checked=true;f.nodes.get('hideEmptyPeriods').dispatch('change');await settle();
  assert.match(f.nodes.get('chartsContainer').textContent,/Фильтр скрыл все/);
  f.buttons.find(b=>b.dataset.chart==='table').dispatch('click');await settle();
  assert.match(f.nodes.get('dataTable').textContent,/Фильтр скрыл все/);
+ assert.equal(f.tables.length,0);
+ assert.equal(f.draws.length,drawn);
+ f.nodes.get('hideEmptyPeriods').checked=false;f.nodes.get('hideEmptyPeriods').dispatch('change');await settle();
  assert.ok(f.tables.at(-1));
 });
 test('late SQL charts are discarded after scope invalidation and errors clear the old overview',async()=>{
@@ -451,7 +489,7 @@ test('a daily month keeps observed days and gaps identical in charts and tables'
  }
  f.buttons.find(button=>button.dataset.chart==='table').dispatch('click');
  await settle();
- const table=f.tables.findLast(t=>t.root==='dataTable'&&t.metric==='count');
+ const table=f.tables.findLast(t=>t.metric==='count');
  for(const row of table.options.csvRows){
   assert.deepEqual(Array.from(row.slice(14,18)),[2,null,0,2]);
  }
@@ -459,7 +497,10 @@ test('a daily month keeps observed days and gaps identical in charts and tables'
 });
 
 test('reference trend CSV retains selected names when a confirmed zero with activity is hidden',async()=>{
- const saved=[],points=[{start:'2024-01-01',periods:1,missing:0,has_activity:true,total:{count:0,amount:0,average:null}}];
+ const saved=[],points=[
+  {start:'2024-01-01',periods:1,missing:0,has_activity:true,total:{count:0,amount:0,average:null}},
+  {start:'2024-01-02',periods:1,missing:0,has_activity:true,total:{count:1,amount:5,average:5}},
+ ];
  const f=fixture({
   nativeAnalysisTimeline:async()=>({granularity:'period',points}),
   nativeWorkTimeline:async()=>({key:'work:W',name:'W',kind:'work',granularity:'period',points:points.map(p=>({...p,has_activity:false}))}),
@@ -473,7 +514,7 @@ test('reference trend CSV retains selected names when a confirmed zero with acti
  const table=f.tables.findLast(t=>t.root==='dataTable'&&t.metric==='amount');
  // The activity flag is not a nonzero quantity/amount. The day is hidden;
  // its absence must not suppress CSV export or the full name selection.
- assert.ok(table);assert.equal(table.rows[0].length,1);
+ assert.ok(table);assert.deepEqual(Array.from(table.rows[0]).slice(1),['5']);
  await table.options.csvContext.export();
  assert.deepEqual([...saved[0][0].selectedNames],[]);assert.deepEqual([...saved[0][1].metrics],['amount']);
  assert.equal(saved[0][1].table,'works');assert.equal(saved[0][1].hideEmpty,true);assert.equal(saved[0][2],'/tmp/view.csv');
@@ -482,7 +523,7 @@ test('reference trend CSV retains selected names when a confirmed zero with acti
  await assert.rejects(table.options.csvContext.export(),/изменились/);assert.equal(saved.length,1);
 });
 
-test('reference details receive exact selected dates while overview SQL is pending and discard them on failure',async()=>{
+test('reference details keep their exact selected dates when overview SQL fails',async()=>{
  const overview=deferred(),organizations=deferred();
  const f=fixture({nativeAnalysisCompare:()=>overview.promise,nativeAnalysisOrganizations:()=>organizations.promise});
  const shared={revision:1,displayType:'week',source:'daily',type:'day',overviewMode:'single',from:'2026-11-16',to:'2026-11-22',
@@ -496,8 +537,42 @@ test('reference details receive exact selected dates while overview SQL is pendi
  const count=f.published.length;
  organizations.resolve([]);overview.reject(Error('overview unavailable'));
  await pending;
- assert.equal(f.published.length,count+1);
- assert.equal(f.published.at(-1),null);
+ assert.equal(f.published.length,count);
+ assert.equal(f.published.at(-1),immediate);
+ assert.match(f.nodes.get('overviewAlerts').textContent,/overview unavailable/);
+});
+
+test('a group switch updates the chart and table while the all-work overview is pending or unavailable',async()=>{
+ const overview=deferred();
+ const totals=amount=>({count:1,amount,average:amount});
+ const period={complete:true,periods:1,total:totals(90)};
+ const timeline=amount=>({granularity:'day',points:[{start:'2024-01-02',missing:0,total:totals(amount)}]});
+ let updating=false;
+ const f=fixture({
+  nativeAnalysisCompare:()=>updating?overview.promise:Promise.resolve({summary:{before:period,after:period}}),
+  nativeAnalysisTimeline:async(...args)=>timeline(args[7][0]==='Ремонт'?20:70),
+  nativeWorkTimeline:async(_r,_t,_a,_b,_orgs,_org,key)=>timeline(key==='group:repair'?20:70),
+ });
+ f.window.referenceDetail={active:'chartPanel'};
+ f.UI.request=s=>s;
+ f.nodes.get('advancedAnalytics').open=true;
+ const filters={revision:1,type:'day',displayType:'day',source:'daily',overviewMode:'single',
+  from:'2024-01-02',to:'2024-01-02',baseFrom:'2024-01-01',baseTo:'2024-01-01',organizations:['A'],metric:'amount',allNames:false};
+ const apply=(key,name)=>f.window.unifiedAnalytics.applyReferenceScope({...filters,nameRows:[{key,name,kind:'group'}]});
+ await apply('group:repair','Ремонт');
+ assert.equal(f.draws.at(-1)[4].data[0].get('group:repair').amount,20);
+ updating=true;
+ const pending=apply('group:audit','Проверка');
+ await settle();
+ assert.match(f.nodes.get('overviewKpis').textContent,/90/);
+ assert.equal(f.draws.at(-1)[4].data[0].get('group:audit').amount,70);
+ f.buttons.find(b=>b.dataset.chart==='table').dispatch('click');await settle();
+ const table=f.nodes.get('dataTable'),rows=table.textContent;
+ assert.match(rows,/Проверка\|70/);
+ overview.reject(Error('overview unavailable'));
+ await pending;
+ assert.equal(table.textContent,rows);
+ assert.deepEqual([...f.published.at(-1).selectedKeys],['group:audit']);
  assert.match(f.nodes.get('overviewAlerts').textContent,/overview unavailable/);
 });
 test('successful reference overview publishes its validated detail scope once',async()=>{

@@ -5394,7 +5394,7 @@ function csvDisplayCell(value,column){
   return value;
 }
 function tableCsvButton(root,title,metric,caption,headers,rows,context=null,unit=metricUnit(metric)){
-  const button=elem('button','Скачать таблицу CSV','button secondary table-export');button.hidden=true;button.type='button';button.title='Скачать все строки этой таблицы с применёнными фильтрами в файл, который можно открыть в Excel';button.setAttribute('aria-label','Скачать таблицу CSV: '+title);
+  const button=elem('button','Скачать таблицу CSV','button secondary table-export');button.hidden=Boolean(window.unifiedOriginal);button.type='button';button.title='Скачать все строки этой таблицы с применёнными фильтрами в файл, который можно открыть в Excel';button.setAttribute('aria-label','Скачать таблицу CSV: '+title);
   button.addEventListener('click',()=>{
     const metadata=[['Раздел',title],['Показатель',metricTitle(metric)],['Единицы',unit],['Условия',caption],
       ...(context||[['Подразделения',[...state.selectedOrganizations].join(', ')]])];

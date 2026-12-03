@@ -8,6 +8,8 @@ test('one canonical application retains the whole original interface and never s
  assert.ok(!html.includes('window.appReady=main();'),'old full-history main must not run');
  assert.match(html,/tauri-unified-app.js/);assert.match(html,/tauri-unified-horizontal-bars.js/);assert.ok(!html.includes('tauri-native-reader.js'));assert.ok(!html.includes('Классический интерфейс'));
  assert.ok(html.indexOf('tauri-bridge.js')<html.indexOf('tauri-unified-original.js'));
+ assert.deepEqual(Array.from(html.matchAll(/<script defer src="tauri-([^"]+)\.js">/g),match=>match[1]),
+  require('../unified-build.cjs').desktopScripts);
 });
 test('the source renderer is available without invoking old wire, storage or full report loading',()=>{
  const out=fs.mkdtempSync(path.join(os.tmpdir(),'unified-entry-'));

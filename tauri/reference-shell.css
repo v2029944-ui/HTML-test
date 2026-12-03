@@ -907,6 +907,13 @@
 #s1 .summary-empty {padding:clamp(16px,3vw,28px)}
 #s1 .summary-empty p {color:var(--muted)}
 #s1:has(.summary-empty:not([hidden])) :is(.metrics-grid,.quality-notice,.result-grid,.summary-actions) {display:none!important}
+#selectedWorkSummary {min-inline-size:0;padding:var(--figma-section-gap);overflow-wrap:anywhere}
+#selectedWorkSummary :is(p,dl) {margin:var(--figma-gap-xs) 0 0}
+#selectedWorkSummary :is(p,dl):empty {display:none}
+#selectedWorkSummary dl:not(:empty) {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:var(--figma-gap-xs)}
+#selectedWorkSummary dd {margin:0}
+#selectedWorkSummary dd.num {font-size:var(--figma-body-lg,1.125rem);font-weight:600}
+#selectedWorkSummary .selected-work-comparison {display:flex;flex-wrap:wrap;column-gap:var(--figma-gap-xs)}
 
 #toolsPage {scroll-margin-top:calc((var(--app-header-viewport-height,60px) + var(--sticky-filter-height,48px) + 8px) / var(--desktop-ui-scale,1))}
 .screen .changes-card h2 {scroll-margin-top:calc((var(--app-header-viewport-height,60px) + var(--sticky-filter-height,48px) + 8px) / var(--desktop-ui-scale,1))}

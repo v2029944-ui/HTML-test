@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-test('simultaneous totals share SQL only for the identical workspace and complete filter identity', async () => {
+test('simultaneous totals share SQL for the same workspace, dates and organizations regardless of work selection', async () => {
  const window = {sharedWorkspace:{state:{workspace_token:'first'}}};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'), {window,AbortController});
  const scope = {revision:3,source:'daily',displayType:'month',type:'day',from:'2024-02-01',to:'2024-02-29',
@@ -17,11 +17,13 @@ test('simultaneous totals share SQL only for the identical workspace and complet
  };
  const read = (s) => window.analysisSummary.read(api,s);
  const first = read(scope);
- assert.equal(first,read({...scope,organizations:['A'],selectedKeys:['work:a']}));
+ for (const patch of [{organizations:['A']},{allNames:true},{selectedNames:['Другая']},{selectedKeys:['group:a']},
+  {excludedGroupKeys:['group:b']}]) {
+  assert.equal(first,read({...scope,...patch}));
+ }
  assert.deepEqual([comparisons,organizations],[1,1]);
  for (const patch of [{revision:4},{source:'imported'},{displayType:'week'},{type:'month'},{from:'2024-02-02'},
-  {to:'2024-02-28'},{baseFrom:'2024-01-02'},{baseTo:'2024-01-30'},{organizations:['B']},
-  {allNames:true},{selectedNames:['Другая']},{selectedKeys:['group:a']}]) {
+  {to:'2024-02-28'},{baseFrom:'2024-01-02'},{baseTo:'2024-01-30'},{organizations:['B']}]) {
   const normal = read(scope), changed = read({...scope,...patch});
   assert.notEqual(normal,changed);
   assert.equal(signals.at(-2).aborted,true);

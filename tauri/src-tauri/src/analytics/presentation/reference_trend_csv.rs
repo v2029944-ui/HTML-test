@@ -86,21 +86,23 @@ fn trend_csv_totals(row: &rusqlite::Row<'_>, match_chart: bool, organizations: i
 fn prepare_trend_tree(tx: &Connection, selected: bool) -> Result<(), String> {
     super::workspace::create_tree_catalog(tx)?;
     let roots = if selected {
-        "SELECT n.key,n.name,0,printf('%08x',n.position) FROM ordered n JOIN an_scope_selections s USING(key)"
+        "SELECT n.key,n.name,n.kind,NULL,0,printf('%08x',n.position) FROM ordered n JOIN an_scope_selections s USING(key)"
     } else {
-        "SELECT n.key,n.name,0,printf('%08x',n.position) FROM ordered n WHERE n.parent_key IS NULL"
+        "SELECT n.key,n.name,n.kind,NULL,0,printf('%08x',n.position) FROM ordered n WHERE n.parent_key IS NULL"
     };
     tx.execute_batch(&format!("CREATE TEMP TABLE trend_tree_rows(key TEXT PRIMARY KEY,label TEXT,depth INTEGER,path TEXT) WITHOUT ROWID;
         INSERT INTO trend_tree_rows
         WITH RECURSIVE ordered AS MATERIALIZED (
-            SELECT key,name,parent_key,row_number() OVER(ORDER BY name COLLATE classic_ru,key) position
+            SELECT key,name,kind,parent_key,row_number() OVER(ORDER BY name COLLATE classic_ru,key) position
             FROM an_tree_catalog
-        ), tree(key,label,depth,path) AS (
+        ), tree(key,name,kind,parent_key,depth,path) AS (
             {roots}
             UNION ALL
-            SELECT n.key,n.name,t.depth+1,t.path||'/'||printf('%08x',n.position)
+            SELECT n.key,n.name,n.kind,t.key,t.depth+1,t.path||'/'||printf('%08x',n.position)
             FROM tree t JOIN ordered n ON n.parent_key=t.key
-        ) SELECT * FROM tree;
+        ) SELECT key,CASE WHEN COUNT(*) OVER(PARTITION BY parent_key,name)>1
+            THEN name || CASE kind WHEN 'group' THEN ' (группа)' ELSE ' (работа)' END
+            ELSE name END,depth,path FROM tree;
         CREATE TEMP VIEW trend_tree_members AS
         SELECT n.work,n.key FROM an_tree_catalog n JOIN trend_tree_rows t ON t.key=n.key WHERE n.kind='work'
         UNION ALL
