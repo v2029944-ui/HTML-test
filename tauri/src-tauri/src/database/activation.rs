@@ -140,6 +140,17 @@ impl Storage {
     /// Create the candidate in the app data directory. This command never
     /// renames, removes or writes to the active reports.sqlite3.
     pub fn schedule_restore(&self, source: &Path, digest: &str) -> Result<ScheduledRestore, String> {
+        self.schedule_restore_with(source, digest, |out, request| {
+            serde_json::to_writer(out, request).map_err(err)
+        })
+    }
+
+    fn schedule_restore_with(
+        &self,
+        source: &Path,
+        digest: &str,
+        write_request: impl FnOnce(&mut dyn Write, &RestoreRequest) -> Result<(), String>,
+    ) -> Result<ScheduledRestore, String> {
         let root = fs::canonicalize(&self.root).map_err(err)?;
         if fs::symlink_metadata(request_file(&root)).is_ok() {
             return Err("Восстановление уже запланировано. Перезапустите программу перед новым запросом.".into());
@@ -155,24 +166,17 @@ impl Storage {
         };
         let candidate = leaf(&root, &req.stage, ".analiz-restore-stage-")?;
         let copied = self.restore_verified_copy(source, digest, &candidate)?;
-        let marker = request_file(&root);
-        let result = (|| {
-            // Never replace a request concurrently created by another action.
-            let mut file = fs::OpenOptions::new().write(true).create_new(true)
-                .open(&marker).map_err(err)?;
-            file.write_all(&serde_json::to_vec(&req).map_err(err)?).map_err(err)?;
-            file.sync_all().map_err(err)?;
-            Ok(ScheduledRestore {
-                report_count: copied.report_count,
-                restart_required: true,
-            })
-        })();
-        if result.is_err() {
-            // A partially written marker is retained so the next launch
-            // fails safely rather than silently losing a restore request.
-            // The verified candidate remains available for recovery.
-        }
-        result
+        // Publish only a complete, synced request. The verified candidate
+        // remains available for recovery if publication fails.
+        super::file_publish::write_new_file_before(
+            &request_file(&root),
+            |out| write_request(out, &req),
+            || {},
+        )?;
+        Ok(ScheduledRestore {
+            report_count: copied.report_count,
+            restart_required: true,
+        })
     }
 }
 
@@ -343,6 +347,60 @@ mod tests {
         json!({"reports":[{"id":"day-a","type":"day","start":"2024-01-01","end":"2024-01-01",
             "rows":[{"work":"Ремонт","organization":"СМУ16","count":1,"amount":amount}]}],
             "settings":{"orgNames":["СМУ16","АВТО","ТРАК","ЦЕНТР"],"groups":[],"catalog":[]}})
+    }
+
+    #[test]
+    fn partial_pending_request_write_keeps_original_database_openable() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("live");
+        let store = Storage::new(root.clone()).unwrap();
+        store.save(data(10.0)).unwrap();
+        let backup = dir.path().join("source.sqlite3");
+        store.backup_sqlite_verified(&backup).unwrap();
+        let digest = store.restore_preview(&backup).unwrap().verification;
+        store.save(data(20.0)).unwrap();
+
+        let result = store.schedule_restore_with(&backup, &digest, |out, request| {
+            out.write_all(br#"{"version":1,"stage":"#).map_err(err)?;
+            out.flush().map_err(err)?;
+            assert!(!request_file(&root).exists());
+            assert_eq!(recovery::check_snapshot(&root.join(&request.stage))?.verification, digest);
+            Err("injected partial request write failure".into())
+        });
+        assert_eq!(result.unwrap_err(), "injected partial request write failure");
+        assert!(!store.restore_is_pending().unwrap());
+        drop(store);
+
+        let _lock = AppRestoreLock::acquire(&root).unwrap();
+        assert!(apply_pending_restore_or_open_original(&root).unwrap().is_none());
+        assert_eq!(Storage::new(root).unwrap().load().unwrap(), data(20.0));
+    }
+
+    #[test]
+    fn pending_request_publication_preserves_another_request_created_during_write() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("live");
+        let store = Storage::new(root.clone()).unwrap();
+        store.save(data(10.0)).unwrap();
+        let backup = dir.path().join("source.sqlite3");
+        store.backup_sqlite_verified(&backup).unwrap();
+        let digest = store.restore_preview(&backup).unwrap().verification;
+        store.save(data(20.0)).unwrap();
+
+        let mut winning_marker = Vec::new();
+        let result = store.schedule_restore_with(&backup, &digest, |out, request| {
+            assert!(!request_file(&root).exists());
+            store.schedule_restore(&backup, &digest)?;
+            let winner = load_request(&root)?.unwrap();
+            assert_ne!(winner.stage, request.stage);
+            winning_marker = fs::read(request_file(&root)).map_err(err)?;
+            serde_json::to_writer(out, request).map_err(err)
+        });
+        assert!(result.is_err());
+        assert!(!winning_marker.is_empty());
+        assert_eq!(fs::read(request_file(&root)).unwrap(), winning_marker);
+        assert!(store.restore_is_pending().unwrap());
+        assert_eq!(store.load().unwrap(), data(20.0));
     }
 
     #[test]
