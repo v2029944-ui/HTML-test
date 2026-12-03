@@ -87,9 +87,10 @@ function nextChartPoint(key,index,total){
  if(index<0)return forward?0:total-1;
  return Math.max(0,Math.min(total-1,index+(forward?1:-1)));
 }
-function chartPlot(root,svg,className='chart-plot-scroll',left=0,top=0){
+function chartPlot(root,svg,className='chart-plot-scroll',left=0,top=0,maxHeight=0){
  const wrap=document.createElement('div');
  wrap.className=className;
+ if(maxHeight>0)wrap.style.maxHeight=maxHeight+'px';
  wrap.tabIndex=0;
  wrap.setAttribute('role','region');
  const marks=Array.from(svg.querySelectorAll('[data-chart-tooltip][tabindex]'));
@@ -252,7 +253,7 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
    mark.dataset.chartTooltip=accessible;mark.setAttribute('aria-describedby','chartTooltip');mark.setAttribute('aria-label',accessible);mark.append(make('title',{},accessible));svg.append(mark);
   });
  });
- chartPlot(root,svg,'horizontal-bar-scroll',left,top);
+ chartPlot(root,svg,'horizontal-bar-scroll',left,top,options.chartHeight?.());
  if(pageCount>1){
   chartPager(root,'chart-periods',{index:page,size:pageSize,count:visible.length,total:periods.length,
    axis:'x',label:'Периоды горизонтальной диаграммы',go:index=>{options.periodPage=index;redraw();}});

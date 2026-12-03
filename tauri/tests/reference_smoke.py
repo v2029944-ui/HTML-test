@@ -441,7 +441,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             expect(status).to_contain_text('Замечаний по выбранным условиям нет')
             expect(page.locator('#qualityTable table')).to_have_count(0)
         record('04-quality', page.locator('#qualityTable') if has_issues else status)
-        table_help('#qualityTable section', '04-quality-table-help', 2)
+        table_help('#qualityTable section', '04-quality-table-help', 1)
 
     def calendar(trigger, name, mode=None, commit=False):
         """A calendar selection stays a draft until the explicit confirm button."""
@@ -688,8 +688,12 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 expect(empty.locator('button').first).to_be_enabled()
                 if target == 'chartPanel':
                     expect(page.locator('#chartsContainer')).not_to_be_visible()
-                    checkbox = page.locator('#hideEmptyPeriods').bounding_box()
-                    assert checkbox and checkbox['width'] == checkbox['height'] == 20, checkbox
+                    hide_empty = page.get_by_role('switch', name='Скрыть пропуски и нулевые периоды')
+                    expect(hide_empty).not_to_be_checked()
+                    hide_empty.press('Space')
+                    expect(hide_empty).to_be_checked()
+                    hide_empty.press('Enter')
+                    expect(hide_empty).not_to_be_checked()
                     empty.locator('[data-example-trigger]').click()
                     chart_example = page.locator('#chartPanel .detail-example')
                     for mode in ('line', 'bar', 'table'):
@@ -720,14 +724,23 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                     local_dates.locator('[data-reset-base]').click()
             if target == 'chartPanel':
                 chart = page.locator('#chartPanel')
-                mode_row = chart.locator('.chart-mode-line')
-                orientation = chart.get_by_role('combobox', name='Расположение столбцов')
+                settings = chart.locator('.detail-settings')
+                orientation = chart.get_by_role('group', name='Расположение столбцов')
+                grouping = chart.get_by_role('group', name='Шаг периода')
+                spacing = chart.get_by_role('slider', name='Расстояние между отметками')
+                chart_height = chart.get_by_role('slider', name='Высота графика')
+                expect(grouping).to_be_visible()
+                if grouping.is_enabled():
+                    expect(grouping.get_by_role('button', name='По типу отчёта')).to_have_count(0)
+                else:
+                    expect(grouping.get_by_role('button', name='День', exact=True)).to_have_count(0)
                 chart.locator('[data-chart="bar"]').click()
                 expect(chart.locator('[data-chart="bar"]')).to_have_attribute('aria-pressed', 'true')
                 expect(orientation).to_be_visible()
-                bar_height = mode_row.bounding_box()['height']
+                expect(chart_height).to_be_visible()
                 if orientation.is_enabled():
-                    orientation.select_option('horizontal')
+                    orientation.get_by_role('button', name='Горизонтально').click()
+                    expect(spacing).to_have_count(0)
                 else:
                     expect(chart.locator('#chartOrientationHint')).to_be_visible()
                 record('08-horizontal-chart', chart)
@@ -737,16 +750,26 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                         inventory.append({'step': '08-compact-line-performance', **measure_compact_lines(page)})
                 chart_hover(chart)
                 if orientation.is_enabled():
-                    orientation.select_option('vertical')
+                    orientation.get_by_role('button', name='Вертикально').click()
                 chart.locator('[data-chart="table"]').click()
                 expect(chart.locator('[data-chart="table"]')).to_have_attribute('aria-pressed', 'true')
                 expect(orientation).to_have_count(0)
-                assert abs(mode_row.bounding_box()['height'] - bar_height) <= 1
+                expect(spacing).to_have_count(0)
+                expect(chart_height).to_have_count(0)
                 line = chart.locator('[data-reference-line]')
                 if line.is_visible() and line.is_enabled():
                     line.click()
                     expect(line).to_have_attribute('aria-pressed', 'true')
                     expect(orientation).to_have_count(0)
+                    expect(spacing).to_be_visible()
+                    spacing.press('End')
+                    expect(spacing).to_have_attribute('aria-valuetext', '176 px')
+                    spacing.press('Home')
+                    expect(spacing).to_have_attribute('aria-valuetext', 'Авто')
+                    chart_height.press('End')
+                    expect(chart_height).to_have_attribute('aria-valuetext', '640 px')
+                    chart_height.press('Home')
+                    expect(chart_height).to_have_attribute('aria-valuetext', 'Авто')
                 else:
                     # One selected period cannot show a time-series line.
                     expect(line).to_be_visible()
@@ -755,7 +778,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                     chart.locator('[data-chart="bar"]').click()
                     expect(chart.locator('[data-chart="bar"]')).to_have_attribute('aria-pressed', 'true')
                     expect(orientation).to_be_visible()
-                assert abs(mode_row.bounding_box()['height'] - bar_height) <= 1
+                assert settings.evaluate('node => node.scrollWidth <= node.clientWidth + 2'), settings.bounding_box()
             if target == 'usualPanel' and has_reports:
                 work = page.locator('#usualResults .service-link').first
                 expect(work).to_be_visible(timeout=TIMEOUT)
@@ -774,9 +797,9 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                     guide.locator('summary').click()
             if target in help_tables:
                 table_help(help_tables[target], '08-' + target + '-table-help',
-                           expected_count=2 if target == 'usualPanel' else None)
+                           expected_count=2 if target == 'usualPanel' else 3)
                 if target == 'usualPanel' and has_reports:
-                    expect(page.locator('#usualMetrics summary')).to_contain_text('Выбрано')
+                    expect(page.locator('#usualMetrics').get_by_role('checkbox')).to_have_count(3)
                     hints = page.locator('#usualResults .metric-table:visible').first.locator('thead .table-help-button')
                     expect(hints.nth(0)).to_have_attribute('aria-label', 'Пояснение: Среднее раньше')
                     expect(hints.nth(1)).to_have_attribute('aria-label', 'Пояснение: Оценка')
@@ -785,26 +808,26 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 expect(contribution.locator(':scope > h3')).to_be_visible(timeout=TIMEOUT)
                 expect(contribution).to_have_js_property('tagName', 'SECTION')
                 expect(contribution.locator(':scope > summary')).to_have_count(0)
-                table_help('#contributionResults .metric-table', '08-contributions-table-help')
+                table_help('#contributionResults .metric-table', '08-contributions-table-help', 2)
             if target == 'chartPanel':
-                breakdown = page.locator('#chartBreakdown')
-                previous_breakdown = breakdown.input_value()
+                breakdown = page.locator('#chartBreakdownLabel')
+                previous_breakdown = page.locator('#chartBreakdown').input_value()
                 if breakdown.is_visible() and breakdown.is_enabled():
-                    breakdown.select_option('organizations')
+                    breakdown.get_by_role('button', name='Подразделения').click()
                     if has_reports:
                         saved_size = page.evaluate('({width:innerWidth,height:innerHeight})')
                         try:
                             for width in (320, 390, 720, 1028):
                                 page.set_viewport_size({'width': width, 'height': 749})
                                 check_shell_layout(page, chart=True)
-                                record(f'08-chart-controls-{width}', page.locator('#chartPanel .chart-view-controls'))
+                                record(f'08-chart-controls-{width}', page.locator('#chartPanel .detail-settings'))
                         finally:
                             page.set_viewport_size(saved_size)
-                    if has_reports and page.locator('#chartSeriesLayout').is_visible():
-                        layout = page.locator('#chartSeriesLayout')
-                        original_layout = layout.input_value()
+                    if has_reports and page.locator('#chartSeriesLayoutLabel').is_visible():
+                        layout = page.locator('#chartSeriesLayoutLabel')
+                        original_layout = page.locator('#chartSeriesLayout').input_value()
                         chart = page.locator('#chartPanel')
-                        layout.select_option('combined')
+                        layout.locator('button[value="combined"]').click()
                         modes = [('bar', 'vertical'), ('bar', 'horizontal')]
                         if chart.locator('[data-reference-line]').is_enabled():
                             modes.insert(0, ('line', None))
@@ -813,7 +836,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                         for mode, direction in modes:
                             chart.locator('[data-reference-line]' if mode == 'line' else '[data-chart="bar"]').click()
                             if direction:
-                                page.locator('#chartOrientation').select_option(direction)
+                                page.locator(f'#chartOrientationLabel button[value="{direction}"]').click()
                             step = '08-department-combined-' + (direction or mode)
                             record(step, chart)
                             plot = chart.locator('.metric-plot').first
@@ -856,16 +879,16 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                                 page.keyboard.press('Home')
                                 focused(marks.first)
                             inventory.append({'step': step + '-geometry', **results})
-                        page.locator('#chartOrientation').select_option('vertical')
+                        page.locator('#chartOrientationLabel button[value="vertical"]').click()
                         if chart.locator('[data-reference-line]').is_enabled():
                             chart.locator('[data-reference-line]').click()
                         else:
                             chart.locator('[data-chart="bar"]').click()
-                        layout.select_option(original_layout)
+                        layout.locator(f'button[value="{original_layout}"]').click()
                     record('08-department-totals', page.locator('#toolsPage'))
-                table_help('#chartOrgTotals .metric-table', '08-department-totals-table-help')
-                if breakdown.input_value() != previous_breakdown:
-                    breakdown.select_option(previous_breakdown)
+                table_help('#chartOrgTotals .metric-table', '08-department-totals-table-help', 1)
+                if page.locator('#chartBreakdown').input_value() != previous_breakdown:
+                    breakdown.locator(f'button[value="{previous_breakdown}"]').click()
             # Closing/reopening a result disclosure reruns SQL and replaces its
             # table. Check heading controls before exercising that lifecycle.
             check_disclosures(page.locator('#toolsPage'), '08-analytics-disclosures')

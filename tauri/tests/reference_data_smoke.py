@@ -154,12 +154,14 @@ def _check_detail_table_csv_parity(page, scratch, scope, evidence):
         expect(page.locator('#refNative')).to_have_attribute('data-panel', key)
 
     def choose_metrics(id):
-        menu = page.locator(f'#{id} details')
-        if not menu.evaluate('node => node.open'):
+        picker = page.locator(f'#{id}')
+        menu = picker.locator('details')
+        if menu.count() and not menu.evaluate('node => node.open'):
             menu.locator('summary').click()
         for metric in metrics:
-            menu.locator(f'input[value="{metric}"]').check()
-        menu.locator('summary').click()
+            picker.locator(f'input[value="{metric}"]').check()
+        if menu.count():
+            menu.locator('summary').click()
 
     def table_section(root, title):
         return page.locator(root + ' .metric-table').filter(
@@ -189,7 +191,7 @@ def _check_detail_table_csv_parity(page, scratch, scope, evidence):
     page.locator('#toolsPage .tool-tabs [data-section="chartPanel"]').click()
     expect(page.locator('#refNative')).to_have_attribute('data-panel', 'chartPanel')
     try:
-        page.locator('#chartBreakdown').select_option('organizations')
+        page.locator('#chartBreakdownLabel button[value="organizations"]').click()
         choose_metrics('chartMetrics')
         page.locator('#hideEmptyPeriods').uncheck()
         page.locator('#chartPanel [data-chart="table"]').click()
@@ -223,7 +225,7 @@ def _check_detail_table_csv_parity(page, scratch, scope, evidence):
         tab('structurePanel')
         expect(page.locator('#structureLimit')).to_have_value('10')
         for metric, expected in [('amount', 20), ('count', 2)]:
-            page.locator('#structureMetric').select_option(metric)
+            page.locator(f'#structureMetricButtons [data-value="{metric}"]').click()
             data = ui_row('#structureResults', metrics[metric], 'Альфа')
             rows = csv_rows(f'structure-parity-{metric}', {'section': 'structure',
                             'metric': metric, 'before': baseline, 'limit': 10})
@@ -295,7 +297,7 @@ def check_partial_comparison_details(page, organizations):
         expect(cells).to_have_count(11, timeout=TIMEOUT)
         assert [_number(v) for v in cells.all_text_contents()[1:]] == [5] + [5, 0, 0] * 3
         tab('structurePanel')
-        page.locator('#structureMetric').select_option('amount')
+        page.locator('#structureMetricButtons [data-value="amount"]').click()
         structure = page.locator('#structureResults')
         expect(structure).to_contain_text('Доли рассчитаны от доступного итога каждого периода', timeout=TIMEOUT)
         cells = structure.locator('table tbody tr').first.locator('td')

@@ -52,6 +52,10 @@ def check_control_layout(page):
               const period = cell.cellIndex === 1 && cell.closest('table').matches('.chart-departments-by-period');
               expected = cell.cellIndex === 0 || period ? 'start' : 'end';
             }
+            else if (table.closest('#comparisonTable,#contributionResults,#usualResults,#regularityResults')) {
+              const status = !cell.nextElementSibling && table.closest('#usualResults,#regularityResults');
+              expected = cell.cellIndex === 0 || status ? 'start' : 'end';
+            }
             if (visible(cell) && getComputedStyle(cell).textAlign !== expected)
               errors.push([table.caption?.innerText || table.className,cell.textContent.slice(0,60),'expected alignment: '+expected]);
           }
@@ -85,11 +89,12 @@ def check_control_layout(page):
       const quality = document.querySelector('#qualityTable table');
       if (visible(quality)) {
         for (const cell of quality.querySelectorAll('th, tbody tr:first-child td:first-child')) {
-          const text = document.createRange(); text.selectNodeContents(cell.firstChild);
+          const text = document.createRange(); text.selectNodeContents(cell.querySelector('.table-heading-label') || cell.firstChild);
           if (text.getClientRects().length > 1) errors.push([cell.innerText,'wrapped quality header or report period']);
           const help = cell.querySelector('.table-help-button');
-          if (help && rect(help).top >= text.getBoundingClientRect().bottom)
-            errors.push([cell.innerText,'help button below its column heading']);
+          if (help && !close(rect(help).top + rect(help).height / 2,
+                             text.getBoundingClientRect().top + text.getBoundingClientRect().height / 2))
+            errors.push([cell.innerText,'help button not centered on its column heading']);
         }
       }
       const reportButtons = document.querySelector('#reports tbody tr');
@@ -191,12 +196,20 @@ def check_control_layout(page):
             errors.push(['Фильтры отчёта', 'adjacent fields are not aligned']);
         }
       }
-      const orientation = document.querySelector('#chartOrientation');
-      if (visible(orientation)) {
-        const field = rect(orientation), modes = rect(document.querySelector('.chart-mode-controls'));
-        if (field.left >= modes.right - tolerance &&
-            (!close(field.top,modes.top) || !close(field.bottom,modes.bottom)))
-          errors.push(['Расположение столбцов', 'misaligned with chart modes']);
+      const chartGroups = [...document.querySelectorAll('#chartPanel .detail-settings :is(.chart-mode-controls,.chart-option-buttons)')].filter(visible);
+      for (const group of chartGroups) {
+        const buttons=[...group.querySelectorAll('button')].filter(visible);
+        const first=buttons[0] && rect(buttons[0]);
+        if (first && !buttons.every(button => close(rect(button).height,first.height) &&
+            (innerWidth < 720 || close(rect(button).top,first.top))))
+          errors.push([group.parentElement.id, 'chart buttons are not aligned']);
+      }
+      for (const [index,group] of chartGroups.entries()) {
+        for (const other of chartGroups.slice(index+1)) {
+          if (!close(rect(group.parentElement).top,rect(other.parentElement).top)) continue;
+          if (!close(rect(group).top,rect(other).top) || !close(rect(group).height,rect(other).height))
+            errors.push([group.parentElement.id, other.parentElement.id, 'chart button groups are not aligned']);
+        }
       }
       for (const id of ['replaceExisting','unifiedAcceptOverlap','unifiedAcceptQuality']) {
         const box = document.getElementById(id);

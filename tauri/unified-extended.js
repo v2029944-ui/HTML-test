@@ -56,7 +56,9 @@ function loading(name,ids,paging=false){
  },error(error){if(current(s,ticket,revision)){failed=true;for(const id of ids)clear(id,'Не удалось загрузить данные. '+textError(error));if($(name+'Page'))$(name+'Page').textContent='Не удалось загрузить строки.';}}};
 }
 function schedule(name,fn){const s=invalidate(name);s.timer=setTimeout(()=>{s.timer=null;fn();},160);}
-function checkboxList(id,items,chosen,onChange){if(window.unifiedOriginal?.renderMultiFilter)return window.unifiedOriginal.renderMultiFilter(id,items,chosen,onChange);const root=$(id);if(!root)return;root.replaceChildren();
+function checkboxList(id,items,chosen,onChange){
+ if(id!=='usualMetrics'&&id!=='comparisonMetrics'&&window.unifiedOriginal?.renderMultiFilter)return window.unifiedOriginal.renderMultiFilter(id,items,chosen,onChange);
+ const root=$(id);if(!root)return;root.replaceChildren();
  for(const [key,label] of items){const row=UI.el('label',null,'multi-choice'),input=UI.el('input');input.type='checkbox';input.value=key;input.checked=chosen.has(key);input.addEventListener('change',()=>{if(input.checked)chosen.add(key);else chosen.delete(key);onChange();});row.append(input,UI.el('span',label));root.append(row);}
 }
 function nativeRange(kind,start,end,source){
@@ -548,10 +550,7 @@ async function contributions(index=0,paging=false){
    const rows=page.rows.map(row=>[itemButton(row,{...s,from:before.from<after.from?before.from:after.from,to:before.to>after.to?before.to:after.to}),fmt(row.base,metric),fmt(row.current,metric),delta(row.delta,metric),percent(row.percent),percent(row.contribution)]);
    UI.table($('contributionResults'),metric,caption(before)+' / '+caption(after),['Услуга / группа','Значение раньше','Значение сейчас','Изменение значения','Изменение, %','Вклад в общее изменение, %'],rows,{totalRow:false,
     headerHelp:[
-     'Работа или группа, которая внесла вклад в изменение общего итога.',
-     'Значение работы или группы за выбранный базовый период.',
-     'Значение работы или группы за выбранный анализируемый период.',
-     'Значение сейчас минус значение раньше. Положительная разница увеличивает общий итог, отрицательная уменьшает.',
+     null, null, null, null,
      'Изменение значения / модуль прежнего значения × 100%. При нулевой базе процент недоступен.',
      'Изменение работы / изменение общего итога × 100%. Вклад может быть отрицательным или больше 100%, если изменения других работ его компенсируют. При нулевом общем изменении доля недоступна.'
     ],
@@ -641,7 +640,7 @@ async function patterns(mode,index=0,paging=false){
   const historyScope={...s,from:page.baseline_from<s.from?page.baseline_from:s.from,
    to:opts.baseline?.to>s.to?opts.baseline.to:s.to};
   if(mode==='usual')for(const metric of usualMetrics){const headers=['Услуга / группа','Среднее раньше','Сейчас','Отклонение','Отклонение, %','Оценка'];const rows=page.rows.map(row=>{const m=row[metric];return [row.key?itemButton(row,historyScope):row.name,fmt(m.base,metric),fmt(m.current,metric),delta(m.delta,metric),percent(m.percent),UI.el('span',usualLabels[m.status]||m.status,m.status==='high'?'numeric-rise':m.status==='low'?'numeric-fall':'')];});const dates='Среднее: '+baselineCaption+'. Анализ: '+caption(s);UI.table(root,metric,dates,headers,rows,{
-   headerHelp:[
+   totalRow:false,headerHelp:[
     null,
     'Количество и сумма усредняются по окнам с данными для соответствующего показателя. Частичное среднее на единицу количества использует парные сумму и количество сопоставимых строк.',
     null, null,
@@ -653,16 +652,13 @@ async function patterns(mode,index=0,paging=false){
   }
   else {const raw=page.rows.map(row=>[entryLabel(row),page.used?row.hits:null,row.frequency,page.previous_used?row.previousHits:null,row.previousFrequency,Number.isFinite(row.frequency)&&Number.isFinite(row.previousFrequency)?row.frequency-row.previousFrequency:null,row.first,row.last,row.trailing,(row.statuses||[]).map(s=>regularLabels[s]||s).join('; ')]);const rows=raw.map((row,i)=>[itemButton(page.rows[i],historyScope),row[1]??'—',percent(row[2]),row[3]??'—',percent(row[4]),Number.isFinite(row[5])?fmt(row[5],'count')+' п. п.':'—',row[6]||'—',row[7]||'—',row[8]??'—',row[9]]);const headers=['Услуга / группа','Была в периодах','Частота сейчас, %','Была раньше','Частота раньше, %','Разница частоты, п. п.','Впервые в истории','Последний раз','Подряд без активности','Что это значит'];UI.table(root,'count',caption(s),headers,rows,{title:'Как часто выполнялись услуги',totalRow:false,csvRows:raw,
    headerHelp:[
-    'Название выбранной работы или группы. Для группы учитывается активность входящих в неё работ.',
-    'Количество периодов анализируемого диапазона, в которых загруженные отчёты показывают активность.',
+    null, null,
     'Число периодов с активностью / число периодов с доступными отчётами в анализируемом диапазоне × 100%.',
-    'Число периодов с активностью в загруженных отчётах базового диапазона.',
+    null,
     'Число периодов с активностью / число периодов с доступными отчётами в базовом диапазоне × 100%.',
-    'Частота сейчас минус частота раньше, в процентных пунктах.',
-    'Первый период с активностью в загруженной истории выбранных подразделений по конец анализируемого диапазона.',
-    'Последний период с активностью в загруженной истории выбранных подразделений по конец анализируемого диапазона.',
+    null, null, null,
     'Число периодов подряд без активности в доступных отчётах к концу диапазона. Период совсем без отчётов прерывает подсчёт.',
-    'Признаки описывают частоту в загруженных отчётах. У одной работы может быть несколько признаков.'
+    null
    ],
    csvContext:fullExport(task,req,'regularity','count',{options:opts,window:windowSize})});
    UI.addTablePrint?.(root,'Частота выполнения работ',caption(s)+' · '+coverage.textContent,headers,rows,task.valid);
@@ -760,14 +756,7 @@ function init(){if(initialized)return;initialized=true;explainSensitivity();desc
  $('changesType')?.addEventListener('change',updatePeriodOverrides);
  $('changesMethod')?.addEventListener('change',updatePeriodOverrides);
  checkboxList('changesMetrics',[['count','Количество'],['amount','Сумма']],changeMetrics,()=>changes());
- const metricOptions=Object.entries(titles);
- const updateMetricCount=()=>{
-  if(!window.unifiedOriginal?.renderMultiFilter)return;
-  const label=$('usualMetrics').querySelector('.multi-selected-label');
-  label.textContent='Выбрано '+usualMetrics.size+' из '+metricOptions.length;
- };
- checkboxList('usualMetrics',metricOptions,usualMetrics,()=>{updateMetricCount();patterns('usual');});
- updateMetricCount();
+ checkboxList('usualMetrics',Object.entries(titles),usualMetrics,()=>patterns('usual'));
  bind(['changesMethod','changesFrom','changesTo','changesMode','changesDirection','changesSort'],'change',()=>{invalidate('changes');changes();});
  bind(['changesPercent','changesCountMin','changesAmountMin','changesSearch'],'input',()=>{
   if($('changesPercent').validity?.valid===false)return;

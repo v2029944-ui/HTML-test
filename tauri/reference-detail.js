@@ -77,7 +77,7 @@
       const line = document.createElement('button');
       line.type = 'button';
       line.dataset.referenceLine = '';
-      line.textContent = 'Линейный график';
+      line.textContent = 'Линии';
       line.setAttribute('aria-describedby','chartSinglePeriodHint');
       line.onclick = () => {
         state.chart = chartMode = 'line';
@@ -99,10 +99,10 @@
     $('chartSinglePeriodHint').hidden = !single;
     const displayMode = single && chartMode === 'line' ? 'bar' : chartMode;
     state.chart = displayMode;
-    const orientation = $('chartOrientation').closest('label');
-    orientation.classList.toggle('ref-hide-orientation', displayMode !== 'bar');
+    const orientation = $('chartOrientationLabel');
+    orientation.hidden = displayMode !== 'bar';
     const ranking = single && ($('chartBreakdown').value !== 'organizations' || $('chartSeriesLayout').value !== 'combined' || state.chartMetrics.size < 2);
-    $('chartOrientation').disabled = ranking;
+    orientation.disabled = $('chartOrientation').disabled = ranking;
     $('chartOrientationHint').hidden = !ranking;
     for (const button of group.querySelectorAll('button')) {
       const selected = (button.dataset.chart || 'line') === displayMode;
@@ -138,34 +138,41 @@
       field.setAttribute('aria-label', (i ? 'Базовый период · По · ' : 'Базовый период · С · ') + field.textContent);
     }
   }
-  function comparisonTabs() {
-    const select = $('comparisonMode');
-    let tabs = $('refComparisonModes');
-    if (!tabs) {
-      tabs = document.createElement('div');
-      tabs.id = 'refComparisonModes';
-      tabs.className = 'segmented';
-      tabs.setAttribute('role','group');
-      tabs.setAttribute('aria-label','Что сравниваем');
-      for (const option of select.options) {
-        const tab = document.createElement('button');
-        tab.type = 'button';
-        tab.textContent = option.textContent;
-        tab.dataset.value = option.value;
-        tab.onclick = () => {
-          select.value = option.value;
-          select.dispatchEvent(new Event('change',{bubbles:true}));
-        };
-        tabs.append(tab);
+  function selectButtons(id, groupId, showLabel = true) {
+    const select = $(id);
+    let tabs = $(groupId);
+    const sync = () => {
+      for (const tab of tabs.children) {
+        const on = tab.dataset.value === select.value;
+        tab.setAttribute('aria-pressed', String(on));
+        tab.classList.toggle('active', on);
       }
-      select.closest('label').after(tabs);
-      select.addEventListener('change', comparisonTabs);
+    };
+    if (tabs) {sync();return;}
+    const label = select.closest('label'), caption = label.firstChild.textContent;
+    tabs = node('div', '', 'segmented analysis-choice-bar');
+    tabs.id = groupId;
+    tabs.setAttribute('role', 'group');
+    tabs.setAttribute('aria-label', caption);
+    for (const option of select.options) {
+      const tab = node('button', option.textContent);
+      tab.type = 'button';
+      tab.dataset.value = option.value;
+      tab.onclick = () => {
+        if (select.value === option.value) return;
+        select.value = option.value;
+        select.dispatchEvent(new Event('change', {bubbles:true}));
+      };
+      tabs.append(tab);
     }
-    for(const tab of tabs.children) {
-      const on=tab.dataset.value===select.value;
-      tab.setAttribute('aria-pressed',String(on));
-      tab.classList.toggle('active',on);
-    }
+    if (showLabel) {
+      const field = node('div', '', 'analysis-choice-field');
+      field.append(node('span', caption, 'analysis-choice-caption'), tabs);
+      label.after(field);
+    } else label.after(tabs);
+    label.hidden = true;
+    select.addEventListener('change', sync);
+    sync();
   }
   function buildComparisonToolbar() {
     const root = document.createElement('div'); root.id = 'refComparisonDates';
@@ -477,19 +484,21 @@
     } else if(key==='comparison') {
       const extras=$('comparisonMetrics').closest('fieldset');
       extras.classList.add('detail-comparison-options');
-      settings.append(panel.querySelector('.section-filter-row'),$('periodComparisonFilters'),$('orgComparisonFilters'));
-      panel.append(extras);
+      settings.append(panel.querySelector('.section-filter-row'),$('periodComparisonFilters'),$('orgComparisonFilters'),extras);
       const summary=node('section','','detail-comparison-totals');
       summary.id='referenceComparisonTotals';
       summary.hidden=true;
       const preview=node('section','','detail-comparison-totals');
       preview.id='referenceContributionPreview';preview.hidden=true;
       box.after(summary,preview);
-      extras.after($('comparisonCharts'),$('comparisonTable'));
+      preview.after($('comparisonCharts'),$('comparisonTable'));
     } else {
       const lead=panel.querySelector(':scope > p.muted'), fields=panel.querySelector('.extended-filters');
       const guide=panel.querySelector(':scope > .quick-help');
-      if(key==='structurePanel')lead.textContent='Доля каждой услуги в выбранном показателе и накопленная доля.';
+      if(key==='structurePanel'){
+        lead.textContent='Доля каждой услуги в выбранном показателе и накопленная доля.';
+        for(const id of ['structureMetric','structureLimit','structureScope'])selectButtons(id,id+'Buttons');
+      }
       if(key==='usualPanel')lead.textContent='Сравнение выбранных работ с обычным уровнем за предыдущие отчётные периоды.';
       if(key==='regularityPanel')lead.textContent='Частота показывает долю периодов с выполнением услуги среди периодов с отчётами.';
       if(key==='regularityPanel') {
@@ -503,17 +512,13 @@
         const custom=node('details','','detail-custom-window');
         custom.append(node('summary','Другое количество'),label);
         const modes=wrap.querySelector('.button-row');
+        modes.classList.add('analysis-choice-bar');
         for(const btn of modes.children)btn.textContent=btn.id.endsWith('4')?'4 периода':'8 периодов';
         const refresh=()=>{for(const btn of modes.children)btn.setAttribute('aria-pressed',String(field.value===btn.id.slice(field.id.length)));};
         field.addEventListener('change',refresh);modes.addEventListener('click',refresh);
         wrap.prepend(node('span','Периодов для расчёта среднего')); guide.append(custom); refresh();
       }
       settings.append(lead,fields);
-      if(key==='usualPanel') {
-        const metrics=$('usualMetrics').closest('fieldset');
-        metrics.classList.add('detail-deviation-metrics');
-        $('usualResults').before(metrics);
-      }
       if(key==='regularityPanel')guide.querySelector('summary').textContent='Как определяется выполнение работы';
       if(guide)panel.append(guide);
       else panel.append(node('p','Группы и входящие в них работы не удваивают итог. Отсутствующий отчёт не считается нулём.','detail-footnote'));
@@ -548,7 +553,7 @@
     init();
     scopeLine(key);
     resetEmpty(key);
-    if(key==='comparison'){comparisonTabs();compareDates();}
+    if(key==='comparison'){selectButtons('comparisonMode','refComparisonModes',false);compareDates();}
     const analytic = analyticPanels.includes(key);
     const advanced = $('advancedAnalytics');
     advanced.open = analytic;
@@ -582,7 +587,7 @@
     $('structurePanel').hidden = true;
   }
 
-  window.referenceDetail = Object.freeze({init, show, hide, currentComparison, setEmpty, resetEmpty, periodTotals, contributionPreview,
+  window.referenceDetail = Object.freeze({init, show, hide, currentComparison, setEmpty, resetEmpty, periodTotals, contributionPreview, selectButtons,
     setChartPeriodCount(count) {
       if (active !== 'chartPanel') return;
       singlePeriodChart = count <= 1;

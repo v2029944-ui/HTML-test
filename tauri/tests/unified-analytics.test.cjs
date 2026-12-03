@@ -12,17 +12,17 @@ test('generated Tauri charts use readable patterns and bars for a single departm
  assert.match(built,/bar=state\.chart==='bar'\|\|periods\.length===1/);
  assert.match(built,/pattern=svgEl\('pattern',\{id,width:8,height:8,patternUnits:'userSpaceOnUse'\}\)/);
  assert.match(built,/svgEl\('circle',\{cx:4,cy:4,r:2\.2,fill:color\}\)/);
- assert.ok(generated.html.includes('<option value="organizations">Подразделения</option>'));
- assert.ok(generated.html.includes('<option value="all">Все работы</option>'));
- assert.ok(generated.html.includes('<option value="selected">Отмеченные</option>'));
- assert.ok(generated.html.includes('<option value="separate">Отдельно (значения)</option>'));
- assert.ok(generated.html.includes('<option value="combined">Вместе (% макс.)</option>'));
+ for(const [value,label] of [['organizations','Подразделения'],['all','Все работы'],['selected','Отмеченные'],
+  ['separate','Отдельно (значения)'],['combined','Вместе (% макс.)'],['week','Неделя']]){
+  assert.ok(generated.html.includes(`<button type="button" value="${value}" aria-pressed="${['all','separate'].includes(value)}">${label}</button>`));
+ }
 });
 class Element{
- constructor(tag='div',text=''){this.tagName=tag.toUpperCase();this.children=[];this._text=text??'';this.value='';this.dataset={};this.listeners={};this.hidden=false;this.open=false;this.checked=false;this.classList={toggle(){}};}
+ constructor(tag='div',text=''){this.tagName=tag.toUpperCase();this.children=[];this._text=text??'';this.value='';this.dataset={};this.listeners={};this.attributes=new Map();this.hidden=false;this.open=false;this.checked=false;this.classList={toggle(){}};}
  append(...children){this.children.push(...children);}replaceChildren(...children){this.children=children;this._text='';}
  get textContent(){return this._text+this.children.map(c=>typeof c==='string'?c:c.textContent).join('');}set textContent(v){this._text=String(v);this.children=[];}
- addEventListener(e,fn){(this.listeners[e]??=[]).push(fn);}dispatch(e){for(const fn of this.listeners[e]||[])fn({target:this});}setAttribute(){}
+ addEventListener(e,fn){(this.listeners[e]??=[]).push(fn);}dispatch(e){for(const fn of this.listeners[e]||[])fn({target:this,currentTarget:this});}
+ getAttribute(name){return this.attributes.get(name)??null;}setAttribute(name,value){this.attributes.set(name,String(value));}
 }
 const renderPeriodTables=vm.runInNewContext(
  original.slice(original.indexOf('function renderPeriodTables('),original.indexOf('function renderTable('))+'\nrenderPeriodTables',
@@ -36,7 +36,18 @@ function matrixPage(revision,kind,from,to,organizations,missing=()=>true){
 }
 function fixture(overrides={}){
  const nodes=new Map();for(const m of original.matchAll(/<([a-z][\w-]*)\b[^>]*\bid="([^"]+)"[^>]*>/gi)){const n=new Element(m[1]);n.id=m[2];nodes.set(n.id,n);}
- for(const id of ['unifiedSource','hideEmptyPeriods','chartOrientation','analysisBasePeriod','workViewMode']){const node=new Element('input');node.id=id;nodes.set(id,node);}
+ for(const id of ['unifiedSource','hideEmptyPeriods','chartOrientation','analysisBasePeriod','workViewMode',
+  'chartPeriodGrouping','chartPeriodSpacing','chartPeriodSpacingLabel','chartPeriodSpacingValue',
+  'chartHeight','chartHeightLabel','chartHeightValue','chartWorkMetric',
+  'chartWorkMetricLabel','chartOrgScopeLabel','chartSeriesLayoutLabel']){
+  const node=new Element('input');node.id=id;nodes.set(id,node);
+ }
+ for(const [id,min,max] of [['chartPeriodSpacing','63','176'],['chartHeight','230','640']]){
+  const slider=nodes.get(id);
+  slider.min=slider.value=min;slider.max=max;
+  Object.defineProperty(slider,'valueAsNumber',{get:()=>Number(slider.value)});
+  const styles=new Map();slider.style={setProperty:(name,value)=>styles.set(name,value),getPropertyValue:name=>styles.get(name)};
+ }
  for(const [id,v]of Object.entries({periodType:'day',unifiedSource:'daily',overviewMode:'single',chartBreakdown:'works',chartOrgScope:'all',chartSeriesLayout:'combined',chartOrientation:'vertical'}))nodes.get(id).value=v;
  const buttons=['line','bar','table'].map(chart=>{const n=new Element('button');n.dataset.chart=chart;return n;}),draws=[],tables=[],published=[],multi=new Map(),calls=[],notices=[];
  let snapshotHook,viewHook,prints=0;
@@ -55,7 +66,7 @@ function fixture(overrides={}){
  window.nativePeriodSelection={...window.nativePeriodSelection,fromIsoDate:date=>date,normalize:(_kind,date)=>date};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window,AbortController});
  vm.runInNewContext(coverageScript,{window,Date,Map,Set});
- vm.runInNewContext(script,{window,document:{querySelectorAll:selector=>selector==='[data-chart]'?buttons:[]},Date,Map,Set,AbortController,AbortSignal,setTimeout,clearTimeout});window.unifiedAnalytics.init();
+ vm.runInNewContext(script,{window,document:{querySelectorAll:selector=>selector==='[data-chart]'?buttons:[]},Date,Map,Set,AbortController,AbortSignal,setTimeout,clearTimeout,requestAnimationFrame:setImmediate});window.unifiedAnalytics.init();
  return {UI,window,nodes,buttons,draws,tables,published,multi,calls,notices,get prints(){return prints;},bootstrap:async()=>{await snapshotHook(UI.snapshot);await settle();},invalidate:()=>snapshotHook(null)};
 }
 test('dashboard uses bounded aggregates, publishes exact selected names, and prints the captured SQL summary',async()=>{
@@ -148,13 +159,15 @@ test('hiding every reported period shows an empty result without a table or char
  const f=fixture({nativeAnalysisTimeline:timeline,nativeWorkTimeline:timeline});
  await f.bootstrap();f.nodes.get('advancedAnalytics').open=true;f.nodes.get('advancedAnalytics').dispatch('toggle');await settle();
  const drawn=f.draws.length;
- f.nodes.get('hideEmptyPeriods').checked=true;f.nodes.get('hideEmptyPeriods').dispatch('change');await settle();
+ const toggle=f.nodes.get('hideEmptyPeriods');
+ assert.equal(toggle.checked,false);
+ toggle.checked=true;toggle.dispatch('change');await settle();
  assert.match(f.nodes.get('chartsContainer').textContent,/Фильтр скрыл все/);
  f.buttons.find(b=>b.dataset.chart==='table').dispatch('click');await settle();
  assert.match(f.nodes.get('dataTable').textContent,/Фильтр скрыл все/);
  assert.equal(f.tables.length,0);
  assert.equal(f.draws.length,drawn);
- f.nodes.get('hideEmptyPeriods').checked=false;f.nodes.get('hideEmptyPeriods').dispatch('change');await settle();
+ toggle.checked=false;toggle.dispatch('change');await settle();
  assert.ok(f.tables.at(-1));
 });
 test('late SQL charts are discarded after scope invalidation and errors clear the old overview',async()=>{
@@ -453,6 +466,66 @@ test('the reference weekly chart requests daily observations without changing th
  const before=f.calls.filter(c=>c.key==='nativeAnalysisTimeline').length;
  f.nodes.get('advancedAnalytics').dispatch('toggle');await settle();
  assert.equal(f.calls.filter(c=>c.key==='nativeAnalysisTimeline').length,before);
+});
+
+test('Dynamics changes calendar buckets, chart metric and dimensions independently from the shared filters',async()=>{
+ const exported=[],redraws=[];
+ const f=fixture({chooseCsvPath:async()=>'/tmp/dynamics.csv',referenceTrendCsv:async(...args)=>exported.push(args)});
+ f.UI.request=s=>({displayType:s.displayType,from:s.from,to:s.to});
+ f.window.unifiedOriginal.redrawCharts=root=>redraws.push(root);
+ await f.bootstrap();
+ f.window.referenceDetail={active:'chartPanel'};
+ f.nodes.get('advancedAnalytics').open=true;
+ const shared={revision:1,displayType:'month',source:'daily',type:'day',overviewMode:'range',from:'2024-01-02',to:'2024-02-03',
+  baseFrom:'2023-12-01',baseTo:'2024-01-01',organizations:['A'],metric:'count',allNames:true,nameRows:[]};
+ await f.window.unifiedAnalytics.applyReferenceScope(shared);
+ const published=f.published.length;
+ const changes=id=>f.nodes.get(id);
+ changes('chartPeriodGrouping').value='week';
+ changes('chartPeriodGrouping').dispatch('change');
+ await settle();
+ assert.deepEqual(f.calls.findLast(c=>c.key==='nativeAnalysisTimeline').args.slice(1,4),['day',shared.from,shared.to]);
+ assert.equal(f.calls.findLast(c=>c.key==='nativeAnalysisTimeline').args[6],'week');
+ assert.equal(f.calls.findLast(c=>c.key==='nativeWorkTimelines').args[6],'week');
+ changes('chartWorkMetric').value='amount';
+ changes('chartWorkMetric').dispatch('change');
+ await settle();
+ assert.equal(f.draws.at(-1)[2],'amount');
+ assert.deepEqual([...f.UI.state.selectedMetrics],['count']);
+ const requestCount=f.calls.length;
+ assert.equal(f.draws.at(-1)[4].periodSpacing(),0);
+ assert.equal(f.draws.at(-1)[4].chartHeight(),0);
+ changes('chartPeriodSpacing').value='83';
+ changes('chartPeriodSpacing').dispatch('input');
+ changes('chartPeriodSpacing').value='144';
+ changes('chartPeriodSpacing').dispatch('input');
+ assert.equal(changes('chartPeriodSpacingValue').textContent,'144 px');
+ assert.equal(changes('chartPeriodSpacing').getAttribute('aria-valuetext'),'144 px');
+ assert.equal(Number.parseFloat(changes('chartPeriodSpacing').style.getPropertyValue('--chart-range-progress')),81/113*100);
+ changes('chartHeight').value='440';
+ changes('chartHeight').dispatch('input');
+ assert.equal(changes('chartHeightValue').textContent,'440 px');
+ assert.equal(changes('chartHeight').getAttribute('aria-valuetext'),'440 px');
+ await settle();
+ assert.equal(f.draws.at(-1)[4].periodSpacing(),144);
+ assert.equal(f.draws.at(-1)[4].chartHeight(),440);
+ assert.deepEqual(redraws,[changes('chartsContainer')]);
+ assert.equal(f.calls.length,requestCount);
+ f.buttons.find(button=>button.dataset.chart==='table').dispatch('click');
+ await settle();
+ assert.equal(changes('chartHeightLabel').hidden,true);
+ await f.tables.at(-1).options.csvContext.export();
+ assert.equal(exported[0][0].displayType,'week');
+ assert.equal(exported[0][0].from,shared.from);
+ assert.equal(exported[0][1].metrics[0],'amount');
+ assert.equal(f.published.length,published);
+ await f.window.unifiedAnalytics.applyReferenceScope({...shared,source:'imported',type:'week',displayType:'week',
+  from:'2024-01-01',to:'2024-01-08',baseFrom:'2023-12-18',baseTo:'2023-12-25'});
+ assert.equal(changes('chartPeriodGrouping').disabled,true);
+ assert.equal(f.calls.findLast(c=>c.key==='nativeAnalysisTimeline').args[6],null);
+ await f.window.unifiedAnalytics.applyReferenceScope(shared);
+ assert.equal(changes('chartPeriodGrouping').value,'week');
+ assert.equal(changes('chartPeriodGrouping').disabled,false);
 });
 
 test('a daily month keeps observed days and gaps identical in charts and tables',async()=>{

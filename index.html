@@ -3594,6 +3594,8 @@ function renderSinglePeriodRanking(root,period,shown,data,metric,options,seriesC
   const largest=Math.max(0,...rows.map(row=>Math.abs(row.value)));
   const list=elem('div',null,'chart-ranking');list.setAttribute('role','list');
   list.setAttribute('aria-label','Рейтинг за '+interval+' ('+metricTitle(metric)+')');
+  const requestedHeight=options.chartHeight?.();
+  if(requestedHeight>0){list.style.maxHeight=requestedHeight+'px';list.style.overflowY='auto';}
   rows.forEach(row=>{
     const line=elem('div',null,'chart-ranking-row'),name=elem('span',row.label,'chart-ranking-name');
     name.title=row.label;
@@ -3637,13 +3639,19 @@ function drawChart(periods,orgs,metric,root,options={}) {
     return;
   }
   const phone=window.matchMedia?.('(max-width:740px)').matches||false;
-  const left=phone?(metric==='count'?64:94):85,right=phone?14:35,top=25,bottom=80,height=phone?310:350;
+  const requestedHeight=options.chartHeight?.();
+  const left=phone?(metric==='count'?64:94):85,right=phone?14:35,top=25,bottom=80;
+  const height=requestedHeight||(phone?310:350);
   const periodWidth=!options.data&&periods.some(p=>!reportHasOrganizations(p,orgs))?150:74;
-  const width=phone?Math.max(root.clientWidth||Math.max(240,innerWidth-64),left+right+periods.length*Math.max(periodWidth,bar?shown.length*14:0)):
-    Math.max(760,periods.length*Math.max(110,bar?shown.length*18:110));
+  const spacing=options.periodSpacing?.();
+  const fixedWidth=spacing>0?left+right+periods.length*Math.max(spacing,bar?shown.length*(phone?14:18):0):0;
+  const width=fixedWidth||(phone?Math.max(root.clientWidth||Math.max(240,innerWidth-64),left+right+periods.length*Math.max(periodWidth,bar?shown.length*14:0)):
+    Math.max(760,periods.length*Math.max(110,bar?shown.length*18:110)));
   const usableW=width-left-right,usableH=height-top-bottom;
   const svg=svgEl('svg',{viewBox:'0 0 '+width+' '+height,role:'img','aria-label':'Динамика по периодам'});
   svg.style.minWidth=width+'px';
+  if(fixedWidth)svg.style.width=width+'px';
+  if(requestedHeight>0)svg.style.height=height+'px';
   const values=shown.flatMap(k=>data.filter(Boolean).flatMap(m=>{const value=(m.get(k)||{})[metric];return value===null?[]:[value||0];}));
   const scale=chartNiceScale(values),min=scale.min,ymax=scale.max;
   const py=v=>top+usableH-(v-min)/(ymax-min)*usableH;
@@ -4588,9 +4596,13 @@ function drawDepartmentMultiChart(periods,organizations,metrics,data,root,option
     go:index=>{options.page=index;drawDepartmentMultiChart(periods,organizations,metrics,data,root,options);}
   });
   const phone=window.matchMedia?.('(max-width:740px)').matches||false;
-  const left=horizontal?155:phone?55:76,right=phone?15:28,top=27,bottom=horizontal?20:80,height=horizontal?top+shown.length*(series.length*18+22)+bottom:phone?325:370;
-  const width=horizontal?Math.max(root.clientWidth||740,640):phone?Math.max(root.clientWidth||Math.max(240,innerWidth-64),left+right+periods.length*Math.max(84,bar?series.length*16:0)):
-    Math.max(800,periods.length*Math.max(116,bar?series.length*19:116));
+  const requestedHeight=options.chartHeight?.();
+  const left=horizontal?155:phone?55:76,right=phone?15:28,top=27,bottom=horizontal?20:80;
+  const height=horizontal?top+shown.length*(series.length*18+22)+bottom:requestedHeight||(phone?325:370);
+  const spacing=options.periodSpacing?.();
+  const fixedWidth=!horizontal&&spacing>0?left+right+shown.length*Math.max(spacing,bar?series.length*(phone?16:19):0):0;
+  const width=fixedWidth||(horizontal?Math.max(root.clientWidth||740,640):phone?Math.max(root.clientWidth||Math.max(240,innerWidth-64),left+right+periods.length*Math.max(84,bar?series.length*16:0)):
+    Math.max(800,periods.length*Math.max(116,bar?series.length*19:116)));
   const usableW=width-left-right,usableH=height-top-bottom;
   const negative=series.some(entry=>entry.values.some(value=>Number.isFinite(value)&&value<0));
   const min=negative?-100:0,max=100,py=value=>top+usableH-(value-min)/(max-min)*usableH;
@@ -4598,6 +4610,8 @@ function drawDepartmentMultiChart(periods,organizations,metrics,data,root,option
   const svg=svgEl('svg',{viewBox:'0 0 '+width+' '+height,role:'img',
     'aria-label':'Сравнение подразделений и показателей. Шкала в процентах от максимума по каждому показателю'});
   svg.style.minWidth=width+'px';
+  if(fixedWidth)svg.style.width=width+'px';
+  if(!horizontal&&requestedHeight>0)svg.style.height=height+'px';
   const hx=value=>left+(value-min)/(max-min)*usableW;
   for(let i=0;i<=4;i++){
     const value=min+(max-min)*i/4,y=py(value),x=hx(value);

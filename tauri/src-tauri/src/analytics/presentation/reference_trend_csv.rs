@@ -132,7 +132,7 @@ impl Analytics<'_> {
             return organization_totals_csv(&tx, scope, &options.metrics, options.match_chart, destination);
         }
         let periods=count_sql(&tx,"SELECT count(*) FROM an_periods WHERE slot=1")?;
-        let (mode,_)=timeline_grouping(scope,range,grouping,periods)?;
+        let (mode,_)=timeline_grouping(scope,range,grouping,periods,true)?;
         let works=options.table==TrendTable::Works;
         let organizations=selected_organization_count(&tx,scope)?;
         let hierarchy = works && super::workspace::tree_indexed(&tx)?;

@@ -71,7 +71,7 @@ impl Calendar {
         }
         let kind = grouping.unwrap_or(&s.report_type);
         if grouping.is_some() {
-            timeline_grouping(s, &r, grouping, 0)?;
+            timeline_grouping(s, &r, grouping, 0, false)?;
         }
         let (last, bucket) = match grouping {
             Some("week") => (

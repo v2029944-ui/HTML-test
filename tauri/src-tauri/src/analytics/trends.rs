@@ -67,15 +67,17 @@ pub struct OrganizationTrends {
     pub buckets_with_reports: Vec<String>,
 }
 
-pub(super) fn timeline_grouping(s: &AnalysisScope, q: &RangeQuery, grouping: Option<&str>, periods: i64) -> Result<(i64, &'static str), String> {
+pub(super) fn timeline_grouping(s: &AnalysisScope, q: &RangeQuery, grouping: Option<&str>, periods: i64, allow_partial: bool) -> Result<(i64, &'static str), String> {
     let Some(grouping)=grouping else { return Ok(if periods>120 {(1,"month")} else {(0,"period")}); };
     if s.report_type!="day" {return Err("Calendar grouping requires daily sources".into());}
     let (from,to)=range_bounds("day",q)?;
     match grouping {
         "day"=>Ok(if periods>120 {(1,"month")} else {(0,"period")}),
-        "week" if from.weekday()==chrono::Weekday::Mon && to.weekday()==chrono::Weekday::Sun =>
-            Ok(if periods/7>124 {(1,"month")} else {(2,"week")}),
-        "month" if from.day()==1 && to.succ_opt().is_some_and(|d| d.day()==1) =>Ok((1,"month")),
+        "week" if allow_partial || (from.weekday()==chrono::Weekday::Mon && to.weekday()==chrono::Weekday::Sun) => {
+            let weeks = (periods + i64::from(from.weekday().num_days_from_monday()) + 6) / 7;
+            Ok(if weeks>124 {(1,"month")} else {(2,"week")})
+        }
+        "month" if allow_partial || (from.day()==1 && to.succ_opt().is_some_and(|d| d.day()==1)) =>Ok((1,"month")),
         "year" if from.month()==1 && from.day()==1 && to.month()==12 && to.day()==31 =>Ok((3,"year")),
         _=>Err("Select aligned full calendar periods for daily grouping".into()),
     }
@@ -215,7 +217,7 @@ impl Analytics<'_> {
                 "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
                 [], |r| r.get(0),
             ).map_err(err)?;
-            let (mode, granularity) = timeline_grouping(s,q,grouping,period_count)?;
+            let (mode, granularity) = timeline_grouping(s,q,grouping,period_count,true)?;
             let organizations = selected_organization_count(&tx, s)?;
             let mut stmt = tx.prepare(TIMELINE_BUCKET_TOTALS).map_err(err)?;
             let mut rows = stmt.query(params![mode, &s.organizations, &s.names]).map_err(err)?;
@@ -279,7 +281,7 @@ impl Analytics<'_> {
             "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
             [], |r| r.get(0),
         ).map_err(err)?;
-        let (mode, granularity) = timeline_grouping(s,q,grouping,periods)?;
+        let (mode, granularity) = timeline_grouping(s,q,grouping,periods,true)?;
         // Missing evidence and values are aggregated separately, otherwise
         // a join on detail rows duplicates both missing counts and amounts.
         let sql = r#"
@@ -548,7 +550,7 @@ impl Analytics<'_> {
                 let periods = connection.query_row(
                     "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1", [], |row| row.get(0),
                 )?;
-                let (mode, granularity) = timeline_grouping(scope, range, grouping, periods)?;
+                let (mode, granularity) = timeline_grouping(scope, range, grouping, periods, true)?;
                 let organizations = if organization.is_some() { 1 } else { selected_organization_count(connection, scope)? };
                 read(&WorkTimelineQuery {
                     connection, names: scope.names.as_deref(), organization, organizations,

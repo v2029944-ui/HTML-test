@@ -2,7 +2,7 @@
 // The original markup/styles are canonical; only its full-history controller is retired.
 const fs=require('node:fs'),path=require('node:path');
 const referenceStyles=['reference-shell','reference-detail','figma-shell','figma-filters',
- 'figma-analytics','figma-reports','figma-groups','figma-database','figma-settings'];
+ 'figma-analytics','figma-reports','figma-groups','figma-database','figma-settings','figma-management'];
 const headScripts=['shared-workspace','bridge'];
 const bodyScripts=['unified-original','unified-horizontal-bars','native-errors','native-period-selection','app-status','analysis-summary','unified-base','sql-row-scroll','unified-coverage','unified-management','database-backups','unified-reports','native-metric-kinds','unified-extended','unified-analytics','reference-calendar','reference-detail','reference-results','reference-filters','reference-desktop','unified-app','updates'];
 const dateIds=['overviewPeriod','rangeStart','rangeEnd','basePeriod','currentPeriod','baseRangeStart','baseRangeEnd','currentRangeStart','currentRangeEnd','comparisonPeriod','comparisonRangeStart','comparisonRangeEnd','structureBase','structureCurrent','usualPeriod','groupAuditFrom','groupAuditTo','changesFrom','changesTo'];
@@ -52,9 +52,9 @@ function buildUnified(source){
  // Use the actual desktop plot width in SVG coordinates. Scaling a fixed
  // 760px viewBox up to a wide window also magnifies its height and labels.
  const plotGeometry=[
-  ['height=phone?310:350','height=phone?375:420'],
+  ['phone?310:350','phone?375:420'],
   ['Math.max(760,periods.length*Math.max(110,bar?shown.length*18:110))','Math.max(root.clientWidth||0,left+right+periods.length*Math.max(90,bar?shown.length*18:0))'],
-  ['+bottom:phone?325:370','+bottom:phone?390:450'],
+  ['phone?325:370','phone?390:450'],
   ['top=27,bottom=horizontal?20:80','top=horizontal?40.5:27,bottom=horizontal?30:80'],
   ['const rowHeight=series.length*18+22;', 'const rowHeight=series.length*27+33;'],
   ['top+shown.length*(series.length*18+22)+bottom', 'top+shown.length*(series.length*27+33)+bottom'],
@@ -103,7 +103,7 @@ function buildUnified(source){
  script=script.replace("y:horizontal?16:y+4,'text-anchor'", "y:horizontal?16:y+4,'data-fixed-axis':horizontal?'top':'left','text-anchor'")
   .replace("y:horizontal?top+i*rowHeight+14:height-49,'text-anchor'", "y:horizontal?top+i*rowHeight+14:height-49,'data-fixed-axis':horizontal?'left':'','text-anchor'")
   .replace(departmentPlot,`  svg.append(...numbers);
-  window.unifiedChartPlot(root,svg,horizontal?'horizontal-bar-scroll':'chart-plot-scroll',left,horizontal?top:0);
+    window.unifiedChartPlot(root,svg,horizontal?'horizontal-bar-scroll':'chart-plot-scroll',left,horizontal?top:0,horizontal?requestedHeight:0);
   const periodPager=root.querySelector('[data-sql-scroll-host="chart-periods"]');
   if(periodPager)root.append(periodPager);`);
  const seriesStart=script.indexOf('  if(pages>1){',script.indexOf('function drawChart('));
@@ -196,7 +196,7 @@ ${verticalStart}`,`    return;
  for(const [id,label,help] of historyControls){
   const select=new RegExp('<label>[^<]+<select id="'+id+'"[^>]*>[\\s\\S]*?</select></label>');
   if(!select.test(html))throw Error('Original historical period control changed: '+id);
-  const baseline=id==='regularityGap'?'<label><input type="checkbox" id="regularityUseBaseline" checked> Сравнить с выбранным базовым периодом</label>':'';
+  const baseline=id==='regularityGap'?'<label><input type="checkbox" class="desktop-switch" role="switch" id="regularityUseBaseline" checked> Сравнить с выбранным базовым периодом</label>':'';
   const presets=id==='usualWindow'?`<div class="button-row"><button id="${id}4" type="button" class="button secondary" aria-label="${label}: 4">4</button>
     <button id="${id}8" type="button" class="button secondary" aria-label="${label}: 8">8</button></div>`:'';
   html=html.replace(select,`<div class="pattern-window"><label>${label}<input id="${id}" type="number" min="1" max="120" step="1" value="4" title="${help}"></label>${presets}</div>${baseline}`);
@@ -309,36 +309,58 @@ ${verticalStart}`,`    return;
  // Preserve the distinction between zero reports, missing reports and incomplete data.
  const originalChartModes="<div class=\"segmented chart-mode-controls\"><button data-chart=\"line\" class=\"active\" title=\"Показывать изменение значений по периодам линиями\">Линейный график</button><button data-chart=\"bar\" title=\"Сравнивать значения столбцами\">Столбцы</button><button data-chart=\"table\" title=\"Показывать точные значения по периодам\">Таблица значений</button></div>";
  if(!html.includes(originalChartModes))throw Error('Canonical chart modes changed');
- const chartViewControls=`<div class="chart-mode-line">
+ const chartChoice=(id,title,options,{hidden=false,hintId='',hint=''}={})=>{
+  const selected=options[0][0];
+  const buttons=options.map(([value,label,description])=>
+   `<button type="button" value="${value}" aria-pressed="${value===selected}"${description?` title="${description}"`:''}>${label}</button>`).join('');
+  return `<fieldset id="${id}Label" data-chart-choice="${id}"${hidden?' hidden':''}${hintId?` aria-describedby="${hintId}"`:''}>
+    <legend>${title}</legend><div class="segmented chart-option-buttons">${buttons}</div>
+    <input type="hidden" id="${id}" value="${selected}">
+    ${hintId?`<small id="${hintId}" hidden>${hint}</small>`:''}
+  </fieldset>`;
+ };
+ const chartViewControls=`<div class="chart-presentation">
    <div><strong id="chartViewLabel">Отображение</strong><div class="segmented chart-mode-controls" role="group" aria-labelledby="chartViewLabel">
      <button type="button" data-chart="bar" class="active" title="Сравнить значения по периодам">Диаграмма</button>
-     <button type="button" data-chart="table" title="Показать точные значения">Таблица значений</button>
+     <button type="button" data-chart="table" title="Показать точные значения">Таблица</button>
    </div><small id="chartSinglePeriodHint" hidden>Нужно выбрать несколько периодов</small></div>
-   <label>Расположение столбцов<select id="chartOrientation" aria-describedby="chartOrientationHint"><option value="vertical">Вертикально</option><option value="horizontal">Горизонтально</option></select><small id="chartOrientationHint" hidden>Рейтинг за один период показывается горизонтально</small></label>
- </div>
- <label class="checkline"><input id="hideEmptyPeriods" type="checkbox" aria-describedby="hideEmptyExplanation"> Скрыть пропуски и нулевые периоды</label>
- <small id="hideEmptyExplanation">Скрывает периоды без отчётов и периоды с подтверждёнными нулями по сумме и количеству выбранных рядов.</small>`;
+   ${chartChoice('chartWorkMetric','Показатель',[
+    ['','По фильтрам'],['amount','Сумма'],['count','Количество'],['average','Среднее','Сумма / количество'],
+   ])}
+   ${chartChoice('chartPeriodGrouping','Шаг периода',[
+    ['day','День'],['week','Неделя'],['month','Месяц'],['','По типу отчёта'],
+   ])}
+   ${chartChoice('chartOrientation','Расположение столбцов',[
+    ['vertical','Вертикально'],['horizontal','Горизонтально'],
+   ],{hidden:true,hintId:'chartOrientationHint',hint:'Рейтинг за один период показывается горизонтально'})}
+ </div>`;
+ const chartRange=(id,label,min,max,step)=>`<label class="chart-range-field" id="${id}Label">
+   <span><span>${label}</span><span id="${id}Value" aria-hidden="true">Авто</span></span>
+   <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${min}" aria-valuetext="Авто">
+ </label>`;
+ const chartSizeControls=chartRange('chartPeriodSpacing','Расстояние между отметками',63,176,1)
+  +chartRange('chartHeight','Высота графика',230,640,10);
+ const chartCoverageControl='<label class="chart-coverage-switch"><input id="hideEmptyPeriods" type="checkbox" class="desktop-switch" role="switch">Скрыть пропуски и нулевые периоды</label>';
  html=html.replace(originalChartModes,'')
   .replace('С периода<select id="groupAuditFrom">','Дата начала<select id="groupAuditFrom">')
   .replace('До периода<select id="groupAuditTo">','Дата окончания<select id="groupAuditTo">')
   .replace('Поиск по всем названиям<input id="groupAuditSearch"','Поиск по названиям<input id="groupAuditSearch"')
   .replace(/<label>Отбор названий<select id="groupAuditMode">[\s\S]*?<\/select><\/label>/,'');
- html=html.replace('<div class="chart-view-controls">','<div class="chart-presentation">'+chartViewControls+'</div><div class="chart-view-controls">');
+ html=html.replace('<div class="chart-view-controls">',chartViewControls+'<div class="chart-view-controls">');
+ html=html.replace(/(<\/div>\s*)(<\/div>\s*<details class="quick-help" id="chartNotes")/,`$1${chartSizeControls}${chartCoverageControl}$2`);
 
 
- // Chart layout select options must fit 320-390 px without clipping.
- // Long-form scale explanations remain in the chart guide and captions.
- const longBreakdown='<option value="organizations">Подразделения по показателям</option>';
- const longAll='<option value="all">Все выполненные работы</option>';
- const longScope='<option value="selected">Только отмеченные работы и группы</option>';
- const longSeparate='<option value="separate">Отдельно — исходные значения</option>';
- const longTogether='<option value="combined">Вместе — % от максимума каждого показателя</option>';
- if(!html.includes(longBreakdown)||!html.includes(longAll)||!html.includes(longScope)||!html.includes(longSeparate)||!html.includes(longTogether))throw Error('Chart layout options changed');
- html=html.replace(longBreakdown,'<option value="organizations">Подразделения</option>')
-   .replace(longAll,'<option value="all">Все работы</option>')
-   .replace(longScope,'<option value="selected">Отмеченные</option>')
-   .replace(longSeparate,'<option value="separate">Отдельно (значения)</option>')
-   .replace(longTogether,'<option value="combined">Вместе (% макс.)</option>');
+ for(const [id,title,options,settings] of [
+  ['chartBreakdown','Что показать на графике',[['works','Работы и группы'],['organizations','Подразделения']]],
+  ['chartOrgScope','Какие услуги учитывать',[['all','Все работы'],['selected','Отмеченные']],{hidden:true}],
+  ['chartSeriesLayout','Как расположить показатели',[
+   ['separate','Отдельно (значения)'],['combined','Вместе (% макс.)'],
+  ],{hidden:true}],
+ ]){
+  const control=new RegExp(`<label[^>]*>[^<]*<select id="${id}">[\\s\\S]*?</select></label>`);
+  if(!control.test(html))throw Error('Canonical chart choice changed: '+id);
+  html=html.replace(control,chartChoice(id,title,options,settings));
+ }
 
  // Both analysis sections are permanent content, not disclosure widgets.
  const contributionStart=html.indexOf('<details id="contributions" class="extended-section">');
@@ -443,8 +465,7 @@ ${verticalStart}`,`    return;
   if(start<0||at<0)throw Error('Missing analytics result container: '+panel);
   html=html.slice(0,at)+'<section class="detail-empty" data-detail-empty="'+panel+'" hidden aria-live="polite"></section>'+html.slice(at);
  }
- html=html.replace('Что сравнивать<select id="chartBreakdown"','Что показать на графике<select id="chartBreakdown"')
-  .replace('Ведущие услуги<select id="structureLimit"','Сколько услуг показать<select id="structureLimit"')
+ html=html.replace('Ведущие услуги<select id="structureLimit"','Сколько услуг показать<select id="structureLimit"')
   .replace('Признак<select id="regularityStatus"','Какие работы показать<select id="regularityStatus"');
  // Mount the shared navigation and SQL forms once, retaining their inputs and listeners.
  const nativeStart=html.indexOf('<header class="topbar">');

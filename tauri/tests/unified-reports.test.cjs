@@ -320,7 +320,8 @@ test('reports and their organizations request an arbitrary page directly and kee
  const root=ui.nodes.reports;
  assert.equal(root.scrollWindow.controlsOnly,true);
  assert.equal(root.children[0].tag,'table');
- assert.match(root.querySelectorAll('*').find(n=>n.tag==='th'&&n.textContent==='Сумма').title,/Валюта в данных отчётов не указана/);
+ assert.equal(root.querySelectorAll('*').find(n=>n.tag==='th'&&n.textContent==='Сумма').title,undefined);
+ assert.match(text(ui.nodes.reportCount.parentElement),/Единица суммы не указана/);
  await root.scrollWindow.go(3);assert.equal(root.children.length,1);assert.equal(root.scrollWindow.total,151);assert.equal(root.scrollWindow.index,3);
  const details=root.children[0].querySelectorAll('*').find(n=>n.tag==='details'&&n.children[0].textContent?.startsWith('Подразделения'));details.open=true;await details.fire('toggle');await flush();
  const list=details.children[1];await list.scrollWindow.go(2);assert.equal(list.children.length,3);assert.deepEqual(orgReads,[[1,'r150',0,50],[1,'r150',2,50]]);
@@ -705,14 +706,14 @@ test('saved and staged quality export the full native query, invalidate stale de
  await ui.refresh();
  assert.match(text(ui.nodes.qualityTable),/Как проверить и исправить/);
  assert.match(text(ui.nodes.qualityTable),/'Лист A'!D11/);
- assert.deepEqual(Array.from(ui.nodes.qualityTable.children[0].headerHints),['Строка Excel','Ячейка Excel']);
+ assert.deepEqual(Array.from(ui.nodes.qualityTable.children[0].headerHints),['Ячейка Excel']);
  await ui.nodes.qualityExportCsv.click();assert.equal(saved.length,1);
  await ui.nodes.excelFile.click();ui.nodes.importWeek.value='2024-01-01';await ui.nodes.inspectFile.click();
  ui.nodes.qualitySource.value='pending';await ui.nodes.qualitySource.fire('change');await flush();
  ui.nodes.qualitySearch.value='Координата';await ui.nodes.qualitySearch.fire('input');await flush();
  await ui.nodes.qualityTable.scrollWindow.go(1);await flush();
  assert.equal(reads.at(-1)[1],50);
- assert.deepEqual(Array.from(ui.nodes.qualityTable.children[0].headerHints),['Строка Excel','Ячейка Excel']);
+ assert.deepEqual(Array.from(ui.nodes.qualityTable.children[0].headerHints),['Ячейка Excel']);
  await ui.nodes.qualityExportCsv.click();
  assert.equal(staged[0][0].source,'/tmp/reviewed.xlsx');assert.equal(staged[0][0].selection.format,'legacy');assert.equal(staged[0][0].reviewToken,'a'.repeat(64));assert.equal(staged[0][0].filter.search,'Координата');
  let finish;ui.UI.api.chooseCsvPath=()=>new Promise(r=>finish=r);
