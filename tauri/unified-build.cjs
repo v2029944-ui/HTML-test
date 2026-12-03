@@ -91,17 +91,14 @@ function buildUnified(source){
     root.append(details);
   }`);
  const comparisonGap='const breaks=chartTimelineGaps(periods),gapStarts=';
- const comparisonAxis="plotPeriodLabel(p));";
  const comparisonTitle="'aria-label':'Динамика по периодам'";
- for(const fragment of [comparisonGap,comparisonAxis,comparisonTitle])
+ for(const fragment of [comparisonGap,comparisonTitle])
   if(!script.includes(fragment))throw Error('Original comparison plot labels changed');
  script=script.replace(comparisonGap,'const breaks=options.comparison?[]:chartTimelineGaps(periods),gapStarts=')
-  .replace(comparisonAxis,'options.periodLabels?.[i]||plotPeriodLabel(p));')
   .replace(comparisonTitle,"'aria-label':options.comparison?'Сравнение периодов':'Динамика по периодам'");
  const departmentPlot='  svg.append(...numbers);root.append(svg);';
  if(!script.includes(departmentPlot))throw Error('Original department chart plot changed');
  script=script.replace("y:horizontal?16:y+4,'text-anchor'", "y:horizontal?16:y+4,'data-fixed-axis':horizontal?'top':'left','text-anchor'")
-  .replace("y:horizontal?top+i*rowHeight+14:height-49,'text-anchor'", "y:horizontal?top+i*rowHeight+14:height-49,'data-fixed-axis':horizontal?'left':'','text-anchor'")
   .replace(departmentPlot,`  svg.append(...numbers);
     window.unifiedChartPlot(root,svg,horizontal?'horizontal-bar-scroll':'chart-plot-scroll',left,horizontal?top:0,horizontal?requestedHeight:0);
   const periodPager=root.querySelector('[data-sql-scroll-host="chart-periods"]');
@@ -334,12 +331,12 @@ ${verticalStart}`,`    return;
     ['vertical','Вертикально'],['horizontal','Горизонтально'],
    ],{hidden:true,hintId:'chartOrientationHint',hint:'Рейтинг за один период показывается горизонтально'})}
  </div>`;
- const chartRange=(id,label,min,max,step)=>`<label class="chart-range-field" id="${id}Label">
-   <span><span>${label}</span><span id="${id}Value" aria-hidden="true">Авто</span></span>
-   <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${min}" aria-valuetext="Авто">
+ const chartRange=(id,label,min,max,step,initial)=>`<label class="chart-range-field" id="${id}Label">
+   <span><span>${label}</span><span id="${id}Value" aria-hidden="true">${initial} px</span></span>
+   <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${initial}" aria-valuetext="${initial} px">
  </label>`;
- const chartSizeControls=chartRange('chartPeriodSpacing','Расстояние между отметками',63,176,1)
-  +chartRange('chartHeight','Высота графика',230,640,10);
+ const chartSizeControls=chartRange('chartPeriodSpacing','Расстояние между отметками',24,176,1,90)
+  +chartRange('chartHeight','Высота графика',230,640,10,420);
  const chartCoverageControl='<label class="chart-coverage-switch"><input id="hideEmptyPeriods" type="checkbox" class="desktop-switch" role="switch">Скрыть пропуски и нулевые периоды</label>';
  html=html.replace(originalChartModes,'')
   .replace('С периода<select id="groupAuditFrom">','Дата начала<select id="groupAuditFrom">')

@@ -142,8 +142,9 @@
     const select = $(id);
     let tabs = $(groupId);
     const sync = () => {
-      for (const tab of tabs.children) {
+      for (const [index, tab] of Array.from(tabs.children).entries()) {
         const on = tab.dataset.value === select.value;
+        tab.disabled = select.disabled || select.options[index].disabled;
         tab.setAttribute('aria-pressed', String(on));
         tab.classList.toggle('active', on);
       }

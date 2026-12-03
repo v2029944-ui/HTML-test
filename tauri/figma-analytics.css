@@ -85,6 +85,23 @@
   margin:0 0 var(--field-gap);padding:0;font-size:var(--figma-label-size);line-height:var(--label-leading);font-weight:600;
 }
 #refNative[data-panel=chartPanel] #chartPanel .chart-range-field {min-width:0}
+.chart-period-host {position:relative}
+.chart-period-guide {pointer-events:none;stroke:var(--accent);stroke-width:1;stroke-dasharray:4 3}
+.chart-period-tooltip {
+  position:absolute;z-index:2;pointer-events:none;
+  inline-size:min(22rem,calc(100% - 16px));overflow:auto;overscroll-behavior:contain;
+  padding:var(--figma-gap-xs) var(--figma-gap-sm);border:1px solid var(--field-border);
+  border-radius:var(--radius-control);background:var(--surface);color:var(--text);
+  box-shadow:var(--shadow-panel);font-size:var(--figma-small-size);
+}
+.chart-period-tooltip[data-scrollable] {pointer-events:auto}
+.chart-period-tooltip > strong {display:block;margin-block-end:var(--figma-rule)}
+.chart-period-tooltip > p {margin:var(--figma-gap-xs) 0 0;color:var(--warning)}
+.chart-period-tooltip > div {display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--figma-gap-xs)}
+.chart-period-tooltip > div > i {width:.55em;height:.55em;border-radius:50%}
+.chart-period-tooltip > div > b {font-variant-numeric:tabular-nums}
+@media print {.chart-period-tooltip,.chart-period-guide {display:none}}
+#refNative[data-panel=chartPanel] #chartPanel :is(#chartPeriodSpacingLabel,#chartPeriodSpacingLabel[hidden] + #chartHeightLabel) {grid-column:1}
 #refNative[data-panel=chartPanel] #chartPanel .chart-range-field > span {
   display:flex;align-items:baseline;justify-content:space-between;gap:var(--figma-gap-xs);
 }
@@ -155,6 +172,7 @@
 #refNative .detail-custom-window summary {cursor:pointer}
 #refNative .detail-custom-window label {display:grid;gap:var(--figma-gap-xs);max-width:12rem}
 #refNative[data-panel] #comparison .detail-settings {display:flex;align-items:center;flex-wrap:wrap;gap:16px;min-height:7rem}
+#refNative[data-panel] #comparison .detail-settings > .section-filter-row {display:flex;max-inline-size:100%}
 #refNative[data-panel] #comparison .detail-settings > .detail-date-scope {margin:0 auto}
 #refNative[data-panel] #comparison .detail-settings > #refComparisonDates {margin:0}
 #refNative[data-panel] #comparison .detail-settings > #orgComparisonFilters {flex:1 1 15rem}
@@ -398,6 +416,10 @@
   min-width:0;min-height:var(--tool-button-height);margin:0;padding:var(--figma-rule) var(--figma-gap-xs);
   background:transparent;border:0;border-radius:var(--tool-button-radius);font-size:var(--figma-label-size);
   color:var(--muted);line-height:1.2;font-weight:500;white-space:normal;text-align:center;cursor:pointer;
+}
+#refRoot #toolsPage #refNative #comparisonMetrics {flex-wrap:wrap}
+#refRoot #toolsPage #refNative #comparisonMetrics .multi-choice {
+  flex:1 0 auto;white-space:nowrap;overflow-wrap:normal;
 }
 #refRoot #toolsPage #refNative :is(.analysis-choice-bar > button[aria-pressed=true],#usualMetrics .multi-choice:has(:checked),#comparisonMetrics .multi-choice:has(:checked)) {
   background:var(--selected);color:var(--accent);

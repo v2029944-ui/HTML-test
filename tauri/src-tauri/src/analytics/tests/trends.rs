@@ -566,6 +566,46 @@ fn chart_grouping_preserves_partial_boundaries_in_all_series_and_csv() {
 }
 
 #[test]
+fn explicit_daily_chart_and_csv_keep_every_day_of_a_leap_year() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().join("data")).unwrap();
+    let revision = prepare(&store, &fixture());
+    let selection = scope(&store, revision, "day", &["A", "B", "C", "D"], None);
+    let year = query("2024-01-01", "2024-12-31");
+    let leap_day = 31 + 28;
+
+    let timeline = store.analysis_timeline_grouped(revision, &selection, &year, Some("day")).unwrap();
+    assert_eq!(timeline.granularity, "period");
+    assert_eq!(timeline.points.len(), 366);
+    assert_eq!(timeline.points[0].start, "2024-01-01");
+    assert_eq!(timeline.points[leap_day].start, "2024-02-29");
+    assert_eq!(timeline.points[365].start, "2024-12-31");
+    assert_eq!(timeline.points[0].missing, 4);
+
+    let organizations = store.analysis_organization_trends_grouped(revision, &selection, &year, Some("day")).unwrap();
+    assert_eq!(organizations.series.len(), 4);
+    assert!(organizations.series.iter().all(|series| series.points.len() == 366));
+    assert_eq!(organizations.series[0].points[leap_day].start, "2024-02-29");
+    let work = store.analysis_work_timeline_grouped(revision, &selection, &year, None, "group:g", Some("day")).unwrap();
+    assert_eq!(work.points.len(), 366);
+    assert_eq!(work.points[leap_day].available_total.amount, Some(80.));
+
+    let options = TrendCsvOptions {
+        table: TrendTable::Works, metrics: vec![TrendMetric::Amount], hide_empty: false, match_chart: true,
+    };
+    let destination = dir.path().join("daily.csv");
+    store.reference_trend_csv(revision, &selection, &year, Some("day"), &options, &destination).unwrap();
+    let csv = std::fs::read_to_string(destination).unwrap();
+    let header = csv.lines().next().unwrap();
+    assert_eq!(header.matches(';').count(), 366);
+    assert!(header.contains("2024-02-29") && header.contains("2024-12-31"));
+
+    assert_eq!(store.analysis_timeline(revision, &selection, &year).unwrap().points.len(), 12);
+    let longer = query("2024-01-01", "2025-01-01");
+    assert_eq!(store.analysis_timeline_grouped(revision, &selection, &longer, Some("day")).unwrap().granularity, "month");
+}
+
+#[test]
 fn imported_week_does_not_fill_a_missing_daily_report_or_duplicate_daily_totals() {
     let dir = tempdir().unwrap();
     let store = Storage::new(dir.path().into()).unwrap();

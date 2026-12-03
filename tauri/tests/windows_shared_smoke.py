@@ -356,7 +356,9 @@ def summary(client):
 def verify_shared_to_personal_transfer(client, folder):
     page = client.page
     before = generations(folder)
-    page.locator('#reportTransferDirection').select_option('toPersonal')
+    direction = page.locator('#transferDirectionButtons [data-value="toPersonal"]')
+    direction.click()
+    expect(direction).to_have_attribute('aria-pressed', 'true')
     set_calendar_field(page, 'reportTransferFrom', '2024-01-01')
     set_calendar_field(page, 'reportTransferTo', '2024-01-02')
     preview = page.locator('#personalTransferPreview')

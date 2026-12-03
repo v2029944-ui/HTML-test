@@ -57,8 +57,7 @@
     if (state?.mode === 'shared') {
       const connection = state.pending ? 'Ожидается подтверждение сохранения' :
         !state.available ? 'Связь с общей базой отсутствует' : 'Общая база подключена';
-      label = connection + ' · ' + state.folder +
-        (Number.isSafeInteger(state.generation) ? ' · версия ' + state.generation : '');
+      label = connection + (Number.isSafeInteger(state.generation) ? ' · версия ' + state.generation : '');
     } else label = state ? 'Общая папка не подключена.' : 'Не удалось определить активную базу.';
     const mode = node('sharedWorkspaceMode');
     const summary = state?.mode === 'personal' ? 'в личную базу' :
@@ -73,6 +72,9 @@
     path.textContent = state?.personal_database_path || '';
     path.hidden = !path.textContent;
     node('sharedDatabaseSelection').textContent = shared ? '✓ Используется сейчас' : '';
+    const sharedPath = node('sharedDatabasePath');
+    sharedPath.textContent = shared ? state.folder : '';
+    sharedPath.hidden = !sharedPath.textContent;
     node('sharedWorkspaceDisconnect').hidden = !shared;
     node('sharedWorkspaceDisconnect').disabled = busy || Boolean(state?.pending);
     node('sharedWorkspaceConnect').textContent = shared ? 'Выбрать другую общую папку' : 'Подключить общую папку';
@@ -283,6 +285,7 @@
     previewButton.disabled=!available;
     previewButton.textContent=toPersonal?'Проверить общие отчёты':'Проверить личные отчёты';
     for(const id of transferFilterIds)if(node(id))node(id).disabled=!available;
+    window.referenceDetail?.selectButtons?.('reportTransferDirection','transferDirectionButtons');
     const applyButton=node('personalTransferApply'),allButton=node('personalTransferSelectAll');
     const pager=node('personalTransferPager'),summary=node('personalTransferSummary');
     const list=node('personalTransferList');
@@ -422,6 +425,21 @@
     }finally{busy=false;render();schedule();}
   }
 
+  function bindDatabaseFolder(id, shared) {
+    const button = node(id);
+    button.addEventListener('click', async () => {
+      if (button.hidden || button.disabled) return;
+      button.disabled = true;
+      try {
+        await raw('open_database_folder', {shared, workspaceToken: state?.workspace_token});
+      } catch (error) {
+        window.unifiedUI.notice('Не удалось открыть папку базы. ' + statusMessage(error), true);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+
   async function init() {
     if (ready) return;
     ready = true;
@@ -429,6 +447,8 @@
       window.referenceDesktop.openPanel('databases', event.currentTarget));
     node('sharedWorkspaceDisconnect').addEventListener('click', disconnect);
     node('sharedWorkspaceConnect').addEventListener('click', connect);
+    bindDatabaseFolder('personalDatabasePath', false);
+    bindDatabaseFolder('sharedDatabasePath', true);
     node('sharedWorkspaceDiscard').addEventListener('click', discard);
     node('sharedWorkspaceReset')?.addEventListener('click', resetShared);
     node('sharedSnapshotRetention')?.addEventListener('click', changeSnapshotRetention);

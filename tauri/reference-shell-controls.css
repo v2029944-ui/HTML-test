@@ -1,6 +1,12 @@
 
 /* Shared desktop appearance, including controls which borrow native color tokens. */
 #refRoot {color-scheme:dark}
+@media screen {
+ #refRoot {user-select:none}
+ #refRoot :where(input,textarea,table,.metric-value,.metric-delta,.warn,.error,
+   [role="alert"],[role="status"],#databaseRestoreFile) {user-select:text}
+ #refRoot :where(button,summary,[role="button"]) {user-select:none}
+}
 #refRoot[data-theme="light"] {color-scheme:light;--ui-bg:var(--bg);--ui-surface:var(--surface);--ui-text:var(--text);--ui-muted:var(--muted);--ui-line:var(--border);--ui-accent:var(--accent-fill);--ui-accent-ink:var(--on-accent)}
 #refRoot:not([data-palette="minimal"]) {--ui-accent:var(--accent-fill);--ui-accent-ink:var(--on-accent)}
 #refRoot #reportShell .report-filter .lbl, #reportShell .lbl > label {color:var(--muted)}
@@ -196,7 +202,6 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
  .print-line-document .print-line-chart {display:block;max-width:100%;height:auto;margin:0 0 9pt;break-inside:avoid}
 }
 
-#personalDatabasePath {overflow-wrap:anywhere;user-select:text}
 #refNative :is(.panel,.actions,.catalog-actions,.desktop-file-actions,.change-pagination) > button.button,
 #refNative .actions > label.file-label,
 #refNative #personalTransferPanel .actions button,

@@ -30,6 +30,20 @@ pub async fn shared_workspace_status(app: tauri::AppHandle) -> Result<WorkspaceS
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+pub async fn open_database_folder(
+    app: tauri::AppHandle,
+    shared: bool,
+    workspace_token: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let folder = app.state::<Runtime>().database_folder(shared, workspace_token.as_deref())?;
+        tauri_plugin_opener::open_path(folder, None::<&str>)
+            .map_err(|_| "Проверьте, доступна ли папка в Проводнике.".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 pub async fn shared_workspace_choose_folder(
     app: tauri::AppHandle,
 ) -> Result<Option<String>, String> {

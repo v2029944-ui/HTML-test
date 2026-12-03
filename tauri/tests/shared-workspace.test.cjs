@@ -6,7 +6,7 @@ const personal={mode:'personal',personal_database_path:'fixture/private/reports.
 const team={...personal,mode:'shared',folder:'fixture/team',generation:0,workspace_token:'team-0',retention_enabled:false,retention_limit:3};
 
 function fixture(initial=personal) {
-  const calls=[],refreshes=[],nodes=new Map(),handlers=new Map(),timers=new Map(),timerIds={value:0};
+  const calls=[],refreshes=[],notices=[],nodes=new Map(),handlers=new Map(),timers=new Map(),timerIds={value:0};
   function node(id){
     if(!nodes.has(id))nodes.set(id,{addEventListener:(event,fn)=>handlers.set(id+'-'+event,fn),dataset:{},textContent:'',hidden:false,disabled:false,children:[],
       replaceChildren(...children){this.children=children;},append(...children){this.children.push(...children);}});
@@ -17,6 +17,7 @@ function fixture(initial=personal) {
   const window={__TAURI__:{core:{invoke:async(name,args)=>{
     calls.push({name,args});
     if(name==='shared_workspace_status')return scenario.server;
+    if(name==='open_database_folder')return scenario.openDatabaseFolder?.();
     if(name==='shared_workspace_choose_folder')return scenario.selected;
     if(name==='shared_workspace_connect'){assert.equal(args.folder,scenario.selected);scenario.server=team;return team;}
     if(name==='shared_workspace_disconnect'){assert.equal(args.workspaceToken,scenario.server.workspace_token);return scenario.server=personal;}
@@ -54,7 +55,7 @@ function fixture(initial=personal) {
     if(name==='native_read_revision'){if(scenario.readError)throw scenario.readError;return scenario.read||7;}
     throw Error('Unexpected IPC '+name);
   }},dialog:{open:async options=>{scenario.chooseCalls.push(options);return scenario.selected;}}},
-    confirm:async message=>{scenario.confirmation=message;return scenario.accept;},unifiedUI:{snapshot:{revision:7},refreshWorkspace:async()=>refreshes.push(window.sharedWorkspace.state)},
+    confirm:async message=>{scenario.confirmation=message;return scenario.accept;},unifiedUI:{snapshot:{revision:7},refreshWorkspace:async()=>refreshes.push(window.sharedWorkspace.state),notice:(message,error)=>notices.push({message,error})},
     addEventListener:(name,fn)=>handlers.set(name,fn),
     sqlRowScroll:{attach:(root,options)=>{root.pager=options;},reset:root=>{root.pager=null;}},
     nativeFolderAutoImport:{stopForWorkspaceChange:async()=>{scenario.stops++;},forgetWorkspaceSession:()=>{scenario.revocations++;}}};
@@ -68,7 +69,7 @@ function fixture(initial=personal) {
   vm.runInNewContext(script('shared-workspace'),context);vm.runInNewContext(script('bridge'),context);
   const click=id=>handlers.get(id+'-click')();
   async function tick(){const next=timers.entries().next().value;assert.ok(next,'poll scheduled');timers.delete(next[0]);await next[1]();}
-  return {window,calls,refreshes,scenario,node,click,tick,timers,handlers};
+  return {window,calls,refreshes,notices,scenario,node,click,tick,timers,handlers};
 }
 
 test('startup and normal SQL share one workspace identity; cancelled selection keeps personal data',async()=>{
@@ -82,9 +83,32 @@ test('startup and normal SQL share one workspace identity; cancelled selection k
   f.scenario.selected='fixture/team';await f.click('sharedWorkspaceConnect');
   assert.equal(f.scenario.stops,1);assert.equal(f.refreshes.length,1);
   assert.equal(f.calls.filter(c=>c.name==='shared_workspace_connect').length,1);
-  assert.match(f.node('sharedWorkspaceStatus').textContent,/fixture\/team/);
+  assert.equal(f.node('sharedDatabasePath').textContent,team.folder);
   await f.window.desktopAPI.nativeRevision();assert.equal(f.calls.at(-1).args.workspaceToken,'team-0');
   assert.ok(!f.calls.some(c=>['save_data','load_data','set_folder'].includes(c.name)));
+});
+
+test('database paths open the indicated native folder and an unavailable folder can be retried',async()=>{
+  const f=fixture();
+  await f.window.sharedWorkspace.init();
+  assert.equal(f.node('sharedDatabasePath').hidden,true);
+  await f.click('sharedDatabasePath');
+  assert.ok(!f.calls.some(call=>call.name==='open_database_folder'));
+  await f.click('personalDatabasePath');
+  assert.equal(f.calls.at(-1).name,'open_database_folder');
+  assert.deepEqual({...f.calls.at(-1).args},{shared:false,workspaceToken:'private'});
+
+  const connected=fixture(team);
+  await connected.window.sharedWorkspace.init();
+  assert.equal(connected.node('sharedDatabasePath').hidden,false);
+  connected.scenario.openDatabaseFolder=()=>{throw Error('Папка базы недоступна.');};
+  await connected.click('sharedDatabasePath');
+  assert.deepEqual({...connected.calls.at(-1).args},{shared:true,workspaceToken:'team-0'});
+  assert.deepEqual(connected.notices,[{message:'Не удалось открыть папку базы. Папка базы недоступна.',error:true}]);
+  assert.equal(connected.node('sharedDatabasePath').disabled,false);
+  connected.scenario.openDatabaseFolder=null;
+  await connected.click('sharedDatabasePath');
+  assert.equal(connected.calls.filter(call=>call.name==='open_database_folder').length,2);
 });
 
 test('peer changes refresh equal SQL revisions, discard late reads and block offline use until reconnect',async()=>{
