@@ -38,7 +38,7 @@ impl Storage {
     pub fn unified_management_page(&self, revision: i64, kind: &str, query: &str, group: Option<i64>, offset: u32, limit: usize) -> Result<UnifiedManagementPage, String> {
         if !(1..=50).contains(&limit) { return Err("Размер страницы должен быть от 1 до 50.".into()); }
         search(query)?;
-        let mut c = self.management_connect()?;
+        let mut c = self.management_read_connection()?;
         c.create_scalar_function("unified_normalized", 1, rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC | rusqlite::functions::FunctionFlags::SQLITE_UTF8, |ctx| {
             Ok(unified_normalized(&ctx.get::<String>(0)?))
         }).map_err(err)?;
@@ -350,7 +350,7 @@ impl SettingsEditor {
             c.execute("DELETE FROM management_nodes WHERE parent=?1",[target_works]).map_err(err)?;
             let mut seen=std::collections::HashSet::new();
             for work in works { if seen.insert(work) { unified_remove_work(c,work)?;add(c,target_works,None,"string",Some(work))?; } }
-            unified_remove_empty_groups(c,Some(target))?;
+            if !works.is_empty() { unified_remove_empty_groups(c,Some(target))?; }
             Ok(())
         })
     }

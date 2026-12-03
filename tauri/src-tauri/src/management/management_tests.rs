@@ -24,6 +24,28 @@ fn unified_group_edits_move_exclusively_and_publish_once() {
 }
 
 #[test]
+fn unified_save_group_accepts_empty_members_in_flat_groups() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let original = management_data();
+    let revision = management_setup(&store, &original);
+
+    let created = store.unified_save_group(revision, None, "new-empty", "Новая группа", &[]).unwrap();
+    let groups = store.management_group_page(created.revision, "", None, 50).unwrap();
+    let original_group = groups.iter().find(|group| group.id == "other").unwrap();
+    store.unified_save_group(created.revision, Some(original_group.handle), "other", "Пустая группа", &[]).unwrap();
+
+    let saved = store.load().unwrap();
+    let groups = saved["settings"]["groups"].as_array().unwrap();
+    assert_eq!(groups[0], original["settings"]["groups"][0]);
+    assert_eq!(groups[1], original["settings"]["groups"][1]);
+    assert_eq!(groups[2]["name"], "Пустая группа");
+    assert_eq!(groups[2]["works"], json!([]));
+    assert_eq!(groups[3], json!({"id":"new-empty","name":"Новая группа","works":[]}));
+    assert_eq!(saved["reports"], original["reports"]);
+}
+
+#[test]
 fn unified_assignment_only_removes_sources_emptied_by_the_move() {
     let dir=tempdir().unwrap();let s=Storage::new(dir.path().into()).unwrap();
     let original=json!({"reports":[],"settings":{"orgNames":["A","B","C","D"],"catalog":[],"groups":[

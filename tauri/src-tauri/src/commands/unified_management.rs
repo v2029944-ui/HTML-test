@@ -1,6 +1,6 @@
 //! Original UI management operations backed by revision-checked SQLite domains.
 use crate::storage::{
-    GroupTreeEdit, ManagementReceipt, UnifiedCatalogReceipt, UnifiedManagementPage, UnifiedSettingsReview,
+    AnalysisReadError, GroupTreeEdit, ManagementReceipt, UnifiedCatalogReceipt, UnifiedManagementPage, UnifiedSettingsReview,
 };
 use tauri::{AppHandle, Manager};
 
@@ -25,12 +25,11 @@ pub async fn unified_management_page(
     offset: u32,
     limit: usize,
     workspace_token: Option<String>,
-) -> Result<UnifiedManagementPage, String> {
+) -> Result<UnifiedManagementPage, AnalysisReadError> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
+        crate::native_shared_runtime::execute_cached_read(
             &app,
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
             |routed_storage| {
                 routed_storage.unified_management_page(
                     revision,

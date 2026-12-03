@@ -290,6 +290,55 @@ fn cached_report_reads_reuse_verification_until_the_next_generation() {
 }
 
 #[test]
+fn cached_group_pages_share_workspace_access_and_reject_an_old_generation() {
+    let (_reader_root, reader) = runtime_fixture();
+    let (_writer_root, writer) = runtime_fixture();
+    let folder = tempfile::tempdir().unwrap();
+    let peer = connect(&writer, folder.path());
+    let mut fixture = data("first");
+    fixture["settings"]["groups"] = json!([
+        {"id":"root","name":"Двигатель","works":[]},
+        {"id":"child","name":"Опрессовка","works":["Работа"]},
+    ]);
+    fixture["settings"]["workGroupTreeParents"] = json!([{"child":"child","parent":"root"}]);
+    writer.execute(Some(&peer.workspace_token), Access::Write, |store| store.save(fixture)).unwrap();
+    let selected = connect(&reader, folder.path());
+    let token = Some(selected.workspace_token.as_str());
+    let revision = reader.execute(token, Access::CachedIndex, |store| {
+        let revision = store.revision()?;
+        store.management_index_settings(revision, &super::super::ManagementJob::new())?;
+        Ok(revision)
+    }).unwrap();
+    let checked = Instant::now();
+    reader.state.write().unwrap().last_read_check = Some(checked);
+
+    std::thread::scope(|threads| {
+        let reader = &reader;
+        let shared_guard = reader.state.read().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        threads.spawn(move || {
+            send.send(reader.execute_cached_read(token, None, |store| {
+                Ok(store.unified_management_page(revision, "group_tree", "опресс", None, 0, 50)?)
+            })).unwrap();
+        });
+        let result = receive.recv_timeout(READ_CHECK_INTERVAL);
+        drop(shared_guard);
+        let page = result.unwrap().unwrap();
+        assert_eq!(page.rows[0].id.as_deref(), Some("child"));
+    });
+    assert_eq!(reader.state.read().unwrap().last_read_check, Some(checked));
+
+    writer.execute(Some(&peer.workspace_token), Access::Write, |store| store.save(data("second")))
+        .unwrap();
+    reader.state.write().unwrap().last_read_check = None;
+    let error = reader.execute_cached_read(token, None, |store| {
+        Ok(store.unified_management_page(revision, "group_tree", "", None, 0, 50)?)
+    });
+    assert!(matches!(error, Err(AnalysisReadError::WorkspaceChanged)));
+    assert_ne!(reader.status().unwrap().workspace_token, selected.workspace_token);
+}
+
+#[test]
 fn corrupt_cached_report_page_is_rebuilt_from_the_verified_generation() {
     use std::io::{Seek, SeekFrom};
 

@@ -380,12 +380,12 @@ test('Dynamics group detail follows the work picker and the shared filter draft'
   closeDialog();
   assert.equal(controls.scope.chartGroupDetails,false);
   choose('details');
-  findInDialog('Применить').onclick();
+  findInDialog('Готово').onclick();
   assert.equal(controls.scope.chartGroupDetails,false);
   controls.closeFilters();
   controls.openFilters();
   choose('details');
-  findInDialog('Применить').onclick();
+  findInDialog('Готово').onclick();
   await one('[data-apply-filters]').onclick();
   assert.equal(controls.scope.chartGroupDetails,true);
 });
@@ -403,7 +403,7 @@ test('group exclusions participate in the filter draft and stay tied to the same
     const check=checkboxInDialog('Ремонт (группа)');
     check.checked=false;
     check.onchange();
-    findInDialog('Применить').onclick();
+    findInDialog('Готово').onclick();
   }
   controls.openFilters();
   await exclude();
@@ -653,11 +653,65 @@ test('confirming the work picker changes only the draft until the shared filter 
   findInDialog('Снять выбор').onclick();
   const check=checkboxInDialog('Ремонт (группа)');
   check.checked=true;check.onchange();
-  findInDialog('Применить').onclick();
+  findInDialog('Готово').onclick();
   assert.equal(controls.scope.allNames,true);
+  assert.match(one('[data-filter-draft-status]').textContent,/Нажмите «Применить»/);
   assert.match(one('[data-pick=works]').textContent,/1/);
   await one('[data-apply-filters]').onclick();
   assert.deepEqual([...controls.scope.selectedKeys],['group:1']);
+});
+
+test('confirming unchanged pickers or restoring a selection leaves the filter draft clean', async () => {
+  const {controls,one,ui,seen,findInDialog,checkboxInDialog}=await fixture();
+  await ui.configure({revision:1,org_names:['A','B']});
+  const initial=controls.scope,publications=seen.length,apply=one('[data-apply-filters]');
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  controls.openFilters();
+
+  one('[data-pick=works]').onclick();
+  await flush();
+  findInDialog('Готово').onclick();
+  assert.equal(apply.disabled,true);
+
+  one('[data-pick=works]').onclick();
+  await flush();
+  const group=checkboxInDialog('Ремонт (группа)');
+  group.checked=false;group.onchange();
+  findInDialog('Готово').onclick();
+  assert.equal(apply.disabled,false);
+  one('[data-pick=works]').onclick();
+  await flush();
+  findInDialog('Выбрать все').onclick();
+  findInDialog('Готово').onclick();
+  assert.equal(apply.disabled,true);
+
+  one('[data-pick=orgs]').onclick();
+  const org=checkboxInDialog('A');
+  org.checked=false;org.onchange();
+  org.checked=true;org.onchange();
+  findInDialog('Применить').onclick();
+  assert.equal(apply.disabled,true);
+  assert.equal(one('[data-filter-draft-status]').hidden,true);
+  await apply.onclick();
+  assert.equal(controls.scope,initial);
+  assert.equal(seen.length,publications);
+});
+
+test('work picker distinguishes names with and without a trailing comma and selects the exact name',async()=>{
+  const {controls,one,ui,findInDialog,checkboxInDialog}=await fixture();
+  await ui.configure({revision:1,org_names:['A'],work_group_hierarchy:true});
+  const names=['Ремонт','Ремонт,'];
+  ui.api.unifiedWorkPickerAtPage=async()=>({
+    rows:names.map(name=>({key:'work:'+name,kind:'work',name})),total_rows:names.length,
+  });
+  one('[data-pick=works]').onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  findInDialog('Снять выбор').onclick();
+  const exact=checkboxInDialog('Ремонт,');
+  assert.notEqual(exact,checkboxInDialog('Ремонт'));
+  exact.checked=true;exact.onchange();
+  findInDialog('Применить').onclick();
+  assert.deepEqual([...controls.scope.selectedNames],['Ремонт,']);
 });
 
 test('work picker loads group members only on expansion and inherits selection', async () => {

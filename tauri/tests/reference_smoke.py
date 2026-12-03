@@ -1002,7 +1002,8 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
             picker.click()
             close_sheet(picker, 'escape')
             picker.click()
-            page.locator('#sheet').get_by_role('button', name='Применить', exact=True).click()
+            action = 'Готово' if kind == 'works' else 'Применить'
+            page.locator('#sheet').get_by_role('button', name=action, exact=True).click()
             expect(page.locator('#sheet')).not_to_be_visible()
             focused(picker)
             expect(picker).to_have_text(before)

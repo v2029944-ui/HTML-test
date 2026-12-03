@@ -14,6 +14,9 @@ function fixture(overrides={}){
  const s1=add(body,'section');s1.id='s1';const s2=add(body,'section');s2.id='s2';add(s1,'p','report-range');add(s1,'p','compact-report-range');add(s2,'p','report-range');
  for(const s of [s1,s2]){const note=add(s,'div','quality-notice');add(note,'span');add(note,'button','','Проверить отчёты');add(s,'button','','Печать / PDF');}
  const grid=add(s1,'section','metrics-grid');for(let i=0;i<3;i++){const c=add(grid,'div','metric-card');for(const cls of ['metric-name','metric-value','metric-delta'])add(c,'div',cls);}
+ const selected=add(s1,'section');selected.id='selectedWorkSummary';selected.hidden=true;
+ add(selected,'h2','','По выбранным работам и группам').id='selectedWorkSummaryTitle';
+ add(selected,'p').id='selectedWorkSummaryScope';add(selected,'dl').id='selectedWorkSummaryMetrics';add(selected,'p').id='selectedWorkSummaryStatus';
  const table=add(s1,'table');table.setAttribute('aria-label','Распределение по подразделениям');add(table,'thead');add(table,'tbody');const data=add(s1,'div','data-card');add(data,'button','','Скачать CSV');
  const insight=add(s1,'div','insight-card');const header=add(insight,'header');add(header,'h2');add(insight,'button','','Все изменения →').id='referenceAllChanges';
  for(const direction of ['up','down'])add(insight,'button').setAttribute('data-leader-direction',direction);
@@ -30,7 +33,7 @@ function fixture(overrides={}){
  const scope={revision:1,type:'day',from:'2024-01-02',to:'2024-01-02',baseFrom:'2024-01-01',baseTo:'2024-01-01',organizations:['A'],metric:'amount',source:'daily',displayType:'day'};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window,AbortController});
  const file=path.join(__dirname,'../reference-results.js');if(fs.existsSync(file))vm.runInNewContext(fs.readFileSync(file,'utf8'),{window,document,Intl,Number,Date,Set,Map,Promise,setTimeout,clearTimeout,console,Blob,TextEncoder,AbortController,URL:{createObjectURL:blob=>{downloads.push(blob);return 'blob:test';},revokeObjectURL(){}}});
- return {window,document,api,scope,s1,s2,calls,exports,notices,downloads,full,total};
+ return {window,document,api,scope,s1,s2,selected,calls,exports,notices,downloads,full,total};
 }
 test('an empty database offers import while a database with reports keeps the regular summary',async()=>{
  const f=fixture(),card=new Node('section');card.id='summaryEmpty';card.hidden=true;
@@ -64,6 +67,80 @@ test('summary presents observed partial totals for all selected organizations',a
  incomplete.missing=2;await f.window.referenceResults.refresh(f.scope);assert.doesNotMatch(f.s1.querySelector('.quality-notice').textContent,/02\.01\.2024/);
  delete incomplete.missing;await f.window.referenceResults.refresh(f.scope);
  assert.match(f.s1.querySelector('.quality-counters').textContent,/Пропусков: —/);
+});
+test('selection summary keeps general totals and compares the filtered works with the same baseline',async()=>{
+ const f=fixture(),compare=f.api.nativeAnalysisCompare;
+ f.api.nativeAnalysisCompare=async(...args)=>{
+  if(args[8]===null)return compare(...args);
+  f.calls.push(args);
+  const total={count:2,amount:36,average:18};
+  return {summary:{before:f.full,after:{...f.full,total,available_total:total},amount:{delta:-64,percent:-64},count:{delta:-8,percent:-80}}};
+ };
+ f.window.referenceResults.init();
+ await f.window.referenceResults.refresh({...f.scope,allNames:false,selectedNames:['Группа','Работа,']});
+ const unfiltered=f.calls.find(args=>args[9]===true),filtered=f.calls.find(args=>args[9]===false);
+ assert.equal(unfiltered[8],null);
+ assert.deepEqual(Array.from(filtered[8]),['Группа','Работа,']);
+ assert.deepEqual(filtered.slice(0,7),unfiltered.slice(0,7));
+ assert.equal(f.s1.querySelector('.metric-value').textContent,'100,00');
+ assert.equal(f.selected.hidden,false);
+ assert.deepEqual(f.selected.querySelectorAll('dd.num').map(node=>node.textContent),['36,00','2','18,00']);
+ assert.match(f.selected.textContent,/Было 100,00.*64,00/);
+ assert.deepEqual(f.selected.querySelectorAll('.selected-work-delta').map(node=>node.textContent),['▼\u00a0−64,00','▼\u00a0−8']);
+ let printed;
+ f.window.print=()=>{printed=f.document.getElementById('referencePrintDocument').textContent;};
+ await f.s1.querySelectorAll('button').find(node=>node.textContent.includes('Печать')).click();
+ assert.match(printed,/По выбранным работам и группам/);
+ assert.match(printed,/36,00/);
+ assert.match(printed,/▼ −8(?!,000)/);
+});
+test('summary print waits for the selected-work totals after the general totals arrive',async()=>{
+ const f=fixture(),compare=f.api.nativeAnalysisCompare,pending=deferred();
+ f.api.nativeAnalysisCompare=(...args)=>args[8]===null?compare(...args):pending.promise;
+ f.window.referenceResults.init();
+ const refresh=f.window.referenceResults.refresh({...f.scope,allNames:false,selectedNames:['Ремонт']});
+ const print=f.s1.querySelectorAll('button').find(node=>node.textContent.includes('Печать'));
+ const documents=[];
+ f.window.print=()=>documents.push(f.document.getElementById('referencePrintDocument').textContent);
+ await flush();
+ assert.equal(f.s1.querySelector('.metric-value').textContent,'100,00');
+ assert.equal(print.disabled,true);
+ await print.click();
+ assert.deepEqual(documents,[]);
+ pending.resolve({summary:{before:f.full,after:f.full}});
+ await refresh;
+ assert.equal(print.disabled,false);
+ await print.click();
+ assert.match(documents[0],/По выбранным работам и группам.*Ремонт/);
+ assert.doesNotMatch(documents[0],/Загрузка итогов/);
+});
+test('selection summary cancels stale queries, honors exclusions and skips a query for an empty selection',async()=>{
+ const f=fixture(),compare=f.api.nativeAnalysisCompare,pending=deferred();
+ let stale;
+ f.api.nativeAnalysisCompare=async(...args)=>{
+  if(args[8]===null)return compare(...args);
+  f.calls.push(args);
+  if(Array.isArray(args[8])){stale=args[10];return pending.promise;}
+  throw Error('selection request failed');
+ };
+ f.window.referenceResults.init();
+ const first=f.window.referenceResults.refresh({...f.scope,allNames:false,selectedNames:['Первая']});
+ await flush();
+ assert.match(f.selected.textContent,/Загрузка итогов/);
+ assert.equal(f.s1.querySelector('.metric-value').textContent,'100,00');
+ await f.window.referenceResults.refresh({...f.scope,allNames:true,excludedGroupKeys:['group:a']});
+ assert.equal(stale.aborted,true);
+ assert.deepEqual(Array.from(f.calls.find(args=>args[8]?.excludeGroups)[8].excludeGroups),['group:a']);
+ assert.match(f.selected.textContent,/selection request failed/);
+ pending.resolve({summary:{before:f.full,after:f.full}});await first;
+ assert.match(f.selected.textContent,/selection request failed/);
+ assert.doesNotMatch(f.selected.textContent,/Первая/);
+ const queries=f.calls.filter(args=>args[8]!==null).length;
+ await f.window.referenceResults.refresh({...f.scope,allNames:false,selectedNames:[]});
+ assert.match(f.selected.textContent,/Отметьте работы или группы/);
+ await f.window.referenceResults.refresh({...f.scope,allNames:true});
+ assert.equal(f.selected.hidden,true);
+ assert.equal(f.calls.filter(args=>args[8]!==null).length,queries);
 });
 test('summary cards and leaders compare available reports when every organization has gaps',async()=>{
  const f=fixture();

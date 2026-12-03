@@ -28,10 +28,7 @@ class DesktopTablePager(unittest.TestCase):
 
     def test_changes_number_picker_seeks_directly_and_preserves_position_on_short_page(self):
         p=self.page
-        p.set_content((TAURI/'reference-shell.html').read_text())
-        p.add_style_tag(path=str(TAURI/'reference-shell.css'))
-        p.add_style_tag(path=str(TAURI/'reference-shell-controls.css'))
-        self.assets()
+        self.reference_shell()
         p.evaluate("""() => {
           window.reads=[];
           const total={amount:1,count:1,average:1};
@@ -253,26 +250,41 @@ class DesktopTablePager(unittest.TestCase):
         expect(p.locator('#periods td').first).to_have_text('0')
         self.assertEqual(p.evaluate('calls'),[0,4,0])
 
-    def load_reference_filters(self):
+    def reference_shell(self):
         p=self.page
-        p.set_content((TAURI/'reference-shell.html').read_text() + '<select id="appearanceFilterPlacement"></select>')
+        p.set_content((TAURI/'reference-shell.html').read_text())
+        p.evaluate("""() => {
+            const template = document.querySelector('#reference-shell-template');
+            template.replaceWith(template.content);
+            document.querySelector('#refRoot').hidden = false;
+        }""")
         p.add_style_tag(path=str(TAURI/'reference-shell.css'))
         p.add_style_tag(path=str(TAURI/'reference-shell-controls.css'))
         self.assets()
+
+    def load_reference_filters(self):
+        p=self.page
+        self.reference_shell()
+        p.evaluate("""() => {
+            const setting = document.createElement('select');
+            setting.id = 'appearanceFilterPlacement';
+            document.body.append(setting);
+        }""")
         p.evaluate("""()=>{
           window.calls=[];const snap={revision:1,org_names:['A','B']};
           window.unifiedUI={api:{unifiedPeriodOptions:async()=>({max:'2024-02-29'}),
             unifiedNameOptions:async()=>({total_rows:128}),
             unifiedSelectedNameOptions:async(revision,keys)=>({total_rows:128,rows:keys.filter(k=>k==='93'&&revision<3)
               .map(key=>({key,kind:'work',name:'Работа 93'}))}),
-            unifiedNameOptionsAtPage:async(revision,search,index,limit)=>{
+            unifiedWorkPickerAtPage:async(revision,search,index)=>{
+              const limit=50;
               const offset=index*limit,total=search?1:128;calls.push({search,offset,limit});
               return {total_rows:total,next:offset+limit<total?String(offset+limit):null,
               rows:Array.from({length:Math.min(limit,total-offset)},(_,i)=>({key:String(search?93:offset+i),kind:'work',name:'Работа '+(search?93:offset+i)}))};
             }},revision:1,snapshot:snap,onSnapshot(fn){this.updateSnapshot=fn},notice:t=>{window.lastNotice=t}};
           window.referenceResults={beginScopeChange(){},failScopeChange(message){throw Error(message);},refresh:scope=>window.testScope=scope};
         }""")
-        for name in ['native-period-selection','reference-calendar','reference-desktop','reference-filters']:
+        for name in ['analysis-summary','native-period-selection','reference-calendar','reference-desktop','reference-filters']:
             p.add_script_tag(path=str(TAURI/(name+'.js')))
         p.evaluate('referenceFilters.init()')
         p.wait_for_function('window.testScope?.revision===1')
@@ -289,14 +301,31 @@ class DesktopTablePager(unittest.TestCase):
             scope=p.evaluate('referenceFilters.scope')
             self.assertEqual((scope['from'],scope['to'],scope['displayTo'],scope['baseFrom']), (start,last,end,base))
         p.locator('[data-shift="1"]').click()
+        p.locator('[data-apply-filters]').click()
         self.assertEqual(p.evaluate('referenceFilters.scope.from'),'2026-11-25')
         p.evaluate("referenceFilters.openImportedPeriod({kind:'week',from:'2026-11-04',to:'2026-12-01',mixedWeekStarts:true})")
         self.assertEqual(p.evaluate('[referenceFilters.scope.from,referenceFilters.scope.to]'), ['2026-11-25']*2)
         self.assertIn('последняя загруженная неделя',p.evaluate('lastNotice'))
 
+    def test_work_picker_actions_fit_in_window_at_130_percent_zoom(self):
+        p=self.load_reference_filters()
+        p.add_style_tag(path=str(TAURI/'figma-filters.css'))
+        p.set_viewport_size({'width':720,'height':530})
+        p.evaluate('document.documentElement.style.zoom = "1.3"')
+        p.locator('[data-pick=works]').click()
+        sheet=p.locator('#sheet')
+        expect(sheet.get_by_role('checkbox')).to_have_count(50)
+        bounds=sheet.evaluate('''dialog => {
+            const box = dialog.getBoundingClientRect();
+            const apply = dialog.querySelector('.filter-apply').getBoundingClientRect();
+            return {top:box.top,bottom:box.bottom,applyBottom:apply.bottom,viewport:innerHeight};
+        }''')
+        self.assertGreaterEqual(bounds['top'], 0, bounds)
+        self.assertLessEqual(bounds['bottom'], bounds['viewport'], bounds)
+        self.assertLessEqual(bounds['applyBottom'], bounds['bottom'], bounds)
+
     def test_sql_work_selection_survives_page_changes_search_and_revisions(self):
         p=self.load_reference_filters()
-        p.locator('#reportShell .filter-more > summary').click()
         p.locator('[data-pick=works]').click()
         nav=p.locator('[data-sql-pager=reference-work-options]')
         box=p.locator('#sheet .filter-checkboxes')
@@ -312,7 +341,9 @@ class DesktopTablePager(unittest.TestCase):
         p.get_by_placeholder('Найти работу').fill('93')
         expect(box.get_by_role('checkbox')).to_have_count(1)
         expect(nav.locator('[data-page-range]')).to_have_text('Позиции 1–1 из 1')
-        p.get_by_role('button',name='Применить',exact=True).click()
+        p.locator('#sheet').get_by_role('button',name='Готово',exact=True).click()
+        self.assertEqual(p.evaluate('referenceFilters.scope.selectedKeys'),[])
+        p.locator('[data-apply-filters]').click()
         self.assertEqual(p.evaluate('referenceFilters.scope.selectedKeys'),['93'])
         self.assertEqual(p.evaluate("calls.filter(r=>r.limit===50).map(r=>r.offset)"),[0,50,100,50,0])
         for revision,expected in [(2,['93']),(3,[])]:
