@@ -19,7 +19,7 @@ const READ_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     Read,
-    /// Read-only analytics against the same checked-out generation.
+    /// Read-only queries against the same checked-out generation.
     CachedRead,
     /// Preparation of derived indexes in the local working copy.
     CachedIndex,
@@ -40,6 +40,15 @@ pub struct WorkspaceStatus {
     pub retention_enabled: bool,
     pub retention_limit: usize,
     pub retention_warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup: Option<SharedStartupTimings>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct SharedStartupTimings {
+    /// Two explicit trust checks around checkout activation.
+    pub verification_ms: f64,
+    /// Opening a verified cache or downloading, verifying and opening a snapshot.
+    pub checkout_ms: f64,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -73,6 +82,7 @@ struct State {
     token: String,
     grants: Vec<PathBuf>,
     last_read_check: Option<Instant>,
+    startup: Option<SharedStartupTimings>,
 }
 pub struct Runtime {
     root: PathBuf,
@@ -175,6 +185,7 @@ impl Runtime {
                 token: token(),
                 grants: Vec::new(),
                 last_read_check: None,
+                startup: None,
             }),
         };
         {
@@ -209,9 +220,12 @@ impl Runtime {
                         );
                     }
                 } else if state.error.is_none() {
-                    if let Err(error) = runtime.pull(&mut state) {
-                        state.available = false;
-                        state.error = Some(error);
+                    match runtime.pull(&mut state) {
+                        Ok(timings) => state.startup = Some(timings),
+                        Err(error) => {
+                            state.available = false;
+                            state.error = Some(error);
+                        }
                     }
                 }
             }
@@ -282,16 +296,22 @@ impl Runtime {
         }
         Ok(head)
     }
-    fn pull(&self, state: &mut State) -> Result<(), String> {
+    fn pull(&self, state: &mut State) -> Result<SharedStartupTimings, String> {
         let folder = state
             .selection
             .folder
             .as_ref()
             .ok_or("Общая папка не выбрана.")?;
+        let before_checkout = Instant::now();
         Self::check_trust(&state.selection)?;
+        let first_verification = before_checkout.elapsed();
+        let checkout_started = Instant::now();
         let mut checkout = Checkout::open(folder, &self.cache_dir(state)?)?;
+        let checkout_elapsed = checkout_started.elapsed();
+        let after_checkout = Instant::now();
         Self::check_trust(&state.selection)?;
         Self::check_generation(&state.selection, checkout.snapshot.generation())?;
+        let verification_elapsed = first_verification + after_checkout.elapsed();
         state.selection.highest_generation = checkout.snapshot.generation();
         state.selection.highest_digest = checkout.snapshot.verified_digest();
         self.save_selection(&state.selection)?;
@@ -305,7 +325,10 @@ impl Runtime {
         state.available = true;
         state.error = None;
         state.last_read_check = Some(Instant::now());
-        Ok(())
+        Ok(SharedStartupTimings {
+            verification_ms: verification_elapsed.as_secs_f64() * 1000.0,
+            checkout_ms: checkout_elapsed.as_secs_f64() * 1000.0,
+        })
     }
     fn snapshot(state: &State) -> WorkspaceStatus {
         let retention = state.selection.folder.as_deref().filter(|_| state.available)
@@ -331,6 +354,7 @@ impl Runtime {
             retention_enabled: retention.as_ref().is_ok_and(|value| *value == Some(true)),
             retention_limit: shared_folder::retention::SNAPSHOTS,
             retention_warning: state.retention_warning.clone().or_else(|| retention.err()),
+            startup: state.startup.clone(),
         }
     }
     pub fn status(&self) -> Result<WorkspaceStatus, String> {
@@ -620,6 +644,29 @@ impl Runtime {
             return Err("Выбранная база изменилась. Обновите данные и повторите действие.".into());
         }
         Ok(())
+    }
+
+    pub fn poll_excel_folder(&self, workspace_token: Option<&str>) -> Result<serde_json::Value, String> {
+        let _action = WorkspaceAction::enter(self)?;
+        let (config, revision) = {
+            let state = self.state.read().map_err(err)?;
+            Self::checked_workspace(&state, workspace_token)?;
+            if !state.available || state.pending.is_some() {
+                return Err("Общая база недоступна.".into());
+            }
+            let store = if state.selection.folder.is_none() {
+                &state.personal
+            } else {
+                &state.checkout.as_ref().ok_or("Общая база недоступна.")?.storage
+            };
+            store.excel_listing_source()?
+        };
+        // A watcher only needs a change hint. The explicit listing and
+        // import still verify the selected database and relevant revisions.
+        let listing = Storage::scan_excel_listing(config, revision)?;
+        let state = self.state.read().map_err(err)?;
+        Self::checked_workspace(&state, workspace_token)?;
+        Ok(listing)
     }
 
     fn can_read_cached(state: &State) -> bool {

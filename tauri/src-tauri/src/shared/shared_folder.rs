@@ -642,12 +642,13 @@ impl Publication {
         self.copy(staged.as_file_mut())?;
         staged.as_file().sync_all().map_err(err)?;
         self.check_base()?;
-        // A missing index only disables the download optimization for this generation.
-        if blocks::publish_index(self).is_err() {
-            eprintln!("Не удалось сохранить индекс блоков общей базы.");
-        }
-        let persistence = staged.into_temp_path().persist_noclobber(&target);
-        if !self.confirmed(&target)? {
+        self.finish_publication(staged, &target)?;
+        Ok(self.next)
+    }
+
+    fn finish_publication(&self, staged: NamedTempFile, target: &Path) -> Result<(), String> {
+        let persistence = staged.into_temp_path().persist_noclobber(target);
+        if !self.confirmed(target)? {
             return Err(match persistence {
                 Err(failure)=>format!("Не удалось подтвердить публикацию. Повторите отправку подготовленной копии: {}",failure.error),
                 Ok(())=>"Общая папка не подтвердила публикацию. Повторите отправку подготовленной копии.".into()
@@ -657,7 +658,11 @@ impl Publication {
         File::open(&self.folder)
             .and_then(|f| f.sync_all())
             .map_err(err)?;
-        Ok(self.next)
+        // The block index is optional and can refer only to a confirmed snapshot.
+        if blocks::publish_index(self).is_err() {
+            eprintln!("Не удалось сохранить индекс блоков общей базы.");
+        }
+        Ok(())
     }
 }
 #[cfg(test)]

@@ -442,8 +442,18 @@ fn reset(connection: &Connection, keep_snapshot: bool) -> rusqlite::Result<()> {
     // Changing temp_store invalidates the entire TEMP schema. No SQL runs
     // while MEMORY is selected, and the main database page cache stays warm.
     if keep_snapshot {
+        // Selection sources belong to one lease, even when its prepared
+        // aggregate tables remain cached by revision and filter fingerprint.
         connection.execute_batch(
-            "DROP TABLE IF EXISTS temp.analysis_filter_items; DROP TABLE IF EXISTS temp.analysis_filters;",
+            "DROP VIEW IF EXISTS temp.report_rows;
+            DROP VIEW IF EXISTS temp.analysis_groups;
+            DROP VIEW IF EXISTS temp.analysis_group_nodes;
+            DROP VIEW IF EXISTS temp.analysis_group_ancestors;
+            DROP VIEW IF EXISTS temp.an_excluded_works;
+            DROP VIEW IF EXISTS temp.an_excluded_groups;
+            DROP TABLE IF EXISTS temp.an_exclusion_keys;
+            DROP TABLE IF EXISTS temp.analysis_filter_items;
+            DROP TABLE IF EXISTS temp.analysis_filters;",
         )?;
     } else {
         connection.execute_batch("PRAGMA temp_store=MEMORY;")?;

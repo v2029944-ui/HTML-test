@@ -151,6 +151,12 @@ test('report detail cursor is optional and leaves the requested page and revisio
  ]);
 });
 test('atomic changes forward revision and review hash; deletion needs no backup destination',async()=>{const m=mount();await m.api.unifiedGroupsImport(7,'/groups.json','hash',true);await m.api.unifiedClearReports(7);await m.api.nativeDeleteReport(7,'one-report');assert.deepEqual(JSON.parse(JSON.stringify(m.calls)),[{command:'unified_groups_import',args:{revision:7,source:'/groups.json',hash:'hash',confirmed:true}},{command:'unified_clear_reports',args:{revision:7}},{command:'native_delete_report',args:{revision:7,id:'one-report'}}]);assert.equal(m.events.at(-1).detail.saves,0);});
+test('group import forwards an explicit choice to skip recovery',async()=>{
+ const m=mount();
+ await m.api.unifiedGroupsImport(7,'/groups.json','hash',true,false);
+ assert.deepEqual(JSON.parse(JSON.stringify(m.calls)),[{command:'unified_groups_import',
+  args:{revision:7,source:'/groups.json',hash:'hash',confirmed:true,createRecovery:false}}]);
+});
 test('comparison, regularity and structure preserve added query options',async()=>{const m=mount(),request={revision:7},before={from:'2026-01-01',to:'2026-01-02'},options={search:'работа',status:'new'};await m.api.unifiedComparisonPage(request,before,'А','cursor',50);await m.api.unifiedPatternPage(request,'regularity',6,options,null);await m.api.nativeCompositionPage(request,before,'structure','count',null,20);assert.equal(m.calls[0].args.organization,'А');assert.equal(m.calls[1].args.windowSize,6);assert.equal(m.calls[1].args.options,options);assert.equal(m.calls[2].args.structureLimit,20);});
 test('quality evidence forwards bounded cells and opaque report cursors as reads',async()=>{const m=mount();await m.api.nativeQualityMatrixPage(7,'week','2024-12-30','2025-01-06',['А']);await m.api.nativeQualityMatrixReports(7,'week','2024-12-30','А','opaque',20);await m.api.nativeQualityMatrixReports(7,'day','2024-12-30',null);assert.deepEqual(JSON.parse(JSON.stringify(m.calls)),[{command:'native_quality_matrix_page',args:{revision:7,reportType:'week',from:'2024-12-30',to:'2025-01-06',organizations:['А']}},{command:'native_quality_matrix_reports',args:{revision:7,reportType:'week',start:'2024-12-30',organization:'А',after:'opaque',limit:20}},{command:'native_quality_matrix_reports',args:{revision:7,reportType:'day',start:'2024-12-30',organization:null,after:null,limit:20}}]);assert.equal(m.events.at(-1).detail.reads,0);assert.equal(m.events.at(-1).detail.saves,0);});
 
@@ -232,10 +238,13 @@ test('management bridge tracks revision-checked settings reads and writes',async
  await window.desktopAPI.nativeMemberPage(4,groupHandle,handle);
  await window.desktopAPI.nativeCatalogPage(4,handle);
  await window.desktopAPI.nativeSettingsEdit(4,action);
+ const request={revision:4};
+ await window.desktopAPI.unifiedGroupAuditAssign(request,'all:active','сервис',['Услуга'],5870,groupHandle);
  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
   {command:'native_member_page',args:{revision:4,group:groupHandle,afterHandle:handle,limit:50},saves:0,reads:1},
   {command:'native_catalog_page',args:{revision:4,afterHandle:handle,limit:50},saves:0,reads:1},
-  {command:'native_settings_edit',args:{revision:4,action},saves:1,reads:0}
+  {command:'native_settings_edit',args:{revision:4,action},saves:1,reads:0},
+  {command:'unified_group_audit_assign',args:{request,mode:'all:active',search:'сервис',excluded:['Услуга'],expectedCount:5870,group:groupHandle},saves:1,reads:0}
  ]);
  assert.equal(window.tauriOperations.saves,0);
 });

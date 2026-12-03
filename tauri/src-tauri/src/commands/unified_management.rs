@@ -4,7 +4,7 @@ use crate::storage::{
 };
 use tauri::{AppHandle, Manager};
 
-fn group_handle(value: Option<String>) -> Result<Option<i64>, String> {
+pub(crate) fn group_handle(value: Option<String>) -> Result<Option<i64>, String> {
     value
         .map(|s| {
             s.parse::<i64>()
@@ -242,19 +242,27 @@ pub async fn unified_groups_import(
     source: String,
     hash: String,
     confirmed: bool,
+    create_recovery: Option<bool>,
     workspace_token: Option<String>,
 ) -> Result<GroupsImportReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let recovery_root = app.path().app_local_data_dir().map_err(|error| error.to_string())?
-            .join("group-import-backups");
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
             crate::storage::shared_runtime::Access::Write,
             |routed_storage| {
+                let source = std::path::Path::new(&source);
+                if create_recovery == Some(false) {
+                    let receipt = routed_storage.unified_groups_import_without_recovery(
+                        revision, source, &hash, confirmed,
+                    )?;
+                    return Ok(GroupsImportReceipt { receipt, recovery_path: None });
+                }
+                let recovery_root = app.path().app_local_data_dir().map_err(|error| error.to_string())?
+                    .join("group-import-backups");
                 let (receipt, recovery_path) = routed_storage.unified_groups_import_with_recovery(
                     revision,
-                    std::path::Path::new(&source),
+                    source,
                     &hash,
                     confirmed,
                     &recovery_root,

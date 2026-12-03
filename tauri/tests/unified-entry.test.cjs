@@ -23,8 +23,9 @@ test('both installed and GUI-test windows use the sole application entry',()=>{
 });
 test('desktop keeps canonical controls and shared styles with the documented exceptions',()=>{
  const html=prepareHtml(original),ids=text=>[...text.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
- const removed=new Set(['calendarType','calendarYearSelect','appearanceDesign']),built=ids(html);
+ const removed=new Set(['calendarType','calendarYearSelect','appearanceDesign','groupAuditMode']),built=ids(html);
  for(const id of ids(original))if(!removed.has(id))assert.equal(built.filter(x=>x===id).length,1,'missing or duplicate canonical control '+id);
+ assert.doesNotMatch(html,/id="groupAuditMode"/);
  const {fonts}=require('../unified-build.cjs').buildUnified(original);
  const desktopCss=html.match(/<style>([\s\S]*?)<\/style>/)[1]
   .replace(/assets\/fonts\/embedded-\d+\.woff2/g,name=>'data:font/woff2;base64,'+fonts.get(name).toString('base64'));

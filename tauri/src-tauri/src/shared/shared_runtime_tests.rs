@@ -20,6 +20,40 @@ fn read(runtime: &Runtime, token: &str) -> serde_json::Value {
 }
 
 #[test]
+fn background_excel_poll_uses_the_local_configuration_without_an_exclusive_lock() {
+    let (_root, runtime) = runtime_fixture();
+    let network = tempfile::tempdir().unwrap();
+    let folder = network.path().join("team");
+    fs::create_dir(&folder).unwrap();
+    let source = tempfile::tempdir().unwrap();
+    fs::write(source.path().join("Day.xlsx"), b"Only metadata is needed").unwrap();
+    let selected = connect(&runtime, &folder);
+    let token = Some(selected.workspace_token.as_str());
+    runtime.execute(token, Access::Local, |store| {
+        store.set_folder(source.path().to_string_lossy().into_owned())
+    }).unwrap();
+    runtime.state.write().unwrap().last_read_check = None;
+    let away = network.path().join("offline");
+    fs::rename(&folder, &away).unwrap();
+
+    std::thread::scope(|threads| {
+        let another_read = runtime.state.read().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let runtime = &runtime;
+        threads.spawn(move || send.send(runtime.poll_excel_folder(token)).unwrap());
+        let result = receive.recv_timeout(Duration::from_secs(5));
+        drop(another_read);
+        let listing = result.unwrap().unwrap();
+        assert_eq!(listing["files"][0]["name"], "Day.xlsx");
+    });
+
+    assert!(runtime.poll_excel_folder(Some("other-workspace")).is_err());
+    assert!(runtime.execute(token, Access::Read, Storage::list_excel).is_err());
+    fs::rename(away, folder).unwrap();
+    assert!(runtime.sync().unwrap().available);
+}
+
+#[test]
 fn nested_workspace_action_fails_without_locking_the_runtime_again() {
     let (_root, runtime) = runtime_fixture();
     let status = runtime.status().unwrap();
@@ -185,8 +219,74 @@ fn shared_checkout_survives_restart_with_prepared_analytics() {
     let reader = Runtime::new(reader_root.path().to_owned()).unwrap();
     let selected = reader.status().unwrap();
     assert_eq!(selected.generation, Some(1));
+    let startup = selected.startup.as_ref().unwrap();
+    assert!(startup.verification_ms.is_finite() && startup.verification_ms >= 0.0);
+    assert!(startup.checkout_ms.is_finite() && startup.checkout_ms >= 0.0);
     assert_eq!(prepared(&reader, &selected, false), previous);
     assert_eq!(read(&reader, &selected.workspace_token)["reports"][0]["id"], "retained");
+}
+
+#[test]
+fn cached_report_reads_reuse_verification_until_the_next_generation() {
+    let (_reader_root, reader) = runtime_fixture();
+    let (_writer_root, writer) = runtime_fixture();
+    let folder = tempfile::tempdir().unwrap();
+    let peer = connect(&writer, folder.path());
+    let mut first = data("first");
+    first["reports"][0]["organizations"] = json!(["A", "B"]);
+    first["reports"][0]["rows"] = json!([
+        {"organization": "A", "work": "Primary", "count": 1, "amount": 10},
+        {"organization": "B", "work": "Secondary", "count": 2, "amount": null}
+    ]);
+    writer.execute(Some(&peer.workspace_token), Access::Write, |store| store.save(first))
+        .unwrap();
+    let selected = connect(&reader, folder.path());
+    let token = Some(selected.workspace_token.as_str());
+    let revision = reader.execute(token, Access::CachedIndex, |store| {
+        let revision = store.revision()?;
+        let headers = store.startup_report_page(revision, "day".into(), None, 20)?;
+        store.index_unified_startup_report(&headers[0], revision, &super::super::ManagementJob::new())?;
+        Ok(revision)
+    }).unwrap();
+    let filter = super::super::ManagementReportFilter::default();
+    let checked = reader.state.read().unwrap().last_read_check.unwrap();
+    let page = reader.execute_cached_read(token, None, |store| {
+        Ok(store.management_report_window(revision, &filter, 0, 50)?)
+    }).unwrap();
+    let summary = reader.execute_cached_read(token, None, |store| {
+        Ok(store.management_report_summary(revision, &filter)?)
+    }).unwrap();
+    let organizations = reader.execute_cached_read(token, None, |store| {
+        Ok(store.management_report_org_window(revision, "first", 0, 50)?)
+    }).unwrap();
+    let first_row = reader.execute_cached_read(token, None, |store| {
+        Ok(store.management_report_rows_window(revision, "first", 0, 1)?)
+    }).unwrap();
+    let next_row = reader.execute_cached_read(token, None, |store| {
+        let cursor = super::super::ManagementReportRowsCursor::After(first_row.rows[0].row_index);
+        Ok(store.management_report_rows_window_with_cursor(revision, "first", 1, 1, Some(cursor))?)
+    }).unwrap();
+    assert_eq!(page.total_rows, 1);
+    assert_eq!(summary.reports, 1);
+    assert_eq!(organizations.total_rows, 2);
+    assert_eq!(organizations.rows, [(0, "A".to_owned()), (1, "B".to_owned())]);
+    assert_eq!(first_row.total_rows, 2);
+    assert_eq!(first_row.rows[0].work, "Primary");
+    assert_eq!(next_row.total_rows, 2);
+    assert_eq!(next_row.rows[0].work, "Secondary");
+    assert_eq!(next_row.rows[0].amount, None);
+    assert_eq!(reader.state.read().unwrap().last_read_check, Some(checked));
+
+    writer.execute(Some(&peer.workspace_token), Access::Write, |store| store.save(data("second")))
+        .unwrap();
+    reader.state.write().unwrap().last_read_check = checked.checked_sub(READ_CHECK_INTERVAL);
+    let error = reader.execute_cached_read(token, None, |store| {
+        Ok(store.management_report_window(revision, &filter, 0, 50)?)
+    }).err().unwrap();
+    assert_eq!(error, AnalysisReadError::WorkspaceChanged);
+    let updated = reader.status().unwrap();
+    assert_ne!(selected.workspace_token, updated.workspace_token);
+    assert_eq!(read(&reader, &updated.workspace_token)["reports"][0]["id"], "second");
 }
 
 #[test]

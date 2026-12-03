@@ -14,7 +14,6 @@ test('native error messages translate known Rust and XLSX failures into actions'
   ['XLSX header mismatch','Заголовки Excel не соответствуют выбранному шаблону'],
   ['Metric aggregation overflow','При расчёте показателей получено слишком большое значение'],
   ['source changed','Файл изменился после проверки'],
-  ['A verified SQLite backup destination is required','резервной копии базы'],
   ['database is locked','База данных занята'],
   ['mismatch','Данные не совпадают'],
  ];

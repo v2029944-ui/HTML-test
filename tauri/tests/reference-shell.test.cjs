@@ -24,7 +24,7 @@ test('installed reference screens and detail tools share the same native forms',
 
 test('desktop scale shares the design card while classic appearance controls remain available', () => {
   function fields(markup) {
-    return Array.from(markup.matchAll(/<select id="appearance(Preset|Design|Palette|Theme|Size)">/g), match => match[1]);
+    return Array.from(markup.matchAll(/<select id="appearance(Preset|Design|Palette|Theme|Size)"[\s>]/g), match => match[1]);
   }
   assert.deepEqual(fields(original),['Preset','Design','Theme','Palette','Size']);
   assert.deepEqual(fields(html),['Preset','Size','Theme','Palette']);

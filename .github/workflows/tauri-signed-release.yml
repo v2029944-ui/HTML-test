@@ -100,11 +100,18 @@ jobs:
              gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
             echo "::error::Existing version/tag cannot be reused"; exit 1
           fi
-          verification_url="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tauri-windows.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success&per_page=100" |
-            jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
-              first(.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and .event == "push"
+          verified_windows_ci() {
+            gh api "$1" | jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              first(.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main"
+                and (.event == "push" or .event == "workflow_dispatch")
                 and .head_repository.full_name == $repo and .status == "completed" and .conclusion == "success")) | .html_url'
-          )" || { echo "::error::No successful Windows CI for this main commit"; exit 1; }
+          }
+          if ! verification_url="$(verified_windows_ci "repos/$GITHUB_REPOSITORY/actions/workflows/tauri-windows.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success&per_page=100")"; then
+            # Include a full Windows workflow dispatched on main if the push did not start one.
+            # The filtered results can also omit a run already visible in the recent history.
+            verification_url="$(verified_windows_ci "repos/$GITHUB_REPOSITORY/actions/workflows/tauri-windows.yml/runs?per_page=100")" ||
+              { echo "::error::No successful Windows CI for this main commit"; exit 1; }
+          fi
           echo "Approved $tag on verified commit $GITHUB_SHA ([Windows CI]($verification_url))" >> "$GITHUB_STEP_SUMMARY"
 
   build-and-publish:

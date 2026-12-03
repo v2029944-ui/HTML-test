@@ -13,13 +13,14 @@ class MockNode {
     this.children=[];
     this.dataset={};
     this.attributes={};
+    this.listeners={};
     this.clientWidth=900;
     this.style={setProperty(name,value){this[name]=value;}};
   }
   append(...nodes){this.children.push(...nodes);}
   replaceChildren(...nodes){this.children=[...nodes];}
   setAttribute(name,value){this.attributes[name]=value;}
-  addEventListener(){}
+  addEventListener(name,listener){this.listeners[name]=listener;}
   contains(){return false;}
   querySelector(){return null;}
   focus(){}
@@ -38,6 +39,31 @@ const run=(expression,values={})=>{
   Object.assign(context,values);
   return vm.runInContext(expression,context);
 };
+
+test('standalone date ranges keep the final month and reject a week crossing the last year',()=>{
+  assert.deepEqual(Array.from(run(`[
+    addDays('0001-01-01',-1),addMonths('9999-12-01',1),periodEnd('9999-12-27','week'),
+    lastDayOfMonth('9999-12-01'),validReportDate('0000-12-31'),
+    rangePeriods('day','9999-12-31','9999-12-31').length,
+    rangePeriods('week','9999-12-27','9999-12-27').length
+  ]`)),[null,null,null,'9999-12-31',false,1,0]);
+});
+
+test('standalone period tables render only the selected page',()=>{
+  const result=run(`(()=>{
+    const root=elem('div'),periods=Array.from({length:366},(_,i)=>i);
+    const pages=[];
+    renderPeriodTables(root,periods,(tables,page,offset)=>{
+      pages.push([offset,page.length,page[0],page.at(-1),tables.children.length]);
+      tables.append(elem('table'));
+    });
+    const select=root.children[0].children[1];
+    select.value=select.children.at(-1).value;
+    select.listeners.change();
+    return JSON.stringify(pages);
+  })()`);
+  assert.deepEqual(JSON.parse(result),[[0,24,0,23,0],[360,6,360,365,0]]);
+});
 
 test('group coverage counts unique names from all sources, including saved groups',()=>{
   const result=run(`(()=>{
@@ -70,6 +96,62 @@ test('three periods versus three reuse grouped weighted totals for days, weeks a
     assert.equal(result.after.total.count,30);assert.equal(result.after.total.amount,2310);assert.equal(result.after.total.average,77);
     assert.equal(result.changes.amount.delta,1890);assert.equal(result.changes.amount.reconciled,true);assert.equal(result.changes.count.delta,18);
   }
+});
+
+test('known amounts contribute to browser totals while incomplete averages and comparisons stay unavailable',()=>{
+  const result=run(`(()=>{
+    const organizations=['A'],orgs=new Set(organizations);
+    const row=(work,count,amount)=>({organization:'A',work,count,amount});
+    const report=(start,rows)=>({id:start,type:'day',start,end:start,organizations,rows});
+    const first=report('2026-11-01',[row('one',10,100),row('two',5,null)]);
+    const second=report('2026-11-02',[row('one',4,null),row('zero',0,0)]);
+    const third=report('2026-11-03',[row('one',10,100),row('zero',0,50)]);
+    const groups=[{id:'g',name:'Group',works:['one','two']}];
+    const index=buildReportIndex([first,second,third],groups,{type:'day',organizations});
+    const ungrouped=buildReportIndex([first,second,third],[],{type:'day',organizations});
+    const range=(source,from,to=from,names=null)=>aggregateReportRange(source,{from,to,organizations,names});
+    const current=range(index,first.start),across=range(ungrouped,first.start,second.start,new Set(['one']));
+    const zero=range(ungrouped,second.start),allKnown=range(ungrouped,third.start);
+    const unknown=range(ungrouped,first.start,first.start,new Set(['two']));
+    const missing=range(index,first.start,'2026-11-04');
+    let selected;
+    const oldSelection=state.selectedCategories,oldGroups=state.settings.groups;
+    try {
+      state.selectedCategories=new Set(['one','two']);state.settings.groups=[];
+      selected=selectedSummary(first,orgs);
+    } finally {state.selectedCategories=oldSelection;state.settings.groups=oldGroups;}
+    return {
+      current:current.total,orgAmount:current.orgs.get('A').amount,group:current.by.get('group:g'),
+      groupAverage:rangeMetric(current,null,'group:g','average'),across:across.total,work:across.by.get('work:one'),
+      selected,zero:zero.total,allKnown:allKnown.total,unknown:unknown.total,missing:missing.total,
+      delta:analyzeContributions(current,current).amount.delta,shares:analyzeStructure(current,current,'amount',12).sharesValid,
+      formatted:formatTotal(current.total,'amount')
+    };
+  })()`);
+  assert.equal(result.current.count,15);
+  assert.equal(result.current.amount,100);
+  assert.equal(result.current.average,null);
+  assert.equal(result.current.amountPartial,true);
+  assert.equal(result.orgAmount,100);
+  assert.equal(result.group.amount,null);
+  assert.equal(result.groupAverage,null);
+  assert.equal(result.across.count,14);
+  assert.equal(result.across.amount,100);
+  assert.equal(result.across.average,null);
+  assert.equal(result.work.amount,null);
+  assert.equal(result.selected.amount,100);
+  assert.equal(result.selected.amountPartial,true);
+  assert.equal(result.selected.by.get('two').amount,null);
+  assert.equal(result.zero.amount,0);
+  assert.equal(result.zero.amountPartial,true);
+  assert.equal(result.allKnown.amount,150);
+  assert.equal(result.allKnown.average,15);
+  assert.equal(result.allKnown.amountPartial,undefined);
+  assert.equal(result.unknown.amount,null);
+  assert.equal(result.missing.amount,null);
+  assert.equal(result.delta,null);
+  assert.equal(result.shares,false);
+  assert.match(result.formatted,/100,00 \(частично\)/);
 });
 
 test('range comparisons do not turn missing, duplicate or overlapping reports into zero',()=>{
@@ -472,15 +554,28 @@ test('all coincident works have one accessible tooltip at their true value',()=>
   for(const count of [2,8]){
     const names=Array.from({length:count},(_,i)=>'Работа '+i),root=new MockNode('div');
     const values=periods.map(()=>new Map(names.map(name=>[name,{amount:2.5}])));
-    run("drawChart(periods,new Set(['A']),'amount',root,{categories:names,data:values,chart:'line'})",{periods,root,names,values});
+    const labelCalls=[];
+    run("drawChart(periods,new Set(['A']),'amount',root,{categories:names,data:values,chart:'line',label:name=>{labelCalls.push(name);return name;}})",{periods,root,names,values,labelCalls});
     const marks=nodes(root).filter(n=>n.dataset.chartTooltip);
-    assert.ok(marks.length);
+    assert.equal(marks.length,count*periods.length);
+    assert.equal(labelCalls.length,count*(periods.length+1));
     for(const mark of marks){
-      for(const name of names)assert.ok(mark.dataset.chartTooltip.includes(name),mark.dataset.chartTooltip);
+      assert.ok(mark.dataset.chartTooltip.startsWith(names.join(', ')+' · '),mark.dataset.chartTooltip);
       assert.equal(mark.attributes['aria-label'],mark.dataset.chartTooltip);
       assert.match(mark.dataset.chartTooltip,/2,50/);
     }
   }
+});
+
+test('coincident chart labels include observed zero and absent work but exclude unknown values',()=>{
+  const names=['Без строки','Ноль','Неизвестно','Работа'],root=new MockNode('div');
+  const values=[new Map([['Ноль',{amount:0}],['Неизвестно',{amount:null}],['Работа',{amount:15}]]),null];
+  run("drawChart(periods,new Set(['A']),'amount',root,{categories:names,data:values,chart:'line'})",{periods,root,names,values});
+  const tooltips=nodes(root).filter(n=>n.tag==='circle').map(n=>n.dataset.chartTooltip);
+  assert.equal(tooltips.length,3);
+  assert.equal(tooltips[0],tooltips[1]);
+  assert.match(tooltips[0],/^Без строки, Ноль · /);
+  assert.match(tooltips[2],/^Работа · /);
 });
 
 test('department symbols distinguish colliding catalog positions and identify overflow in the plot and legend',()=>{

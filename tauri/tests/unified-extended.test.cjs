@@ -41,7 +41,9 @@ function fixture(overrides={}){
  if(!methods.unifiedComparisonWindow&&methods.unifiedComparisonPage)methods.unifiedComparisonWindow=async(...args)=>{const rows=await methods.unifiedComparisonPage(...args.slice(0,3),null,args[4]);return {rows,total_rows:rows.length};};
  const api=new Proxy(methods,{get(target,key){if(key in target)return target[key];if(key==='load'||key==='save')throw Error('Forbidden full history API');return (...args)=>{calls.push({key,args});return Promise.reject(Error('Unexpected API '+key));};}});
  const UI={api,revision:1,snapshot:{org_names:['A','B','C','D']},state:{selectedMetrics:new Set(['count','amount'])},$:id=>nodes.get(id),el:(tag,text,cls)=>{const node=new Element(tag,text);node.className=cls;return node;},fmt:n=>Number.isFinite(n)?String(n):'—',table:(root,metric,caption,headers,rows,options)=>{tables.push({root:root.id,metric,caption,headers,rows,options});root.append(new Element('table',rows.map(row=>row.map(c=>c?.textContent??String(c??'—')).join('|')).join('\n')));},setPeriodInput:(id,kind,date)=>{nodes.get(id).value=date;},range:(kind,from,to,source)=>/^\d{4}-\d{2}-\d{2}$/.test(from)&&from<=to?{type:source==='daily'?'day':kind,displayType:kind,source,from,to}:null,request:(scope,overrides={})=>({revision:scope.revision,source:scope.source,displayType:scope.displayType,organizations:scope.organizations,selectedNames:scope.selectedNames,query:{method:'previous',from:scope.from,to:scope.to,percent:30,min_count:5,min_amount:1000,...overrides}}),onScope:cb=>hooks.scope.push(cb),onSnapshot:cb=>hooks.snapshot.push(cb),onView:(name,cb)=>(hooks.views[name]??=[]).push(cb),drawChart(){},notice(){}};
- const window={unifiedUI:UI};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window,AbortController});vm.runInNewContext(script,{window,setTimeout,clearTimeout,console,Date,Map,Set,AbortController});window.unifiedExtended.init();
+ const window={unifiedUI:UI};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../native-period-selection.js'),'utf8'),{window});
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window,AbortController});vm.runInNewContext(script,{window,setTimeout,clearTimeout,console,Date,Map,Set,AbortController});window.unifiedExtended.init();
  const scope={revision:1,source:'daily',displayType:'day',type:'day',from:'2024-01-01',to:'2024-01-02',organizations:['A'],selectedNames:['Work'],selectedKeys:['work:Work'],nameRows:[{name:'Work',key:'work:Work',kind:'work'}],allNames:false};
  return {UI,nodes,tables,calls,window,publish:patch=>{if(patch===null){UI.scope=null;hooks.scope.forEach(cb=>cb(null));return;}Object.assign(scope,patch);UI.scope={...scope};hooks.scope.forEach(cb=>cb(UI.scope));},view:name=>hooks.views[name]?.forEach(cb=>cb()),snapshot:()=>hooks.snapshot.forEach(cb=>cb(null))};
 }
@@ -833,6 +835,55 @@ test('one metric and one work can be compared across three selected departments'
  assert.equal(charts.length,1);
  assert.deepEqual(Array.from(charts[0][4].categories),['A','B','C']);
  assert.match(f.nodes.get('comparisonHelp').textContent,/Показатели сравнения/);
+});
+
+test('department totals, catalog pages, history and CSV carry the same group exclusions',async()=>{
+ const keys=['group:excluded'],selection={excludeGroups:keys};
+ const period={org:'A',complete:true,missing:0,total:{count:5,amount:10,average:2}};
+ const entry={key:'work:W',name:'W',kind:'work'};
+ const totals=[],windows=[],trends=[],history=[],exports=[],structure=[],changes=[];
+ const f=fixture({
+  nativeAnalysisOrganizations:async(...args)=>{totals.push(args);return [period];},
+  unifiedOrganizationWorkWindow:async(...args)=>{windows.push(args);return {total_rows:51,rows:[{entry,rows:[period]}]};},
+  nativeOrganizationTrends:async(...args)=>{trends.push(args);return {granularity:'day',series:[]};},
+  nativeWorkTimeline:async(...args)=>{history.push(args);return {granularity:'period',points:[]};},
+  chooseCsvPath:async()=>'/tmp/excluded-departments.csv',referenceDetailCsv:async(...args)=>exports.push(args),
+  nativeCompositionPage:async req=>{structure.push(req);return {rows:[],total:0,currentComplete:true,baseComplete:true};},
+  unifiedChangesPageAtPage:async req=>{changes.push(req);return page();}
+ });
+ const request=f.UI.request;
+ f.UI.request=(s,overrides)=>({...request(s,overrides),selectedNames:f.window.analysisSummary.workSelection(s)});
+ let pager;
+ f.window.sqlRowScroll={attach(root,config){if(root.id==='comparisonTable')pager=config;return root;},reset(){}};
+ f.window.referenceDetail={active:'comparison'};
+ f.UI.state.selectedMetrics=new Set(['amount']);
+ f.publish({selectedNames:[],selectedKeys:[],nameRows:[],allNames:true,excludedGroupKeys:keys});
+ f.nodes.get('comparisonMode').value='organizations';
+ await f.window.unifiedExtended.openComparison();
+ const plain=value=>JSON.parse(JSON.stringify(value));
+ assert.deepEqual(plain(totals.at(-1)[6]),selection);
+ assert.deepEqual(plain(trends.at(-1)[7]),selection);
+ assert.deepEqual(plain(windows[0][0].selectedNames),selection);
+ assert.match(f.nodes.get('comparisonHelp').textContent,/Все работы, кроме выбранных групп/);
+ await pager.go(1);
+ assert.equal(windows.at(-1)[1],1);
+ assert.deepEqual(plain(windows.at(-1)[0].selectedNames),selection);
+
+ const table=f.tables.findLast(t=>t.root==='comparisonTable');
+ await table.options.csvContext.export();
+ assert.deepEqual(plain(exports.at(-1)[0].request.selectedNames),selection);
+ table.rows[1][0].dispatch('click');
+ await settle();
+ assert.deepEqual(plain(history.at(-1)[9]),selection);
+
+ const structureScope=f.nodes.get('structureScope');
+ structureScope.dispatch('change');await settle();
+ assert.deepEqual(plain(structure.at(-1).selectedNames),selection);
+ structureScope.value='all';structureScope.dispatch('change');await settle();
+ assert.deepEqual(plain(structure.at(-1).selectedNames),[]);
+ f.window.referenceDetail.active='changes';
+ f.view('changes');await settle();
+ assert.deepEqual(plain(changes.at(-1).selectedNames),[]);
 });
 
 test('department comparison opens work history with the locally selected average',async()=>{

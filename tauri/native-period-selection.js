@@ -13,13 +13,14 @@ function dateUTC(year,month,day){
  return d;
 }
 function serial(d){
- if(!d||d.getUTCFullYear()<1||d.getUTCFullYear()>9999)return null;
- return String(d.getUTCFullYear()).padStart(4,'0')+'-'+
+ const year=d?.getUTCFullYear();
+ if(!Number.isInteger(year)||year<1||year>9999)return null;
+ return String(year).padStart(4,'0')+'-'+
    String(d.getUTCMonth()+1).padStart(2,'0')+'-'+
    String(d.getUTCDate()).padStart(2,'0');
 }
 function dateValue(raw){
- if(!reDate.test(raw))return null;
+ if(typeof raw!=='string'||!reDate.test(raw))return null;
  return serial(dateUTC(Number(raw.slice(0,4)),Number(raw.slice(5,7)),Number(raw.slice(8,10))));
 }
 function weekStart(isoYear,week){
@@ -29,12 +30,15 @@ function weekStart(isoYear,week){
  monday.setUTCDate(monday.getUTCDate()-((monday.getUTCDay()+6)%7)+(week-1)*7);
  const thursday=new Date(monday.getTime());thursday.setUTCDate(monday.getUTCDate()+3);
  if(thursday.getUTCFullYear()!==isoYear)return null;
+ const sunday=new Date(monday.getTime());sunday.setUTCDate(monday.getUTCDate()+6);
+ if(sunday.getUTCFullYear()>9999)return null;
  return serial(monday);
 }
 function normalize(kind,raw){
+ if(typeof raw!=='string')return null;
  if(kind==='day')return dateValue(raw);
- if(kind==='year')return /^\d{4}$/.test(raw)&&Number(raw)>0?raw+'-01-01':null;
- if(kind==='month')return reMonth.test(raw)?raw+'-01':null;
+ if(kind==='year')return /^\d{1,4}$/.test(raw)&&Number(raw)>0?raw.padStart(4,'0')+'-01-01':null;
+ if(kind==='month')return reMonth.test(raw)&&raw.slice(0,4)!=='0000'?raw+'-01':null;
  if(kind==='week'){
    const m=reWeek.exec(raw);
    return m?weekStart(Number(m[1]),Number(m[2])):null;
@@ -56,6 +60,7 @@ function fromIsoDate(date,kind){
  const janThursday=new Date(jan4.getTime());
  janThursday.setUTCDate(jan4.getUTCDate()+(3-(jan4.getUTCDay()+6)%7));
  const week=1+Math.round((thu-janThursday)/(7*86400000));
+ if(isoYear===9999&&!weekStart(isoYear,week))return '';
  return String(isoYear).padStart(4,'0')+'-W'+String(week).padStart(2,'0');
 }
 let previousKind='day';
@@ -91,5 +96,7 @@ function range(kind,start,end,source='imported'){
  }
  return {type:source==='daily'?'day':kind,from,to,displayType:kind,source};
 }
-window.nativePeriodSelection=Object.freeze({apply,normalize,fromIsoDate,range});
+// Match the maximum difference between endpoints accepted by the SQLite analysis commands.
+const exceedsAnalysisDuration=(from,to)=>Date.parse(to)-Date.parse(from)>3660*86400000;
+window.nativePeriodSelection=Object.freeze({apply,normalize,fromIsoDate,range,toIsoDate:serial,exceedsAnalysisDuration});
 })();

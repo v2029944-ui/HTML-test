@@ -40,7 +40,7 @@ function activate(name){
 }
 function request(value,overrides={}){
  if(!value||value.revision!==revision)throw Error('Данные изменились. Повторите расчёт.');
- return {revision,source:value.source,displayType:value.displayType,organizations:value.organizations.slice(),selectedNames:value.allNames?[]:value.selectedNames.slice(),query:{method:'range',from:value.from,to:value.to,percent:30,min_count:5,min_amount:1000,...overrides}};
+ return {revision,source:value.source,displayType:value.displayType,organizations:value.organizations.slice(),selectedNames:window.analysisSummary.workSelection(value),query:{method:'range',from:value.from,to:value.to,percent:30,min_count:5,min_amount:1000,...overrides}};
 }
 let helpId=0;
 function tableHelp(section,table,headers,help){
@@ -119,8 +119,12 @@ async function refresh(){
  refreshing=(async()=>{
   await notify(null);
   try{
+   const performance=window.performance;
+   const firstPreparation=performance&&!performance.getEntriesByName('analiz-startup-indexing','measure').length;
+   const bootstrapStarted=firstPreparation?performance.now():null;
    const next=await api.nativeSettingsBootstrap();
    if(!Number.isSafeInteger(next.revision)||next.revision<0||!Array.isArray(next.org_names))throw Error('Некорректная ревизия SQLite.');
+   const indexStarted=firstPreparation?performance.now():null;
    const rev=next.revision;let processed=0;
    for(const kind of ['day','week','month']){
     let after=null;
@@ -134,6 +138,10 @@ async function refresh(){
    }
    await api.nativeAnalysisIndexSettings(rev);
    if(cancelled||mine!==generation)throw Error('Подготовка данных остановлена.');
+   if(firstPreparation){
+    performance.measure('analiz-startup-bootstrap',{start:bootstrapStarted,end:indexStarted});
+    performance.measure('analiz-startup-indexing',{start:indexStarted});
+   }
    state.settings.orgNames=next.org_names.slice();
    const selected=[...state.selectedOrganizations].filter(name=>next.org_names.includes(name));
    state.selectedOrganizations=new Set(selected.length?selected:next.org_names);

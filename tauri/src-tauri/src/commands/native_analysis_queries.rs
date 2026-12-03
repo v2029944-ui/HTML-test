@@ -135,11 +135,11 @@ fn with_selected_work_names<T, E: From<String>>(
     report_type: &str,
     organizations: &[String],
     name: Option<String>,
-    names: Option<Vec<String>>,
+    names: Option<native_name_selection::Selection>,
     action: impl FnOnce(&Analytics<'_>, &AnalysisScope) -> Result<T, E>,
 ) -> Result<T, E> {
-    let names = native_name_selection::normalize(name, names)?;
-    store.with_temporary_analysis_scope(revision, report_type, organizations, &names, action)
+    let (names, excluded) = native_name_selection::normalize_selection(name, names)?;
+    store.with_analysis_work_selection(revision, report_type, organizations, &names, &excluded, action)
 }
 
 #[tauri::command]
@@ -173,7 +173,7 @@ pub async fn native_analysis_range(
     to: String,
     organizations: Vec<String>,
     selected_name: Option<String>,
-    selected_names: Option<Vec<String>>,
+    selected_names: Option<native_name_selection::Selection>,
     workspace_token: Option<String>,
     control: Option<JavaScriptChannelId>,
 ) -> Result<RangeSummary, AnalysisReadError> {
@@ -218,7 +218,7 @@ pub async fn native_analysis_timeline(
     to: String,
     organizations: Vec<String>,
     selected_name: Option<String>,
-    selected_names: Option<Vec<String>>,
+    selected_names: Option<native_name_selection::Selection>,
     grouping: Option<String>,
     workspace_token: Option<String>,
 ) -> Result<storage::TimelineSummary, String> {
@@ -274,7 +274,7 @@ pub async fn native_analysis_organization_trends(
     to: String,
     organizations: Vec<String>,
     selected_name: Option<String>,
-    selected_names: Option<Vec<String>>,
+    selected_names: Option<native_name_selection::Selection>,
     grouping: Option<String>,
     workspace_token: Option<String>,
 ) -> Result<storage::OrganizationTrends, String> {
@@ -332,7 +332,7 @@ pub async fn native_daily_rollup(
     after: Option<String>,
     limit: usize,
     selected_name: Option<String>,
-    selected_names: Option<Vec<String>>,
+    selected_names: Option<native_name_selection::Selection>,
     workspace_token: Option<String>,
 ) -> Result<storage::DailyRollupPage, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -395,7 +395,7 @@ pub async fn native_analysis_compare(
     to: String,
     organizations: Vec<String>,
     selected_name: Option<String>,
-    selected_names: Option<Vec<String>>,
+    selected_names: Option<native_name_selection::Selection>,
     include_work_leaders: Option<bool>,
     workspace_token: Option<String>,
     control: Option<JavaScriptChannelId>,
@@ -457,7 +457,7 @@ pub async fn native_analysis_work_timeline(
     organization: Option<String>,
     key: String,
     selected_name: Option<String>,
-    selected_names: Option<Vec<String>>,
+    selected_names: Option<native_name_selection::Selection>,
     grouping: Option<String>,
     workspace_token: Option<String>,
 ) -> Result<storage::WorkTrendSummary, String> {
@@ -483,7 +483,7 @@ pub async fn native_analysis_work_timelines(
     organization: Option<String>,
     keys: Vec<String>,
     selected_name: Option<String>,
-    selected_names: Option<Vec<String>>,
+    selected_names: Option<native_name_selection::Selection>,
     grouping: Option<String>,
     workspace_token: Option<String>,
     control: Option<JavaScriptChannelId>,
@@ -545,7 +545,7 @@ pub async fn native_analysis_ranking(
     metric: String,
     category: String,
     selected_name: Option<String>,
-    selected_names: Option<Vec<String>>,
+    selected_names: Option<native_name_selection::Selection>,
     workspace_token: Option<String>,
 ) -> Result<storage::RankingSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -609,7 +609,7 @@ pub async fn native_analysis_organizations(
     to: String,
     organizations: Vec<String>,
     selected_name: Option<String>,
-    selected_names: Option<Vec<String>>,
+    selected_names: Option<native_name_selection::Selection>,
     workspace_token: Option<String>,
     control: Option<JavaScriptChannelId>,
 ) -> Result<Vec<storage::OrganizationSummary>, AnalysisReadError> {
@@ -660,7 +660,7 @@ pub async fn native_analysis_range_page(
     after: Option<String>,
     limit: usize,
     selected_name: Option<String>,
-    selected_names: Option<Vec<String>>,
+    selected_names: Option<native_name_selection::Selection>,
     workspace_token: Option<String>,
 ) -> Result<Vec<storage::RangeValue>, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -728,7 +728,7 @@ pub async fn native_export_range_csv(
     organization: Option<String>,
     destination: String,
     selected_name: Option<String>,
-    selected_names: Option<Vec<String>>,
+    selected_names: Option<native_name_selection::Selection>,
     workspace_token: Option<String>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {

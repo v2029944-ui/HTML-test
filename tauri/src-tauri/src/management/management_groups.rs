@@ -215,11 +215,63 @@ impl Storage {
     }
 
     pub fn unified_assign_works(&self, revision:i64, works:&[String], group:Option<i64>) -> Result<ManagementReceipt,String> {
-        batch(works.len())?;
-        if works.iter().any(|work|work.trim().is_empty() || work.len()>4096) { return Err("Некорректное название работы.".into()); }
-        let mut editor = self.management_begin_settings(revision,256*1024*1024,Arc::new(ManagementJob::new()))?;
-        editor.assign_works(works, group)?;
+        if group.is_some() {
+            if !(1..=MAX_GROUP_WORKS).contains(&works.len()) {
+                return Err(format!("Для назначения группы выберите от 1 до {MAX_GROUP_WORKS} работ."));
+            }
+        } else {
+            batch(works.len())?;
+        }
+        if works.iter().any(|work| work.trim().is_empty() || work.len() > 4096) {
+            return Err("Некорректное название работы.".into());
+        }
+        let mut editor = self.management_begin_settings(revision, 256 * 1024 * 1024, Arc::new(ManagementJob::new()))?;
+        match group {
+            Some(target) => editor.assign_works_to_group(works, target)?,
+            None => editor.unassign_works(works)?,
+        }
         self.management_commit_settings(editor)
+    }
+}
+
+impl SettingsEditor {
+    fn assign_works_to_group(&mut self, works: &[String], group: i64) -> Result<(), String> {
+        self.mutate(|c| {
+            let groups = settings(c)?.1;
+            let target = works_node(c, group)?;
+            c.execute_batch("CREATE TEMP TABLE unified_selected_works(work TEXT PRIMARY KEY, position INTEGER NOT NULL) WITHOUT ROWID;
+                CREATE TEMP TABLE unified_touched_groups(handle INTEGER PRIMARY KEY);").map_err(err)?;
+            let count = {
+                let mut insert = c.prepare(
+                    "INSERT INTO unified_selected_works VALUES(?1, ?2) ON CONFLICT(work) DO NOTHING",
+                ).map_err(err)?;
+                let mut count = 0;
+                for (position, work) in works.iter().enumerate() {
+                    count += insert.execute(params![work, position]).map_err(err)?;
+                }
+                count
+            };
+            let kept: usize = c.query_row("SELECT COUNT(*) FROM management_nodes
+                WHERE parent=?1 AND value NOT IN (SELECT work FROM unified_selected_works)", [target], |row| row.get(0)).map_err(err)?;
+            if kept + count > MAX_GROUP_WORKS {
+                return Err(format!("В группе допускается до {MAX_GROUP_WORKS} работ. Уточните отбор."));
+            }
+            c.execute("INSERT OR IGNORE INTO unified_touched_groups
+                SELECT g.handle FROM management_nodes g
+                JOIN management_nodes w ON w.parent=g.handle AND w.field='works' AND w.kind='array'
+                JOIN management_nodes n ON n.parent=w.handle AND n.kind='string'
+                JOIN unified_selected_works s ON s.work=n.value WHERE g.parent=?1", [groups]).map_err(err)?;
+            c.execute("DELETE FROM management_nodes WHERE kind='string'
+                AND value IN (SELECT work FROM unified_selected_works)
+                AND parent IN (SELECT w.handle FROM management_nodes w
+                    JOIN unified_touched_groups g ON w.parent=g.handle WHERE w.field='works' AND w.kind='array')",
+                []).map_err(err)?;
+            c.execute("INSERT INTO management_nodes(parent,ordinal,field,kind,value)
+                SELECT ?1,(SELECT COALESCE(MAX(ordinal),-1) FROM management_nodes WHERE parent=?1)
+                    + row_number() OVER (ORDER BY position),NULL,'string',work FROM unified_selected_works",
+                [target]).map_err(err)?;
+            unified_remove_empty_groups(c, Some(group))
+        })
     }
 }
 
@@ -251,18 +303,15 @@ fn unified_remove_empty_groups(c:&Connection, except:Option<i64>) -> Result<(),S
     }
 }
 impl SettingsEditor {
-    fn assign_works(&mut self, works: &[String], group: Option<i64>) -> Result<(), String> {
+    fn unassign_works(&mut self, works: &[String]) -> Result<(), String> {
         self.mutate(|c| {
-            let target=group.map(|g| works_node(c,g)).transpose()?;
             let mut seen = std::collections::HashSet::new();
             for work in works {
                 if seen.insert(work) {
                     unified_remove_work(c,work)?;
-                    if let Some(parent)=target { add(c,parent,None,"string",Some(work))?; }
                 }
             }
-            unified_remove_empty_groups(c,group)?;
-            Ok(())
+            unified_remove_empty_groups(c, None)
         })
     }
 

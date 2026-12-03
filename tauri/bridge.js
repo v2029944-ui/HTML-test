@@ -213,11 +213,13 @@
     unifiedSelectedNameOptions:(revision,selectedKeys)=>checkedRead('unified_name_options',{revision,search:'',after:null,limit:50,selectedKeys}),
     /** @param {number} revision @param {string} search @param {number} pageIndex @param {string | null} [parentKey] */
     unifiedWorkPickerAtPage:(revision,search,pageIndex,parentKey=null)=>checkedRead('unified_name_options',{revision,search,pageIndex,parentKey,limit:50,workPicker:true}),
-    /** @param {number} revision @param {string} parentKey @param {number} pageIndex */
-    unifiedGroupChildrenAtPage:(revision,parentKey,pageIndex)=>checkedRead('unified_name_options',{revision,search:'',limit:50,pageIndex,parentKey}),
-    /** @param {number} revision */
-    unifiedNameOptionsAtPage:(revision,search='',pageIndex=0,limit=50,allSeries=false)=>{
-      const args={revision,search,after:null,limit,pageIndex};
+    /** @param {number} revision @param {string} parentKey @param {number} pageIndex @param {string[]} [excludedGroupKeys] */
+    unifiedGroupChildrenAtPage:(revision,parentKey,pageIndex,excludedGroupKeys)=>checkedRead('unified_name_options',{
+      revision,search:'',limit:50,pageIndex,parentKey,...(excludedGroupKeys?.length?{excludedGroupKeys}:{})
+    }),
+    /** @param {number} revision @param {string[]} [excludedGroupKeys] */
+    unifiedNameOptionsAtPage:(revision,search='',pageIndex=0,limit=50,allSeries=false,excludedGroupKeys)=>{
+      const args={revision,search,after:null,limit,pageIndex,...(excludedGroupKeys?.length?{excludedGroupKeys}:{})};
       return allSeries?checkedRead('unified_name_options',{...args,allSeries:true}):checkedRead('unified_name_options',args);
     },
     unifiedChangesPage:(request,options,after=null,signal)=>cancellableRead('unified_changes_page',{request,options,after},signal),
@@ -233,6 +235,7 @@
       'unified_organization_work_window',{request,pageIndex,limit,...(selectedKeys?{selectedKeys}:{})},signal),
     unifiedComparisonWindow:(request,before,organization=null,pageIndex=0,limit=50)=>tracked('unified_comparison_window',{request,before,organization,pageIndex,limit},'reads'),
     unifiedGroupAuditPage:(request,mode,search='',offset=0,limit=50)=>tracked('unified_group_audit_page',{request,mode,search,offset,limit},'reads'),
+    unifiedGroupAuditAssign:(request,mode,search,excluded,expectedCount,group)=>tracked('unified_group_audit_assign',{request,mode,search,excluded,expectedCount,group},'saves'),
     unifiedManagementPage:(revision,kind,query='',group=null,offset=0,limit=50)=>tracked('unified_management_page',{revision,kind,query,group,offset,limit},'reads'),
     unifiedGroupMemberNames:(revision,group)=>tracked('unified_group_member_names',{revision,group},'reads'),
     unifiedGroupSave:(revision,handle,id,name,works)=>tracked('unified_group_save',{revision,handle,id,name,works},'saves'),
@@ -240,7 +243,9 @@
     unifiedWorksAssign:(revision,works,group)=>tracked('unified_works_assign',{revision,works,group},'saves'),
     unifiedWorkAssign:(revision,work,group)=>tracked('unified_work_assign',{revision,work,group},'saves'),
     unifiedGroupsPreview:(revision,source)=>tracked('unified_groups_preview',{revision,source},'reads'),
-    unifiedGroupsImport:(revision,source,hash,confirmed)=>tracked('unified_groups_import',{revision,source,hash,confirmed},'saves'),
+    unifiedGroupsImport:(revision,source,hash,confirmed,createRecovery)=>tracked('unified_groups_import',{
+      revision,source,hash,confirmed,...(createRecovery===false?{createRecovery}:{}),
+    },'saves'),
     unifiedGroupsDelete:(revision,handles,confirmedCount,backup)=>tracked('unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:true},'saves'),
     unifiedGroupsExport:(revision,destination)=>tracked('unified_groups_export',{revision,destination},'saves'),
     unifiedCatalogPreview:(revision,source)=>tracked('unified_catalog_preview',{revision,source},'reads'),
@@ -413,7 +418,7 @@
         if(!active||busy)return;
         busy=true;
         try{
-          const result=await invoke('list_excel');
+          const result=await invoke('list_excel',{background:true});
           const fingerprint=JSON.stringify([
             result.folder,
             result.files.map(file=>[file.name,file.signature,file.nativeSignature])
