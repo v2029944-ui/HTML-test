@@ -3513,6 +3513,26 @@ function redrawCharts(root=document,resizeOnly=false){
     if(plot.clientWidth>0&&(!resizeOnly||chartViewports.get(plot)!==chartViewport(plot)))chartRenders.get(plot)?.();
   }
 }
+function drawChartPeriodLabels(svg,periods,xAt,step,y,labels){
+  const axis=svgEl('g',{'class':'chart-period-labels',fill:'var(--plot-label)','text-anchor':'middle'});
+  const ticks=periods.map((period,i)=>{
+    const tick=svgEl('g'),x=xAt(i);
+    const label=svgEl('text',{x,y,'font-size':11},labels?.[i]||plotPeriodLabel(period));
+    label.append(svgEl('title',{},displayPeriod(period)));
+    const year=svgEl('text',{x,y:y+17,'font-size':10},period.start.slice(0,4));
+    tick.append(label,year);
+    return {tick,label,year};
+  });
+  axis.append(...ticks.map(({tick})=>tick));
+  const fixedAxis=svg.querySelector?.('[data-plot-axis="left"]');
+  if(fixedAxis)fixedAxis.before(axis);else svg.append(axis);
+  const widest=ticks.reduce((width,{label,year})=>Math.max(width,
+    label.getComputedTextLength?.()||0,year.getComputedTextLength?.()||0),0);
+  const stride=Math.max(1,Math.ceil((widest+8)/step));
+  // Start far enough from the fixed left axis to keep the first label readable.
+  const first=Math.min(ticks.length-1,Math.max(0,Math.ceil((widest/step-1)/2)));
+  ticks.forEach(({tick},i)=>{if(i<first||(i-first)%stride!==0)tick.remove();});
+}
 // Записи соседних точек могут относиться к несмежным дням, неделям или месяцам.
 // Разрыв нельзя изображать непрерывной линией (отсутствующий период не равен нулю).
 function chartTimelineGaps(periods){
@@ -3679,16 +3699,14 @@ function drawChart(periods,orgs,metric,root,options={}) {
     notice.append(svgEl('title',{},details.join(' ')+(bar?'':' Линия разорвана.')));
     svg.append(notice);
   });
+  const pointNotices=[];
   periods.forEach((p,i)=>{
-    const label=svgEl('text',{x:px(i),y:height-49,'text-anchor':'middle',fill:'var(--plot-label)','font-size':11},
-      plotPeriodLabel(p));
-    label.append(svgEl('title',{},displayPeriod(p)));svg.append(label);
-    svg.append(svgEl('text',{x:px(i),y:height-32,'text-anchor':'middle',fill:'var(--plot-label)','font-size':10},p.start.slice(0,4)));
     const customNotice=chartPointNotice(data[i],shown,metric,options,i);
     if(!data[i]||customNotice){
       const present=new Set(p.organizations||p.rows?.map(row=>row.organization)||[]);
       const available=[...orgs].filter(org=>present.has(org)).length;
       const message=customNotice||(available?'Неполные данные: '+available+' из '+orgs.size+' подразделений':'Нет отчёта');
+      pointNotices[i]=message;
       const note=svgEl('text',{x:px(i),y:top+20,'text-anchor':'middle',fill:'var(--warning)','font-size':10});
       if(!customNotice&&available){note.append(svgEl('tspan',{x:px(i)},'Неполные данные: '),svgEl('tspan',{x:px(i),dy:13},available+' из '+orgs.size+' подразделений'));}
       else note.textContent=data[i]&&message.length>25?'Есть недоступные значения':message;
@@ -3698,7 +3716,8 @@ function drawChart(periods,orgs,metric,root,options={}) {
       note.append(svgEl('title',{},customNotice||message+'. Общий итог не построен: нужны отчёты всех выбранных подразделений.'));svg.append(note);
     }
   });
-  const compactLine=!bar&&options.continuous&&options.compactLine!==false&&typeof window.unifiedLineCursor==='function';
+  const periodCursor=options.continuous&&typeof window.unifiedPeriodCursor==='function';
+  const compactLine=!bar&&periodCursor&&options.compactLine!==false;
   const linePoints=compactLine?[]:null;
   const coincidentTooltips=bar||compactLine?null:periods.map((period,i)=>{
     const points=data[i];
@@ -3750,11 +3769,20 @@ function drawChart(periods,orgs,metric,root,options={}) {
     if(subpaths.length)svg.append(svgEl('path',{d:subpaths.join(' '),fill:'none',stroke:seriesColor(name),
       'stroke-width':2.5,'stroke-linecap':'round','class':'chart-series'}));
   });
-  if(compactLine)window.unifiedLineCursor(svg,linePoints,{left,step,periodCount:periods.length,seriesColor,describe:(point,points)=>{
-    const labels=points.filter(other=>other.value===point.value).map(other=>options.label?options.label(other.name):other.name);
-    return labels.join(', ')+' · '+displayPeriod(periods[point.index])+': '+fmtNumber(point.value,metric);
-  }});
+  if(periodCursor)window.unifiedPeriodCursor(svg,{
+    left,step,top,bottom:height-bottom,periodCount:periods.length,points:linePoints,seriesColor,
+    labelAt:index=>displayPeriod(periods[index]),
+    noticeAt:index=>pointNotices[index],
+    rowsAt:index=>shown.map(name=>({label:options.label?options.label(name):name,
+      value:fmtNumber(data[index]?.get(name)?.[metric],metric),color:seriesColor(name)})),
+    describe:point=>{
+      const labels=shown.filter(name=>data[point.index]?.get(name)?.[metric]===point.value)
+        .map(name=>options.label?options.label(name):name);
+      return labels.join(', ')+' · '+displayPeriod(periods[point.index])+': '+fmtNumber(point.value,metric);
+    }
+  });
   svg.append(...numberMarks);root.append(svg);
+  drawChartPeriodLabels(svg,periods,px,step,height-49,options.periodLabels);
   const legend=elem('div',null,'chart-legend');
   shown.forEach(name=>{
     const label=options.label?options.label(name):name;
@@ -4620,10 +4648,10 @@ function drawDepartmentMultiChart(periods,organizations,metrics,data,root,option
   }
   const rowHeight=series.length*18+22;
   shown.forEach((period,i)=>{
-    const label=svgEl('text',{x:horizontal?8:px(i),y:horizontal?top+i*rowHeight+14:height-49,'text-anchor':horizontal?'start':'middle',fill:'var(--plot-label)','font-size':11},
-      horizontal?displayPeriod(period):plotPeriodLabel(period));
-    label.append(svgEl('title',{},displayPeriod(period)));svg.append(label);
-    if(!horizontal)svg.append(svgEl('text',{x:px(i),y:height-32,'text-anchor':'middle',fill:'var(--plot-label)','font-size':10},period.start.slice(0,4)));
+    if(horizontal){
+      const label=svgEl('text',{x:8,y:top+i*rowHeight+14,'data-fixed-axis':'left',fill:'var(--plot-label)','font-size':11},displayPeriod(period));
+      label.append(svgEl('title',{},displayPeriod(period)));svg.append(label);
+    }
     if(series.every(entry=>entry.values[start+i]===null))
       svg.append(svgEl('text',{x:horizontal?left+5:px(i),y:horizontal?top+i*rowHeight+14:top+18,fill:'var(--warning)','font-size':11},'Нет данных'));
   });
@@ -4669,7 +4697,14 @@ function drawDepartmentMultiChart(periods,organizations,metrics,data,root,option
     });
     flush();
   });
+  if(!horizontal&&options.continuous&&typeof window.unifiedPeriodCursor==='function')window.unifiedPeriodCursor(svg,{
+    left,step,top,bottom:height-bottom,periodCount:shown.length,
+    labelAt:index=>displayPeriod(shown[index]),
+    rowsAt:index=>series.map(entry=>({label:entry.label,value:fmtNumber(entry.values[start+index],entry.metric),
+      color:seriesColor(entry.organization)}))
+  });
   svg.append(...numbers);root.append(svg);
+  if(!horizontal)drawChartPeriodLabels(svg,shown,px,step,height-49);
   const legend=elem('div',null,'chart-legend chart-legend--departments');
   legend.setAttribute('role','list');
   legend.setAttribute('aria-label','Обозначения подразделений и показателей');
@@ -5861,15 +5896,11 @@ function initChartTooltip() {
   };
   document.addEventListener('pointermove',event=>{
     const mark=event.target.closest?.('[data-chart-tooltip]');
-    if(mark)show(mark,event.clientX,event.clientY);else hide();
+    if(mark&&!mark.closest('svg[data-period-cursor]'))show(mark,event.clientX,event.clientY);else hide();
   });
   document.addEventListener('focusin',event=>{
     const mark=event.target.closest?.('[data-chart-tooltip]');
     if(mark){const bounds=mark.getBoundingClientRect();show(mark,bounds.x,bounds.y);}else hide();
-  });
-  document.addEventListener('chart-point-focus',event=>{
-    const mark=event.detail,bounds=mark.getBoundingClientRect();
-    show(mark,bounds.x,bounds.y);
   });
   document.addEventListener('scroll',hide,true);
   document.addEventListener('keydown',event=>{if(event.key==='Escape')hide();});

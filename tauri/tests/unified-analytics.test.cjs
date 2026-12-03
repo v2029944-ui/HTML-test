@@ -42,9 +42,9 @@ function fixture(overrides={}){
   'chartWorkMetricLabel','chartOrgScopeLabel','chartSeriesLayoutLabel']){
   const node=new Element('input');node.id=id;nodes.set(id,node);
  }
- for(const [id,min,max] of [['chartPeriodSpacing','63','176'],['chartHeight','230','640']]){
+ for(const [id,min,max,initial] of [['chartPeriodSpacing','24','176','90'],['chartHeight','230','640','420']]){
   const slider=nodes.get(id);
-  slider.min=slider.value=min;slider.max=max;
+  slider.min=min;slider.max=max;slider.value=initial;
   Object.defineProperty(slider,'valueAsNumber',{get:()=>Number(slider.value)});
   const styles=new Map();slider.style={setProperty:(name,value)=>styles.set(name,value),getPropertyValue:name=>styles.get(name)};
  }
@@ -493,15 +493,24 @@ test('Dynamics changes calendar buckets, chart metric and dimensions independent
  assert.equal(f.draws.at(-1)[2],'amount');
  assert.deepEqual([...f.UI.state.selectedMetrics],['count']);
  const requestCount=f.calls.length;
- assert.equal(f.draws.at(-1)[4].periodSpacing(),0);
- assert.equal(f.draws.at(-1)[4].chartHeight(),0);
+ assert.equal(f.draws.at(-1)[4].periodSpacing(),90);
+ assert.equal(f.draws.at(-1)[4].chartHeight(),420);
+ assert.equal(changes('chartPeriodSpacing').getAttribute('aria-valuetext'),'90 px');
+ assert.equal(changes('chartHeight').getAttribute('aria-valuetext'),'420 px');
+ for(const [id,minimum,parameter] of [['chartPeriodSpacing',24,'periodSpacing'],['chartHeight',230,'chartHeight']]){
+  const slider=changes(id);
+  slider.value=slider.min;
+  slider.dispatch('input');
+  assert.equal(f.draws.at(-1)[4][parameter](),minimum);
+  assert.equal(slider.getAttribute('aria-valuetext'),minimum+' px');
+ }
  changes('chartPeriodSpacing').value='83';
  changes('chartPeriodSpacing').dispatch('input');
  changes('chartPeriodSpacing').value='144';
  changes('chartPeriodSpacing').dispatch('input');
  assert.equal(changes('chartPeriodSpacingValue').textContent,'144 px');
  assert.equal(changes('chartPeriodSpacing').getAttribute('aria-valuetext'),'144 px');
- assert.equal(Number.parseFloat(changes('chartPeriodSpacing').style.getPropertyValue('--chart-range-progress')),81/113*100);
+ assert.equal(Number.parseFloat(changes('chartPeriodSpacing').style.getPropertyValue('--chart-range-progress')),120/152*100);
  changes('chartHeight').value='440';
  changes('chartHeight').dispatch('input');
  assert.equal(changes('chartHeightValue').textContent,'440 px');

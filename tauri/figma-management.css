@@ -8,8 +8,8 @@
 @media (max-width:740px) {
   #refRoot #toolsPage {--tool-button-font-size:14px}
 }
-#refRoot #toolsPage #refNative :is(#chartPanel,#upload,#storage) :is(
-  .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons
+#refRoot #toolsPage #refNative :is(#chartPanel,#upload,#storage,#databases) :is(
+  .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons,#transferDirectionButtons
 ) {
   display:flex;align-items:stretch;flex-wrap:wrap;max-width:100%;min-width:0;
   min-height:var(--tool-control-height);margin:0;padding:var(--figma-rule);gap:var(--figma-rule);
@@ -21,8 +21,8 @@
 #refRoot #toolsPage #refNative :is(#upload,#storage) :is(#unifiedUploadNav,.upload-sources,.appearance-choice-buttons) {width:fit-content}
 #refRoot #toolsPage #refNative #qualitySourceButtons {width:100%}
 #refRoot #toolsPage #refNative #storage .appearance-choice-buttons > label {flex:1 1 auto;min-width:0}
-#refRoot #toolsPage #refNative :is(#chartPanel,#upload,#storage) :is(
-  .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons
+#refRoot #toolsPage #refNative :is(#chartPanel,#upload,#storage,#databases) :is(
+  .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons,#transferDirectionButtons
 ) :is(button,label > span) {
   display:inline-flex;flex:1 1 auto;align-items:center;justify-content:center;
   min-width:0;max-width:100%;height:auto;min-height:var(--tool-button-height);
@@ -36,16 +36,16 @@
   flex-basis:min-content;padding-inline:var(--figma-rule);
 }
 #refRoot #toolsPage #refNative #chartPanel #chartWorkMetricLabel button[value=""] {flex-grow:2}
-#refRoot #toolsPage #refNative :is(#chartPanel,#upload,#storage) :is(
-  .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons
+#refRoot #toolsPage #refNative :is(#chartPanel,#upload,#storage,#databases) :is(
+  .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons,#transferDirectionButtons
 ) :is(button[aria-pressed=true],input:checked + span) {color:var(--accent);background:var(--selected)}
 #refRoot #toolsPage #refNative #chartPanel #chartPeriodGroupingLabel:not(:disabled) button[value=""],
 #refRoot #toolsPage #refNative #chartPanel #chartPeriodGroupingLabel:disabled button:not([value=""]) {display:none}
 #refRoot #toolsPage #refNative #chartPanel #chartPeriodGroupingLabel:disabled button[aria-pressed=true] {
   opacity:1;color:var(--muted);background:transparent;
 }
-#refRoot #toolsPage #refNative :is(#chartPanel,#upload,#storage) :is(
-  .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons
+#refRoot #toolsPage #refNative :is(#chartPanel,#upload,#storage,#databases) :is(
+  .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons,#transferDirectionButtons
 ) :is(button:not([aria-pressed=true]):enabled:hover,label:hover input:not(:checked) + span) {color:var(--text);background:var(--hover)}
 #refRoot #toolsPage #refNative :is(#upload,#groups,#databases,#storage) :is(
   .button:not(:where(.text-button,#sharedWorkspaceShortcut,:is(#unifiedUploadNav,.upload-sources) > button)),#groupExchange > summary,.import-file-button
@@ -70,16 +70,16 @@
 #refRoot #toolsPage #refNative #upload .upload-file-picker .import-file-button {height:auto;white-space:normal}
 #refRoot #toolsPage #refNative :is(#chartPanel,#upload,#groups,#databases,#storage) :is(
   .chart-option-buttons button:focus-visible,.chart-mode-controls button:focus-visible,.button:not(.text-button):focus-visible,
-  #qualitySourceButtons button:focus-visible,.appearance-choice-buttons input:focus-visible + span,
+  #qualitySourceButtons button:focus-visible,#transferDirectionButtons button:focus-visible,.appearance-choice-buttons input:focus-visible + span,
   #groupExchange > summary:focus-visible,.import-file-wrap:focus-within .import-file-button
 ) {outline:2px solid transparent;outline-offset:-2px;box-shadow:inset 0 0 0 2px var(--focus)}
 @media (forced-colors:active) {
   #refRoot #toolsPage #refNative :is(#chartPanel,#upload,#groups,#databases,#storage) :is(
     .chart-option-buttons button:focus-visible,.chart-mode-controls button:focus-visible,.button:not(.text-button):focus-visible,
-    #qualitySourceButtons button:focus-visible,.appearance-choice-buttons input:focus-visible + span,
+    #qualitySourceButtons button:focus-visible,#transferDirectionButtons button:focus-visible,.appearance-choice-buttons input:focus-visible + span,
     #groupExchange > summary:focus-visible,.import-file-wrap:focus-within .import-file-button,
     .chart-option-buttons button[aria-pressed=true],.chart-mode-controls button[aria-pressed=true],
-    #qualitySourceButtons button[aria-pressed=true],.appearance-choice-buttons input:checked + span
+    #qualitySourceButtons button[aria-pressed=true],#transferDirectionButtons button[aria-pressed=true],.appearance-choice-buttons input:checked + span
   ) {outline:2px solid Highlight;outline-offset:-2px}
 }
 

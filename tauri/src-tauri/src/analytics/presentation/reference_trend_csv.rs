@@ -167,7 +167,10 @@ impl Analytics<'_> {
         // Adding per-member floating-point sums can change the last displayed cent.
         tx.execute(&format!("INSERT INTO trend_buckets {TIMELINE_BUCKET_TOTALS}"),
             params![mode, &scope.organizations, &scope.names]).map_err(err)?;
-        if count_sql(&tx,"SELECT count(*) FROM trend_buckets")?>124 {return Err("Analysis timeline exceeds 124 points".into());}
+        let point_limit=timeline_point_limit(mode,grouping);
+        if count_sql(&tx,"SELECT count(*) FROM trend_buckets")?>point_limit as i64 {
+            return Err(format!("Analysis timeline exceeds {point_limit} points"));
+        }
         let hide = options.hide_empty;
         let visible = if hide && options.match_chart {
             fill_timeline_report_buckets(&tx, mode, scope)?;

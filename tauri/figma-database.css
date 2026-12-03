@@ -49,7 +49,23 @@
 #refNative #databases :is(.database-backup-cards > section:nth-child(2),.danger) .muted {font-size:14px;line-height:1.45}
 #refNative #databases .panel.danger {display:grid;justify-items:start;gap:12px;min-height:196px;border-color:var(--negative-border);background:var(--negative-bg)}
 #refNative #databases .panel.danger > button {justify-self:end}
-#refNative #databases #personalTransferPanel .transfer-fields {margin-block:24px 10px}
+#refNative #databases #personalTransferPanel .transfer-fields {
+ grid-template-columns:minmax(min(100%,16rem),1.35fr) repeat(2,minmax(0,1fr));
+ align-items:start;margin-block:24px 10px;
+}
+#refNative #personalTransferPanel :is(.analysis-choice-field,.transfer-fields > label) {min-inline-size:0}
+#refNative #personalTransferPanel :is(.analysis-choice-caption,.transfer-fields > label) {
+ font-size:var(--figma-label-size);font-weight:600;line-height:var(--label-leading);
+}
+#refNative #personalTransferPanel .analysis-choice-caption {display:block;margin-block-end:var(--field-gap)}
+#refRoot #toolsPage #refNative #databases #personalTransferPanel .ref-calendar-field {
+ min-height:var(--tool-control-height);justify-content:space-between;text-align:start;
+ background:var(--field-bg);border:1px solid var(--field-border);
+}
+@media(max-width:740px) {
+ #refNative #databases #personalTransferPanel .transfer-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
+ #refNative #personalTransferPanel .analysis-choice-field {grid-column:1/-1}
+}
 #refNative #databases #personalTransferPanel .transfer-actions {margin-top:8px}
 #refNative #databases .database-secondary {display:grid;gap:6px;font-size:14px;color:var(--muted)}
 #refNative #databases #scheduledBackupControl {width:fit-content;color:var(--text)}

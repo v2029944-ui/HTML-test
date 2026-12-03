@@ -67,15 +67,23 @@ pub struct OrganizationTrends {
     pub buckets_with_reports: Vec<String>,
 }
 
+const MAX_TIMELINE_POINTS: usize = 124;
+const MAX_DAILY_TIMELINE_POINTS: usize = 366;
+const MAX_TREND_ORGANIZATIONS: usize = 8;
+
+pub(super) fn timeline_point_limit(mode: i64, grouping: Option<&str>) -> usize {
+    if mode == 0 && grouping == Some("day") { MAX_DAILY_TIMELINE_POINTS } else { MAX_TIMELINE_POINTS }
+}
+
 pub(super) fn timeline_grouping(s: &AnalysisScope, q: &RangeQuery, grouping: Option<&str>, periods: i64, allow_partial: bool) -> Result<(i64, &'static str), String> {
     let Some(grouping)=grouping else { return Ok(if periods>120 {(1,"month")} else {(0,"period")}); };
     if s.report_type!="day" {return Err("Calendar grouping requires daily sources".into());}
     let (from,to)=range_bounds("day",q)?;
     match grouping {
-        "day"=>Ok(if periods>120 {(1,"month")} else {(0,"period")}),
+        "day"=>Ok(if periods>MAX_DAILY_TIMELINE_POINTS as i64 {(1,"month")} else {(0,"period")}),
         "week" if allow_partial || (from.weekday()==chrono::Weekday::Mon && to.weekday()==chrono::Weekday::Sun) => {
             let weeks = (periods + i64::from(from.weekday().num_days_from_monday()) + 6) / 7;
-            Ok(if weeks>124 {(1,"month")} else {(2,"week")})
+            Ok(if weeks>MAX_TIMELINE_POINTS as i64 {(1,"month")} else {(2,"week")})
         }
         "month" if allow_partial || (from.day()==1 && to.succ_opt().is_some_and(|d| d.day()==1)) =>Ok((1,"month")),
         "year" if from.month()==1 && from.day()==1 && to.month()==12 && to.day()==31 =>Ok((3,"year")),
@@ -218,13 +226,14 @@ impl Analytics<'_> {
                 [], |r| r.get(0),
             ).map_err(err)?;
             let (mode, granularity) = timeline_grouping(s,q,grouping,period_count,true)?;
+            let point_limit = timeline_point_limit(mode, grouping);
             let organizations = selected_organization_count(&tx, s)?;
             let mut stmt = tx.prepare(TIMELINE_BUCKET_TOTALS).map_err(err)?;
             let mut rows = stmt.query(params![mode, &s.organizations, &s.names]).map_err(err)?;
             let mut points = Vec::new();
             while let Some(row) = rows.next().map_err(err)? {
-                if points.len() >= 124 {
-                    return Err("Analysis timeline exceeds 124 points".into());
+                if points.len() >= point_limit {
+                    return Err(format!("Analysis timeline exceeds {point_limit} points"));
                 }
                 let missing: i64 = row.get(2).map_err(err)?;
                 let periods: i64 = row.get(1).map_err(err)?;
@@ -282,12 +291,14 @@ impl Analytics<'_> {
             [], |r| r.get(0),
         ).map_err(err)?;
         let (mode, granularity) = timeline_grouping(s,q,grouping,periods,true)?;
+        let point_limit = timeline_point_limit(mode, grouping);
+        let total_limit = MAX_TREND_ORGANIZATIONS * point_limit;
         // Missing evidence and values are aggregated separately, otherwise
         // a join on detail rows duplicates both missing counts and amounts.
         let sql = r#"
             WITH selected AS (
                 SELECT item AS org,ordinal FROM analysis_filter_items
-                WHERE id=?2 ORDER BY ordinal LIMIT 8
+                WHERE id=?2 ORDER BY ordinal LIMIT ?4
             ), buckets AS (
                 SELECT CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
                        COUNT(*) AS periods, MIN(start) AS first_start, MAX(start) AS last_start
@@ -322,7 +333,7 @@ impl Analytics<'_> {
             ORDER BY s.ordinal,b.label
         "#;
         let mut stmt = tx.prepare(sql).map_err(err)?;
-        let mut rows = stmt.query(params![mode,&s.organizations,&s.names]).map_err(err)?;
+        let mut rows = stmt.query(params![mode,&s.organizations,&s.names,MAX_TREND_ORGANIZATIONS]).map_err(err)?;
         let mut series: Vec<OrganizationTrendSeries> = Vec::new();
         let mut count = 0_usize;
         let mut absolute_count = 0.0;
@@ -331,16 +342,16 @@ impl Analytics<'_> {
             absolute_count += row.get::<_, f64>(11).map_err(err)?;
             absolute_amount += row.get::<_, f64>(12).map_err(err)?;
             count += 1;
-            if count > 992 { return Err("Organization timeline exceeds 992 points".into()); }
+            if count > total_limit { return Err(format!("Organization timeline exceeds {total_limit} points")); }
             let org: String = row.get(0).map_err(err)?;
             if series.last().is_none_or(|s| s.organization != org) {
-                if series.len() >= 8 { return Err("Too many organization series".into()); }
+                if series.len() >= MAX_TREND_ORGANIZATIONS { return Err("Too many organization series".into()); }
                 series.push(OrganizationTrendSeries{organization:org.clone(),points:Vec::new()});
             }
             let missing: i64 = row.get(3).map_err(err)?;
             let current = series.last_mut().ok_or("Missing organization series")?;
-            if current.points.len() >= 124 {
-                return Err("Organization series exceeds 124 points".into());
+            if current.points.len() >= point_limit {
+                return Err(format!("Organization series exceeds {point_limit} points"));
             }
             let periods: i64 = row.get(2).map_err(err)?;
             current.points.push(OrganizationTrendPoint {
@@ -554,7 +565,7 @@ impl Analytics<'_> {
                 let organizations = if organization.is_some() { 1 } else { selected_organization_count(connection, scope)? };
                 read(&WorkTimelineQuery {
                     connection, names: scope.names.as_deref(), organization, organizations,
-                    hierarchy, mode, granularity,
+                    hierarchy, mode, granularity, point_limit: timeline_point_limit(mode, grouping),
                 })
             },
         )
@@ -569,11 +580,12 @@ struct WorkTimelineQuery<'a> {
     hierarchy: bool,
     mode: i64,
     granularity: &'static str,
+    point_limit: usize,
 }
 
 impl WorkTimelineQuery<'_> {
     fn timeline(&self, key: &str) -> Result<WorkTrendSummary, AnalysisReadError> {
-        let Self { connection: tx, names, organization, organizations, hierarchy, mode, granularity } = *self;
+        let Self { connection: tx, names, organization, organizations, hierarchy, mode, granularity, point_limit } = *self;
         // The paged picker covers globally known identities, including works
         // absent throughout this range. Resolve identity independently of its
         // activity; coverage below decides whether absence is zero or unknown.
@@ -660,7 +672,7 @@ impl WorkTimelineQuery<'_> {
         let mut rows = stmt.query(params![mode,organization,key,hierarchy,raw_work])?;
         let mut points=Vec::new();
         while let Some(row)=rows.next()? {
-            if points.len()>=124 {return Err("Work timeline exceeds 124 points".into());}
+            if points.len()>=point_limit {return Err(format!("Work timeline exceeds {point_limit} points").into());}
             let missing:i64=row.get(2)?;
             let periods:i64=row.get(1)?;
             points.push(TimelinePoint{
@@ -707,8 +719,8 @@ impl Storage {
         self.analysis().analysis_timeline_grouped(expected, s, q, grouping)
     }
 
-    /// Up to eight individually verified organization series, up to 124 points
-    /// each. All periods are generated by SQLite and incomplete buckets are
+    /// Up to eight individually verified organization series, with up to 366
+    /// points each for explicit daily grouping. Incomplete buckets are
     /// null, even if some reports inside the bucket are valid.
     pub fn analysis_organization_trends(
         &self,

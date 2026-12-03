@@ -283,6 +283,7 @@
     previewButton.disabled=!available;
     previewButton.textContent=toPersonal?'Проверить общие отчёты':'Проверить личные отчёты';
     for(const id of transferFilterIds)if(node(id))node(id).disabled=!available;
+    window.referenceDetail?.selectButtons?.('reportTransferDirection','transferDirectionButtons');
     const applyButton=node('personalTransferApply'),allButton=node('personalTransferSelectAll');
     const pager=node('personalTransferPager'),summary=node('personalTransferSummary');
     const list=node('personalTransferList');

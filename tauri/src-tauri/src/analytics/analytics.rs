@@ -67,7 +67,7 @@ pub(super) use index::initialize;
 pub(super) use workspace::CONFLICT_SQL;
 use index::filter_check;
 use ranges::{org_check, range_summary};
-use trends::{fill_timeline_report_buckets, timeline_grouping, TIMELINE_BUCKET_TOTALS};
+use trends::{fill_timeline_report_buckets, timeline_grouping, timeline_point_limit, TIMELINE_BUCKET_TOTALS};
 use workspace::{complete, count_sql, create_name_catalog, fill_range, observed_reports, selected_organization_count, validate_numbers, workspace};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -3,6 +3,7 @@
  --settings-inset:23px;
  --settings-gap:24px;
  --settings-radius:8px;
+ --settings-preset-note-height:1.125rem;
  container-type:inline-size;
  padding-block-start:16px;
 }
@@ -42,10 +43,12 @@
 }
 #refNative #storage .appearance-category .appearance-grid {
  clear:both;
- gap:26px;
+ gap:var(--settings-gap);
  margin:0;
 }
-#refNative #storage :is(.appearance-grid > label,.appearance-choices legend,#organizationFields label) {
+#refNative #storage .appearance-grid > label,
+#refNative #storage .appearance-choices legend,
+#refNative #storage #organizationFields label {
  display:block;
  margin:0;
  padding:0;
@@ -54,7 +57,8 @@
  line-height:20px;
  color:var(--muted);
 }
-#refNative #storage :is(.appearance-grid select,#organizationFields input) {
+#refNative #storage .appearance-grid select,
+#refNative #storage #organizationFields input {
  display:block;
  box-sizing:border-box;
  width:100%;
@@ -73,8 +77,19 @@
   display:flex;align-items:center;line-height:20px;padding-block:11px;
  }
 }
-#refNative #storage .appearance-grid:has([name="appearanceThemeChoice"]) {
- row-gap:28px;
+#refNative #storage .appearance-grid > label:not([hidden]) {
+ display:grid;align-content:start;gap:var(--field-gap);
+}
+#refNative #storage .appearance-grid select {
+ height:var(--tool-control-height);min-height:var(--tool-control-height);margin:0;
+ border-radius:var(--tool-button-radius);
+}
+#refNative #storage .appearance-choices legend {margin-block-end:var(--field-gap)}
+#refNative #storage #appearancePresetHelp {min-block-size:var(--settings-preset-note-height);line-height:var(--settings-preset-note-height)}
+@container (min-width:641px) {
+ #refNative #storage .appearance-choices:has([name="appearanceThemeChoice"]) {
+  padding-block-end:calc(var(--field-gap) + var(--settings-preset-note-height));
+ }
 }
 #refNative #storage .placement-setting {
  min-height:80px;

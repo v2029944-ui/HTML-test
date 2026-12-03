@@ -89,7 +89,7 @@ def check_dynamics_scroll(page):
 
 
 def measure_compact_lines(page):
-    results = page.evaluate('''() => {
+    results = page.evaluate('''async () => {
         const o=window.unifiedOriginal, plot=o.el('div',null,'metric-plot');
         plot.style.inlineSize='min(100%, 840px)';
         const periods=Array.from({length:124},(_,i)=>({
@@ -123,13 +123,43 @@ def measure_compact_lines(page):
           wrap.focus();
           const press=key=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
           press('Home');
-          results.zero=document.activeElement.dataset.chartTooltip;
+          results.zero=document.activeElement.getAttribute('aria-label');
           press('End');
-          results.last=document.activeElement.dataset.chartTooltip;
+          results.last=document.activeElement.getAttribute('aria-label');
           press('Home');
           const mark=document.activeElement.getBoundingClientRect();
-          svg.dispatchEvent(new PointerEvent('pointermove',{clientX:mark.x+mark.width/2,clientY:mark.y+mark.height/2,bubbles:true}));
-          results.pointer=svg.dataset.chartTooltip;
+          const y=wrap.getBoundingClientRect().top+50;
+          svg.dispatchEvent(new PointerEvent('pointermove',{clientX:mark.x+mark.width/2,clientY:y,bubbles:true}));
+          const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          await frame();
+          const tip=plot.querySelector('.chart-period-tooltip');
+          const first=tip.querySelector('strong').textContent;
+          const bounds=tip.getBoundingClientRect();
+          results.pointer={first,rows:tip.querySelectorAll('b').length,
+            allZero:[...tip.querySelectorAll('b')].every(value=>value.textContent==='0')};
+          wrap.scrollLeft+=200;
+          await frame();
+          const after=tip.getBoundingClientRect();
+          results.scroll={visible:!tip.hidden,guide:svg.querySelector('.chart-period-guide').getAttribute('visibility'),
+            changed:tip.querySelector('strong').textContent!==first,x:after.x-bounds.x,y:after.y-bounds.y};
+          const labels='.chart-period-labels title';
+          results.fullLabels=svg.querySelectorAll(labels).length;
+          o.drawChart(periods,new Set(['Тест']),'count',plot,{...options,periodSpacing:()=>24,
+            pointNotice:i=>i<2?'Неполные данные':''});
+          const dense=plot.querySelector('svg[data-period-cursor]');
+          const visible=new Set([...dense.querySelectorAll(labels)].map(node=>node.textContent));
+          const index=periods.findIndex(period=>!visible.has(o.displayPeriod(period)));
+          if(index>=0){
+            const matrix=dense.getScreenCTM();
+            const left=Number(dense.querySelector('[data-plot-axis="left"] rect').getAttribute('width'));
+            const at=new DOMPoint(left+24*(index+.5),50).matrixTransform(matrix);
+            dense.dispatchEvent(new PointerEvent('pointermove',{clientX:at.x,clientY:at.y,bubbles:true}));
+            await frame();
+            const denseTip=plot.querySelector('.chart-period-tooltip');
+            results.dense={labels:visible.size,expected:o.displayPeriod(periods[index]),
+              hovered:denseTip.hidden?null:denseTip.querySelector('strong').textContent,
+              notice:denseTip.querySelector('p')?.textContent};
+          }
           return results;
         } finally {
           plot.remove();
@@ -138,7 +168,12 @@ def measure_compact_lines(page):
     }''')
     assert results['paths'] == 50 and results['breaks'], results
     assert results['zero'].endswith(': 0') and results['last'] != results['zero'], results
-    assert results['pointer'] == results['zero'], results
+    assert results['pointer']['first'] in results['zero'], results
+    assert results['pointer']['rows'] == 50 and results['pointer']['allZero'], results
+    assert results['scroll'] == {'visible': True, 'guide': 'visible', 'changed': True, 'x': 0, 'y': 0}, results
+    assert results['fullLabels'] == 124 and 0 < results['dense']['labels'] < results['fullLabels'], results
+    assert results['dense']['hovered'] == results['dense']['expected'], results
+    assert results['dense']['notice'] == 'Неполные данные', results
     assert results['compact']['nodes'] < results['current']['nodes'] / 4, results
     return results
 
@@ -152,7 +187,7 @@ def compact_line_values(region):
       let previous;
       // Each position in these small import fixtures has a distinct label or x/y coordinate.
       for(let i=0;i<50;i++){
-        const mark=document.activeElement,label=mark.dataset.chartTooltip;
+        const mark=document.activeElement,label=mark.getAttribute('aria-label');
         const position=[label,mark.getAttribute('cx'),mark.getAttribute('cy')].join('|');
         if(position===previous)break;
         if(mark.matches('.chart-line-cursor'))points.push(label);
@@ -765,11 +800,11 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                     spacing.press('End')
                     expect(spacing).to_have_attribute('aria-valuetext', '176 px')
                     spacing.press('Home')
-                    expect(spacing).to_have_attribute('aria-valuetext', 'Авто')
+                    expect(spacing).to_have_attribute('aria-valuetext', '24 px')
                     chart_height.press('End')
                     expect(chart_height).to_have_attribute('aria-valuetext', '640 px')
                     chart_height.press('Home')
-                    expect(chart_height).to_have_attribute('aria-valuetext', 'Авто')
+                    expect(chart_height).to_have_attribute('aria-valuetext', '230 px')
                 else:
                     # One selected period cannot show a time-series line.
                     expect(line).to_be_visible()
