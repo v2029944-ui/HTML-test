@@ -781,6 +781,7 @@ function closeFilters(restoreFocus=false){
 function initPlacement(){
  const root=document.getElementById('refRoot'),fold=one('.filter-fold'),summary=one('.filter-fold > summary');
  const header=document.getElementById('sharedHeader'),brand=header.querySelector('.brand');
+ const filterCard=one('.report-filter');
  const placement=document.getElementById('appearanceFilterPlacement');
  const layoutKey='analiz.desktop.filterPlacement';
  function fitSidebar(){
@@ -831,6 +832,20 @@ function initPlacement(){
  fold.addEventListener('toggle',()=>{
   if(fold.open){draftStart??=filterState();return;}
   if(draftStart){discardDraft();paint(...baseRange());}
+ });
+ root.addEventListener('focusin',event=>{
+  const control=event.target;
+  if(!fold.open||atSide()||!control.matches(':focus-visible')||
+     !control.closest('#s1,#s2,#toolsPage')||control.closest('dialog[open]'))return;
+  // The browser may leave a focused control in place when a sticky card covers it.
+  requestAnimationFrame(()=>{
+   if(document.activeElement!==control||!fold.open||atSide())return;
+   const card=filterCard.getBoundingClientRect(),target=control.getBoundingClientRect();
+   if(card.height&&target.top<card.bottom&&target.bottom>card.top&&
+      target.left<card.right&&target.right>card.left){
+    window.scrollBy({top:target.top-card.bottom-4,behavior:'instant'});
+   }
+  });
  });
  window.addEventListener('scroll',()=>{
   if(window.scrollY===0)releaseSpace();

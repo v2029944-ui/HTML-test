@@ -2370,9 +2370,13 @@ function mergeAmounts(total,value){
   const known=value.knownAmount??value.amount;
   if(known!==null)total.knownAmount=(total.knownAmount??0)+known;
 }
+const amountFormatter=new Intl.NumberFormat('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2});
+const countFormatter=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:3});
+const numberFormatter=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
 function fmtNumber(value, metric) {
   if (!Number.isFinite(value)) return '—';
-  return new Intl.NumberFormat('ru-RU', { maximumFractionDigits: metric === 'count' ? 3 : 2, minimumFractionDigits: ['amount','average'].includes(metric) ? 2 : 0 }).format(value);
+  const formatter=metric==='count'?countFormatter:metric==='amount'||metric==='average'?amountFormatter:numberFormatter;
+  return formatter.format(value);
 }
 function normalized(s) { return String(s || '').toLocaleLowerCase('ru-RU').replace(/[.,;:]+$/g,'').replace(/\s+/g,' ').trim(); }
 // Prefixes precede substrings for every nonempty query; empty search retains the list order.
@@ -3718,11 +3722,14 @@ function drawChart(periods,orgs,metric,root,options={}) {
   });
   const periodCursor=options.continuous&&typeof window.unifiedPeriodCursor==='function';
   const compactLine=!bar&&periodCursor&&options.compactLine!==false;
-  const linePoints=compactLine?[]:null;
-  const coincidentTooltips=bar||compactLine?null:periods.map((period,i)=>{
+  // Large continuous charts can share one path per series and one focus marker.
+  const compactBars=bar&&periodCursor&&periods.length*shown.length>1000;
+  const cursorPoints=compactLine||compactBars?[]:null;
+  const periodLabels=periods.map(displayPeriod);
+  const coincidentTooltips=bar||compactLine?null:periods.map((_,i)=>{
     const points=data[i];
     if(!points)return null;
-    const byValue=new Map(),periodLabel=displayPeriod(period);
+    const byValue=new Map();
     for(const name of shown){
       const point=points.get(name),value=point?point[metric]:0;
       if(value===null||value===undefined||Number.isNaN(value))continue;
@@ -3730,7 +3737,7 @@ function drawChart(periods,orgs,metric,root,options={}) {
       byValue.get(value).push(options.label?options.label(name):name);
     }
     for(const [value,labels] of byValue)
-      byValue.set(value,labels.join(', ')+' · '+periodLabel+': '+fmtNumber(value,metric));
+      byValue.set(value,labels.join(', ')+' · '+periodLabels[i]+': '+fmtNumber(value,metric));
     return byValue;
   });
   const numberMarks=[];
@@ -3742,18 +3749,22 @@ function drawChart(periods,orgs,metric,root,options={}) {
       else if(segment.length>1)svg.append(svgEl('polyline',{points:segment.map(p=>p.join(',')).join(' '),fill:'none',stroke:seriesColor(name),'stroke-width':2.5,'class':'chart-series'}));
       segment=[];
     };
-    periods.forEach((p,i)=>{
+    periods.forEach((_,i)=>{
       if(gapStarts.has(i))flush();
       if(!data[i]){flush();return;}
       const raw=(data[i].get(name)||{})[metric];if(raw===null){flush();return;}const value=raw||0,y=py(value);
       let mark;
       if(bar){
-        const w=step*.8/shown.length,x=px(i)-step*.4+index*w;
-        mark=svgEl('rect',{x:x+1,y:Math.min(y,py(0)),width:Math.max(1,w-2),height:Math.max(1,Math.abs(y-py(0))),fill:seriesColor(name)});
+        const w=step*.8/shown.length,x=px(i)-step*.4+index*w+1;
+        const rect={x,y:Math.min(y,py(0)),width:Math.max(1,w-2),height:Math.max(1,Math.abs(y-py(0)))};
+        if(compactBars){
+          subpaths.push(`M${rect.x} ${rect.y}h${rect.width}v${rect.height}h${-rect.width}Z`);
+          cursorPoints.push({index:i,name,value,...rect});
+        }else mark=svgEl('rect',{...rect,fill:seriesColor(name)});
       }else{
         const x=px(i);
         segment.push([x,y]);
-        if(compactLine)linePoints.push({index:i,x,y,name,value});
+        if(compactLine)cursorPoints.push({index:i,x,y,name,value});
         else mark=svgEl('circle',{cx:x,cy:y,r:4,fill:seriesColor(name)});
       }
       if(number){
@@ -3763,22 +3774,23 @@ function drawChart(periods,orgs,metric,root,options={}) {
       if(!mark)return;
       const label=bar?(options.label?options.label(name):name):'';
       mark.dataset.chartTooltip=coincidentTooltips?.[i].get(value)
-        ?? (label??'')+' · '+displayPeriod(p)+': '+fmtNumber(value,metric);
+        ?? (label??'')+' · '+periodLabels[i]+': '+fmtNumber(value,metric);
       mark.setAttribute('tabindex','0');mark.setAttribute('aria-label',mark.dataset.chartTooltip);mark.setAttribute('aria-describedby','chartTooltip');svg.append(mark);
     });flush();
-    if(subpaths.length)svg.append(svgEl('path',{d:subpaths.join(' '),fill:'none',stroke:seriesColor(name),
-      'stroke-width':2.5,'stroke-linecap':'round','class':'chart-series'}));
+    if(subpaths.length)svg.append(svgEl('path',compactBars?{d:subpaths.join(' '),fill:seriesColor(name),'class':'chart-bar-series'}:
+      {d:subpaths.join(' '),fill:'none',stroke:seriesColor(name),'stroke-width':2.5,'stroke-linecap':'round','class':'chart-series'}));
   });
   if(periodCursor)window.unifiedPeriodCursor(svg,{
-    left,step,top,bottom:height-bottom,periodCount:periods.length,points:linePoints,seriesColor,
-    labelAt:index=>displayPeriod(periods[index]),
+    left,step,top,bottom:height-bottom,periodCount:periods.length,points:cursorPoints,bars:compactBars,seriesColor,
+    labelAt:index=>periodLabels[index],
     noticeAt:index=>pointNotices[index],
     rowsAt:index=>shown.map(name=>({label:options.label?options.label(name):name,
       value:fmtNumber(data[index]?.get(name)?.[metric],metric),color:seriesColor(name)})),
     describe:point=>{
+      if(compactBars)return (options.label?options.label(point.name):point.name)+' · '+periodLabels[point.index]+': '+fmtNumber(point.value,metric);
       const labels=shown.filter(name=>data[point.index]?.get(name)?.[metric]===point.value)
         .map(name=>options.label?options.label(name):name);
-      return labels.join(', ')+' · '+displayPeriod(periods[point.index])+': '+fmtNumber(point.value,metric);
+      return labels.join(', ')+' · '+periodLabels[point.index]+': '+fmtNumber(point.value,metric);
     }
   });
   svg.append(...numberMarks);root.append(svg);

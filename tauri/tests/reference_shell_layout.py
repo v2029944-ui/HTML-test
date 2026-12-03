@@ -130,6 +130,8 @@ def check_filter_placement(page, record):
         assert not fold.evaluate('el => el.open')
         assert abs(page.evaluate('scrollY') - y) <= 2
 
+        check_report_keyboard_focus(page)
+
         scope = page.evaluate('JSON.stringify(window.referenceFilters.scope)')
         reset = fold.locator('.filter-reset')
         for scale in ('80','90','standard'):
@@ -211,6 +213,35 @@ def check_filter_placement(page, record):
             (trigger if trigger.is_visible() else page.locator('#summaryFilters')).click()
         if settings_already_open:
             settings_button.click()
+
+
+def check_report_keyboard_focus(page):
+    """The sticky filter card must leave keyboard focus visible in the report."""
+    page.set_viewport_size({'width': 720, 'height': 530})
+    page.evaluate("scrollTo({top:0,behavior:'instant'})")
+    fold = page.locator('#reportShell .filter-fold')
+    trigger = fold.locator(':scope > summary')
+    (trigger if trigger.is_visible() else page.locator('#summaryFilters')).click()
+    expect(fold).to_have_js_property('open', True)
+    sort_buttons = page.locator('#s1 .division-sort:visible')
+    first, second = sort_buttons.nth(0), sort_buttons.nth(1)
+    for start, destination, key in [(first, second, 'Tab'), (second, first, 'Shift+Tab')]:
+        start.focus()
+        destination.evaluate("""el => {
+          const button = el.getBoundingClientRect();
+          const filter = document.querySelector('#reportShell > .report-filter').getBoundingClientRect();
+          scrollBy({top:button.top - (filter.top + filter.bottom - button.height) / 2,behavior:'instant'});
+        }""")
+        page.keyboard.press(key)
+        expect(destination).to_be_focused()
+        page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+        assert destination.evaluate("""el => {
+          const box = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        }"""), (key, destination.bounding_box())
+        expect(fold).to_have_js_property('open', True)
+    trigger.press('Escape')
+    expect(fold).to_have_js_property('open', False)
 
 
 def check_sticky_table_header(page):

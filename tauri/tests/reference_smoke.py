@@ -88,6 +88,52 @@ def check_dynamics_scroll(page):
     return results
 
 
+def check_dense_vertical_bars(page):
+    result = page.evaluate('''async () => {
+        const o=window.unifiedOriginal,plot=o.el('div',null,'metric-plot');
+        const periods=Array.from({length:365},(_,i)=>({
+          type:'day',start:new Date(Date.UTC(2025,0,i+1)).toISOString().slice(0,10)
+        }));
+        const names=Array.from({length:50},(_,i)=>'Работа '+(i+1));
+        const data=periods.map((_,i)=>new Map(names.map(name=>[name,{count:i===0?0:-i}])));
+        const options={categories:names,data,chart:'bar',orientation:'vertical',limit:names.length,
+          continuous:true,chartHeight:()=>420};
+        const previousFocus=document.activeElement;
+        o.$('chartPanel').append(plot);
+        try {
+          o.drawChart(periods,new Set(['Тест']),'count',plot,options);
+          const wrap=plot.querySelector('.chart-plot-scroll'),svg=wrap.querySelector('svg');
+          const paths=[...svg.querySelectorAll('path.chart-bar-series')];
+          const mark=svg.querySelector('.chart-bar-cursor');
+          if(!mark)return {paths:paths.length,marker:false};
+          const press=key=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+          wrap.focus();
+          press('Home');
+          const first=mark.getAttribute('aria-label'),zero=mark.getAttribute('height');
+          press('End');
+          const last=mark.getAttribute('aria-label'),lastFocused=document.activeElement===mark;
+          press('Home');
+          wrap.scrollLeft=0;
+          const rect=mark.getBoundingClientRect();
+          svg.dispatchEvent(new PointerEvent('pointermove',{clientX:rect.x+rect.width/2,
+            clientY:wrap.getBoundingClientRect().top+50,bubbles:true}));
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          const tip=plot.querySelector('.chart-period-tooltip');
+          return {paths:paths.length,fullYear:paths.every(path=>path.getAttribute('d').split('M').length===366),
+            individualBars:svg.querySelectorAll('rect[data-chart-tooltip]').length,first,zero,last,lastFocused,
+            tooltip:!tip.hidden&&tip.querySelector('strong').textContent,values:tip.querySelectorAll('b').length};
+        } finally {
+          plot.remove();
+          previousFocus?.focus({preventScroll:true});
+        }
+    }''')
+    assert result == {'paths': 50, 'fullYear': True, 'individualBars': 0,
+                      'first': 'Работа 1 · 01.01.2025: 0', 'zero': '1',
+                      'last': 'Работа 50 · 31.12.2025: -364', 'lastFocused': True,
+                      'tooltip': '01.01.2025', 'values': 50}, result
+    return result
+
+
 def measure_compact_lines(page):
     results = page.evaluate('''async () => {
         const o=window.unifiedOriginal, plot=o.el('div',null,'metric-plot');
@@ -781,6 +827,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 record('08-horizontal-chart', chart)
                 if has_reports:
                     inventory.append({'step': '08-dynamics-scroll', **check_dynamics_scroll(page)})
+                    inventory.append({'step': '08-dense-vertical-bars', **check_dense_vertical_bars(page)})
                     if not screenshot_scope:
                         inventory.append({'step': '08-compact-line-performance', **measure_compact_lines(page)})
                 chart_hover(chart)

@@ -276,6 +276,9 @@
 .table-empty {text-align:center;padding:28px 16px;color:#b6c1ce;display:grid;justify-items:center;gap:10px}
 .table-empty strong {color:#e0e8f1;font-weight:600}
 #s2 .table-empty .btn {font-size:13px;min-height:34px}
+#referenceChangesMessage {display:contents}
+#referenceChangesRetry[aria-disabled=true] {opacity:.55;cursor:progress}
+#referenceChangesStatus {position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .screen .match-note {color:#b0becd;font-size:13px;line-height:1.45;margin:0;padding:0 18px 12px}
 .screen .match-note button {padding:1px 7px;font-size:12px;color:#ffda80;border:1px solid #5c513a;background:#28251d;cursor:pointer;border-radius:6px;margin-inline-start:7px}
 .screen .pager-footer {font-size:13px}

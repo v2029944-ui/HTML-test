@@ -3,6 +3,7 @@ class Node{
  constructor(tag='div',text=''){this.tagName=tag.toUpperCase();this.children=[];this._text=text;this.dataset={};this.attrs={};this.listeners={};this.hidden=false;this.disabled=false;this.value='';this.className='';this.style={};this.classList={toggle:()=>{}};}
  append(...xs){for(const x of xs){if(x&&typeof x==='object')x.parentElement=this;this.children.push(x);}}replaceChildren(...xs){this.children=[];this._text='';this.append(...xs);}set textContent(x){this._text=String(x);this.children=[];}get textContent(){return this._text+this.children.map(x=>typeof x==='string'?x:x.textContent).join('');}
  setAttribute(k,v){this.attrs[k]=String(v);if(k==='id')this.id=v;if(k.startsWith('data-'))this.dataset[k.slice(5).replace(/-([a-z])/g,(_,x)=>x.toUpperCase())]=String(v);}getAttribute(k){return this.attrs[k]??null;}
+ removeAttribute(k){delete this.attrs[k];}
  addEventListener(k,fn){(this.listeners[k]??=[]).push(fn);}async fire(k){for(const fn of this.listeners[k]||[])await fn({target:this,preventDefault(){}});}click(){return this.disabled?Promise.resolve():this.fire('click');}remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(x=>x!==this);}focus(){this.focused=true;}get isConnected(){return this.tagName==='BODY'||Boolean(this.parentElement?.isConnected);}scrollIntoView(){}
  querySelectorAll(q){const parts=q.trim().split(/\s+/);const match=(n,s)=>{if(!(n instanceof Node))return false;const attr=s.match(/\[([^=\]]+)(?:=["']?([^\]"']+)["']?)?\]/);if(attr){const value=n.getAttribute(attr[1]);if(value===null||attr[2]!==undefined&&value!==attr[2])return false;s=s.replace(attr[0],'');}const id=s.match(/#([\w-]+)/);if(id&&n.id!==id[1])return false;for(const c of s.matchAll(/\.([\w-]+)/g))if(!n.className.split(/\s+/).includes(c[1]))return false;const tag=s.match(/^[a-z][a-z0-9]*/i);return !tag||n.tagName===tag[0].toUpperCase();};const found=[];const visit=n=>{for(const child of n.children){if(!(child instanceof Node))continue;if(match(child,parts.at(-1))){let p=child.parentElement,i=parts.length-2;for(;i>=0;i--){while(p&&!match(p,parts[i]))p=p.parentElement;if(!p)break;p=p.parentElement;}if(i<0)found.push(child);}visit(child);}};visit(this);return found;}
  get firstElementChild(){return this.children.find(x=>x instanceof Node)||null;}querySelector(q){return this.querySelectorAll(q)[0]||null;}
@@ -24,7 +25,11 @@ function fixture(overrides={}){
  for(let i=0;i<4;i++){const n=add(s2,'button','kpi');add(n,'div');const v=add(n,'div','num');v.setAttribute('data-count','');add(n,'div');}
  add(s2,'button','','Как читать результаты?');const sensitivity=add(s2,'div','filter-sensitivity');add(sensitivity,'button','filter-threshold');add(sensitivity,'span');const leaders=add(s2,'div','leaders');for(let i=0;i<2;i++){const c=add(leaders,'div','card');add(c,'div','leader-name');add(c,'div','leader-value');add(c,'div');}
  const input=add(s2,'input');input.setAttribute('placeholder','Название работы');const sort=add(s2,'select');sort.setAttribute('data-sort','');sort.value='delta';const metric=add(s2,'strong');metric.setAttribute('data-current-change-metric','');const heading=add(s2,'div','changes-heading');add(heading,'h2');add(heading,'span','excluded-orgs');
- add(s2,'p','match-note');const ct=add(add(s2,'div','table-viewport'),'table','changes-table');const head=add(ct,'thead'),tr=add(head,'tr');for(let i=0;i<6;i++)add(tr,'th');add(ct,'tbody');add(s2,'div','table-empty');add(s2,'span','pager-footer');const exp=add(s2,'button','','Скачать CSV');exp.setAttribute('data-export-changes','');
+ add(s2,'p','match-note');const ct=add(add(s2,'div','table-viewport'),'table','changes-table');const head=add(ct,'thead'),tr=add(head,'tr');for(let i=0;i<6;i++)add(tr,'th');add(ct,'tbody');
+ const empty=add(s2,'div','table-empty');add(empty,'div').id='referenceChangesMessage';
+ add(empty,'button','btn','Повторить запрос').id='referenceChangesRetry';
+ const status=add(body,'div');status.id='referenceChangesStatus';status.setAttribute('role','status');
+ add(s2,'span','pager-footer');const exp=add(s2,'button','','Скачать CSV');exp.setAttribute('data-export-changes','');
  const total={count:10,amount:100,average:10},full={complete:true,periods:1,missing:0,total,available_reports:1,available_total:total,invalid_reports:0,duplicate_issues:0,overlap_issues:0,import_warning_reports:0};
  const calls=[],exports=[],notices=[],downloads=[];const api={nativeAnalysisCompare:async(...args)=>{calls.push(args);return {summary:{before:full,after:full},divisions:args[6].map(organization=>({organization,before:total,after:total})),top_amount:[],top_count:[]};},nativeAnalysisOrganizations:async(...args)=>args[4].map(org=>({org,complete:true,missing:0,total})),nativeAnalysisRange:async()=>full,referenceChanges:async()=>({rows:[{name:'Work',org:'A',before:1,after:2,delta:1,percent:100}],total:1,searched:1,significant:1,counts:{up:1,down:0,new:0,gone:0},leader:null,comparable:['A']}),referenceChangesPrint:async(q,emit)=>{const part=await api.referenceChanges({...q,page:0});if(part.rows.length)emit(part.rows);return part.comparable;},chooseCsvPath:async()=>'/tmp/changes.csv',referenceChangesCsv:async(...args)=>exports.push(args),referenceSummaryCsv:async(...args)=>exports.push(args),...overrides};
  const sheet=add(body,'dialog');sheet.id='sheet';sheet.open=false;sheet.close=async()=>{sheet.open=false;await sheet.fire('close');};
@@ -376,11 +381,39 @@ test('failed changes reads distinguish unknown counts from zero and clear the ol
  assert.equal(chip.hidden,true);assert.equal(chip.textContent,'');
  search.value+='я';await search.fire('input');await new Promise(resolve=>setTimeout(resolve,180));
  assert.equal(calls,1);assert.match(f.s2.querySelector('.table-empty').textContent,/512 байт UTF-8/);
+ assert.equal(search.getAttribute('aria-invalid'),'true');
+ assert.equal(search.getAttribute('aria-describedby'),'referenceChangesMessage');
+ assert.equal(f.document.getElementById('referenceChangesRetry').hidden,true);
  assert.equal(f.s2.querySelector('[data-export-changes]').disabled,true);
  await results.setScreen('s1');await f.s1.querySelector('.data-card button').click();
  assert.equal(f.exports.length,1);const q=f.exports[0][0];
  assert.deepEqual([q.search,q.kind,q.sort,q.page,q.minAmount,q.minCount,q.percent],['','all','name',0,0,0,0]);
  assert.deepEqual(Array.from(q.organizations),['A','B']);assert.equal(q.from,f.scope.from);
+});
+test('retry announces each attempt, keeps the query and allows only one read at a time',async()=>{
+ const f=fixture(),results=f.window.referenceResults,requests=[];
+ const read=f.api.referenceChanges;
+ let reply=()=>Promise.reject(Error('Временный сбой'));
+ f.api.referenceChanges=q=>{requests.push(q);return reply(q);};
+ results.init();await results.refresh(f.scope);
+ f.s2.querySelector('input').value='Обслуживание';f.s2.querySelector('[data-sort]').value='percent';
+ await results.setScreen('s2');await f.s2.querySelectorAll('.kpi')[1].click();
+ const retry=f.document.getElementById('referenceChangesRetry'),status=f.document.getElementById('referenceChangesStatus');
+ const failed=requests.at(-1);
+ assert.equal(failed.kind,'down');assert.equal(failed.search,'Обслуживание');assert.equal(failed.sort,'percent');
+ assert.equal(retry.hidden,false);assert.match(status.textContent,/Временный сбой/);
+ const pending=deferred();reply=()=>pending.promise;
+ const retrying=retry.click();await flush();
+ assert.equal(retry.hidden,false);assert.equal(retry.getAttribute('aria-disabled'),'true');
+ assert.equal(status.textContent,'Загрузка изменений…');
+ await retry.click();assert.equal(requests.length,3);assert.deepEqual(requests[2],failed);
+ pending.reject(Error('Сбой повторился'));await retrying;
+ assert.equal(retry.getAttribute('aria-disabled'),'false');assert.match(status.textContent,/Сбой повторился/);
+ reply=read;f.document.activeElement=retry;await retry.click();
+ assert.deepEqual(requests[3],failed);assert.equal(retry.hidden,true);
+ assert.equal(f.s2.querySelector('.changes-heading h2').focused,true);
+ assert.match(status.textContent,/Изменения загружены/);
+ assert.match(f.s2.querySelector('.changes-table').textContent,/Work/);
 });
 test('bounds transition invalidates reads, choosers and controls through screen switches and recovers after failure',async()=>{
  const f=fixture(),r=f.window.referenceResults;r.init();await r.refresh(f.scope);await r.setScreen('s2');
