@@ -63,7 +63,7 @@
 #refNative[data-panel] .detail-workspace > :is(div,p):empty {display:none}
 #refNative[data-panel] .detail-workspace .quick-help {max-width:none;margin:0}
 #refNative[data-panel] .detail-workspace .quick-help > summary {color:var(--accent);font-size:1rem}
-#refNative[data-panel] .detail-workspace :is(input[type=checkbox],input[type=radio]) {
+#refNative[data-panel] .detail-workspace :is(input[type=checkbox]:not(.desktop-switch),input[type=radio]) {
   appearance:auto;inline-size:20px!important;block-size:20px!important;min-inline-size:20px!important;min-block-size:20px!important;
   padding:0;margin:0;flex:0 0 20px;accent-color:var(--accent);
 }
@@ -71,17 +71,57 @@
   display:flex;flex-flow:row;align-items:center;justify-content:flex-start;gap:10px;
 }
 #refNative[data-panel=chartPanel] #chartPanel .detail-settings > .sectionbar {
-  position:static;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:20px;padding:0;background:none;border:0;
+  position:static;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));
+  align-items:start;gap:var(--figma-gap-sm);padding:0;background:none;border:0;
 }
 #refNative[data-panel=chartPanel] #chartPanel .detail-settings .sectionbar > :first-child {display:none}
-#refNative[data-panel=chartPanel] #chartPanel .chart-presentation {display:contents}
-#refNative[data-panel=chartPanel] #chartPanel .chart-view-controls {grid-column:2;grid-row:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13.5rem),1fr));align-items:start;gap:12px}
-#refNative[data-panel=chartPanel] #chartPanel .chart-view-controls > :is(label,fieldset) {min-width:0}
-#refNative[data-panel=chartPanel] #chartPanel :is(.chart-mode-line,.chart-view-controls) label {font-size:var(--figma-label-size);font-weight:600}
+#refNative[data-panel=chartPanel] #chartPanel :is(.chart-presentation,.chart-view-controls) {display:contents}
+#refNative[data-panel=chartPanel] #chartPanel :is(.chart-presentation,.chart-view-controls) > :is(label,fieldset,div) {
+  min-width:0;max-width:none;width:100%;
+}
+#refNative[data-panel=chartPanel] #chartPanel :is(.chart-presentation,.chart-view-controls) label {font-size:var(--figma-label-size);font-weight:600}
+#refNative[data-panel=chartPanel] #chartPanel fieldset[data-chart-choice] {margin:0;padding:0;border:0}
+#refNative[data-panel=chartPanel] #chartPanel :is(#chartViewLabel,fieldset[data-chart-choice] > legend,.chart-range-field > span) {
+  margin:0 0 var(--field-gap);padding:0;font-size:var(--figma-label-size);line-height:var(--label-leading);font-weight:600;
+}
+#refNative[data-panel=chartPanel] #chartPanel .chart-range-field {min-width:0}
+#refNative[data-panel=chartPanel] #chartPanel .chart-range-field > span {
+  display:flex;align-items:baseline;justify-content:space-between;gap:var(--figma-gap-xs);
+}
+#refNative[data-panel=chartPanel] #chartPanel .chart-range-field [aria-hidden=true] {flex:none;color:var(--muted);font-variant-numeric:tabular-nums}
+#refNative[data-panel=chartPanel] #chartPanel .chart-range-field input {
+  appearance:auto;display:block;width:100%;min-width:0;height:var(--tool-control-height);min-height:0;
+  margin:0;padding:0;background:transparent;border:0;accent-color:var(--accent);cursor:ew-resize;
+}
+@supports selector(input::-webkit-slider-thumb) {
+  #refNative[data-panel=chartPanel] #chartPanel .chart-range-field input {
+    --spacing-track-height:.375rem;
+    --spacing-thumb-size:1rem;
+    appearance:none;
+  }
+  #refNative[data-panel=chartPanel] #chartPanel .chart-range-field input:focus {outline:none}
+  #refNative[data-panel=chartPanel] #chartPanel .chart-range-field input::-webkit-slider-runnable-track {
+    height:var(--spacing-track-height);border-radius:var(--radius-pill);
+    background:linear-gradient(to right,var(--accent-fill) var(--chart-range-progress,0%),var(--field-border) var(--chart-range-progress,0%));
+  }
+  #refNative[data-panel=chartPanel] #chartPanel .chart-range-field input::-webkit-slider-thumb {
+    appearance:none;width:var(--spacing-thumb-size);height:var(--spacing-thumb-size);
+    margin-top:calc((var(--spacing-track-height) - var(--spacing-thumb-size)) / 2);
+    border-radius:50%;background:var(--accent-fill);
+  }
+  #refNative[data-panel=chartPanel] #chartPanel .chart-range-field input:focus-visible::-webkit-slider-thumb {
+    outline:2px solid var(--focus);outline-offset:3px;
+  }
+  @media (forced-colors:active) {
+    #refNative[data-panel=chartPanel] #chartPanel .chart-range-field input::-webkit-slider-runnable-track {border:1px solid CanvasText}
+    #refNative[data-panel=chartPanel] #chartPanel .chart-range-field input::-webkit-slider-thumb {forced-color-adjust:none;background:Highlight}
+    #refNative[data-panel=chartPanel] #chartPanel .chart-range-field input:focus-visible::-webkit-slider-thumb {outline-color:Highlight}
+  }
+}
 #refNative[data-panel=chartPanel] #chartPanel :is(#chartNotes > summary,.detail-example-link) {color:var(--accent);font-size:var(--figma-label-size);font-weight:600;text-decoration:underline;text-underline-offset:.15em;cursor:pointer}
-#refNative[data-panel=chartPanel] #chartPanel .chart-mode-line {grid-column:1;grid-row:1;align-items:end;display:flex;flex-wrap:wrap;gap:10px}
-#refNative[data-panel=chartPanel] #chartPanel :is(.checkline,#hideEmptyExplanation) {grid-column:1/-1;margin:0}
-#refNative[data-panel=chartPanel] #chartPanel #hideEmptyExplanation {color:var(--muted)}
+#refNative[data-panel=chartPanel] #chartPanel .chart-coverage-switch {
+  grid-column:1/-1;justify-self:start;min-height:var(--control-height);font-size:var(--figma-label-size);cursor:pointer;
+}
 #refNative[data-panel] .detail-workspace .detail-settings .extended-filters {
   display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:16px;align-items:start;padding:0;border:0;background:transparent;
 }
@@ -89,32 +129,26 @@
 #refNative[data-panel] .detail-workspace .pattern-window {display:flex;flex-flow:column;gap:6px;align-items:start}
 #refNative[data-panel] .detail-workspace .pattern-window label {width:100%}
 #refNative[data-panel] .detail-workspace .pattern-window input {max-width:10rem}
-#refNative[data-panel] #regularityPanel label:has(#regularitySearch) {grid-row:1;grid-column:2}
-#refNative[data-panel] #regularityPanel label:has(#regularityUseBaseline) {grid-column:1/-1}
 #refNative #changes.detail-workspace > .detail-settings > h2 {display:none}
 #refNative .detail-workspace > .detail-settings .change-sensitivity {margin:0}
 #refNative .detail-workspace :is(.change-pagination,.quick-help,.detail-footnote) {min-width:0}
 @media(max-width:740px) {
-  #refNative[data-panel=chartPanel] #chartPanel .detail-settings > .sectionbar {grid-template-columns:minmax(0,1fr)}
-  #refNative[data-panel=chartPanel] #chartPanel .chart-view-controls {grid-column:1;grid-row:2;grid-template-columns:minmax(0,1fr)}
-  #refNative[data-panel] #regularityPanel label:has(#regularitySearch) {grid-row:auto;grid-column:auto}
   #refNative .detail-empty-actions .detail-example-link {margin-inline-start:0}
 }
 @media (max-width:420px) {
   #refNative[data-panel=chartPanel] #chartPanel > .detail-settings {padding-inline:var(--figma-gap-xs)}
 }
-#refRoot #toolsPage :is(.chart-mode-controls,#refComparisonModes) {
+#refRoot #toolsPage #refComparisonModes {
   background:transparent;border:0;padding:0;gap:4px;
 }
-#refRoot #toolsPage :is(.chart-mode-controls,#refComparisonModes,.pattern-window .button-row) button {
+#refRoot #toolsPage :is(#refComparisonModes,.pattern-window .button-row) button {
   border:0;background:transparent;color:var(--muted);min-height:32px;font-weight:500;
 }
-#refRoot #toolsPage :is(.chart-mode-controls,#refComparisonModes,.pattern-window .button-row) button[aria-pressed=true] {
+#refRoot #toolsPage :is(#refComparisonModes,.pattern-window .button-row) button[aria-pressed=true] {
   color:var(--accent);background:var(--selected);
 }
 #refNative[data-panel] .detail-workspace :is(.detail-local-note,.detail-footnote,.detail-empty p,.detail-settings > p) {font-weight:400}
-#refNative[data-panel] #regularityPanel .extended-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
-#refNative[data-panel] #regularityPanel label:has(#regularityUseBaseline) {grid-column:2;grid-row:2;align-self:center}
+#refNative[data-panel] #regularityPanel .extended-filters {grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));align-items:end}
 #refNative[data-panel] #regularityPanel[data-empty=database] .detail-empty h3,
 #refNative[data-panel] #regularityPanel[data-empty=range] .detail-empty h3 {color:var(--warning)}
 #refNative .detail-custom-window {color:var(--muted);font-size:.83rem;margin-block-start:var(--figma-gap-sm)}
@@ -129,10 +163,9 @@
 #refNative[data-panel] .detail-comparison-totals td:not(:first-child),
 #refNative[data-panel] .detail-comparison-totals th:not(:first-child) {text-align:right}
 #refNative[data-panel] #comparison:has(#referenceComparisonTotals:not([hidden])) #kpis {display:none}
-#refNative[data-panel] #comparison .detail-comparison-options {width:min(100%,30rem);margin:0}
-#refNative[data-panel] #comparison[data-empty] > .detail-comparison-options {display:none}
-#refNative[data-panel] #usualPanel .detail-deviation-metrics {width:min(100%,30rem);margin:0}
-#refNative[data-panel] #usualPanel[data-empty] > .detail-deviation-metrics,
+#refNative[data-panel] #comparison .detail-comparison-options {flex:1 1 19rem;max-width:28rem;margin:0}
+#refNative[data-panel] #comparison[data-empty] .detail-comparison-options,
+#refNative[data-panel] #usualPanel[data-empty] .extended-filters > fieldset:has(#usualMetrics),
 #refNative[data-panel] #usualPanel[data-empty] > #usualCoverage,
 #refNative[data-panel] #regularityPanel[data-empty] > #regularityCoverage {display:none}
 #refNative[data-panel] #usualPanel .detail-empty-actions .detail-primary {
@@ -140,7 +173,7 @@
 }
 #refNative[data-panel] #usualPanel .detail-empty-actions .detail-primary:hover {text-decoration:underline}
 @media (min-width:741px) {
-  #refNative[data-panel] #usualPanel .extended-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #refNative[data-panel] #usualPanel .extended-filters {grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr))}
   #refNative[data-panel] #structurePanel .detail-settings {
     align-content:start;
     padding-inline:calc(var(--figma-panel-inset) - var(--figma-compact-rule-height));
@@ -151,11 +184,6 @@
     gap:var(--figma-section-gap);
   }
   #refNative[data-panel] #structurePanel .detail-settings > p {margin-block-end:var(--figma-gap-xs)}
-  #refNative[data-panel=chartPanel] #chartPanel .chart-view-controls {
-    margin-block-start:0;
-    padding-inline-start:calc(var(--figma-section-gap) + var(--figma-gap) + var(--figma-filter-corner));
-    align-self:start;
-  }
   #refNative[data-panel=chartPanel] #chartPanel > .detail-settings {
     margin-block-start:calc(var(--figma-gap-xs) / 4);
     padding-block-start:calc(var(--figma-panel-inset) - var(--figma-filter-corner));
@@ -216,7 +244,6 @@
 @media(max-width:740px) {
   #refNative[data-panel] #regularityPanel .extended-filters,
   #refNative[data-panel] #changes .detail-settings > .changes-filters {grid-template-columns:minmax(0,1fr)}
-  #refNative[data-panel] #regularityPanel label:has(#regularityUseBaseline) {grid-row:auto;grid-column:auto}
   }
 #refNative .detail-workspace[data-example=open] > :is(.detail-local-note,.detail-history-note) {display:block!important}
 #refNative .detail-workspace[data-example=open] > .detail-settings {display:grid!important}
@@ -248,9 +275,6 @@
     margin-block-start:calc(var(--figma-detail-note-inset) / 2);
   }
   #refNative[data-panel] #chartPanel .detail-settings {min-height:232px}
-  #refNative[data-panel] #structurePanel .detail-settings {min-height:184px}
-  #refNative[data-panel] #usualPanel .detail-settings {min-height:204px}
-  #refNative[data-panel] #regularityPanel .detail-settings {min-height:270px}
   #refNative[data-panel] #regularityPanel .detail-empty {min-height:var(--figma-detail-empty-frequency-height)}
   #refNative[data-panel] :is(#usualPanel,#regularityPanel) .detail-empty {padding-block-end:var(--figma-detail-empty-action-inset)}
   #refNative[data-panel] :is(#usualPanel,#regularityPanel) .detail-empty-actions button {
@@ -344,4 +368,89 @@
 #refNative .structure-table-help > summary {cursor:pointer}
 @media (max-width:740px) {
  #refNative .chart-ranking-row {grid-template-columns:minmax(0,1fr) max-content}
+}
+
+/* Shared controls and result surfaces for the desktop analytics tabs. */
+#refNative .detail-workspace:not(#changes) .analysis-choice-field {min-width:0}
+#refNative .detail-workspace:not(#changes) .analysis-choice-caption,
+#refNative #usualPanel .pattern-window > span {
+  display:block;margin-block-end:var(--field-gap);font-size:var(--figma-label-size);font-weight:600;line-height:var(--label-leading);
+}
+#refNative #usualPanel .pattern-window {gap:0;align-items:stretch}
+#refNative .detail-workspace:not(#changes) .extended-filters :is(label,.pattern-window,fieldset) {min-width:0}
+#refNative :is(#usualPanel,#regularityPanel) .detail-settings :is(input[type=number],input[type=search],select) {
+  height:var(--tool-control-height);min-height:0;border-radius:var(--tool-button-radius);
+}
+#refNative #regularityPanel label:has(> #regularityUseBaseline) {min-height:var(--tool-control-height);align-self:end}
+#refNative #comparison .detail-comparison-options,
+#refNative #usualPanel .extended-filters > fieldset:has(#usualMetrics) {padding:0;border:0}
+#refNative #usualPanel .extended-filters > fieldset:has(#usualMetrics) > legend,
+#refNative #comparison .detail-comparison-options > legend {
+  margin:0 0 var(--field-gap);padding:0;font-size:var(--figma-label-size);line-height:var(--label-leading);
+}
+#refRoot #toolsPage #refNative :is(.analysis-choice-bar,#usualMetrics,#comparisonMetrics) {
+  display:flex;gap:var(--figma-rule);flex-wrap:nowrap;min-height:var(--tool-control-height);
+  margin:0;padding:var(--figma-rule);background:var(--field-bg);border:1px solid var(--border);
+  border-radius:calc(var(--tool-button-radius) + var(--figma-rule));
+}
+#refRoot #toolsPage #refNative :is(.analysis-choice-bar > button,#usualMetrics .multi-choice,#comparisonMetrics .multi-choice) {
+  position:relative;display:flex;flex:1 1 auto;align-items:center;justify-content:center;
+  min-width:0;min-height:var(--tool-button-height);margin:0;padding:var(--figma-rule) var(--figma-gap-xs);
+  background:transparent;border:0;border-radius:var(--tool-button-radius);font-size:var(--figma-label-size);
+  color:var(--muted);line-height:1.2;font-weight:500;white-space:normal;text-align:center;cursor:pointer;
+}
+#refRoot #toolsPage #refNative :is(.analysis-choice-bar > button[aria-pressed=true],#usualMetrics .multi-choice:has(:checked),#comparisonMetrics .multi-choice:has(:checked)) {
+  background:var(--selected);color:var(--accent);
+}
+#refRoot #toolsPage #refNative :is(.analysis-choice-bar > button:not([aria-pressed=true]):enabled,#usualMetrics .multi-choice:not(:has(:checked)),#comparisonMetrics .multi-choice:not(:has(:checked))):hover {
+  background:var(--hover);color:var(--text);
+}
+#refRoot #toolsPage #refNative :is(#usualMetrics,#comparisonMetrics) input[type=checkbox] {
+  position:absolute;inset:0;inline-size:100%!important;block-size:100%!important;
+  min-inline-size:0!important;min-block-size:0!important;margin:0;opacity:0;cursor:pointer;
+}
+#refRoot #toolsPage #refNative :is(.analysis-choice-bar > button:focus-visible,#usualMetrics .multi-choice:has(:focus-visible),#comparisonMetrics .multi-choice:has(:focus-visible)) {
+  outline:2px solid transparent;outline-offset:-2px;box-shadow:inset 0 0 0 2px var(--focus);
+}
+@media(forced-colors:active) {
+  #refRoot #toolsPage #refNative :is(.analysis-choice-bar > button[aria-pressed=true],#usualMetrics .multi-choice:has(:checked),#comparisonMetrics .multi-choice:has(:checked)) {outline:1px solid Highlight;outline-offset:-1px}
+  #refRoot #toolsPage #refNative :is(.analysis-choice-bar > button:focus-visible,#usualMetrics .multi-choice:has(:focus-visible),#comparisonMetrics .multi-choice:has(:focus-visible)) {outline:2px solid Highlight;outline-offset:-2px}
+}
+
+@media screen {
+  #refNative .detail-workspace:not(#changes) :is(.metric-table,.metric-chart,#structureResults > .metric-plot) {
+    min-width:0;margin-block:var(--figma-gap-sm);padding:var(--figma-gap);
+    background:var(--surface);border:1px solid var(--border);border-radius:var(--tool-button-radius);
+  }
+  #refNative .detail-workspace:not(#changes) :is(.metric-table,.metric-chart) > h3 {
+    margin:0 0 var(--figma-gap-sm);font-size:var(--figma-label-size);font-weight:600;
+  }
+  #refNative .detail-workspace:not(#changes) .metric-table > .table-scroll {
+    border:1px solid var(--border);border-radius:var(--radius-control);
+  }
+  #refNative .detail-workspace:not(#changes) .metric-table :is(th,td) {
+    padding:var(--figma-gap-xs) var(--figma-gap-sm);line-height:1.35;
+  }
+  #refNative .detail-workspace:not(#changes) .metric-table thead th {
+    color:var(--text);background:var(--subtle);font-weight:600;overflow-wrap:normal;z-index:2;
+  }
+  #refNative .detail-workspace:not(#changes) .table-scroll > .table > thead > tr > :first-child {z-index:3}
+  #refNative .detail-workspace:not(#changes) .metric-table tbody > tr:not(.total-row,.chart-detail-group):nth-child(even) {
+    --chart-row-background:var(--field-bg);background:var(--chart-row-background);
+  }
+  #refNative .detail-workspace:not(#changes) .metric-table tbody > tr:not(.total-row,.chart-detail-group):hover {
+    --chart-row-background:var(--hover);background:var(--chart-row-background);
+  }
+  #refNative .detail-workspace:not(#changes) .metric-table .total-row {--chart-row-background:var(--selected)}
+  #refNative :is(#comparisonTable,#contributionResults,#usualResults,#regularityResults) .metric-table :is(th,td) {text-align:end}
+  #refNative :is(#comparisonTable,#contributionResults,#usualResults,#regularityResults) .metric-table :is(th,td):first-child {text-align:start}
+  #refNative :is(#usualResults,#regularityResults) .metric-table :is(th,td):last-child {text-align:start}
+  #refNative #regularityResults .metric-table thead th:first-child {width:clamp(11rem,17vw,17rem)}
+  #refNative .detail-workspace:not(#changes) :is(.metric-chart,#structureResults > .metric-plot) :is(.chart-plot-scroll,.horizontal-bar-scroll,.chart-ranking) {
+    background:var(--field-bg);border-radius:var(--radius-control);
+  }
+  #refNative #structureResults > .metric-plot .chart-ranking {padding:var(--figma-gap-sm)}
+  #refNative .detail-workspace:not(#changes) :is(#chartsContainer,.metric-table) > .button {
+    min-height:var(--tool-button-height);border-radius:var(--tool-button-radius);
+  }
 }

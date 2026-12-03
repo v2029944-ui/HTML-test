@@ -36,7 +36,7 @@ test('desktop keeps canonical controls and shared styles with the documented exc
  assert.match(html,/<input[^>]*id="rangeStart"[^>]*type="date"/);
  const groupToolbar=html.slice(html.indexOf('id="createGroup"'),html.indexOf('id="groupCoverage"'));
  assert.match(groupToolbar,/id="importGroups"/);assert.match(groupToolbar,/id="catalogFile"/);
- assert.match(html,/id="hideEmptyPeriods"/);assert.match(html,/id="unifiedSource"/);
+ assert.match(html,/<input[^>]*id="hideEmptyPeriods"[^>]*type="checkbox"[^>]*role="switch"/);assert.match(html,/id="unifiedSource"/);
  assert.match(html,/id="chartOrientation"/);assert.doesNotMatch(html,/data-chart="line"/);
  for(const id of ['additionalMetrics','metricKindSelect','metricKindCalculate','metricKindChooseXlsx','metricKindChoose','metricKindApply','metricKindPreview','metricKindStatus'])assert.match(html,new RegExp('id="'+id+'"'));
  assert.doesNotMatch(html,/<script>([\s\S]*?)<\/script>/);

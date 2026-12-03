@@ -40,8 +40,6 @@ function fixture() {
     button.parentElement = chartGroup;
     chartGroup.children.push(button);
   }
-  const orientationLabel = create('label');
-  get('chartOrientation').closest = selector => selector === 'label' ? orientationLabel : null;
   get('workViewMode').dispatchEvent = () => {};
 
   const document = {

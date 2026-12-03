@@ -992,7 +992,7 @@ def check_filtered_zero_chart(page, temporary, output):
     choose_calendar_date(page,filters.locator('[data-date="end"]'),'2019-01-04')
     apply_filter_edits(page)
     navigate(page,'chartPanel')
-    page.locator('#chartBreakdown').select_option('works')
+    page.locator('#chartBreakdownLabel button[value="works"]').click()
     page.locator('[data-reference-line]').click()
     toggle=page.locator('#hideEmptyPeriods')
     toggle.uncheck()
@@ -1043,7 +1043,7 @@ def check_filtered_zero_chart(page, temporary, output):
     expect(line).to_be_visible(timeout=90_000)
     expect(line).to_be_disabled()
     expect(page.locator('#chartSinglePeriodHint')).to_have_text('Нужно выбрать несколько периодов')
-    expect(page.locator('#chartOrientation')).to_be_disabled()
+    expect(page.locator('#chartOrientationLabel button[value="horizontal"]')).to_be_disabled()
     expect(page.locator('#chartOrientationHint')).to_be_visible()
     expect(page.locator('#chartPanel [data-chart="bar"]')).to_have_attribute('aria-pressed', 'true')
     assert page.evaluate("window.unifiedUI.state.chart === 'bar'")
@@ -1070,7 +1070,7 @@ def check_filtered_zero_chart(page, temporary, output):
                     }''', {'theme':theme,'size':size})
                     geometry=page.evaluate('''() => {
                       const root=document.querySelector('#chartPanel');
-                      const groups=['.chart-view-controls','.chart-mode-line',
+                      const groups=['.detail-settings .sectionbar',
                           '.chart-mode-controls','#chartsContainer','.chart-legend'];
                       const visible=node=>node&&node.getClientRects().length>0;
                       const overflow=groups.map(query=>{
@@ -1089,7 +1089,7 @@ def check_filtered_zero_chart(page, temporary, output):
                     }''')
                     assert geometry['unavailableLine'] and geometry['page']<=geometry['viewport']+2, (width,size,theme,geometry)
                     for item in geometry['overflow']:
-                        if item['query'] in ('.chart-view-controls','.chart-mode-line','.chart-mode-controls','.chart-legend'):
+                        if item['query'] in ('.detail-settings .sectionbar','.chart-mode-controls','.chart-legend'):
                             assert item['scroll']<=item['width']+2,(width,size,theme,item)
             # Capture the entire visible chart panel, including legend and plot,
             # not just the control strip. The screenshots are attached to CI.
@@ -1162,10 +1162,10 @@ def check_partial_amount_charts(page, temporary, output):
         'window.unifiedUI.scope?.baseFrom==="2017-12-29" && window.unifiedUI.scope?.baseTo==="2017-12-31"',
         'Partial analytics baseline matches the missing three-day interval')
     navigate(page,'chartPanel')
-    page.locator('#chartBreakdown').select_option('organizations')
-    layout=page.locator('#chartSeriesLayout')
+    page.locator('#chartBreakdownLabel button[value="organizations"]').click()
+    layout=page.locator('#chartSeriesLayoutLabel button[value="separate"]')
     if layout.is_visible():
-        layout.select_option('separate')
+        layout.click()
     page.locator('#hideEmptyPeriods').uncheck()
     line=page.locator('#chartPanel [data-reference-line]')
     if line.get_attribute('aria-pressed')!='true':
@@ -1196,12 +1196,10 @@ def check_partial_amount_charts(page, temporary, output):
     navigate(page,'comparison')
     wait_for_text(page,'#comparisonCoverage','базового и анализируемого периодов',90_000)
     # Isolate amount so the graph assertions do not depend on the default KPI selection.
-    metric_picker=page.locator('#comparisonMetrics details')
-    metric_picker.locator('summary').click()
+    metric_picker=page.locator('#comparisonMetrics')
     metric_picker.locator('input[value="amount"]').check()
     for other in metric_picker.locator('input:not([value="amount"]):checked').all():
         other.uncheck()
-    metric_picker.locator('summary').click()
     comparison=page.locator('#comparisonTable table').first
     expect(comparison).to_be_visible(timeout=90_000)
     expect(comparison).to_contain_text('Значение сейчас')
@@ -1295,11 +1293,11 @@ def check_analytics(page, temporary, output):
     assert point['complete'] and point['missing']==0 and point['total']['amount']==0,absent
 
     navigate(page,'chartPanel')
-    page.locator('#chartBreakdown').select_option('organizations')
+    page.locator('#chartBreakdownLabel button[value="organizations"]').click()
     assert page.locator('[data-chart="line"]').count()==0
     page.locator('[data-chart="bar"]').click()
     wait_for_app_state(page,'document.querySelector("#chartsContainer svg")!==null','SQLite single-period department bar chart')
-    page.locator('#chartOrientation').select_option('horizontal')
+    page.locator('#chartOrientationLabel button[value="horizontal"]').click()
     wait_for_app_state(page,'document.querySelector("#chartsContainer .horizontal-bar-scroll svg")!==null','SQLite single-period horizontal bar chart')
     geometry=page.locator('#chartsContainer .horizontal-bar-scroll').first.evaluate('''async node => {
       const style=getComputedStyle(node), axis=node.querySelector('[data-plot-axis=top] text');
@@ -1315,7 +1313,7 @@ def check_analytics(page, temporary, output):
     assert geometry['maximum'] is not None and geometry['height']<=geometry['maximum']+1,geometry
     if geometry['overflow']>1:
         assert geometry['scrolled']>0 and abs(geometry['axisShift'])<=1,geometry
-    page.locator('#chartOrientation').select_option('vertical')
+    page.locator('#chartOrientationLabel button[value="vertical"]').click()
     wait_for_app_state(page,'document.querySelector("#chartsContainer .horizontal-bar-scroll")===null','SQLite restored vertical bar chart')
     navigate(page,'dashboard')
     organization=page.locator('#orgFilter input')

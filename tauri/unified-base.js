@@ -57,15 +57,17 @@ function tableHelp(section,table,headers,help){
  close.addEventListener('click',hide);
  for(const [i,th] of Array.from(table.tHead.rows[0].cells).entries()){
   if(!help[i])continue;
+  const heading=el('span',null,'table-heading-content'),label=el('span',null,'table-heading-label');
+  label.append(...th.childNodes);
   const button=el('button','?','table-help-button');
-  button.type='button';button.title=help[i];button.setAttribute('aria-label','Пояснение: '+headers[i]);
+  button.type='button';button.setAttribute('aria-label','Пояснение: '+headers[i]);
   button.setAttribute('aria-controls',note.id);button.setAttribute('aria-expanded','false');
   button.addEventListener('click',()=>{
    if(active===button){hide();return;}
    active?.setAttribute('aria-expanded','false');active=button;
    message.textContent=headers[i]+'. '+help[i];note.hidden=false;button.setAttribute('aria-expanded','true');
   });
-  th.append(button);
+  heading.append(label,button);th.append(heading);
  }
  section.addEventListener('keydown',event=>{
   if(event.key!=='Escape'||event.defaultPrevented||!active)return;

@@ -73,34 +73,6 @@
   display:flex;align-items:center;line-height:20px;padding-block:11px;
  }
 }
-#refNative #storage .appearance-choices {
- gap:4px;
- align-items:center;
-}
-#refNative #storage .appearance-choices legend {margin-bottom:16px}
-#refNative #storage .appearance-choices label span {
- display:inline-flex;
- align-items:center;
- justify-content:center;
- height:32px;
- min-width:54px;
- padding:0 12px;
- font-weight:500;
- font-size:14px;
- line-height:20px;
- border-radius:6px;
-}
-#refNative #storage .appearance-choices:has([name="appearanceThemeChoice"]) {
- display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:fit-content;max-width:100%;
-}
-#refNative #storage .appearance-choices:has([name="appearanceThemeChoice"]) label span {
- width:100%;height:auto;min-height:32px;min-width:0;text-align:center;overflow-wrap:anywhere;
-}
-#refNative #storage .appearance-choices input:checked + span {font-weight:600}
-#refRoot[data-theme="light"] #storage .appearance-choices:has([name="appearanceThemeChoice"]) input:checked + span {
- background:var(--accent-fill);
- color:var(--on-accent);
-}
 #refNative #storage .appearance-grid:has([name="appearanceThemeChoice"]) {
  row-gap:28px;
 }
@@ -113,25 +85,6 @@
 #refNative #storage #filterPlacementHint {font-size:14px;font-weight:400;line-height:20px}
 #storage .placement-setting:has(:checked) .when-unpinned,
 #storage .placement-setting:not(:has(:checked)) .when-pinned {display:none}
-#refNative #storage #appearanceFilterPlacement {
- width:64px;
- height:32px;
- min-height:32px;
- padding:3px;
- border-radius:16px;
-}
-#refNative #storage #appearanceFilterPlacement::before {width:24px;height:24px}
-#refNative #storage #appearanceFilterPlacement:checked::before {transform:translateX(32px)}
-@media (forced-colors:none) {
- #refNative #storage #appearanceFilterPlacement:not(:checked) {
-  border:0;
-  background:transparent url("assets/figma/settings-switch-dark.png") center / 64px 32px no-repeat;
- }
- #refRoot[data-theme="light"] #refNative #storage #appearanceFilterPlacement:not(:checked) {
-  background-image:url("assets/figma/settings-switch-light.png");
- }
- #refNative #storage #appearanceFilterPlacement:not(:checked)::before {display:none}
-}
 #refNative #storage :is(.appearance-category > p,#appearanceDescription) {
  position:absolute;
  inline-size:1px;

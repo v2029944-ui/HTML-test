@@ -526,6 +526,46 @@ fn daily_source_trends_respect_explicit_calendar_buckets() {
 }
 
 #[test]
+fn chart_grouping_preserves_partial_boundaries_in_all_series_and_csv() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().join("data")).unwrap();
+    let revision = prepare(&store, &fixture());
+    let selection = scope(&store, revision, "day", &["A"], None);
+    let range = query("2024-02-28", "2024-03-01");
+    let all = store.analysis_range_summary(revision, &selection, &range).unwrap();
+    let options = TrendCsvOptions {
+        table: TrendTable::Works, metrics: vec![TrendMetric::Amount],
+        hide_empty: false, match_chart: true,
+    };
+
+    for (grouping, count, first_heading) in [
+        ("week", 1, "2024-02-28 — 2024-03-01"),
+        ("month", 2, "2024-02-28 — 2024-02-29"),
+    ] {
+        let timeline = store.analysis_timeline_grouped(revision, &selection, &range, Some(grouping)).unwrap();
+        let organization = store.analysis_organization_trends_grouped(revision, &selection, &range, Some(grouping)).unwrap();
+        let work = store.analysis_work_timeline_grouped(revision, &selection, &range, None, "group:g", Some(grouping)).unwrap();
+        assert_eq!(timeline.granularity, grouping);
+        assert_eq!(timeline.points.len(), count);
+        assert_eq!(timeline.points[0].first_start, range.from);
+        assert_eq!(timeline.points.last().unwrap().last_start, range.to);
+        assert_eq!(timeline.points.iter().map(|p| p.periods).sum::<i64>(), 3);
+        assert_eq!(timeline.points.iter().filter_map(|p| p.available_total.amount).sum::<f64>(),
+            all.available_total.amount.unwrap());
+        for (index, point) in timeline.points.iter().enumerate() {
+            let organization_point = &organization.series[0].points[index];
+            let work_point = &work.points[index];
+            assert_eq!((&organization_point.first_start, &organization_point.last_start), (&point.first_start, &point.last_start));
+            assert_eq!((&work_point.first_start, &work_point.last_start), (&point.first_start, &point.last_start));
+        }
+        let destination = dir.path().join(format!("{grouping}.csv"));
+        store.reference_trend_csv(revision, &selection, &range, Some(grouping), &options, &destination).unwrap();
+        let csv = std::fs::read_to_string(destination).unwrap();
+        assert!(csv.lines().next().unwrap().contains(first_heading), "{csv}");
+    }
+}
+
+#[test]
 fn imported_week_does_not_fill_a_missing_daily_report_or_duplicate_daily_totals() {
     let dir = tempdir().unwrap();
     let store = Storage::new(dir.path().into()).unwrap();

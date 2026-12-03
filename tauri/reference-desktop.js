@@ -26,9 +26,11 @@
   function appearanceChoices(id, title, captions) {
     const select = byId(id), field = document.createElement('fieldset');
     const legend = document.createElement('legend');
+    const choices = document.createElement('div');
     legend.textContent = title;
     field.className = 'appearance-choices';
-    field.append(legend);
+    choices.className = 'appearance-choice-buttons';
+    field.append(legend, choices);
     const inputs = [];
     for (const option of select.options) {
       const label = document.createElement('label'), input = document.createElement('input');
@@ -42,7 +44,7 @@
         select.dispatchEvent(new Event('change', {bubbles:true}));
       });
       label.append(input, caption);
-      field.append(label);
+      choices.append(label);
       inputs.push(input);
     }
     const original = select.closest('label');

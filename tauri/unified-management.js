@@ -175,7 +175,7 @@ function init(){
  const removeSelected=button('Удалить выбранные',guard(expected=>removeGroups(expected,[...markedGroups])));
  const clearGroups=button('Удалить все группы…',guard(expected=>removeGroups(expected,null)));
  removeSelected.className=clearGroups.className='button danger-button';
- removalBar.append(removalHeading,removalScope,el('p','Перед удалением откроется подтверждение.','muted small'),selectionMode,selectVisible,selectFound,unmark,removeSelected,clearGroups,selectionStatus);
+ removalBar.append(removalHeading,removalScope,selectionMode,selectVisible,selectFound,unmark,removeSelected,clearGroups,selectionStatus);
  groups.root.parentNode.append(removalBar);
  function addMarkedGroups(handles){
   const next=new Set([...markedGroups,...handles]);

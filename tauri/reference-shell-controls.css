@@ -137,13 +137,10 @@ input.desktop-switch {flex:0 0 42px}
 input.desktop-switch:disabled {opacity:.5;cursor:default}
 @media(forced-colors:active){:is(#appearanceFilterPlacement,input.desktop-switch) {appearance:auto}}
 #storage .appearance-grid > label[hidden] {display:none!important}
-#storage .appearance-choices {display:flex;flex-wrap:wrap;gap:4px;min-width:0;margin:0;padding:0;border:0}
+#storage .appearance-choices {min-width:0;margin:0;padding:0;border:0}
 #storage .appearance-choices legend {padding:0;margin-bottom:5px}
 #storage .appearance-choices label {position:relative;display:inline-flex;margin:0;cursor:pointer}
 #storage .appearance-choices input {position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
-#storage .appearance-choices span {padding:6px 10px;border:1px solid var(--field-border);border-radius:6px;background:var(--field-bg);color:var(--text)}
-#storage .appearance-choices input:checked + span {border-color:var(--selected-border);background:var(--selected);box-shadow:inset 0 -2px var(--accent)}
-#storage .appearance-choices input:focus-visible + span {outline:2px solid var(--focus);outline-offset:2px}
 @supports (appearance:base-select) {
  #appearancePalette, #appearancePalette::picker(select) {appearance:base-select}
  #appearancePalette {align-items:center;gap:.5em}
@@ -156,7 +153,6 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
  #appearancePalette .palette-colors i:nth-child(2) {background:var(--sample-1)}
  #appearancePalette .palette-colors i:nth-child(3) {background:var(--sample-2)}
 }
-@media(forced-colors:active){#storage .appearance-choices input:checked + span {outline:2px solid Highlight}}
 
 #groupWorkspace .group-children {margin-inline-start:clamp(4px,1vw,16px); padding-inline-start:4px; border-inline-start:1px solid var(--line)}
 #groupWorkspace .group-removal {align-items:center}

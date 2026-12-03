@@ -91,7 +91,6 @@ function init(){
   if(description)description.textContent='Отсутствующий отчёт не считается нулём. Количество отчётов само по себе не подтверждает полноту периода.';
   $('calendarPrev').textContent='← Предыдущий год';
   $('calendarNext').textContent='Следующий год →';
-  $('reportCalendar').after(el('p','Полнота зависит от ожидаемых периодов и подразделений.','muted small calendar-coverage-note'));
  }
  const wideManual=el('details');wideManual.id='unifiedWideManual';wideManual.append(el('summary','Указать столбцы вручную'));
 
@@ -147,7 +146,7 @@ function init(){
   periodDeletion.setAttribute('aria-labelledby',heading.id);
   const periodActions=el('div',undefined,'report-delete-period-actions');
   periodActions.append(choosePeriod,deletePeriod);
-  periodDeletion.append(heading,periodScope,el('p','Группы и исходные файлы Excel сохранятся. Перед удалением потребуется подтверждение.','muted'),periodActions);
+  periodDeletion.append(heading,periodScope,el('p','Группы и исходные файлы Excel сохранятся.','muted'),periodActions);
   uploaded.after(periodDeletion);
  }
  function syncDeletionActions(){
@@ -475,7 +474,7 @@ function init(){
 
   if(r.shared_source_artifact)metadata.append(el('p','В контроле качества доступны общие замечания по исходному файлу.','muted small'));
   if(inTable){
-   const periodCell=el('td'),remarks=el('td',r.warnings===0?'Нет':show(r.warnings)),menuCell=el('td',undefined,'report-actions-cell');
+   const periodCell=el('td'),remarks=el('td',r.warnings===0?'Нет':show(r.warnings),'report-number'),menuCell=el('td',undefined,'report-actions-cell');
    const disclosure=el('details',undefined,listKind?'report-period uniform-report-period':'report-period'),trigger=el('summary');
    const detailRow=el('tr',undefined,'report-details-row'),detailCell=el('td');
    detailCell.colSpan=hasBulkDeletion?6:5;
@@ -551,7 +550,6 @@ function init(){
     const th=el('th',title);th.scope='col';
     if(['Строки','Сумма','Замечания'].includes(title))th.className='report-number';
     if(title==='Действие')th.className='report-actions-cell';
-    if(title==='Сумма')th.title='Валюта в данных отчётов не указана.';
     header.append(th);
    }
    head.append(header);table.append(head,body);
@@ -561,8 +559,7 @@ function init(){
    if($('qualitySource').value!=='pending')syncQualityPeriods();
    if(!rows.length)root.append(el('p','Отчёты не найдены.'));
    reportIndex=index;
-   reportPageStatus.textContent=complete?(total===1?'Показан 1 отчёт.':'Показаны все '+total+' '+reportNoun(total)+'.')+
-    ' Замечания можно проверить в разделе «Контроль качества».':'';
+   reportPageStatus.textContent=complete?(total===1?'Показан 1 отчёт.':'Показаны все '+total+' '+reportNoun(total)+'.'):'';
    if(complete)window.sqlRowScroll.reset(root);
    // Only the current pager can reuse its summary. Refreshes start a new list read.
    else window.sqlRowScroll.attach(root,{index,size:LIMIT,count:rows.length,total,controlsOnly:true,edgeLinks:true,footer:reportPager,label:'Страницы загруженных отчётов',go:i=>current()&&loadReports(i,summary)});
@@ -799,7 +796,7 @@ function init(){
  qualityFilters.append(qualityDetails);
  if(uploadPanels.quality){
   const sourceLabel=$('qualitySource').parentElement,description=uploadPanels.quality.querySelector('p');
-  qualityExtraFields.prepend(sourceLabel);
+  qualityFilters.prepend(sourceLabel);
   if(description)qualityDetails.append(description);
   qualityFilters.append(qualityFilterSource);
   qualityFilters.before(qualityStats);
@@ -872,18 +869,20 @@ function init(){
    const issueAction=button(qualityType(i.kind),()=>showIssueDetail(i,address,issueAction));
    issueAction.className='quality-issue-link';issueAction.setAttribute('aria-label','Замечание к отчёту · '+qualityType(i.kind)+(i.organization?' · '+i.organization:''));
    return [period||'Даты не сохранены',i.organization||'Не указано / общий итог',issueAction,qualitySource(i),i.source_row||i.row,address||'—',qualityReason(i,address)];
-  }),[null,null,null,null,'Номер строки исходного листа, если он сохранён при проверке или импорте.',
+  }),[null,null,null,null,null,
    'Адреса ячеек на исходном листе, если они сохранены. При расхождении итогов указаны контрольные ячейки. Причина расхождения может находиться в строках детализации.',null]);
  }
  async function loadQuality(){
   closeIssueDetail();
   clearReportFilter.hidden=!qualityReportId;
   const rev=UI.revision,ticket=++qualityTicket,pending=$('qualitySource').value==='pending',checked=review;
+  window.referenceDetail?.selectButtons?.('qualitySource','qualitySourceButtons');
   qualityCoverage.hidden=pending;
   qualityDataCard.hidden=true;qualityReportOverview.hidden=true;qualityReportOverview.replaceChildren();
   qualityCategories.hidden=true;qualityCategories.textContent='';
   const extras=[$('qualityReportSource').value,$('qualitySearch').value,$('qualityFrom').value,$('qualityTo').value,qualityReportId].filter(Boolean);
-  qualityFilterSource.textContent=(pending?'Источник: предпросмотр импорта':'Источник: сохранённые отчёты')+(extras.length?' · Дополнительных ограничений: '+extras.length:' · Дополнительных ограничений нет');
+  qualityFilterSource.hidden=!extras.length;
+  qualityFilterSource.textContent=extras.length?'Дополнительных ограничений: '+extras.length:'';
   qualityActions.replaceChildren();$('qualityTable').replaceChildren();
   status('qualityPage','');status('qualitySummary','Загрузка замечаний…');
   if(pending&&!checked){window.sqlRowScroll?.reset($('qualityTable'));status('qualitySummary','Сначала проверьте Excel.');return;}
@@ -1443,7 +1442,7 @@ function init(){
   for(const [,title,rows] of layoutExamples){
    const card=el('div',undefined,'upload-structure-example');card.append(el('strong',title),layoutDiagram(rows));exampleGrid.append(card);
   }
-  examples.append(el('h3','Примеры структуры Excel'),el('p','Структуру можно выбрать на втором шаге.','muted'),exampleGrid);
+  examples.append(el('h3','Примеры структуры Excel'),exampleGrid);
   const inspect=$('inspectFile'),save=$('saveImport'),actions=inspect.parentElement;
   inspect.setAttribute('aria-describedby','inspectFileHint');
   fileGrid.append($('dailyYear').parentElement);

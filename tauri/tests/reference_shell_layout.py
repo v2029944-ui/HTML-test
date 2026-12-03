@@ -20,12 +20,10 @@ SHELL_METRICS = """() => {
     }
     throw Error('No opaque theme background for '+el.textContent);
   };
-  const ctx=document.createElement('canvas').getContext('2d');
-  const fields=[...document.querySelectorAll('#chartPanel .chart-view-controls select')].filter(visible).map(el=>{
-    const s=getComputedStyle(el);ctx.font=s.fontWeight+' '+s.fontSize+' '+s.fontFamily;
-    const longest=Math.max(...Array.from(el.options,o=>ctx.measureText(o.text).width));
-    const space=el.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight)-16;
-    return {id:el.id,longest,space};
+  const fields=[...document.querySelectorAll('#chartPanel fieldset[data-chart-choice]')].filter(visible).map(el=>{
+    const buttons=[...el.querySelectorAll('button')].filter(visible);
+    return {id:el.id,selected:buttons.filter(button=>button.getAttribute('aria-pressed')==='true').length,
+      fits:buttons.every(button=>button.scrollWidth<=button.clientWidth+1 && button.scrollHeight<=button.clientHeight+1)};
   });
   const headings=[...document.querySelectorAll('#reportShell .filter-fold > summary strong,#reportShell .date-group-title')].filter(visible)
     .map(el=>({title:el.textContent.trim(),ratio:ratio(el)}));
@@ -62,7 +60,7 @@ def check_shell_layout(page, *, headings=False, chart=False, folded=False):
         assert all(part['ratio'] >= 4.5 for part in metrics['captions']), metrics
     if chart:
         assert metrics['fields'], metrics
-        assert all(f['space'] + 1 >= f['longest'] for f in metrics['fields']), metrics
+        assert all(f['fits'] and f['selected'] == 1 for f in metrics['fields']), metrics
     return metrics
 
 

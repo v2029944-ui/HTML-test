@@ -1,4 +1,6 @@
 """Exercise the rendered Tauri table headings, including one-action dismissal."""
+import re
+
 from playwright.sync_api import expect
 
 
@@ -13,13 +15,12 @@ def check_table_help(section, expected_count):
 
     def open_hint(button):
         label = button.get_attribute('aria-label').removeprefix('Пояснение: ')
-        description = button.get_attribute('title')
-        assert label and description
+        assert label and button.get_attribute('title') is None
         assert button.get_attribute('aria-controls') == note.get_attribute('id')
         button.click()
         expect(section.locator('[aria-expanded="true"].table-help-button')).to_have_count(1)
         expect(button).to_have_attribute('aria-expanded', 'true')
-        expect(note.get_by_role('status')).to_have_text(label + '. ' + description)
+        expect(note.get_by_role('status')).to_have_text(re.compile(r'^' + re.escape(label) + r'\.\s+\S'))
         expect(close).to_be_visible()
         return label
 
