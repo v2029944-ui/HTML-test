@@ -1,5 +1,6 @@
 //! File-based settings transfers. Reports never enter these documents or IPC.
 use super::*;
+use tree::unified_normalized;
 use crate::storage::work_group_hierarchy::{validate_group_parents, GroupParent, GROUP_PARENTS_FIELD, MAX_GROUPS};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};

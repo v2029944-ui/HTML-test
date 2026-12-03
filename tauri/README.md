@@ -67,7 +67,7 @@ npm --prefix tauri run build:windows -- -- --locked
 
 Эти этапы также выполняет [tools/verify-tauri-windows.ps1](../tools/verify-tauri-windows.ps1) с параметром `-BuildInstaller`. Шаблон `tests/test_*.cjs` исключает вспомогательные `native_*_golden.cjs`, которые читают JSON из stdin. `tauri/web/` генерируется из корневого HTML и desktop-модулей, поэтому его не редактируют вручную. Самостоятельность корневого HTML сохраняется согласно [AGENTS.md](../AGENTS.md).
 
-Контракт IPC `unified_name_options` проверяется вместе с frontend-тестами. Если изменились параметры Rust-команды или поля ответа, обновите декларации через `npm --prefix tauri run generate:ipc` и запустите `npm --prefix tauri run check:ipc`.
+Контракты IPC `unified_name_options`, `native_import_sheets` и `native_analysis_index_page` проверяются вместе с frontend-тестами. Если изменились параметры Rust-команды или поля ответа, обновите декларации через `npm --prefix tauri run generate:ipc` и запустите `npm --prefix tauri run check:ipc`.
 
 Готовый NSIS-установщик появляется в `tauri/src-tauri/target/release/bundle/nsis/`. Команда `build:windows` создаёт локальную сборку без настройки публикации обновлений. Тесты папочного импорта находятся в `tests/test_folder_importer.cjs`; устаревшие Electron-тесты исключены. Локальный скрипт не запускает установленное приложение, WebView2 и два клиента через SMB — эти проверки выполняет [Windows CI](../.github/workflows/tauri-windows.yml). [Требования к окружению и подробности](../docs/WINDOWS_RUNNER.md).
 

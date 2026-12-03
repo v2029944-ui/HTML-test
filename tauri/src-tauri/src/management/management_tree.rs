@@ -13,6 +13,38 @@ pub(super) fn label(s: &str) -> Result<(), String> {
         Ok(())
     }
 }
+
+pub(super) fn unified_normalized(input: &str) -> String {
+    input
+        .to_lowercase()
+        .trim_end_matches(['.', ',', ';', ':'])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(super) fn check_group_name(
+    c: &Connection,
+    groups: i64,
+    except: Option<i64>,
+    name: &str,
+) -> Result<(), String> {
+    let normalized = unified_normalized(name);
+    let mut stmt = c.prepare(
+        "SELECT g.handle,n.value FROM management_nodes g
+         JOIN management_nodes n ON n.parent=g.handle AND n.field='name' WHERE g.parent=?1",
+    ).map_err(err)?;
+    let mut names = stmt.query([groups]).map_err(err)?;
+    while let Some(row) = names.next().map_err(err)? {
+        if Some(row.get::<_, i64>(0).map_err(err)?) != except
+            && unified_normalized(&row.get::<_, String>(1).map_err(err)?) == normalized
+        {
+            return Err("Группа с таким названием уже существует.".into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn schema(c: &Connection) -> Result<(), String> {
     c.execute_batch("CREATE TABLE IF NOT EXISTS management_nodes(handle INTEGER PRIMARY KEY,parent INTEGER,ordinal INTEGER NOT NULL,field TEXT,kind TEXT NOT NULL,value TEXT);
 CREATE INDEX IF NOT EXISTS management_children ON management_nodes(parent,ordinal,handle);

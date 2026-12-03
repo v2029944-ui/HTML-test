@@ -1,5 +1,6 @@
 (function(){
   'use strict';
+  /** @import { IpcReadCommands } from './ipc-contract' */
   const tauri=window.__TAURI__;
   if(!tauri?.core?.invoke || !tauri?.dialog?.open) {
     throw Error('Tauri API не инициализирован. Откройте приложение через Tauri, а не как файл HTML.');
@@ -26,11 +27,13 @@
     try{return await invoke(command,args);}finally{activeCommands.delete(operation);operations[kind]--;reportOperation(command);}
   }
   /**
-   * @param {import('./ipc-name-options').UnifiedNameOptionsArgs} args
-   * @returns {Promise<import('./ipc-name-options').UnifiedNameOptions>}
+   * @template {keyof IpcReadCommands} Command
+   * @param {Command} command
+   * @param {IpcReadCommands[NoInfer<Command>]['args']} args
+   * @returns {Promise<IpcReadCommands[Command]['result']>}
    */
-  function nameOptions(args){
-    return tracked('unified_name_options',args,'reads');
+  function checkedRead(command,args){
+    return tracked(command,args,'reads');
   }
   // Native pickers disable their owner HWND; remember the actual visible opener
   // before an async controller disables its hidden file input or button.
@@ -205,19 +208,19 @@
     nativePreviewQualityCsv:(query,destination)=>tracked('native_preview_quality_csv',{query,destination},'saves'),
     unifiedPeriodOptions:(revision,reportType,grouping=null,after=null,limit=100,weekCalendarMonth=null)=>tracked('unified_period_options',{revision,reportType,grouping,after,limit,weekCalendarMonth},'reads'),
     /** @param {number} revision @param {string | null} [after] */
-    unifiedNameOptions:(revision,search='',after=null,limit=50)=>nameOptions({revision,search,after,limit}),
+    unifiedNameOptions:(revision,search='',after=null,limit=50)=>checkedRead('unified_name_options',{revision,search,after,limit}),
     /** @param {number} revision @param {string[]} selectedKeys */
-    unifiedSelectedNameOptions:(revision,selectedKeys)=>nameOptions({revision,search:'',after:null,limit:50,selectedKeys}),
+    unifiedSelectedNameOptions:(revision,selectedKeys)=>checkedRead('unified_name_options',{revision,search:'',after:null,limit:50,selectedKeys}),
     /** @param {number} revision @param {string} search @param {number} pageIndex @param {string | null} [parentKey] */
-    unifiedWorkPickerAtPage:(revision,search,pageIndex,parentKey=null)=>nameOptions({revision,search,pageIndex,parentKey,limit:50,workPicker:true}),
+    unifiedWorkPickerAtPage:(revision,search,pageIndex,parentKey=null)=>checkedRead('unified_name_options',{revision,search,pageIndex,parentKey,limit:50,workPicker:true}),
     /** @param {number} revision @param {string} parentKey @param {number} pageIndex @param {string[]} [excludedGroupKeys] */
-    unifiedGroupChildrenAtPage:(revision,parentKey,pageIndex,excludedGroupKeys)=>nameOptions({
+    unifiedGroupChildrenAtPage:(revision,parentKey,pageIndex,excludedGroupKeys)=>checkedRead('unified_name_options',{
       revision,search:'',limit:50,pageIndex,parentKey,...(excludedGroupKeys?.length?{excludedGroupKeys}:{})
     }),
     /** @param {number} revision @param {string[]} [excludedGroupKeys] */
     unifiedNameOptionsAtPage:(revision,search='',pageIndex=0,limit=50,allSeries=false,excludedGroupKeys)=>{
       const args={revision,search,after:null,limit,pageIndex,...(excludedGroupKeys?.length?{excludedGroupKeys}:{})};
-      return allSeries?nameOptions({...args,allSeries:true}):nameOptions(args);
+      return allSeries?checkedRead('unified_name_options',{...args,allSeries:true}):checkedRead('unified_name_options',args);
     },
     unifiedChangesPage:(request,options,after=null,signal)=>cancellableRead('unified_changes_page',{request,options,after},signal),
     unifiedChangesPageAtPage:(request,options,pageIndex=0,signal)=>cancellableRead('unified_changes_page',{request,options,after:null,pageIndex},signal),
@@ -292,8 +295,9 @@
       'native_delete_report',{revision,id},'saves'),
     nativeSettingsEdit:(revision,action)=>tracked(
       'native_settings_edit',{revision,action},'saves'),
-    nativeAnalysisIndexPage:(revision,reportType,after=null,limit=20)=>tracked(
-      'native_analysis_index_page',{revision,reportType,after,limit},'reads'),
+    /** @param {IpcReadCommands['native_analysis_index_page']['args']['after']} after */
+    nativeAnalysisIndexPage:(revision,reportType,after=null,limit=20)=>checkedRead(
+      'native_analysis_index_page',{revision,reportType,after,limit}),
     nativeAnalysisNameOptions:(revision,search='',limit=50)=>tracked(
       'native_analysis_name_options',{revision,search,limit},'reads'),
     nativeAnalysisIndexSettings:revision=>tracked(
@@ -342,7 +346,8 @@
     nativeLegacyImportSheets:source=>tracked(
       'native_legacy_import_sheets',{source},'reads'),
     nativeImportFolderContext:source=>tracked('native_import_folder_context',{source},'reads'),
-    nativeImportSheets:(source,rule=null)=>tracked('native_import_sheets',{source,...(rule?{rule}:{})},'reads'),
+    /** @param {IpcReadCommands['native_import_sheets']['args']['rule']} rule */
+    nativeImportSheets:(source,rule=null)=>checkedRead('native_import_sheets',{source,...(rule?{rule}:{})}),
     nativeLegacyImportPreview:(source,options)=>tracked(
       'native_legacy_import_preview',{source,options},'reads'),
     nativeLegacyImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(

@@ -1,5 +1,6 @@
 //! Bounded catalog pages and edits to groups and memberships.
 use super::*;
+use tree::unified_normalized;
 
 #[derive(Debug, Serialize)]
 pub struct CatalogVariant {
@@ -27,10 +28,6 @@ pub struct UnifiedManagementPage {
     pub ungrouped: i64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hierarchy: bool,
-}
-
-pub(super) fn unified_normalized(input: &str) -> String {
-    input.to_lowercase().trim_end_matches(['.', ',', ';', ':']).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 impl Storage {
@@ -286,22 +283,6 @@ fn unified_remove_work(c:&Connection, work:&str) -> Result<(),String> {
     c.execute("DELETE FROM management_nodes WHERE kind='string' AND value=?1 AND parent IN (SELECT w.handle FROM management_nodes w JOIN management_nodes g ON w.parent=g.handle WHERE w.field='works' AND w.kind='array' AND g.parent=?2)", params![work,settings(c)?.1]).map_err(err)?;
     Ok(())
 }
-pub(super) fn check_group_name(c: &Connection, groups: i64, except: Option<i64>, name: &str) -> Result<(), String> {
-    let normalized = unified_normalized(name);
-    let mut stmt = c.prepare(
-        "SELECT g.handle,n.value FROM management_nodes g
-         JOIN management_nodes n ON n.parent=g.handle AND n.field='name' WHERE g.parent=?1",
-    ).map_err(err)?;
-    let mut names = stmt.query([groups]).map_err(err)?;
-    while let Some(row) = names.next().map_err(err)? {
-        if Some(row.get::<_, i64>(0).map_err(err)?) != except
-            && unified_normalized(&row.get::<_, String>(1).map_err(err)?) == normalized {
-            return Err("Группа с таким названием уже существует.".into());
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn check_tree_group_id(c: &Connection, groups: i64, id: &str) -> Result<(), String> {
     if unified_settings_io::group_parents_node(c)?.is_some()
         && c.query_row(
