@@ -6,6 +6,12 @@ on:
   pull_request:
     paths:
       - "tauri/**"
+      # Exclude documentation and ignore rules. Versioned release notes stay covered.
+      - "!tauri/README.md"
+      - "!tauri/import-core/*.md"
+      - "!tauri/storage-core/*.md"
+      - "!tauri/release-notes/README.md"
+      - "!tauri/**/.gitignore"
       - "index.html"
       - "tests/**"
       - ".github/workflows/tauri-windows.yml"
