@@ -2,13 +2,13 @@
 
 Основная платформа — Windows x64, Tauri 2 и системный WebView2. Личные данные хранятся в SQLite в папке «Документы/Анализ работ». При подключении к общей папке компьютеры обмениваются проверенными снимками отчётов. Корневой [`index.html`](../index.html) используется при подготовке интерфейса Tauri.
 
-## Выпуск 1.13.10 для Windows x64
+## Выпуск 1.13.11 для Windows x64
 
-[Скачать установщик](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.10/Analiz-rabot-Tauri-Windows-x64-setup.exe) · [Подпись](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.10/Analiz-rabot-Tauri-Windows-x64-setup.exe.sig) · [Изменения в версии 1.13.10](https://github.com/v2029944-ui/HTML-test/releases/tag/tauri-v1.13.10)
+[Скачать установщик](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.11/Analiz-rabot-Tauri-Windows-x64-setup.exe) · [Подпись](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.11/Analiz-rabot-Tauri-Windows-x64-setup.exe.sig) · [Изменения в версии 1.13.11](https://github.com/v2029944-ui/HTML-test/releases/tag/tauri-v1.13.11)
 
-Перед обновлением сделайте резервную копию SQLite. Если используется общая база, обновите приложение на каждом компьютере. Обновление до 1.13.10 доступно через «Настройки → Проверить обновления». [План разработки и оставшиеся задачи](https://github.com/v2029944-ui/HTML-test/issues/79).
+Перед обновлением сделайте резервную копию SQLite. Если используется общая база, обновите приложение на каждом компьютере. Обновление до 1.13.11 доступно через «Настройки → Проверить обновления». [План разработки и оставшиеся задачи](https://github.com/v2029944-ui/HTML-test/issues/79).
 
-В «Динамике» вид графика и шаг периода выбираются кнопками. Высоту графика и расстояние между отметками можно менять ползунками. В управлении обновлены кнопки, а в аналитике и отчётах выровнены шапки таблиц. [Полное описание изменений](release-notes/1.13.10.md).
+В «Динамике» годовой график можно построить по дням. При наведении видны точная дата и значения всех серий. В разделе «Базы данных» путь открывает папку в Проводнике. [Полное описание изменений](release-notes/1.13.11.md).
 
 ## Общая база сотрудников
 
@@ -78,6 +78,6 @@ npm --prefix tauri run build:windows -- -- --locked
 - Workflow [`Tauri signed Windows release`](../.github/workflows/tauri-signed-release.yml) сначала проверяет ключи без публикации; новый релиз требует отдельного ручного `workflow_dispatch`, новой версии, заметок и успешного Windows CI точного SHA. [Инструкция](../docs/SIGNED_UPDATES.md).
 - Используйте отдельный уникальный тег для каждого выпуска. [Порядок выпуска](../docs/RELEASE_POLICY.md).
 
-## Проверка версии 1.13.10
+## Проверка версии 1.13.11
 
-Windows CI на синтетических книгах и изолированных базах проверил Excel, SQLite, SMB и установленный WebView2. Подписанный релизный прогон проверил подпись, манифест и запуск именно опубликованного установщика. [Windows CI](https://github.com/v2029944-ui/HTML-test/actions/runs/47081767600) · [Подписанный выпуск](https://github.com/v2029944-ui/HTML-test/actions/runs/47087279439) · [Все выпуски](https://github.com/v2029944-ui/HTML-test/releases).
+Windows CI на синтетических книгах и изолированных базах проверил Excel, SQLite, SMB и установленный WebView2. Подписанный релизный прогон проверил подпись, манифест и запуск именно опубликованного установщика. [Windows CI](https://github.com/v2029944-ui/HTML-test/actions/runs/47104531725) · [Подписанный выпуск](https://github.com/v2029944-ui/HTML-test/actions/runs/47110319060) · [Все выпуски](https://github.com/v2029944-ui/HTML-test/releases).
