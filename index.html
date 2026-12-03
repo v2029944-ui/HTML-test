@@ -3725,7 +3725,6 @@ function drawChart(periods,orgs,metric,root,options={}) {
   // Large continuous charts can share one path per series and one focus marker.
   const compactBars=bar&&periodCursor&&periods.length*shown.length>1000;
   const cursorPoints=compactLine||compactBars?[]:null;
-  const seriesLabels=new Map(shown.map(name=>[name,options.label?options.label(name):name]));
   const periodLabels=periods.map(displayPeriod);
   const coincidentTooltips=bar||compactLine?null:periods.map((_,i)=>{
     const points=data[i];
@@ -3735,7 +3734,7 @@ function drawChart(periods,orgs,metric,root,options={}) {
       const point=points.get(name),value=point?point[metric]:0;
       if(value===null||value===undefined||Number.isNaN(value))continue;
       if(!byValue.has(value))byValue.set(value,[]);
-      byValue.get(value).push(seriesLabels.get(name));
+      byValue.get(value).push(options.label?options.label(name):name);
     }
     for(const [value,labels] of byValue)
       byValue.set(value,labels.join(', ')+' · '+periodLabels[i]+': '+fmtNumber(value,metric));
@@ -3773,7 +3772,7 @@ function drawChart(periods,orgs,metric,root,options={}) {
         numberMarks.push(departmentNumber(number,x,Math.max(12,y-7)));number=null;
       }
       if(!mark)return;
-      const label=bar?seriesLabels.get(name):'';
+      const label=bar?(options.label?options.label(name):name):'';
       mark.dataset.chartTooltip=coincidentTooltips?.[i].get(value)
         ?? (label??'')+' · '+periodLabels[i]+': '+fmtNumber(value,metric);
       mark.setAttribute('tabindex','0');mark.setAttribute('aria-label',mark.dataset.chartTooltip);mark.setAttribute('aria-describedby','chartTooltip');svg.append(mark);
@@ -3785,12 +3784,12 @@ function drawChart(periods,orgs,metric,root,options={}) {
     left,step,top,bottom:height-bottom,periodCount:periods.length,points:cursorPoints,bars:compactBars,seriesColor,
     labelAt:index=>periodLabels[index],
     noticeAt:index=>pointNotices[index],
-    rowsAt:index=>shown.map(name=>({label:seriesLabels.get(name),
+    rowsAt:index=>shown.map(name=>({label:options.label?options.label(name):name,
       value:fmtNumber(data[index]?.get(name)?.[metric],metric),color:seriesColor(name)})),
     describe:point=>{
-      if(compactBars)return seriesLabels.get(point.name)+' · '+periodLabels[point.index]+': '+fmtNumber(point.value,metric);
+      if(compactBars)return (options.label?options.label(point.name):point.name)+' · '+periodLabels[point.index]+': '+fmtNumber(point.value,metric);
       const labels=shown.filter(name=>data[point.index]?.get(name)?.[metric]===point.value)
-        .map(name=>seriesLabels.get(name));
+        .map(name=>options.label?options.label(name):name);
       return labels.join(', ')+' · '+periodLabels[point.index]+': '+fmtNumber(point.value,metric);
     }
   });
@@ -3798,7 +3797,7 @@ function drawChart(periods,orgs,metric,root,options={}) {
   drawChartPeriodLabels(svg,periods,px,step,height-49,options.periodLabels);
   const legend=elem('div',null,'chart-legend');
   shown.forEach(name=>{
-    const label=seriesLabels.get(name);
+    const label=options.label?options.label(name):name;
     const tag=elem('span',seriesNumbers?seriesNumbers.get(name)+' · '+label:label);
     tag.title=label;tag.style.setProperty('--series',seriesColor(name));legend.append(tag);
   });root.append(legend);
