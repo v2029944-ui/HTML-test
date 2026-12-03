@@ -42,7 +42,7 @@ const baseRange=s=>range(s.displayBaseFrom||s.baseFrom,s.displayBaseTo||s.baseTo
 const textError=e=>window.analizUserError?window.analizUserError(e):(e?.message||String(e));
 const usable=s=>s&&Number.isSafeInteger(s.revision)&&Array.isArray(s.organizations)&&s.organizations.length>0;
 function resultDialog(title,anchor){const body=window.referenceDesktop.dialog(title,anchor);modalHeading=body.firstElementChild;return body;}
-function notify(message){if(window.unifiedUI?.notice)window.unifiedUI.notice(message,true);else if(window.referenceDesktop?.notice)window.referenceDesktop.notice(message,true);else $('#s2 .table-empty')?.replaceChildren(el('p',message));}
+function notify(message){if(window.unifiedUI?.notice)window.unifiedUI.notice(message,true);else if(window.referenceDesktop?.notice)window.referenceDesktop.notice(message,true);else $('#referenceChangesMessage')?.replaceChildren(el('p',message));}
 function updatePrintButtons(id){
  const root=$(id),summary=id==='#s1';
  const busy=root?.getAttribute('aria-busy')==='true'||(summary&&selectedSummaryAbort!==null);
@@ -52,6 +52,7 @@ function setBusy(id,busy){
  const root=$(id);root?.setAttribute('aria-busy',String(busy));
  const selectors=id==='#s1'?'.metrics-grid,.quality-notice,.data-card,.insight-card':'.kpi,.leaders,.table-viewport,.pager-footer,.match-note,.quality-notice,[data-export-changes]';
  for(const node of root?.querySelectorAll(selectors)||[])node.inert=busy;
+ if(id==='#s2')$('#referenceChangesRetry').setAttribute('aria-disabled',String(busy));
  updatePrintButtons(id);
 }
 function captions(s,roots=['#s1','#s2']){
@@ -307,7 +308,20 @@ function summaryRequest(s){
  return {revision:s.revision,reportType:s.type,from:s.from,to:s.to,baseFrom:s.baseFrom,baseTo:s.baseTo,organizations:s.organizations.slice(),metric:s.metric,percent:0,minCount:0,minAmount:0,kind:'all',search:'',sort:'name',page:0};
 }
 function request(s){return {...summaryRequest(s),percent,minCount,minAmount,kind,search:$('#s2 input[placeholder]')?.value.trim()||'',sort:$('#s2 [data-sort]')?.value||'delta',page};}
-function changesLoading(message){writeTable($('#s2 .changes-table'),['Работа','Подразделение','Было','Стало','Изменение','Изменение, %'],[]);$('#s2 .table-empty').hidden=false;$('#s2 .table-empty').replaceChildren(el('p',message));$('#s2 .pager-footer').replaceChildren();$('#s2 [data-export-changes]').disabled=true;}
+function announceChanges(message){
+ const status=$('#referenceChangesStatus');
+ if(screen==='s2'&&status.textContent!==message)status.textContent=message;
+}
+function setChangesSearchError(invalid){
+ const search=$('#s2 input[placeholder]');
+ if(invalid){
+  search.setAttribute('aria-invalid','true');
+  search.setAttribute('aria-describedby','referenceChangesMessage');
+ }else{
+  search.removeAttribute('aria-invalid');
+  search.removeAttribute('aria-describedby');
+ }
+}
 function renderCounts(counts){
  for(const [i,key] of ['up','down','new','gone'].entries()){
   const card=all('#s2 .kpi')[i];if(!card)continue;
@@ -325,12 +339,18 @@ function renderCounts(counts){
  }
 }
 let changesAbort=null;
-function clearChanges(s,message){
+function clearChanges(s,message,{retry=false}={}){
  shownChangesRevision=null;changeData=null;changeRequest=null;
  renderCounts(null);renderChangeLeader(null,s?.metric||'amount','Данные недоступны');changeLabels(s);
  const excluded=$('#s2 .excluded-orgs');if(excluded){excluded.textContent='';excluded.hidden=true;}
  $('#s2 .match-note').hidden=true;$('#s2 .quality-notice').hidden=true;
- window.sqlRowScroll?.reset($('#s2 .table-viewport'));changesLoading(message);
+ window.sqlRowScroll?.reset($('#s2 .table-viewport'));
+ writeTable($('#s2 .changes-table'),['Работа','Подразделение','Было','Стало','Изменение','Изменение, %'],[]);
+ $('#s2 .table-empty').hidden=false;
+ $('#referenceChangesMessage').replaceChildren(el('p',message));
+ $('#referenceChangesRetry').hidden=!retry;
+ $('#s2 .pager-footer').replaceChildren();$('#s2 [data-export-changes]').disabled=true;
+ setChangesSearchError(false);announceChanges(message);
 }
 function renderChangeLeader(leader,metric,empty='Нет сопоставимых данных'){
  const banner=$('#s2 .leaders');
@@ -352,17 +372,16 @@ function pageControls(total,captured,count){
  root.dataset.sqlScrollHost='reference-changes';
  window.sqlRowScroll.attach(root,{index:captured.page,size:CHANGES_PAGE_SIZE,total,count,footer,label:'Страницы анализа изменений',go:i=>{if(changeRequest!==captured)return false;page=i;return refreshChanges();}});
 }
-async function refreshChanges(debounceSearch=false){
+async function refreshChanges({debounceSearch=false,retrying=false}={}){
  if(scopeBlocked)return;
  printAbort?.abort();changesAbort?.abort();clearTimeout(searchTimer);
  const active=document.activeElement;
  const focusAnchor=active?.closest?.('#s2 .kpi, #s2 .pager-footer button');
  const s=scope,ticket=++changesTicket,mine=generation;changeData=null;changeRequest=null;setBusy('#s2',true);
- if(!usable(s)||shownChangesRevision!==s.revision){
-  clearChanges(s,'Загрузка изменений…');
- }
  const current=()=>scope===s&&mine===generation&&ticket===changesTicket;
  if(!usable(s)){clearChanges(null,'Выберите периоды и подразделения.');setBusy('#s2',false);return;}
+ if(shownChangesRevision!==s.revision)clearChanges(s,'Загрузка изменений…',{retry:retrying});
+ else announceChanges('Загрузка изменений…');
  const captured=request(s),control=new AbortController();changesAbort=control;
  if(debounceSearch){
   searchTimer=setTimeout(()=>loadChanges(s,captured,current,focusAnchor,control),150);
@@ -372,14 +391,29 @@ async function refreshChanges(debounceSearch=false){
 }
 async function loadChanges(s,captured,current,focusAnchor,control){
  try{
-  if(new TextEncoder().encode(captured.search).length>512)throw Error('Сократите поисковый запрос до 512 байт UTF-8.');
+  if(new TextEncoder().encode(captured.search).length>512){
+   clearChanges(s,'Сократите поисковый запрос до 512 байт UTF-8.');
+   setChangesSearchError(true);
+   return;
+  }
   const result=await api.referenceChanges(captured,control.signal);if(!current())return;
   if(!Array.isArray(result?.rows)||result.rows.length>CHANGES_PAGE_SIZE||!Number.isSafeInteger(result.total)||result.total<0||!Number.isSafeInteger(result.searched)||!Number.isSafeInteger(result.significant)||result.significant<0||result.searched<result.significant||result.searched<result.total||!Array.isArray(result.comparable)||!Object.keys(categories).every(key=>Number.isSafeInteger(result.counts?.[key])&&result.counts[key]>=0))throw Error('Некорректная страница SQL-изменений.');
   captions(s,['#s2']);shownChangesRevision=s.revision;changeData=result;changeRequest=captured;renderCounts(result.comparable.length || result.leader || Object.values(result.counts).some(n=>n>0) ? result.counts : null);renderChangeLeader(result.leader,s.metric);notice('#s2',s,result.comparable,summaryData?.result.summary);
   changeLabels(s);
   const changes=result.rows.map(row=>displayedChange(row.delta,s.metric));
   const rows=result.rows.map((row,i)=>[workLabel(row.name),row.org,fmt(row.before,s.metric),fmt(row.after,s.metric),changes[i].value,pct(row.percent)]);writeTable($('#s2 .changes-table'),['Работа','Подразделение','Было','Стало','Изменение','Изменение, %'],rows);for(const [i,tr]of all('#s2 .changes-table tbody tr').entries()){const row=result.rows[i],direction=changes[i].direction;tr.children[4].className='num '+direction;tr.children[5].className='num '+direction;const mobile=el('td',null,'mobile-position'),heading=el('div',null,'position-heading'),metric=el('div',null,'position-metric');mobile.setAttribute('colspan','6');heading.append(el('strong',workLabel(row.name)),el('span',row.org));metric.append(el('span',titles[s.metric]),el('strong',changes[i].value+' · '+pct(row.percent),direction),el('span','Было '+fmt(row.before,s.metric)+' → стало '+fmt(row.after,s.metric),'position-history'));mobile.append(heading,metric);tr.append(mobile);}
-  const empty=$('#s2 .table-empty');empty.hidden=Boolean(rows.length);empty.replaceChildren();if(!rows.length){const filtered=captured.search||!['significant','all'].includes(kind),noPositions=!filtered&&!result.comparable.length&&!result.searched;empty.append(el('strong',noPositions?'Нет сопоставимых позиций':filtered?'Совпадений нет':kind==='significant'?'Значимых изменений нет':'Нет выполненных работ'),el('p',noPositions?'Проверьте отчёты за оба периода и выбранные подразделения. Пропуски не считаются нулём.':'Измените запрос, категорию или чувствительность.'));if(filtered)empty.append(button('Сбросить поиск и категорию',()=>{$('#s2 input[placeholder]').value='';kind='significant';page=0;return refreshChanges();}));}
+  const retry=$('#referenceChangesRetry');
+  if(document.activeElement===retry)$('#s2 .changes-heading h2')?.focus();
+  retry.hidden=true;
+  $('#s2 .table-empty').hidden=Boolean(rows.length);
+  const empty=$('#referenceChangesMessage');empty.replaceChildren();
+  if(!rows.length){
+   const filtered=captured.search||!['significant','all'].includes(kind),noPositions=!filtered&&!result.comparable.length&&!result.searched;
+   const title=noPositions?'Нет сопоставимых позиций':filtered?'Совпадений нет':kind==='significant'?'Значимых изменений нет':'Нет выполненных работ';
+   empty.append(el('strong',title),el('p',noPositions?'Проверьте отчёты за оба периода и выбранные подразделения. Пропуски не считаются нулём.':'Измените запрос, категорию или чувствительность.'));
+   if(filtered)empty.append(button('Сбросить поиск и категорию',()=>{$('#s2 input[placeholder]').value='';kind='significant';page=0;return refreshChanges();}));
+   announceChanges(title);
+  }else announceChanges('Изменения загружены. Строк на странице: '+rows.length.toLocaleString('ru-RU')+'.');
   const note=$('#s2 .match-note');note.hidden=false;
   let caption=kind==='all'?'Все позиции · '+result.searched.toLocaleString('ru-RU'):kind==='significant'?'Значимые позиции · '+result.significant.toLocaleString('ru-RU'):
    kind==='up'||kind==='down'?categories[kind]+': '+result.total.toLocaleString('ru-RU')+' из '+result.significant.toLocaleString('ru-RU')+' позиций со значимыми изменениями':'Фильтр · '+categories[kind];
@@ -389,7 +423,7 @@ async function loadChanges(s,captured,current,focusAnchor,control){
   }
   note.replaceChildren(el('span',caption));if(kind!=='significant')note.append(button('Только значимые',()=>{kind='significant';page=0;return refreshChanges();}));if(kind!=='all'&&result.searched>result.total)note.append(button('Показать все '+result.searched,()=>{kind='all';page=0;return refreshChanges();}));
   pageControls(result.total,captured,result.rows.length);$('#s2 [data-export-changes]').disabled=result.total===0;
- }catch(error){if(current()){captions(s,['#s2']);clearChanges(s,'Не удалось рассчитать изменения: '+textError(error));}}
+ }catch(error){if(current()){captions(s,['#s2']);clearChanges(s,'Не удалось рассчитать изменения: '+textError(error),{retry:true});}}
  finally{
   if(changesAbort===control)changesAbort=null;
   if(current()){
@@ -525,7 +559,9 @@ function init(){if(initialized)return;initialized=true;
  for(const control of all('#s2 [data-change-direction]'))control.addEventListener('click',()=>{
   kind=control.dataset.changeDirection;page=0;return refreshChanges();
  });
- $('#s2 input[placeholder]')?.addEventListener('input',()=>{page=0;refreshChanges(true);});$('#s2 [data-sort]')?.addEventListener('change',()=>{page=0;return refreshChanges();});
+ const retry=$('#referenceChangesRetry');
+ retry.addEventListener('click',()=>{if(!retry.hidden&&retry.getAttribute('aria-disabled')!=='true')return refreshChanges({retrying:true});});
+ $('#s2 input[placeholder]')?.addEventListener('input',()=>{page=0;refreshChanges({debounceSearch:true});});$('#s2 [data-sort]')?.addEventListener('change',()=>{page=0;return refreshChanges();});
  $('#s2 .filter-threshold')?.addEventListener('click',e=>sensitivity(e.target));$('#s2 [data-export-changes]')?.addEventListener('click',e=>exportChanges(e.target));
  for(const n of all('#s2 button'))if(n.textContent==='Как читать результаты?')n.addEventListener('click',()=>{const root=resultDialog('Как читать результаты?',n);root.append(el('p','Сравниваются одинаковые подразделения с пригодными отчётами за оба выбранных интервала. Одна позиция — работа в одном подразделении. Пропуски не считаются нулём. Замечание импорта само по себе не исключает отчёт; проверьте его источник.'),el('p','Карточки категорий фильтруют таблицу. Поиск и сортировка действуют на таблицу; карточки и крупнейшее изменение относятся ко всей сопоставимой выборке. Процент при нулевой базе не рассчитывается.'));});
  changeLabels(null);sensitivityCaption();captions(null);summaryCards(null,{summary:{}},0,0);clearChanges(null,'Выберите периоды и подразделения.');
@@ -582,7 +618,7 @@ function setScreen(id){
   }
  }
  screen=id==='s2'?'s2':'s1';$('#s1').hidden=screen!=='s1';$('#s2').hidden=screen!=='s2';
- if(screen!=='s2')return Promise.resolve();
+ if(screen!=='s2'){$('#referenceChangesStatus').textContent='';return Promise.resolve();}
  if(reopening&&usable(scope)&&changeRequest&&JSON.stringify(changeRequest)===JSON.stringify(request(scope)))return Promise.resolve();
  return refreshChanges();
 }
