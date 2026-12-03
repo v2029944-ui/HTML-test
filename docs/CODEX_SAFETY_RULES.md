@@ -50,7 +50,7 @@
 
 В `Settings → Rules → Rulesets` создайте правило для ветки **`main`**: Require pull request, Block force pushes, Block deletions. Рекомендуется Require status checks (`check-sensitive-files`, после включения workflow `PR safety`), при наличии review-процесса — Require conversation resolution.
 
-**Важно:** текущий Windows workflow запускается на pull_request только при изменениях `tauri/**`, `index.html`, `tests/**` и собственного YAML. Его нельзя делать универсально обязательным для docs-only PR без изменения триггеров: проверка иначе зависнет в Pending. Но для Tauri-кода полный Windows `verify-and-build` обязателен по процессу перед merge.
+**Важно:** Windows workflow запускается на pull_request при изменениях `tauri/**`, `index.html`, `tests/**` и собственного YAML. Фильтр исключает README, документацию крейтов и `.gitignore` в `tauri/`. Его нельзя делать универсально обязательным для docs-only PR без изменения триггеров: проверка иначе зависнет в Pending. Но для Tauri-кода полный Windows `verify-and-build` обязателен по процессу перед merge.
 
 Если репозиторием управляет один человек, **не задавайте обязательное независимое одобрение** без второго reviewer: автор не сможет одобрить собственный PR. Для команды можно включить минимум 1 approval и dismiss stale approvals. Не выдавать агентам обход ограничений.
 
