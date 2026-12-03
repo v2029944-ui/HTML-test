@@ -5,13 +5,14 @@
         <h3>Личная база</h3>
         <p id="personalDatabaseSelection" class="database-selection"></p>
         <p>Отчёты доступны только на этом компьютере.</p>
-        <p id="personalDatabasePath" hidden></p>
+        <button id="personalDatabasePath" class="database-path" type="button" title="Открыть папку личной базы в Проводнике" hidden></button>
         <button id="sharedWorkspaceDisconnect" type="button" class="button secondary" hidden>Перейти в личную базу</button>
       </section>
       <section class="database-source" id="sharedDatabaseCard">
         <h3>Общая база</h3>
         <p id="sharedDatabaseSelection" class="database-selection"></p>
         <p id="sharedWorkspaceStatus" role="status" aria-live="polite">Проверка подключения…</p>
+        <button id="sharedDatabasePath" class="database-path" type="button" title="Открыть папку общей базы в Проводнике" hidden></button>
         <p class="database-connect-help">Выберите одну сетевую папку на рабочих компьютерах. Отчёты появятся у коллег после синхронизации.</p>
         <div class="actions">
           <button type="button" class="button secondary" id="sharedWorkspaceConnect">Подключить общую папку</button>

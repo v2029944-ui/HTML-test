@@ -361,6 +361,21 @@ impl Runtime {
         let state = self.state.read().map_err(err)?;
         Ok(Self::snapshot(&state))
     }
+    pub fn database_folder(&self, shared: bool, workspace_token: Option<&str>) -> Result<PathBuf, String> {
+        let folder = {
+            let state = self.state.read().map_err(err)?;
+            if shared {
+                Self::checked_workspace(&state, workspace_token)?;
+                state.selection.folder.clone().ok_or("Общая папка не подключена.")?
+            } else {
+                state.personal.root().to_path_buf()
+            }
+        };
+        if !folder.is_dir() {
+            return Err("Папка базы недоступна. Проверьте подключение и права доступа.".into());
+        }
+        Ok(folder)
+    }
     /// Only the native OS folder picker grants paths; peers and JS paths cannot.
     pub fn grant(&self, folder: PathBuf) -> Result<(), String> {
         let folder = fs::canonicalize(folder).map_err(err)?;

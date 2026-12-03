@@ -21,11 +21,15 @@
 #refNative #databases .database-source p.database-selection {color:var(--accent);font-weight:500}
 #refNative #databases .database-selection:empty,
 #refNative #databases #sharedDatabaseCard[data-selected=true] .database-connect-help {display:none}
-#refNative #databases .database-source :is(.database-connect-help,#personalDatabasePath) {font-size:14px}
-#refNative #databases #personalDatabasePath {width:100%;padding:0;overflow-wrap:anywhere}
-#refNative #databases #personalDatabasePath::before {content:'Файл базы · '}
+#refNative #databases .database-source .database-connect-help {font-size:14px}
+#refNative #databases .database-source .database-path {
+ align-self:flex-start;max-inline-size:100%;padding:0;border:0;background:none;
+ color:var(--accent);font-size:14px;line-height:1.45;text-align:start;
+ text-decoration:underline;overflow-wrap:anywhere;
+}
+#refNative #databases .database-path:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
 #refNative #databases #personalDatabaseCard[data-selected=true] #personalDatabasePath,
-#refNative #databases .database-source > :is(button,.actions) {margin-top:auto}
+#refNative #databases .database-source > :is(button:not(.database-path),.actions) {margin-top:auto}
 #refNative #databases #personalDatabaseCard[data-selected=true] #personalDatabasePath {margin-bottom:8px}
 #refNative #databases .database-switch-note {margin-top:20px;font-size:14px;line-height:1.45}
 @media (min-width:741px) {

@@ -922,6 +922,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             set_window_caption,
             shared_workspace_status,
+            native_shared_runtime::open_database_folder,
             shared_workspace_choose_folder,
             shared_workspace_connect,
             shared_workspace_sync,

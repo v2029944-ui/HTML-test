@@ -20,6 +20,29 @@ fn read(runtime: &Runtime, token: &str) -> serde_json::Value {
 }
 
 #[test]
+fn database_folders_resolve_the_personal_location_and_selected_share() {
+    let (_root, runtime) = runtime_fixture();
+    let personal = runtime.status().unwrap();
+    let personal_file = PathBuf::from(personal.personal_database_path);
+    let personal_folder = personal_file.parent().unwrap();
+    assert_eq!(runtime.database_folder(false, None).unwrap(), personal_folder);
+    assert!(runtime.database_folder(true, Some(&personal.workspace_token)).is_err());
+
+    let network = tempfile::tempdir().unwrap();
+    let folder = network.path().join("team");
+    fs::create_dir(&folder).unwrap();
+    let shared = connect(&runtime, &folder);
+    let token = Some(shared.workspace_token.as_str());
+    assert_eq!(runtime.database_folder(false, None).unwrap(), personal_folder);
+    assert_eq!(runtime.database_folder(true, token).unwrap(), folder.canonicalize().unwrap());
+    assert!(runtime.database_folder(true, Some(&personal.workspace_token)).is_err());
+
+    fs::rename(&folder, network.path().join("offline")).unwrap();
+    fs::write(&folder, b"not a directory").unwrap();
+    assert!(runtime.database_folder(true, token).is_err());
+}
+
+#[test]
 fn background_excel_poll_uses_the_local_configuration_without_an_exclusive_lock() {
     let (_root, runtime) = runtime_fixture();
     let network = tempfile::tempdir().unwrap();
