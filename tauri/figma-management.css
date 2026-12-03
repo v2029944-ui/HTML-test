@@ -39,6 +39,8 @@
 #refRoot #toolsPage #refNative :is(#chartPanel,#upload,#storage) :is(
   .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons
 ) :is(button[aria-pressed=true],input:checked + span) {color:var(--accent);background:var(--selected)}
+#refRoot #toolsPage #refNative #chartPanel #chartPeriodGroupingLabel:not(:disabled) button[value=""],
+#refRoot #toolsPage #refNative #chartPanel #chartPeriodGroupingLabel:disabled button:not([value=""]) {display:none}
 #refRoot #toolsPage #refNative #chartPanel #chartPeriodGroupingLabel:disabled button[aria-pressed=true] {
   opacity:1;color:var(--muted);background:transparent;
 }

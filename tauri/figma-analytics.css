@@ -147,9 +147,6 @@
 #refRoot #toolsPage :is(#refComparisonModes,.pattern-window .button-row) button[aria-pressed=true] {
   color:var(--accent);background:var(--selected);
 }
-#refRoot #toolsPage #chartPanel #chartPeriodGroupingLabel:not(:disabled) button[value=""],
-#refRoot #toolsPage #chartPanel #chartPeriodGroupingLabel:disabled button:not([value=""]) {display:none}
-#refRoot #toolsPage #chartPeriodGroupingLabel:disabled button[aria-pressed=true] {opacity:1;color:var(--muted);background:transparent}
 #refNative[data-panel] .detail-workspace :is(.detail-local-note,.detail-footnote,.detail-empty p,.detail-settings > p) {font-weight:400}
 #refNative[data-panel] #regularityPanel .extended-filters {grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));align-items:end}
 #refNative[data-panel] #regularityPanel[data-empty=database] .detail-empty h3,
