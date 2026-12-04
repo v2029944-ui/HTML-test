@@ -208,7 +208,7 @@ async function load(snapshot,signal){
  return {snapshot,points,summaries};
 }
 
-let controls,host,result,notice,output,toggle,settings,chart,table,trigger,retry,scopeLabel;
+let controls,host,result,notice,output,toggle,settings,chart,table,pointRows,trigger,retry,scopeLabel;
 let kind,composition,metric,step,run=null;
 const button=(text,action)=>{
  const node=UI.el('button',text,'button secondary');
@@ -227,8 +227,8 @@ function clear(){
  if(!output)return;
  host.setAttribute('aria-busy','false');
  const focused=output.contains(document.activeElement);
- window.sqlRowScroll?.reset(table);
- chart.replaceChildren();table.replaceChildren();result.replaceChildren();
+ window.sqlRowScroll?.reset(pointRows);
+ chart.replaceChildren();pointRows.replaceChildren();result.replaceChildren();
  scopeLabel.textContent='';notice.textContent='';retry.hidden=true;
  output.hidden=true;
  if(focused)toggle.focus();
@@ -268,6 +268,7 @@ function mount(parent,settingsHost,onChange){
  output=UI.el('div');output.hidden=true;
  result=UI.el('section',null,'period-dynamics-totals');
  chart=UI.el('div',null,'metric-plot');table=UI.el('div');
+ pointRows=UI.el('div');table.append(pointRows);
  const graphButton=button('Линии',()=>show(false)),tableButton=button('Таблица точек',()=>show(true));
  const views=UI.el('div',null,'segmented period-dynamics-switch');views.setAttribute('role','group');views.setAttribute('aria-label','Отображение динамики');
  views.append(graphButton,tableButton);
@@ -335,10 +336,10 @@ function render(model,current){
  const renderPage=index=>{
   if(!current())return false;
   const rows=raw.slice(index*pageSize,(index+1)*pageSize).map(formatPoint);
-  table.replaceChildren();
-  UI.table(table,metric,caption,pointHeaders,rows,{title:'Точки динамики периодов',totalRow:false});
-  UI.addTablePrint(table,'Точки динамики периодов',caption,pointHeaders,rows,current,{label:'Печать страницы'});
-  if(raw.length>pageSize)window.sqlRowScroll.attach(table,{index,size:pageSize,total:raw.length,count:rows.length,
+  pointRows.replaceChildren();
+  UI.table(pointRows,metric,caption,pointHeaders,rows,{title:'Точки динамики периодов',totalRow:false});
+  UI.addTablePrint(pointRows,'Точки динамики периодов',caption,pointHeaders,rows,current,{label:'Печать страницы'});
+  if(raw.length>pageSize)window.sqlRowScroll.attach(pointRows,{index,size:pageSize,total:raw.length,count:rows.length,
    label:'Точки динамики периодов',direct:true,go:renderPage});
   return true;
  };

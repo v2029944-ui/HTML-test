@@ -1481,7 +1481,13 @@ def check_period_dynamics(page):
     expect(legend).to_have_count(2*len(previous['organizations']),timeout=90_000)
     for organization in previous['organizations']:
         expect(legend.filter(has_text=organization)).to_have_count(2)
+    pager=view.get_by_role('navigation',name='Точки динамики периодов',include_hidden=True)
+    expect(pager).to_have_count(1)
+    expect(pager).to_be_hidden()
     view.screenshot(path=str(ROOT/'tauri/test-artifacts/windows-sql-period-dynamics.png'))
+    view.get_by_role('button',name='Таблица точек').click()
+    expect(pager).to_be_visible()
+    view.get_by_role('button',name='Линии',exact=True).click()
     comparison.get_by_role('button',name='Итоги',exact=True).click()
     expect(view).to_be_hidden()
     page.evaluate("""saved=>referenceFilters.setWorks(saved.allNames,

@@ -149,6 +149,39 @@ class PeriodDynamics(unittest.TestCase):
         expect(self.panel.get_by_label('Линии', exact=True)).to_have_value('organizations')
         expect(self.panel.get_by_label('Состав показателя')).to_have_value('selected')
 
+    def test_long_range_keeps_work_pairs_and_only_shows_point_pager_for_the_table(self):
+        self.view.click()
+        self.page.evaluate("""() => {
+            fixture.names.push({key:'work:d',name:'Дельта',kind:'work'});
+            unifiedUI.publishScope(fixture.scope(unifiedUI.revision,'2024-01-01','2024-12-31'));
+        }""")
+        series_pager = self.dynamic.get_by_role('navigation', name='Серии графика')
+        expect(series_pager).to_contain_text('1–8 из 10')
+        series_pager.get_by_role('button', name='Следующая страница').click()
+        legend = self.dynamic.locator('.chart-legend [data-period-role]')
+        expect(legend).to_have_count(2)
+        for role in ['Базовый', 'Анализируемый']:
+            expect(legend.filter(has_text=role)).to_contain_text('Дельта')
+        plot = self.dynamic.locator('.chart-plot-scroll')
+        plot.focus()
+        plot.press('End')
+        tip = self.dynamic.locator('.chart-period-tooltip')
+        for text in ['День 366', '31.12.2024', 'Вне интервала']:
+            expect(tip).to_contain_text(text)
+        self.page.keyboard.press('Escape')
+        pager = self.dynamic.get_by_role('navigation', name='Точки динамики периодов', include_hidden=True)
+        expect(pager).to_have_count(1)
+        expect(pager).to_be_hidden()
+        self.dynamic.get_by_role('button', name='Таблица точек').click()
+        expect(pager).to_contain_text('1–50')
+        pager.get_by_role('button', name='Следующая страница').click()
+        expect(pager).to_contain_text('51–100')
+        expect(self.dynamic.get_by_role('row').filter(has_text='День 11').filter(has_text='Альфа')).to_be_visible()
+        self.dynamic.get_by_role('button', name='Линии', exact=True).click()
+        expect(pager).to_be_hidden()
+        self.dynamic.get_by_role('button', name='Таблица точек').click()
+        expect(pager).to_contain_text('51–100')
+
     def test_draft_filters_and_local_baseline_preserve_applied_comparison(self):
         self.view.click()
         expect(self.dynamic.locator('.chart-legend [data-period-role]')).to_have_count(8)
