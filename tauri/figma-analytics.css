@@ -491,6 +491,7 @@
 #refNative #comparison .period-dynamics-settings {
  display:flex;flex-wrap:wrap;gap:var(--figma-gap-sm);align-items:end;flex:1 1 100%;min-width:0
 }
+#refNative #comparison .period-dynamics-settings > .analysis-choice-field {max-width:100%}
 #refNative #comparison :is(.period-dynamics-settings,.period-dynamics-switch,.period-dynamics)[hidden] {display:none}
 #refNative #comparison .period-dynamics-choice {
  border:0;padding:0;margin:0;min-width:0;max-width:100%;flex:0 1 auto

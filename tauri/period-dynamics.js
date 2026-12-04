@@ -214,11 +214,33 @@ const button=(text,action)=>{
  const node=UI.el('button',text);
  node.type='button';node.addEventListener('click',action);return node;
 };
-function choice(label,items){
+function selectChoice(label,items){
  const group=UI.el('fieldset',null,'period-dynamics-choice'),select=UI.el('select',null,'sel');
  select.setAttribute('aria-label',label);
  for(const [key,text] of items){const option=UI.el('option',text);option.value=key;select.append(option);}
- group.append(UI.el('legend',label),select);return {group,select};
+ select.addEventListener('change',()=>trigger());
+ group.append(UI.el('legend',label),select);
+ return {group,get value(){return select.value;}};
+}
+function buttonChoice(label,items,initial){
+ const group=UI.el('div',null,'analysis-choice-field'),choices=UI.el('div',null,'segmented analysis-choice-bar');
+ choices.setAttribute('role','group');choices.setAttribute('aria-label',label);
+ const [selected]=items.find(([key])=>key===initial)??items[0];
+ let activeButton;
+ for(const [key,text] of items){
+  const option=button(text,()=>{
+   if(activeButton===option)return;
+   activeButton.setAttribute('aria-pressed','false');
+   activeButton=option;activeButton.setAttribute('aria-pressed','true');
+   trigger();
+  });
+  option.value=key;
+  option.setAttribute('aria-pressed',String(key===selected));
+  if(key===selected)activeButton=option;
+  choices.append(option);
+ }
+ group.append(UI.el('span',label,'analysis-choice-caption'),choices);
+ return {group,get value(){return activeButton.value;}};
 }
 function active(){return Boolean(toggle&&toggle.getAttribute('aria-pressed')==='true'&&
  window.referenceDetail?.active==='comparison'&&UI.$('comparisonMode').value==='periods');}
@@ -239,7 +261,7 @@ function update(scope){
  settings.hidden=!active();host.hidden=!active();
  if(!active()||!scope){clear();return;}
  step.group.hidden=scope.source!=='daily';
- composition.group.hidden=kind.select.value!=='organizations';
+ composition.group.hidden=kind.value!=='organizations';
 }
 function mount(parent,settingsHost,onChange){
  trigger=onChange;
@@ -254,14 +276,12 @@ function mount(parent,settingsHost,onChange){
  }
  totalsButton.setAttribute('aria-pressed','true');toggle.setAttribute('aria-pressed','false');
  controls.append(totalsButton,toggle);settingsHost.append(controls);
- kind=choice('Линии',[['works','Работы и группы'],['organizations','Подразделения']]);
- composition=choice('Состав показателя',[['all','Все работы'],['selected','Отмеченные работы и группы']]);
- metric=choice('Показатель динамики',Object.entries(A.titles));
- metric.select.value=UI.scope?.metric||'amount';
- step=choice('Шаг динамики',[['day','День'],['week','Неделя'],['month','Месяц']]);
+ kind=buttonChoice('Линии',[['works','Работы и группы'],['organizations','Подразделения']]);
+ composition=selectChoice('Состав показателя',[['all','Все работы'],['selected','Отмеченные работы и группы']]);
+ metric=buttonChoice('Показатель динамики',Object.entries(A.titles),UI.scope?.metric);
+ step=buttonChoice('Шаг динамики',[['day','День'],['week','Неделя'],['month','Месяц']]);
  settings=UI.el('div',null,'period-dynamics-settings');settings.hidden=true;
  settings.append(kind.group,composition.group,metric.group,step.group);
- for(const field of [kind,composition,metric,step])field.select.addEventListener('change',()=>trigger());
  controls.after(settings);
  host=UI.el('section',null,'period-dynamics');host.hidden=true;
  scopeLabel=UI.el('p',null,'muted');
@@ -366,8 +386,8 @@ async function refresh(scope,ranges){
  notice.textContent='Загружаем оба интервала…';
  host.setAttribute('aria-busy','true');
  try{
-  const snapshot=capture(scope,ranges,{kind:kind.select.value,composition:composition.select.value,
-   metric:metric.select.value,step:step.select.value});
+  const snapshot=capture(scope,ranges,{kind:kind.value,composition:composition.value,
+   metric:metric.value,step:step.value});
   const dates=Object.entries(snapshot.ranges).map(([role,range])=>{
    const end=range.grid.at(-1).end,days=duration(range.from,end);
    return {days,text:roles[role]+' период '+rangeLabel(range.from,end)+' ('+days+' дн.)'};
