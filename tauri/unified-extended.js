@@ -616,7 +616,7 @@ async function patterns(mode,index=0,paging=false){
    else if(($('regularityUseBaseline')?.checked??true)&&scope.baseFrom&&scope.baseTo)opts.baseline={from:scope.baseFrom,to:scope.baseTo};
   }
   const req=request(s,{method:'range',percent:mode==='usual'?number('usualPercent'):0,min_count:0,min_amount:0});
-  const page=await api.unifiedPatternPageAtPage(req,mode,windowSize,opts,index);if(!task.valid())return;clear(name+'Results','',false);clear(name+'Coverage','',false);
+  const page=await api.unifiedPatternPageAtPage(req,mode,windowSize,opts,index,task.signal);if(!task.valid())return;clear(name+'Results','',false);clear(name+'Coverage','',false);
   const coverage=$(name+'Coverage');
   if(s.excludedGroupKeys?.length)coverage.append(UI.el('p',excludedWorksLabel+'.','muted small'));
   const baselineCaption=opts.baseline?caption({...s,...opts.baseline}):sampleCaption(page.baseline_from,page.baseline_to,s.displayType);

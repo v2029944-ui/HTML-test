@@ -1,5 +1,26 @@
 use super::*;
 use tempfile::tempdir;
+
+#[test]
+fn cancelled_pattern_read_leaves_the_next_page_usable() {
+    let (_dir, store, revision, _) = fixture();
+    let q = query();
+    let options = UnifiedPatternOptions {
+        range_window: false, baseline: None, search: String::new(), status: "all".into(),
+    };
+    let cancelled = AnalysisReadControl::default();
+    cancelled.cancel();
+    let read = |control: &AnalysisReadControl| {
+        store.with_analysis_work_selection(revision, "day", &["A".into()], &[], &[], |analysis, scope| {
+            analysis.with_read_control(Some(control))
+                .unified_pattern_page_at_page(revision, scope, &q, None, "regularity", 4, &options, 1)
+        })
+    };
+    assert!(matches!(read(&cancelled), Err(message) if message == AnalysisReadError::Cancelled.to_string()));
+    let page = read(&AnalysisReadControl::default()).unwrap();
+    assert_eq!(page.total_rows, 75);
+    assert_eq!(page.rows.len(), 25);
+}
 fn fixture() -> (tempfile::TempDir, Storage, i64, AnalysisScope) {
     fixture_with_works(75)
 }

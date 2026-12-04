@@ -452,7 +452,11 @@ impl Analytics<'_> {
             key_bound(key)?;
         }
         let calendar = Calendar::new(s, q, grouping)?;
-        let mut conn = self.database.connect()?;
+        let mut conn = if self.control.is_some() {
+            self.database.connect_snapshot(self.control).map_err(err)?
+        } else {
+            self.database.connect()?
+        };
         let tx = conn.transaction().map_err(err)?;
         workspace(&tx, revision, s)?;
         let fingerprint=if let Some(options)=options {
@@ -615,6 +619,7 @@ impl Analytics<'_> {
         let mut next = None;
         let mut last_key = None;
         while let Some(entry) = iterator.next().map_err(err)? {
+            self.check_read_control().map_err(err)?;
             let key: String = entry.get(0).map_err(err)?;
             let name: String = entry.get(1).map_err(err)?;
             let kind: String = entry.get(2).map_err(err)?;
