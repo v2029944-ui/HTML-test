@@ -211,7 +211,7 @@ async function load(snapshot,signal){
 let controls,host,result,notice,output,toggle,settings,chart,table,pointRows,trigger,retry,scopeLabel;
 let kind,composition,metric,step,run=null;
 const button=(text,action)=>{
- const node=UI.el('button',text,'button secondary');
+ const node=UI.el('button',text);
  node.type='button';node.addEventListener('click',action);return node;
 };
 function choice(label,items){
@@ -245,7 +245,7 @@ function mount(parent,settingsHost,onChange){
  trigger=onChange;
  const totalsButton=button('Итоги',()=>changeMode(false));
  toggle=button('Динамика периодов',()=>changeMode(true));
- controls=UI.el('div',null,'period-dynamics-switch segmented');
+ controls=UI.el('div',null,'segmented analysis-choice-bar period-dynamics-switch');
  controls.setAttribute('role','group');controls.setAttribute('aria-label','Представление сравнения периодов');
  function changeMode(dynamic){
   totalsButton.setAttribute('aria-pressed',String(!dynamic));
@@ -270,7 +270,7 @@ function mount(parent,settingsHost,onChange){
  chart=UI.el('div',null,'metric-plot');table=UI.el('div');
  pointRows=UI.el('div');table.append(pointRows);
  const graphButton=button('Линии',()=>show(false)),tableButton=button('Таблица точек',()=>show(true));
- const views=UI.el('div',null,'segmented period-dynamics-switch');views.setAttribute('role','group');views.setAttribute('aria-label','Отображение динамики');
+ const views=UI.el('div',null,'segmented analysis-choice-bar period-dynamics-switch');views.setAttribute('role','group');views.setAttribute('aria-label','Отображение динамики');
  views.append(graphButton,tableButton);
  function show(asTable){
   graphButton.setAttribute('aria-pressed',String(!asTable));tableButton.setAttribute('aria-pressed',String(asTable));
@@ -279,7 +279,7 @@ function mount(parent,settingsHost,onChange){
  }
  output.append(views,chart,table,result);show(false);
  notice=UI.el('p',null,'muted');notice.setAttribute('role','status');
- retry=button('Повторить загрузку',()=>trigger());retry.hidden=true;
+ retry=button('Повторить загрузку',()=>trigger());retry.className='button secondary';retry.hidden=true;
  host.append(scopeLabel,notice,retry,output);parent.append(host);
 }
 function periodText(point){

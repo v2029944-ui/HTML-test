@@ -396,7 +396,8 @@
 }
 #refNative #usualPanel .pattern-window {gap:0;align-items:stretch}
 #refNative .detail-workspace:not(#changes) .extended-filters :is(label,.pattern-window,fieldset) {min-width:0}
-#refNative :is(#usualPanel,#regularityPanel) .detail-settings :is(input[type=number],input[type=search],select) {
+#refNative :is(#usualPanel,#regularityPanel) .detail-settings :is(input[type=number],input[type=search],select),
+#refNative #comparison .period-dynamics-choice .sel {
   height:var(--tool-control-height);min-height:0;border-radius:var(--tool-button-radius);
 }
 #refNative #regularityPanel label:has(> #regularityUseBaseline) {min-height:var(--tool-control-height);align-self:end}
@@ -477,10 +478,16 @@
   }
 }
 
-#refNative #comparison .period-dynamics-switch {flex-wrap:wrap;width:fit-content;max-width:100%}
-#refNative #comparison .period-dynamics-switch button[aria-pressed=true] {
- background:var(--selected);color:var(--accent);border-color:var(--accent)
+#refRoot #toolsPage #refNative #comparison .period-dynamics-switch {flex-wrap:wrap;width:fit-content;max-width:100%}
+#refNative #comparison .period-dynamics .button.secondary {
+ min-height:var(--tool-button-height);width:fit-content;max-width:100%;
+ padding:var(--figma-rule) var(--figma-gap-sm);border-radius:var(--tool-button-radius);
+ font-size:var(--figma-label-size);font-weight:500;line-height:1.2;
+ background:var(--figma-analytics-secondary-bg,var(--field-bg));
+ border-color:var(--figma-analytics-secondary-border,var(--border));
+ color:var(--figma-analytics-secondary-ink,var(--text));
 }
+#refNative #comparison .period-dynamics .button.secondary:enabled:hover {background:var(--hover)}
 #refNative #comparison .period-dynamics-settings {
  display:flex;flex-wrap:wrap;gap:var(--figma-gap-sm);align-items:end;flex:1 1 100%;min-width:0
 }
