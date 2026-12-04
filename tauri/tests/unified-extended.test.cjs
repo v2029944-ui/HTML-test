@@ -763,6 +763,32 @@ test('desktop comparison clears incompatible results without showing loading in 
  assert.match(table.textContent,/20/);
 });
 
+test('switching displayed comparison metrics keeps the same period totals until the request succeeds or fails',async()=>{
+ const pending=deferred(),total={count:2,amount:20,average:10};
+ const full={complete:true,periods:1,missing:0,total,available_reports:1,available_total:total};
+ let reload=false,summaryVisible=false;
+ const f=fixture({
+  nativeAnalysisOrganizations:async()=>[{org:'A',...full}],
+  nativeAnalysisCompare:async()=>reload?pending.promise:{summary:{before:full,after:full}},
+  unifiedComparisonWindow:async()=>({rows:[],total_rows:0})
+ });
+ f.window.referenceDetail={active:'comparison',
+  periodTotals(){summaryVisible=true;},
+  resetEmpty(key,keep){if(key==='comparison'&&!keep)summaryVisible=false;}
+ };
+ f.publish();
+ await f.window.unifiedExtended.openComparison();
+ assert.equal(summaryVisible,true);
+ reload=true;
+ const average=f.nodes.get('comparisonMetrics').children.find(row=>row.children[0].value==='average').children[0];
+ average.checked=true;average.dispatch('change');
+ await settle();
+ assert.equal(summaryVisible,true);
+ pending.reject(Error('comparison failed'));await settle();
+ assert.equal(summaryVisible,false);
+ assert.match(f.nodes.get('comparisonTable').textContent,/comparison failed/);
+});
+
 test('comparison shows differences for both observed partial intervals with one coverage warning',async()=>{
  const unknown={count:null,amount:null,average:null};
  const summary=amount=>({complete:false,periods:2,missing:1,available_reports:1,total:unknown,available_total:{amount,count:amount/10,average:10}});

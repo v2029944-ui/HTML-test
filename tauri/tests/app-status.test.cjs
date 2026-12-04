@@ -143,6 +143,7 @@ test('the indicator names the active stage and removes it when that request fini
  assert.equal(ui.ids.appActivityText.textContent,'Подготавливаем отчёты для анализа…');
  ui.pending[0].resolve({});await prepare;
  assert.equal(ui.ids.appActivityText.textContent,'Загружаем работы и группы…');
+ assert.equal(ui.ids.appActivity.classList.contains('app-activity-read'),true);
  ui.pending[1].resolve({});await picker;
  assert.equal(ui.ids.appActivity.hidden,true);
 });

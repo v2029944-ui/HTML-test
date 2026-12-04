@@ -100,7 +100,8 @@
     const reads=Number(operations?.reads)||0,saves=Number(operations?.saves)||0;
     const report=reportActivity();
     const commands=operations?.activeCommands||[];
-    const stage=readStages.find(([command])=>commands.includes(command))?.[1];
+    const stage=readStages.find(([command])=>commands.includes(command));
+    const preparing=stage&&stage[0]!=='unified_name_options';
     const busy=reads>0||saves>0||Boolean(report);
     if(busy && !wasBusy)activityOpener=document.activeElement;
     if(!busy){activityDismissed=false;activityOpener=null;}
@@ -110,13 +111,13 @@
       showTimer=setTimeout(()=>{showTimer=null;readVisible=true;if(wasBusy&&!activityDismissed)activity.hidden=false;},readNoticeDelay);
     }
     if(activity){
-      activity.classList.toggle('app-activity-read',busy&&!saves&&!stage);
+      activity.classList.toggle('app-activity-read',busy&&!saves&&!preparing);
       activity.hidden=!busy||activityDismissed||(!saves&&!readVisible);
     }
     if(main)main.setAttribute('aria-busy',String(busy));
     const message=saves>0
       ?commands.includes('unified_groups_import')?'Импортируем группы…':'Сохранение данных…'
-      :stage||report||(reads>0?'Загрузка данных…':'');
+      :stage?.[1]||report||(reads>0?'Загрузка данных…':'');
     if(activityText&&activityText.textContent!==message)activityText.textContent=message;
   }
   if(typeof MutationObserver==='function'){

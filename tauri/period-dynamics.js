@@ -209,7 +209,7 @@ async function load(snapshot,signal){
 }
 
 let controls,host,result,notice,output,toggle,settings,chart,table,pointRows,trigger,retry,scopeLabel;
-let kind,composition,metric,step,run=null;
+let kind,composition,metric,step,run=null,renderedScope=null;
 const button=(text,action)=>{
  const node=UI.el('button',text);
  node.type='button';node.addEventListener('click',action);return node;
@@ -248,11 +248,15 @@ function clear(){
  run?.abort();run=null;
  if(!output)return;
  host.setAttribute('aria-busy','false');
+ clearOutput();
+}
+function clearOutput(){
+ renderedScope=null;
  const focused=output.contains(document.activeElement);
  window.sqlRowScroll?.reset(pointRows);
  chart.replaceChildren();pointRows.replaceChildren();result.replaceChildren();
  scopeLabel.textContent='';notice.textContent='';retry.hidden=true;
- output.hidden=true;
+ output.hidden=true;output.inert=false;
  if(focused)toggle.focus();
 }
 function update(scope){
@@ -376,14 +380,17 @@ function render(model,current){
  result.prepend(download);
 }
 async function refresh(scope,ranges){
- clear();update(scope);
+ update(scope);
  if(!active())return;
  if(!scope){notice.textContent='Выберите интервалы в общих фильтрах.';return;}
+ if(renderedScope!==scope)clear();
+ else run?.abort();
  const control=new AbortController();run=control;
  const origin=UI.scope,generation=UI.generation,workspace=window.sharedWorkspace?.state?.workspace_token;
  const current=()=>run===control&&!control.signal.aborted&&active()&&UI.scope===origin&&
   UI.revision===scope.revision&&UI.generation===generation&&window.sharedWorkspace?.state?.workspace_token===workspace;
  host.setAttribute('aria-busy','true');
+ output.inert=true;
  try{
   const snapshot=capture(scope,ranges,{kind:kind.value,composition:composition.value,
    metric:metric.value,step:step.value});
@@ -391,7 +398,7 @@ async function refresh(scope,ranges){
    const end=range.grid.at(-1).end,days=duration(range.from,end);
    return {days,text:roles[role]+' период '+rangeLabel(range.from,end)+' ('+days+' дн.)'};
   });
-  scopeLabel.textContent=dates.map(item=>item.text).join(' · ')+' · '+A.titles[snapshot.metric]+' ('+O.metricUnit(snapshot.metric)+')'+
+  const caption=dates.map(item=>item.text).join(' · ')+' · '+A.titles[snapshot.metric]+' ('+O.metricUnit(snapshot.metric)+')'+
    ' · Шаг: '+units[snapshot.step].toLowerCase()+
    (snapshot.descendants?' · Потомки выбранных групп включены в родительский ряд.':'')+
    (dates[0].days!==dates[1].days?' · Интервалы разной длины. Итоги относятся к разному времени.':'');
@@ -399,12 +406,15 @@ async function refresh(scope,ranges){
   if(!current())return;
   const partial=model.points.some(({objects})=>objects.some(object=>
    Object.keys(roles).some(role=>['missing','partial','unknown'].includes(object[role].status))));
+  clearOutput();
+  scopeLabel.textContent=caption;
   output.hidden=false;
   render(model,current);
+  renderedScope=scope;
   notice.textContent=partial?'Есть неполные данные. Пропуски не считаются нулями.':'';
  }catch(error){
   if(current()){
-   output.hidden=true;
+   clearOutput();
    notice.textContent='Не удалось построить сравнение. '+(window.analizUserError?.(error)||error.message||String(error));
    retry.hidden=false;control.abort();
   }

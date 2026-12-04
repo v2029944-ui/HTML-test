@@ -292,7 +292,7 @@
   #refNative[data-panel] .detail-workspace > .detail-local-note:first-child + .detail-settings {
     margin-block-start:calc(var(--figma-detail-note-inset) / 2);
   }
-  #refNative[data-panel] #chartPanel .detail-settings:not(:has([data-chart=table][aria-pressed=true])) {min-height:232px}
+  #refNative[data-panel] #chartPanel:has(#dataTable[hidden]) .detail-settings {min-height:232px}
   #refNative[data-panel] #regularityPanel .detail-empty {min-height:var(--figma-detail-empty-frequency-height)}
   #refNative[data-panel] :is(#usualPanel,#regularityPanel) .detail-empty {padding-block-end:var(--figma-detail-empty-action-inset)}
   #refNative[data-panel] :is(#usualPanel,#regularityPanel) .detail-empty-actions button {

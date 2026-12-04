@@ -84,9 +84,12 @@ function updateSizeLabel(slider){
  const progress=(slider.valueAsNumber-Number(slider.min))/(Number(slider.max)-Number(slider.min));
  slider.style.setProperty('--chart-range-progress',`${progress*100}%`);
 }
+function displayedChartMode(){
+ return displayedChart&&displayedChart.scope.revision===UI.revision?displayedChart.mode:state.chart;
+}
 function syncChartSize(){
- const size=chartSizes[state.chart];if(!size)return;
- const bar=state.chart==='bar',spacing=$('chartPeriodSpacing'),height=$('chartHeight');
+ const mode=displayedChartMode(),size=chartSizes[mode];if(!size)return;
+ const bar=mode==='bar',spacing=$('chartPeriodSpacing'),height=$('chartHeight');
  spacing.min=bar?'4':'24';spacing.max=bar?'48':'176';spacing.value=String(size.spacing);
  $('chartPeriodSpacingTitle').textContent=bar?'Ширина столбцов':'Расстояние между отметками';
  height.value=String(size.height);
@@ -117,13 +120,15 @@ function chosenBaseRange(current){
 function layout(){const single=value('overviewMode')==='single';$('overviewSingle').hidden=!single;$('overviewRange').hidden=single;if(single){$('rangeStart').value=value('overviewPeriod');$('rangeEnd').value=value('overviewPeriod');}
  const departments=value('chartBreakdown')==='organizations',chosen=departments?[...state.chartMetrics]:chosenMetrics();
  const daily=(scope?.source||value('unifiedSource'))==='daily';
+ const displayed=displayedChartMode();
+ if(window.referenceDetail?.active==='chartPanel')$('chartOrientationLabel').hidden=displayed!=='bar';
  $('chartPeriodGrouping').disabled=!daily;
  $('chartPeriodGrouping').value=daily?dailyChartGrouping:'';
  $('chartWorkMetricLabel').hidden=departments;
- $('chartPeriodSpacingLabel').hidden=state.chart==='table'||state.chart==='bar'&&$('chartOrientation').disabled;
- $('chartHeightLabel').hidden=state.chart==='table';
+ $('chartPeriodSpacingLabel').hidden=displayed==='table'||displayed==='bar'&&$('chartOrientation').disabled;
+ $('chartHeightLabel').hidden=displayed==='table';
  syncChartSize();
- $('chartOrgScopeLabel').hidden=!departments;$('chartMetricsWrap').hidden=!departments;$('chartSeriesLayoutLabel').hidden=!departments||chosen.length<2;$('chartNotes').hidden=!departments||window.referenceDetail?.active==='chartPanel';$('chartComparisonHint').hidden=!departments;$('chartReadGuide').hidden=!departments||state.chart==='table';
+ $('chartOrgScopeLabel').hidden=!departments;$('chartMetricsWrap').hidden=!departments;$('chartSeriesLayoutLabel').hidden=!departments||chosen.length<2;$('chartNotes').hidden=!departments||window.referenceDetail?.active==='chartPanel';$('chartComparisonHint').hidden=!departments;$('chartReadGuide').hidden=!departments||displayed==='table';
  for(const group of document.querySelectorAll('#chartPanel [data-chart-choice]')){
   const input=$(group.dataset.chartChoice);
   group.disabled=input.disabled;
@@ -132,7 +137,6 @@ function layout(){const single=value('overviewMode')==='single';$('overviewSingl
  $('chartDescription').textContent=displayedChart?.scope.revision===UI.revision && displayedChart?.caption || (departments?'Выбранные подразделения.':'Отмеченные работы и группы из общих фильтров.');
  $('chartComparisonHint').textContent='Подразделения выбираются вверху страницы. Показатели этого графика задаются независимо от показателей обзора и работ.';
  $('chartReadGuide').textContent=chosen.length>1&&value('chartSeriesLayout')==='combined'?'Цвет обозначает подразделение. В совместной диаграмме значения показаны в % от максимума каждого показателя, а не как процент изменения.':'У каждого показателя своя шкала в исходных единицах. Цвет обозначает подразделение.';
- const displayed=displayedChart&&displayedChart.scope.revision===UI.revision?displayedChart.mode:state.chart;
  $('chartsContainer').hidden=displayed==='table';$('dataTable').hidden=displayed!=='table';
  document.querySelectorAll('[data-chart]').forEach(button=>button.classList.toggle('active',button.dataset.chart===state.chart));
 }
@@ -480,7 +484,7 @@ function printWorkTree(section,interval,scope){
 }
 async function renderCharts(index=seriesIndex,paging=false){
  const mine=invalidateChart();
- if(state.chart!=='table'||displayedChart?.scope.revision!==UI.revision)resetTablePeriods();
+ if(displayedChart?.scope.revision!==UI.revision)resetTablePeriods();
  layout();
  if(UI.snapshot?.reports===0&&window.referenceDetail?.setEmpty?.('chartPanel','database'))return;
  if(window.referenceDetail?.active&&window.referenceDetail.active!=='chartPanel')return;
@@ -737,7 +741,7 @@ function init(){if(initialized)return;initialized=true;state.selectedMetrics=sta
  for(const [id,key] of [['chartPeriodSpacing','spacing'],['chartHeight','height']]){
   const slider=$(id);
   slider.addEventListener('input',()=>{
-   const size=chartSizes[state.chart];if(!size)return;
+   const size=chartSizes[displayedChartMode()];if(!size)return;
    size[key]=slider.valueAsNumber;
    updateSizeLabel(slider);
    if(sizingFramePending)return;

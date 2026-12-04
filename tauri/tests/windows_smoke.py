@@ -1303,6 +1303,20 @@ def check_analytics(page, temporary, output):
         assert geometry['scrolled']>0 and abs(geometry['axisShift'])<=1,geometry
     page.locator('#chartOrientationLabel button[value="vertical"]').click()
     wait_for_app_state(page,'document.querySelector("#chartsContainer .horizontal-bar-scroll")===null','SQLite restored vertical bar chart')
+    page.locator('#chartPanel [data-chart="table"]').click()
+    wait_for_app_state(page,'''document.querySelector('#dataTable[aria-busy="false"]:not([hidden]) table')!==null''',
+                       'SQLite department trend table')
+    pending_layout = page.locator('#chartPanel [data-chart="bar"]').evaluate('''button => {
+      const table=document.querySelector('#dataTable');
+      const settings=document.querySelector('#chartPanel .detail-settings');
+      const before=settings.getBoundingClientRect().height;
+      button.click();
+      return {busy:table.getAttribute('aria-busy'),hidden:table.hidden,
+        shift:settings.getBoundingClientRect().height-before};
+    }''')
+    assert pending_layout['busy']=='true' and not pending_layout['hidden'] and abs(pending_layout['shift'])<=1,pending_layout
+    wait_for_app_state(page,'''document.querySelector('#chartsContainer[aria-busy="false"]:not([hidden]) svg')!==null''',
+                       'SQLite bar chart after leaving the table')
     navigate(page,'dashboard')
     organization=page.locator('#orgFilter input')
     assert organization.count()==4
@@ -1463,7 +1477,13 @@ def check_period_dynamics(page):
     expect(view.locator('[data-period-role="before"].chart-series').first).to_have_attribute('stroke-dasharray','6 4')
     view.get_by_role('button',name='Таблица точек').click()
     expect(view.get_by_role('row').filter(has_text='День 1').filter(has_text='Альфа').first).to_contain_text('01.02.2024')
-    comparison.get_by_role('group',name='Линии',exact=True).get_by_role('button',name='Подразделения').click()
+    retain = comparison.get_by_role('group',name='Линии',exact=True).get_by_role('button',name='Подразделения').evaluate('''button => {
+      const output=document.querySelector('.period-dynamics-totals').parentElement;
+      const before=output.querySelector('table');
+      button.click();
+      return !output.hidden&&output.inert&&output.querySelector('table')===before;
+    }''')
+    assert retain,'The current comparison disappeared before its replacement was ready'
     comparison.get_by_label('Состав показателя').select_option('selected')
     view.get_by_role('button',name='Линии',exact=True).click()
     expect(legend).to_have_count(2*len(previous['organizations']),timeout=90_000)
