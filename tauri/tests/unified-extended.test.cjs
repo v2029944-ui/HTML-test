@@ -739,6 +739,30 @@ test('switching comparison type clears the previous results before SQL completes
  assert.match(table.textContent,/20/);
 });
 
+test('desktop comparison clears incompatible results without showing loading in every section',async()=>{
+ const pending=deferred(),total={count:2,amount:20,average:10};
+ const full={complete:true,periods:1,missing:0,total,available_reports:1,available_total:total};
+ const f=fixture({
+  nativeAnalysisOrganizations:async()=>[{org:'A',...full}],
+  nativeAnalysisCompare:()=>pending.promise,
+  unifiedComparisonWindow:async()=>({rows:[],total_rows:0})
+ });
+ f.window.referenceDetail={active:'comparison'};
+ f.publish();
+ const mode=f.nodes.get('comparisonMode'),table=f.nodes.get('comparisonTable');
+ mode.value='organizations';mode.dispatch('change');await settle();
+ assert.match(table.textContent,/20/);
+ mode.value='periods';mode.dispatch('change');await settle();
+ for(const id of ['comparisonTable','comparisonCharts','comparisonCoverage','kpis']){
+  assert.equal(f.nodes.get(id).textContent,'');
+  assert.equal(f.nodes.get(id).attributes['aria-busy'],'true');
+ }
+ pending.resolve({summary:{before:full,after:full}});
+ await settle();
+ assert.equal(table.attributes['aria-busy'],'false');
+ assert.match(table.textContent,/20/);
+});
+
 test('comparison shows differences for both observed partial intervals with one coverage warning',async()=>{
  const unknown={count:null,amount:null,average:null};
  const summary=amount=>({complete:false,periods:2,missing:1,available_reports:1,total:unknown,available_total:{amount,count:amount/10,average:10}});

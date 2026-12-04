@@ -383,7 +383,6 @@ async function refresh(scope,ranges){
  const origin=UI.scope,generation=UI.generation,workspace=window.sharedWorkspace?.state?.workspace_token;
  const current=()=>run===control&&!control.signal.aborted&&active()&&UI.scope===origin&&
   UI.revision===scope.revision&&UI.generation===generation&&window.sharedWorkspace?.state?.workspace_token===workspace;
- notice.textContent='Загружаем оба интервала…';
  host.setAttribute('aria-busy','true');
  try{
   const snapshot=capture(scope,ranges,{kind:kind.value,composition:composition.value,
