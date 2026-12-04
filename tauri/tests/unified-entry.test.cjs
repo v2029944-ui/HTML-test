@@ -184,6 +184,15 @@ test('desktop preparation rejects moved chart pagination anchors in LF and CRLF'
  }
 });
 
+test('desktop preparation requires a unique source marker for chart axes and controls',()=>{
+ const source=original.replace(/\r\n/g,'\n');
+ for(const anchor of ["x:left-9,y:y+4,'text-anchor'", '<div class="chart-view-controls">']){
+  assert.ok(source.includes(anchor));
+  assert.throws(()=>prepareHtml(source.replace(anchor,'changed-marker')), /expected 1, found 0/);
+  assert.throws(()=>prepareHtml(source.replace(anchor,anchor+anchor)), /expected 1, found 2/);
+ }
+});
+
 test('Tauri canonical page exposes one shared baseline and visible local period overrides',()=>{
  const {html}=require('../unified-build.cjs').buildUnified(original);
  for(const id of ['analysisBasePeriod','comparisonPeriodOverride','comparisonPeriodReset','structurePeriodOverride','structurePeriodReset','changesPeriodOverride','changesPeriodReset'])
