@@ -99,6 +99,8 @@
   function renderActivity(){
     const reads=Number(operations?.reads)||0,saves=Number(operations?.saves)||0;
     const report=reportActivity();
+    const commands=operations?.activeCommands||[];
+    const stage=readStages.find(([command])=>commands.includes(command))?.[1];
     const busy=reads>0||saves>0||Boolean(report);
     if(busy && !wasBusy)activityOpener=document.activeElement;
     if(!busy){activityDismissed=false;activityOpener=null;}
@@ -107,10 +109,11 @@
     if(activity&&busy&&!saves&&!readVisible&&!activityDismissed&&showTimer===null){
       showTimer=setTimeout(()=>{showTimer=null;readVisible=true;if(wasBusy&&!activityDismissed)activity.hidden=false;},readNoticeDelay);
     }
-    if(activity)activity.hidden=!busy||activityDismissed||(!saves&&!readVisible);
+    if(activity){
+      activity.classList.toggle('app-activity-read',busy&&!saves&&!stage);
+      activity.hidden=!busy||activityDismissed||(!saves&&!readVisible);
+    }
     if(main)main.setAttribute('aria-busy',String(busy));
-    const commands=operations?.activeCommands||[];
-    const stage=readStages.find(([command])=>commands.includes(command))?.[1];
     const message=saves>0
       ?commands.includes('unified_groups_import')?'Импортируем группы…':'Сохранение данных…'
       :stage||report||(reads>0?'Загрузка данных…':'');

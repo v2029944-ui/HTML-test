@@ -44,8 +44,9 @@ function loading(name,ids,paging=false){
  s.control?.abort();
  const control=new AbortController();s.control=control;
  s.page=null;s.captured=null;s.ids=ids;
- if(!retain&&$(name+'Page'))$(name+'Page').textContent='Загрузка…';
- for(const id of ids){if(!retain)clear(id,'Загрузка…',!paging);const node=$(id);if(node){node.inert=true;node.setAttribute('aria-busy','true');}}
+ const pendingText=window.referenceDetail?.active?'':'Загрузка…';
+ if(!retain&&$(name+'Page'))$(name+'Page').textContent=pendingText;
+ for(const id of ids){if(!retain)clear(id,pendingText,!paging);const node=$(id);if(node){node.inert=true;node.setAttribute('aria-busy','true');}}
  for(const suffix of ['Prev','Next'])if($(name+suffix))$(name+suffix).disabled=true;
  let failed=false;
  return {s,ticket,revision,signal:control.signal,valid:()=>current(s,ticket,revision),done(){
