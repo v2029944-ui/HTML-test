@@ -197,7 +197,6 @@
     return tracked(command,{...args,progress},'saves').finally(()=>{progress.onmessage=()=>{};});
   }
   window.desktopAPI=Object.freeze({
-    load:()=>invoke('load_data'),
     referenceChangesPrint,
     referenceChanges:(request,signal)=>cancellableRead('reference_changes',{request},signal),
     referenceChangesCsv:(request,destination)=>tracked('reference_changes_csv',{request,destination},'saves'),
@@ -397,7 +396,6 @@
       'native_report_calendar',{revision,year},'reads'),
     nativeReportPage:(revision,filter,after=null,limit=100)=>tracked(
       'native_report_page',{revision,filter,after,limit},'reads'),
-    save:data=>tracked('save_data',{data},'saves'),
     info:()=>invoke('get_info'),
     chooseSharedFolder:()=>nativePicker('sharedFolder'),
     chooseFolder:async()=>{
@@ -405,11 +403,8 @@
       return folder?tracked('set_folder',{folder},'saves'):null;
     },
     list:()=>invoke('list_excel'),
-    setRule:(name,rule)=>tracked('set_rule',{name,rule},'saves'),
     nativeSetRuleChecked:(name,rule,revision,folder,signature)=>tracked(
       'native_set_rule_checked',{name,rule,revision,folder,signature},'saves'),
-    readExcel:name=>tracked('read_excel',{name},'reads'),
-    checkExcel:(name,signature)=>invoke('check_excel',{name,signature}),
     openDataFolder:()=>invoke('open_data_folder'),
     // The webview checks the folder while the program is open. It rescans at startup.
     onFilesChanged:handler=>{
