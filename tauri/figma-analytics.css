@@ -476,3 +476,33 @@
     min-height:var(--tool-button-height);border-radius:var(--tool-button-radius);
   }
 }
+
+#refNative #comparison .period-dynamics-switch {flex-wrap:wrap;width:fit-content;max-width:100%}
+#refNative #comparison .period-dynamics-switch button[aria-pressed=true] {
+ background:var(--selected);color:var(--accent);border-color:var(--accent)
+}
+#refNative #comparison .period-dynamics-settings {
+ display:flex;flex-wrap:wrap;gap:var(--figma-gap-sm);align-items:end;flex:1 1 100%;min-width:0
+}
+#refNative #comparison :is(.period-dynamics-settings,.period-dynamics-switch,.period-dynamics)[hidden] {display:none}
+#refNative #comparison .period-dynamics-choice {
+ border:0;padding:0;margin:0;min-width:0;max-width:100%;flex:0 1 auto
+}
+#refNative #comparison .period-dynamics-choice .sel {width:100%;max-width:100%}
+#refNative #comparison .period-dynamics {
+ display:grid;gap:var(--figma-gap-sm);min-width:0;max-width:100%
+}
+#refNative #comparison .period-dynamics > p:empty {display:none}
+.period-dynamics-totals,.period-dynamics-actions {margin-block-start:var(--figma-gap-sm)}
+.period-dynamics .chart-legend [data-period-role] {
+ max-width:min(100%,36ch);white-space:normal;overflow-wrap:anywhere
+}
+.period-dynamics .chart-legend [data-period-role]::before {
+ width:1.35em;height:0;border-radius:0;background:none;border-top:2px solid var(--series)
+}
+.period-dynamics .chart-legend [data-period-role="before"]::before {border-top-style:dashed}
+.period-dynamics .chart-line-cursor[data-period-role="before"] {fill:var(--surface);stroke-width:2}
+.period-dynamics .chart-period-tooltip > div {grid-template-columns:auto minmax(0,1fr)}
+.period-dynamics .chart-period-tooltip > div > b {
+ grid-column:2;white-space:normal;text-align:start;overflow-wrap:anywhere
+}

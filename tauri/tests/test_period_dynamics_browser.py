@@ -1,0 +1,214 @@
+"""Exercise the prepared desktop renderer against bounded synthetic IPC responses."""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from mimetypes import guess_type
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+
+from shared_period_controls import common_filters, common_period
+from reference_data_smoke import choose_calendar_date, select_filter_period
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class PeriodDynamics(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.output = Path(temp.name)
+        subprocess.run(
+            ['node', '-e', 'require("./tauri/prepare.cjs").prepare({output:process.argv[1]})', str(cls.output)],
+            cwd=ROOT, check=True,
+        )
+        playwright = sync_playwright().start()
+        cls.addClassCleanup(playwright.stop)
+        cls.browser = playwright.chromium.launch(executable_path=shutil.which('chromium'))
+        cls.addClassCleanup(cls.browser.close)
+
+    def serve(self, route):
+        name = urlsplit(route.request.url).path.lstrip('/') or 'index.html'
+        path = (self.output / name).resolve()
+        if self.output not in path.parents or not path.is_file():
+            route.abort()
+        else:
+            route.fulfill(path=path, content_type=guess_type(path)[0] or 'application/octet-stream')
+
+    def setUp(self):
+        context = self.browser.new_context(viewport={'width': 1440, 'height': 1050}, accept_downloads=True)
+        self.addCleanup(context.close)
+        self.page = context.new_page()
+        self.page.route('https://desktop.local.test/**', self.serve)
+        self.page.add_init_script(path=str(ROOT / 'tests/fixtures/period-dynamics-desktop.js'))
+        self.page.goto('https://desktop.local.test/')
+        self.assertTrue(self.page.evaluate('window.appReady'))
+        common_period(self.page, 'День', '2024-02-01', '2024-02-04', base='2024-01-01')
+        self.page.evaluate("""async () => {
+            const scope=fixture.scope();
+            await referenceFilters.setOrganizations(scope.organizations);
+            await referenceFilters.setWorks(false,new Map(scope.nameRows.map(row=>[row.key,row])));
+            referenceDesktop.openPanel('comparison');
+        }""")
+        self.panel = self.page.locator('#comparison')
+        self.dynamic = self.panel.locator('.period-dynamics')
+        self.view = self.panel.get_by_role('button', name='Динамика периодов', exact=True)
+        self.totals = self.panel.get_by_role('button', name='Итоги', exact=True)
+
+    def screenshot(self, name):
+        destination = os.environ.get('PERIOD_DYNAMICS_SCREENSHOTS')
+        if destination:
+            target = Path(destination)
+            target.mkdir(parents=True, exist_ok=True)
+            self.page.evaluate('window.scrollTo(0,0)')
+            self.page.screenshot(path=str(target / name), animations='disabled', full_page=True)
+
+    def test_comparison_paths_legends_csv_print_widths_and_return_to_totals(self):
+        expect(self.totals).to_have_attribute('aria-pressed', 'true')
+        expect(self.panel.locator('#comparisonTable table').first).to_be_visible()
+        expect(self.dynamic).to_be_hidden()
+        self.screenshot('totals.png')
+        self.view.focus()
+        self.page.keyboard.press('Enter')
+        expect(self.view).to_be_focused()
+        legend = self.dynamic.locator('.chart-legend')
+        expect(legend.locator('[data-period-role]')).to_have_count(8)
+        expect(legend.locator('[data-period-role="before"]').first).to_contain_text('Базовый')
+        expect(legend.locator('[data-period-role="after"]').first).to_contain_text('Анализируемый')
+        expect(self.dynamic.locator('svg .chart-series[data-period-role="before"]').first).to_have_attribute('stroke-dasharray', '6 4')
+        expect(self.dynamic.locator('svg .chart-series[data-period-role="after"]').first).to_have_attribute('stroke-dasharray', 'none')
+        expect(self.dynamic.locator('svg [data-period-point="before"]')).to_have_count(4)
+        expect(self.dynamic.locator('svg .chart-period-labels')).to_contain_text('День 1')
+        expect(self.dynamic).to_contain_text('Пропуски не считаются нулями')
+        self.assertEqual(self.dynamic.locator('.chart-legend [data-period-role]').evaluate_all(
+            'marks=>marks.slice(0,2).map(mark=>mark.style.getPropertyValue("--series"))'
+        )[0], self.dynamic.locator('.chart-legend [data-period-role="after"]').first.evaluate(
+            'mark=>mark.style.getPropertyValue("--series")'))
+        self.screenshot('dynamics.png')
+        plot = self.dynamic.locator('.chart-plot-scroll')
+        plot.scroll_into_view_if_needed()
+        box = plot.bounding_box()
+        self.page.mouse.move(box['x'] + box['width'] * .23, box['y'] + box['height'] * .25)
+        tip = self.dynamic.locator('.chart-period-tooltip')
+        expect(tip).to_contain_text('01.01.2024')
+        expect(tip).to_contain_text('01.02.2024')
+        expect(tip).to_contain_text('единицы исходного отчёта')
+        self.page.mouse.move(5, 5)
+        plot.focus()
+        plot.press('Home')
+        self.page.wait_for_function(
+            "document.activeElement?.getAttribute('aria-label')?.includes('01.02.2024')"
+        )
+        self.page.keyboard.press('Escape')
+
+        self.dynamic.get_by_role('button', name='Таблица точек').click()
+        expect(self.dynamic.locator('.chart-plot-scroll')).to_be_hidden()
+        row = self.dynamic.get_by_role('row').filter(has_text='День 3').filter(has_text='Альфа')
+        expect(row).to_contain_text('03.01.2024')
+        expect(row).to_contain_text('Нет отчёта')
+        expect(row).to_contain_text('03.02.2024')
+        with self.page.expect_download() as downloading:
+            self.dynamic.get_by_role('button', name='Скачать таблицу CSV: Динамика периодов').click()
+        data = Path(downloading.value.path()).read_text(encoding='utf-8-sig')
+        self.assertIn('"День 3";"Альфа";"2024-01-03";"2024-01-03";"1";"";"Нет отчёта', data)
+        self.assertIn('"Итого по выбранным работам";"390"', data)
+        self.dynamic.get_by_role('button', name='Печать страницы').click()
+        printed = self.page.evaluate('fixture.printed.at(-1)')
+        self.assertTrue(any('День 3' in row and 'Нет отчёта' in row for row in printed))
+        self.dynamic.get_by_role('button', name='Печать итогов').click()
+        self.assertTrue(any('Итого по выбранным работам' in row for row in self.page.evaluate('fixture.printed.at(-1)')))
+        self.panel.get_by_label('Шаг динамики').select_option('week')
+        expect(self.dynamic.get_by_role('row').filter(has_text='Неделя 1').filter(has_text='Альфа')).to_contain_text('04.02.2024')
+        self.panel.get_by_label('Шаг динамики').select_option('month')
+        expect(self.dynamic.get_by_role('row').filter(has_text='Месяц 1').filter(has_text='Альфа')).to_contain_text('04.02.2024')
+
+        self.panel.get_by_label('Линии', exact=True).select_option('organizations')
+        self.panel.get_by_label('Состав показателя').select_option('selected')
+        expect(self.dynamic.locator('.period-dynamics-totals')).to_contain_text('Север')
+        self.assertTrue(self.page.evaluate('fixture.calls.some(call=>call.command==="native_analysis_organization_trends"&&call.names?.includes("Альфа"))'))
+        for scale, width in [('80', 720), ('90', 920), ('standard', 1440)]:
+            self.page.set_viewport_size({'width':width,'height':1000})
+            for theme, palette in [('light','minimal'), ('dark','industrial')]:
+                self.page.locator('#refRoot').evaluate("""(root,[scale,theme,palette])=>{
+                    Object.assign(root.dataset,{uiSize:scale,theme,palette});
+                    Object.assign(document.documentElement.dataset,{uiSize:scale,theme,palette});
+                }""", [scale,theme,palette])
+                expect(self.dynamic.get_by_role('button', name='Линии', exact=True)).to_be_visible()
+                self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth<=document.documentElement.clientWidth+1'))
+        self.totals.click()
+        expect(self.dynamic).to_be_hidden()
+        expect(self.panel.locator('#comparisonTable table').first).to_be_visible()
+        self.view.click()
+        expect(self.panel.get_by_label('Линии', exact=True)).to_have_value('organizations')
+        expect(self.panel.get_by_label('Состав показателя')).to_have_value('selected')
+
+    def test_draft_filters_and_local_baseline_preserve_applied_comparison(self):
+        self.view.click()
+        expect(self.dynamic.locator('.chart-legend [data-period-role]')).to_have_count(8)
+        fold = common_filters(self.page)
+        select_filter_period(fold, 'Неделя', 'range')
+        self.assertTrue(fold.locator('[data-apply-filters]').is_enabled())
+        expect(self.dynamic).to_contain_text('01.02.2024 — 04.02.2024')
+        self.assertEqual(self.page.evaluate('unifiedUI.scope.displayType'), 'day')
+        fold.locator(':scope > summary').click()
+        editor = self.panel.locator('#refComparisonDates [data-edit-base]')
+        editor.click()
+        choose_calendar_date(self.page, self.panel.locator('[data-compare-date="0"]'), '2024-01-02')
+        expect(self.dynamic).to_contain_text('02.01.2024 — 04.01.2024')
+        expect(self.dynamic).to_contain_text('Интервалы разной длины')
+        self.dynamic.get_by_role('button', name='Таблица точек').click()
+        row = self.dynamic.get_by_role('row').filter(has_text='День 4').filter(has_text='Альфа')
+        expect(row).to_contain_text('Вне интервала')
+        expect(row).to_contain_text('04.02.2024')
+        self.panel.locator('[data-reset-base]').click()
+        expect(editor).to_be_focused()
+        expect(self.dynamic).to_contain_text('01.01.2024 — 04.01.2024')
+        expect(row).not_to_contain_text('Вне интервала')
+
+    def test_superseded_reads_and_one_side_failure_clear_results(self):
+        self.view.click()
+        expect(self.dynamic.locator('.chart-legend [data-period-role]')).to_have_count(8)
+        self.page.evaluate("""() => {
+            fixture.delays.push('2024-02-05');
+            unifiedUI.publishScope(fixture.scope(7,'2024-02-05','2024-02-06'));
+        }""")
+        self.page.wait_for_function("fixture.holds.some(read=>read.from==='2024-02-05')")
+        expect(self.dynamic.get_by_role('button',name='Печать итогов')).to_be_hidden()
+        self.page.evaluate("unifiedUI.publishScope(fixture.scope(7,'2024-02-07','2024-02-08',fixture.names.slice(0,1)))")
+        expect(self.dynamic.locator('.chart-legend [data-period-role]')).to_have_count(2)
+        expect(self.dynamic).to_contain_text('07.02.2024 — 08.02.2024')
+        self.page.evaluate("fixture.holds.forEach(read=>read.resolve())")
+        self.page.wait_for_function("fixture.cancellations.includes('fixture-cancel-2024-02-05')")
+        expect(self.dynamic.locator('.chart-legend [data-period-role]')).to_have_count(2)
+        expect(self.dynamic).to_contain_text('07.02.2024 — 08.02.2024')
+
+        self.page.evaluate("""() => {
+            fixture.fail='2024-02-07';
+            unifiedUI.publishScope(fixture.scope(7,'2024-02-07','2024-02-08',fixture.names.slice(0,1)));
+        }""")
+        expect(self.dynamic.get_by_role('status')).to_contain_text('Источник временно недоступен')
+        expect(self.dynamic.get_by_role('button', name='Печать итогов')).to_be_hidden()
+        self.page.evaluate("fixture.fail=null")
+        self.dynamic.get_by_role('button', name='Повторить загрузку').click()
+        expect(self.dynamic.locator('.chart-legend [data-period-role]')).to_have_count(2)
+
+        self.page.evaluate("""async () => {
+            fixture.delays.push('2024-02-09');
+            unifiedUI.publishScope(fixture.scope(7,'2024-02-09','2024-02-10',fixture.names.slice(0,1)));
+        }""")
+        self.page.wait_for_function("fixture.holds.some(read=>read.from==='2024-02-09')")
+        self.page.evaluate("""async () => {
+            fixture.revision=8;
+            await unifiedUI.refreshWorkspace();
+            unifiedUI.publishScope(fixture.scope(8,'2024-02-11','2024-02-12',fixture.names.slice(0,1)));
+        }""")
+        expect(self.dynamic).to_contain_text('11.02.2024 — 12.02.2024')
+        expect(self.dynamic.locator('.chart-legend [data-period-role]')).to_have_count(2)
+        self.page.evaluate("fixture.holds.forEach(read=>read.resolve())")
+        expect(self.dynamic).to_contain_text('11.02.2024 — 12.02.2024')

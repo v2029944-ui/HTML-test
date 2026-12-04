@@ -94,8 +94,8 @@ tableCsvButton=function(root,title,metric,caption,headers,rows,context,unit){
  originalCsv(root,allRows?title:title+' — текущая страница',metric,caption,headers,rows,
   allRows?context.metadata:Array.isArray(context)?context:null,unit);
 };
-function addTablePrint(host,title,caption,headers,rows,isCurrent){
- const button=el('button','Печать текущей страницы','button secondary');button.hidden=true;button.type='button';
+function addTablePrint(host,title,caption,headers,rows,isCurrent,{label,full=false}={}){
+ const button=el('button',label||'Печать текущей страницы','button secondary');button.hidden=!label;button.type='button';
  button.addEventListener('click',()=>{
   if(!isCurrent())return;
   const report=$('printReport'),table=el('table'),head=el('thead'),header=el('tr'),body=el('tbody');
@@ -107,7 +107,7 @@ function addTablePrint(host,title,caption,headers,rows,isCurrent){
    body.append(row);
   }
   table.append(head,body);
-  report.replaceChildren(el('h1',title),el('p',caption+' · текущая страница'),table);
+  report.replaceChildren(el('h1',title),el('p',full?caption:caption+' · текущая страница'),table);
   report.hidden=false;
   try{window.print();}finally{report.hidden=true;}
  });

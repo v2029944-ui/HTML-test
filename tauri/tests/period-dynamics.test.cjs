@@ -1,0 +1,181 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+const sources = ['native-period-selection', 'analysis-summary', 'period-dynamics'];
+const copy = value => JSON.parse(JSON.stringify(value));
+const orgs = ['Север','Юг','Запад'];
+const items = [
+ {key:'work:a',name:'Альфа',kind:'work'},
+ {key:'group:g',name:'Группа',kind:'group'},
+ {key:'group:child',name:'Подгруппа',kind:'group',ancestor_keys:['group:g']},
+ {key:'work:b',name:'Бета',kind:'work'},
+ {key:'work:c',name:'Гамма',kind:'work'}
+];
+
+function fixture(api = {}) {
+ const periodEnd = (start, step) => {
+  const d = new Date(start+'T00:00:00Z');
+  if (step === 'week') d.setUTCDate(d.getUTCDate()+6);
+  if (step === 'month') d.setUTCMonth(d.getUTCMonth()+1,0);
+  return d.toISOString().slice(0,10);
+ };
+ const window = {
+  unifiedOriginal:{periodEnd,itemLabel:({name})=>name,csvDifferences:(now,base)=>[now-base,base===0?null:(now-base)/Math.abs(base)*100]},
+  unifiedUI:{api,request:({from,to,selectedNames,selectedKeys})=>({from,to,selectedNames,selectedKeys})},
+  sharedWorkspace:{state:{workspace_token:'personal-fixture'}}
+ };
+ const context = vm.createContext({window});
+ for(const name of sources)vm.runInContext(fs.readFileSync(path.join(__dirname,'..',name+'.js'),'utf8'),context);
+ return window.periodDynamics;
+}
+function scope(rows=[items[0]],extra={}) {
+ return {source:'daily',type:'day',displayType:'day',revision:7,organizations:orgs,
+  allNames:false,nameRows:rows,selectedNames:rows.map(row=>row.name),selectedKeys:rows.map(row=>row.key),...extra};
+}
+function pair(bFrom,bTo,aFrom,aTo) {
+ return {before:{from:bFrom,to:bTo},after:{from:aFrom,to:aTo}};
+}
+function capture(feature,ranges,fields={},selected=scope()){
+ return feature.capture(selected,ranges,{kind:'works',step:'day',metric:'amount',composition:'selected',...fields});
+}
+const defaultRanges=pair('2024-01-01','2024-01-04','2024-02-01','2024-02-05');
+const values=(amount,count=2,average=amount===null?null:amount/count)=>({amount,count,average});
+const bucket=(start,{amount=12,count=2,missing=0,periods=1,available=values(amount,count),end=start,label=start}={})=>({
+ start:label,first_start:start,last_start:end,missing,periods,total:values(amount,count),available_total:available
+});
+function workApi(lookup,amounts=[]) {
+ const calls=[];
+ const api={
+  async nativeWorkTimelines(revision,type,from,to,organizations,keys,grouping,selection,signal){
+   calls.push({revision,type,from,to,organizations,keys,grouping,selection,signal});
+   return keys.map(key=>({key,granularity:grouping==='day'||!grouping?'period':grouping,points:lookup(from,to,key)}));
+  },
+  async nativeAnalysisCompare(){
+   const summary=(amount,missing)=>({available_reports:8,complete:!missing,missing,total:values(amount),available_total:values(amount)});
+   return {summary:{before:summary(-24,1),after:summary(33,0),amount:{delta:57,percent:237.5}}};
+  },
+  async unifiedComparisonWindow({selectedKeys}){
+   return {rows:selectedKeys.map((key,i)=>({key,observed_before:values(amounts[i]??-8),observed_after:values(11),
+    amount:{delta:19,percent:237.5},average:{delta:null,percent:null}}))};
+  }
+ };
+ return {api,calls};
+}
+
+test('independent pairs keep missing first and middle dates, observed zero and position outside the shorter side',async()=>{
+ const after=[1,2,3,4,5].map(day=>bucket('2024-02-0'+day,{amount:day*11}));
+ const {api,calls}=workApi(from=>from==='2024-01-01'?[
+  bucket('2024-01-01',{amount:null,missing:3,available:values(null,null)}),
+  bucket('2024-01-02',{amount:0,count:0,available:values(0,0,null)}),
+  bucket('2024-01-03',{amount:null,missing:3,available:values(null,null)}),
+  bucket('2024-01-04',{amount:null,missing:1,available:{...values(6,5,3),partial_average_quantity:2}})
+ ]:after);
+ const feature=fixture(api),model=await feature.load(capture(feature,defaultRanges),new AbortController().signal);
+ assert.deepEqual(calls.map(call=>call.from),['2024-01-01','2024-02-01']);
+ assert.deepEqual(copy(model.points.map(p=>[p.label,p.objects[0].before.value,p.objects[0].before.status,p.objects[0].after.value])),[
+  ['День 1',null,'missing',11],['День 2',0,'complete',22],['День 3',null,'missing',33],
+  ['День 4',6,'partial',44],['День 5',null,'outside',55]
+ ]);
+ assert.equal(model.points[3].objects[0].before.actualStart,'2024-01-04');
+ assert.deepEqual(copy(model.summaries[0].change),[57,237.5,'']);
+ assert.equal(model.summaries[0].before.value,-24);
+});
+
+test('four object pairs use stable keys and a selected ancestor absorbs its descendant',async()=>{
+ const ranges=pair('2024-01-02','2024-01-02','2024-02-02','2024-02-02');
+ const {api,calls}=workApi(from=>[bucket(from)]);
+ const feature=fixture(api);
+ const model=await feature.load(capture(feature,ranges,{},scope(items)),new AbortController().signal);
+ assert.equal(model.snapshot.descendants,1);
+ for(const call of calls) {
+  assert.deepEqual(copy(call.keys),['work:a','group:g','work:b','work:c']);
+  assert.deepEqual(copy(call.selection),['Альфа','Группа','Бета','Гамма']);
+  assert.deepEqual(copy(call.organizations),orgs);
+ }
+ assert.equal(model.points[0].objects.length*2,8);
+ assert.deepEqual(copy(model.points[0].objects.map(object=>object.label)),['Альфа','Группа (группа)','Бета','Гамма']);
+});
+
+test('one marked group is used in both separate department pairs and totals keep zero and negative bases',async()=>{
+ const calls=[];
+ const ranges=pair('2024-01-02','2024-01-02','2024-02-02','2024-02-02');
+ const feature=fixture({
+  async nativeOrganizationTrends(revision,type,from,to,selected,name,grouping,selection){
+   calls.push({from,selected,selection});
+   return {granularity:'period',series:selected.map((organization,i)=>({organization,points:[bucket(from,{amount:i+1})]}))};
+  },
+  async nativeAnalysisOrganizations(revision,type,from,to,selected,name,selection){
+   calls.push({from,selected,selection});
+   const data=from.startsWith('2024-01')?[0,-10,5]:[20,5,2];
+   return selected.map((org,i)=>({org,complete:true,missing:0,total:values(data[i])}));
+  }
+ });
+ const model=await feature.load(capture(feature,ranges,{kind:'organizations'},scope([items[1]])),new AbortController().signal);
+ assert.equal(calls.length,4);
+ for(const call of calls){
+  assert.deepEqual(copy(call.selected),orgs);
+  assert.deepEqual(copy(call.selection),['Группа']);
+ }
+ assert.deepEqual(copy(model.summaries.map(row=>row.change)),[[20,null,'База равна нулю'],[15,150,''],[-3,-60,'']]);
+ assert.equal(model.points[0].objects[2].after.value,3);
+});
+
+test('weeks use calendar Mondays and actual edge dates; months and leap days keep their own lengths',()=>{
+ const feature=fixture();
+ const weekly=capture(feature,pair('2023-12-29','2024-01-04','2024-02-28','2024-03-05'),{step:'week'});
+ assert.deepEqual(copy(weekly.ranges.before.grid),[
+  {start:'2023-12-25',actualStart:'2023-12-29',end:'2023-12-31',days:3,partial:true},
+  {start:'2024-01-01',actualStart:'2024-01-01',end:'2024-01-04',days:4,partial:true}
+ ]);
+ assert.equal(weekly.ranges.after.grid[0].days,5);
+ const months=capture(feature,pair('2024-01-01','2024-01-31','2024-02-01','2024-02-29'),{step:'month'});
+ assert.equal(months.ranges.before.grid[0].days,31);
+ assert.equal(months.ranges.after.grid[0].days,29);
+ const days=capture(feature,pair('2023-02-27','2023-03-01','2024-02-27','2024-03-01'));
+ assert.equal(days.ranges.after.grid[2].start,'2024-02-29');
+});
+
+test('weekly and monthly imports have one point per full stored report; long weekly requests stay bounded',async()=>{
+ const {api,calls}=workApi((from,to)=>{
+  const points=[];
+  for(let d=new Date(from+'T00:00Z');d.toISOString().slice(0,10)<=to;d.setUTCDate(d.getUTCDate()+7)){
+   points.push(bucket(d.toISOString().slice(0,10)));
+  }
+  return points;
+ });
+ const feature=fixture(api), weekly=scope([items[0]],{source:'imported',type:'week',displayType:'week'});
+ const model=await feature.load(capture(feature,pair('2020-01-01','2022-05-04','2024-02-01','2024-02-08'),{},weekly),new AbortController().signal);
+ assert.equal(model.snapshot.step,'week');
+ assert.equal(model.points[0].objects[0].before.end,'2020-01-07');
+ assert.deepEqual(calls.map(call=>[call.from,call.to,call.grouping]),[
+  ['2020-01-01','2022-04-13',null],['2024-02-01','2024-02-08',null],['2022-04-20','2022-05-04',null]
+ ]);
+ const monthly=scope([items[0]],{source:'imported',type:'month',displayType:'month'});
+ const modelMonth=capture(feature,pair('2024-01-01','2024-01-01','2024-02-01','2024-02-01'),{},monthly);
+ assert.equal(modelMonth.step,'month');
+ assert.equal(modelMonth.ranges.after.grid.length,1);
+ assert.equal(modelMonth.ranges.after.grid[0].end,'2024-02-29');
+});
+
+test('unknown amounts and native paired averages stay distinct; a failed or cancelled side never yields a model',async()=>{
+ const ranges=pair('2024-01-01','2024-01-01','2024-02-01','2024-02-01');
+ const paired={...values(40,100,10),partial_average_quantity:4};
+ const {api}=workApi(from=>[bucket(from,{amount:null,count:100,available:from.endsWith('02-01')?paired:values(null,100,null)})]);
+ const feature=fixture(api);
+ const model=await feature.load(capture(feature,ranges,{metric:'average'}),new AbortController().signal);
+ assert.equal(model.points[0].objects[0].before.status,'unknown');
+ assert.equal(model.points[0].objects[0].after.value,10);
+ assert.equal(model.points[0].objects[0].after.status,'partial');
+ const shifted=workApi(from=>[bucket(from==='2024-01-01'?'2024-01-02':from)]);
+ const wrong=fixture(shifted.api);
+ await assert.rejects(wrong.load(capture(wrong,ranges),new AbortController().signal),/Границы точки/);
+ const control=new AbortController();
+ control.abort();
+ await assert.rejects(feature.load(capture(feature,ranges),control.signal),{name:'AbortError'});
+ api.nativeWorkTimelines=async()=>{throw Error('Источник временно недоступен');};
+ await assert.rejects(feature.load(capture(feature,ranges),new AbortController().signal),/Источник временно недоступен/);
+});
