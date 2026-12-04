@@ -843,3 +843,118 @@ fn range_reads_each_selected_report_for_its_eligible_organizations() {
     assert_eq!(summary.available_total.amount, Some(20.));
     assert_eq!(summary.available_total.average, Some(20. / 6.));
 }
+
+fn mixed_priced_group(store: &Storage) -> (i64, AnalysisScope) {
+    let mut data = fixture();
+    data["settings"]["groups"] = json!([{"id":"g","name":"G","works":["A","B"]}]);
+    data["reports"] = json!([
+        {"id":"base","type":"day","start":"2024-01-01","end":"2024-01-01","organizations":["A","B"],"rows":[
+            {"organization":"A","work":"A","count":10,"amount":20000},
+            {"organization":"A","work":"A","count":4,"amount":null},
+            {"organization":"B","work":"B","count":5,"amount":15000}
+        ]},
+        {"id":"zero","type":"day","start":"2024-01-02","end":"2024-01-02","organizations":["A","B"],"rows":[
+            {"organization":"A","work":"A","count":10,"amount":20000},
+            {"organization":"A","work":"A","count":4,"amount":null},
+            {"organization":"B","work":"B","count":5,"amount":0}
+        ]},
+        {"id":"missing","type":"day","start":"2024-01-03","end":"2024-01-03","organizations":["A"],"rows":[
+            {"organization":"A","work":"A","count":10,"amount":20000},
+            {"organization":"A","work":"A","count":4,"amount":null}
+        ]}
+    ]);
+    let revision = prepare(store, &data);
+    (revision, scope(store, revision, "day", &["A", "B"], Some(&["G"])))
+}
+
+#[test]
+fn mixed_priced_group_comparison_shows_values_without_unjustified_delta() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let (revision, scope) = mixed_priced_group(&store);
+    for (day, count, paired_count, average) in [
+        ("2024-01-02", 19., 15., 20000. / 15.),
+        ("2024-01-03", 14., 10., 2000.),
+    ] {
+        let q = ComparisonQuery {
+            before: query("2024-01-01", "2024-01-01"),
+            after: query(day, day),
+            percent: 0., min_count: 0., min_amount: 0.,
+        };
+        let dashboard = store.analysis_comparison_dashboard(revision, &scope, &q).unwrap();
+        assert_eq!(dashboard.summary.average.base, Some(35000. / 15.));
+        assert_eq!(dashboard.summary.average.current, Some(average));
+        let page = store.analysis_comparison_window(revision, &scope, &q, None, 0, 50).unwrap();
+        assert_eq!(page.rows.len(), 1);
+        let group = &page.rows[0];
+        assert_eq!(group.key, "group:g");
+        let base = group.observed_before.as_ref().unwrap();
+        assert_eq!((base.count, base.amount, base.partial_average_quantity),
+            (Some(19.), Some(35000.), Some(15.)));
+        assert_eq!(group.average.base, Some(35000. / 15.));
+        let current = group.observed_after.as_ref().unwrap();
+        assert_eq!((current.count, current.amount, current.partial_average_quantity),
+            (Some(count), Some(20000.), Some(paired_count)));
+        assert_eq!(group.average.current, Some(average));
+        assert_eq!((group.average.delta, group.average.percent), (None, None));
+        assert!(dashboard.top_average.is_empty());
+
+        let division = store.analysis_comparison_window(revision, &scope, &q, Some("B"), 0, 50).unwrap();
+        let average = &division.rows[0].average;
+        assert_eq!(average.base, Some(3000.));
+        if day == "2024-01-02" {
+            assert_eq!((average.current, average.delta), (Some(0.), Some(-3000.)));
+        } else {
+            assert_eq!((average.current, average.delta), (None, None));
+            assert_eq!(dashboard.summary.after.missing, 1);
+        }
+    }
+}
+
+#[test]
+fn mixed_priced_group_timeline_and_csv_keep_zero_in_paired_count() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let (revision, scope) = mixed_priced_group(&store);
+    let range = query("2024-01-01", "2024-01-03");
+    let timeline = store.analysis_work_timeline(revision, &scope, &range, None, "group:g").unwrap();
+    let points = timeline.points.iter().map(|p| {
+        let value = &p.available_total;
+        (value.count, value.amount, value.partial_average_quantity, value.average, p.missing)
+    }).collect::<Vec<_>>();
+    assert_eq!(points, [
+        (Some(19.), Some(35000.), Some(15.), Some(35000. / 15.), 0),
+        (Some(19.), Some(20000.), Some(15.), Some(20000. / 15.), 0),
+        (Some(14.), Some(20000.), Some(10.), Some(2000.), 1),
+    ]);
+
+    let options = TrendCsvOptions {
+        table: TrendTable::Works, metrics: vec![TrendMetric::Average],
+        hide_empty: false, match_chart: true,
+    };
+    let path = dir.path().join("trend.csv");
+    store.reference_trend_csv(revision, &scope, &range, None, &options, &path).unwrap();
+    let csv = fs::read_to_string(path).unwrap();
+    assert!(csv.lines().any(|line| line == r#""G";"2333,3333333333335";"1333,3333333333333";"2000""#), "{csv}");
+}
+
+#[test]
+fn mixed_priced_group_comparison_csv_includes_group_without_delta() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let (revision, scope) = mixed_priced_group(&store);
+    let options = serde_json::from_value(json!({
+        "section":"comparison", "metric":"average", "before":{"from":"2024-01-01","to":"2024-01-01"}
+    })).unwrap();
+    for (day, current) in [("2024-01-02", "1333,3333333333333"), ("2024-01-03", "2000")] {
+        let query = ChangeQuery {
+            method: "range".into(), from: day.into(), to: day.into(),
+            percent: 0., min_count: 0., min_amount: 0.,
+        };
+        let path = dir.path().join(format!("comparison-{day}.csv"));
+        store.reference_detail_csv(revision, &scope, &query, None, &options, &path).unwrap();
+        let csv = fs::read_to_string(path).unwrap();
+        let expected = format!(r#""G (группа)";"2333,3333333333335";"{current}";"";"""#);
+        assert!(csv.lines().any(|line| line == expected), "{csv}");
+    }
+}

@@ -153,12 +153,15 @@ impl Analytics<'_> {
             FROM an_missing m JOIN trend_dates d USING(start) WHERE m.slot=1 GROUP BY m.org,d.label;
             CREATE UNIQUE INDEX trend_org_missing ON trend_missing(org,label);
             CREATE TEMP TABLE trend_series(member TEXT,label TEXT,qty REAL,money REAL,known_amount REAL,paired_count REAL,PRIMARY KEY(member,label)) WITHOUT ROWID;").map_err(err)?;
-        tx.execute(&format!("INSERT INTO trend_series SELECT {member},d.label,sum(x.count),CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END,SUM(x.amount),CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL) THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END
+        tx.execute(&format!("INSERT INTO trend_series
+            SELECT {member},d.label,SUM(x.count),CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END,
+            SUM(x.amount),CASE WHEN ?2 OR MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL)
+            THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END
             FROM trend_dates d JOIN an_valid v ON v.start=d.start JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org
             {tree_join}
             LEFT JOIN an_scope_groups g ON g.work=x.work WHERE ?1 IS NULL OR COALESCE(g.selected, EXISTS(
                 SELECT 1 FROM analysis_filter_items f WHERE f.id=?1 AND f.item=coalesce(g.name,x.work)))
-            GROUP BY {member},d.label"),[&scope.names]).map_err(err)?;
+            GROUP BY {member},d.label"),params![&scope.names,works]).map_err(err)?;
         tx.execute_batch("CREATE TEMP TABLE trend_buckets(
             label TEXT PRIMARY KEY,periods INTEGER,missing INTEGER,qty REAL,money REAL,active INTEGER,first_start TEXT,last_start TEXT,known_amount REAL,paired_count REAL
         ) WITHOUT ROWID;").map_err(err)?;
