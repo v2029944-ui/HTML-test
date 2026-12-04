@@ -16,13 +16,22 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
  const declaration='ipc-contract.d.ts';
  const worksheets='src-tauri/src/commands/native_import.rs';
  const indexPage='src-tauri/src/commands/native_analysis_queries.rs';
+ const deletion='src-tauri/src/management/unified_data_admin.rs';
+ const main='src-tauri/src/main.rs';
  for(const file of [
   'check-ipc.cjs',
   declaration,
   'src-tauri/src/commands/unified_commands.rs',
+  'src-tauri/src/commands/native_management.rs',
   'src-tauri/src/analytics/presentation/unified_analytics.rs',
   'src-tauri/src/storage.rs',
-  'src-tauri/src/main.rs',
+  'src-tauri/src/management/management.rs',
+  'src-tauri/src/database/recovery.rs',
+  'src-tauri/src/database/activation.rs',
+  'src-tauri/src/import/import_apply.rs',
+  'import-core/src/prepared.rs',
+  main,
+  deletion,
   worksheets,
   indexPage,
   'bridge.js',
@@ -41,7 +50,9 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
  for(const [file,before,after] of [
   [declaration,'revision: number;','revision: string;'],
   [worksheets,'rename="dailyWide"','rename="wideDaily"'],
-  [indexPage,'processed: usize','processed_count: usize']
+  [indexPage,'processed: usize','processed_count: usize'],
+  [main,'revision: Option<i64>,','revision: i64,'],
+  [deletion,'Selected { ids:','Chosen { ids:']
  ]){
   const destination=path.join(cwd,file);
   const contents=fs.readFileSync(destination,'utf8');
@@ -55,19 +66,36 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
   fs.writeFileSync(destination,contents);
  }
 
+ const entry=path.join(cwd,main);
+ const registered=fs.readFileSync(entry,'utf8');
+ fs.writeFileSync(entry,registered.replace(/^(\s*)native_delete_report,/m,'$1unregistered_test_command,'));
+ const missing=run();
+ assert.equal(missing.status,1);
+ assert.match(missing.stderr,/IPC command is not registered: native_delete_report/);
+ fs.writeFileSync(entry,registered);
+
  const bridge=path.join(cwd,'bridge.js');
  const contents=fs.readFileSync(bridge,'utf8');
  const withTypos=contents
   .replace("'native_import_sheets',{source,...(rule?{rule}:{})})",
    "'native_import_sheets',{soruce:source,...(rule?{rule}:{})}).then(sheets=>sheets[0].dailyWdie)")
   .replace("'native_analysis_index_page',{revision,reportType,after,limit})",
-   "'native_analysis_index_page',{revision,reportTpye:reportType,after,limit}).then(page=>page.procesed)");
+   "'native_analysis_index_page',{revision,reportTpye:reportType,after,limit}).then(page=>page.procesed)")
+  .replace("'unified_clear_reports',{revision},'saves')",
+   "'unified_clear_reports',{revision:null},'saves')")
+  .replace("'unified_report_deletion_count',{revision,scope})",
+   "'unified_report_deletion_count',{revision,scope:{kind:'unknown'}})")
+  .replace("'native_folder_import_apply',{request,reviewToken},'saves')",
+   "'native_folder_import_apply',{request,reviewTokne:reviewToken},'saves').then(receipt=>receipt.reportCount)");
+ assert.notEqual(withTypos,contents);
  fs.writeFileSync(bridge,withTypos);
  const invalid=spawnSync(process.execPath,[require.resolve('typescript/bin/tsc'),'--project','tsconfig.ipc.json'],{cwd,encoding:'utf8'});
  assert.equal(invalid.status,2,invalid.stderr);
- for(const typo of ['soruce','dailyWdie','reportTpye','procesed']){
+ for(const typo of ['soruce','dailyWdie','reportTpye','procesed','reviewTokne','reportCount']){
   assert.match(invalid.stdout,new RegExp(`Property '${typo}'|'${typo}' does not exist`));
  }
+ assert.match(invalid.stdout,/Type 'null' is not assignable to type 'number'/);
+ assert.match(invalid.stdout,/Type '"unknown"' is not assignable to type/);
 });
 
 function mount(handle=async()=>({ok:true})){const calls=[],events=[];const window={__TAURI__:{core:{invoke:async(command,args)=>{calls.push({command,args});return handle(command,args);}},dialog:{open:async()=>null,save:async()=>null}},dispatchEvent:event=>events.push(event)};class CustomEvent{constructor(type,init){this.type=type;this.detail=init.detail;}}vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../bridge.js'),'utf8'),{window,CustomEvent});return{api:window.desktopAPI,calls,events};}
@@ -166,10 +194,12 @@ test('recovery IPC remains available without exposing desktop restoration contro
  const m=mount(),hash='a'.repeat(64);
  await m.api.nativeRestoreCopy('/snapshot.sqlite3',hash,'/copy.sqlite3');
  await m.api.nativeRestoreSchedule('/snapshot.sqlite3',hash);
+ await m.api.nativeRestoreSchedule('/snapshot.sqlite3',hash,null);
  await m.api.nativeRestoreCancel();
  assert.deepEqual(JSON.parse(JSON.stringify(m.calls)),[
   {command:'native_restore_copy',args:{source:'/snapshot.sqlite3',verification:hash,destination:'/copy.sqlite3'}},
   {command:'native_restore_schedule',args:{source:'/snapshot.sqlite3',verification:hash}},
+  {command:'native_restore_schedule',args:{source:'/snapshot.sqlite3',verification:hash,revision:null}},
   {command:'native_restore_cancel',args:{}}
  ]);
  assert.equal(m.events.at(-1).detail.saves,0);
