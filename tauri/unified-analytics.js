@@ -18,6 +18,7 @@ function clear(id,text='',reset=true){const node=$(id);if(!node)return;if(reset)
 function value(id){return $(id)?.value||'';}
  function orientation(){return value('chartOrientation')==='horizontal'?'horizontal':'vertical';}
 function chartBusy(busy){
+ $('chartTablePeriods').inert=busy;
  for(const id of chartResults){
   const node=$(id);
   node.inert=busy;node.setAttribute('aria-busy',String(busy));
@@ -53,6 +54,7 @@ function renderChartTablePeriods(root,periods,isCurrent,renderPage){
   return true;
  }
  draw(Math.min(tablePeriodPage,pages-1));
+ return pages>1;
 }
 function invalidateChart(){
  chartRequest?.abort();chartRequest=null;
@@ -478,7 +480,7 @@ function printWorkTree(section,interval,scope){
 }
 async function renderCharts(index=seriesIndex,paging=false){
  const mine=invalidateChart();
- resetTablePeriods();
+ if(state.chart!=='table'||displayedChart?.scope.revision!==UI.revision)resetTablePeriods();
  layout();
  if(UI.snapshot?.reports===0&&window.referenceDetail?.setEmpty?.('chartPanel','database'))return;
  if(window.referenceDetail?.active&&window.referenceDetail.active!=='chartPanel')return;
@@ -493,7 +495,8 @@ async function renderCharts(index=seriesIndex,paging=false){
  if(displayedChart?.scope.revision!==revision)for(const id of chartResults)clear(id,'Загрузка…',!paging);
  chartBusy(true);
  window.referenceDetail?.resetEmpty?.('chartPanel');
- const commitView=(granularity,metrics=[])=>{
+ const commitView=(granularity,metrics=[],hasTablePager=false)=>{
+  if(!hasTablePager)resetTablePeriods();
   const grouping=granularity&&bucketLabel(granularity,s);
   const metricCaption=grouping&&metrics.length?metrics.map(m=>titles[m]).join(', ')+' · '+grouping:null;
   const appliesExclusions=s.excludedGroupKeys?.length&&!(value('chartBreakdown')==='organizations'&&value('chartOrgScope')==='all');
@@ -545,10 +548,11 @@ async function renderCharts(index=seriesIndex,paging=false){
    commitView(totals.granularity,metrics);seriesIndex=index;
    return;
   }
+  let hasTablePager=false;
   if(state.chart==='table'){
    const detailed=s.chartGroupDetails,csvHeaders=['Работа / группа',...periods.map(O.displayPeriod)];
    let labels=[];
-   renderChartTablePeriods(root,periods,isCurrent,(tableRoot,page,offset)=>{
+   hasTablePager=renderChartTablePeriods(root,periods,isCurrent,(tableRoot,page,offset)=>{
     if(!isCurrent())return;
     for(const label of labels)label.clearTree?.();
     labels=[];
@@ -599,7 +603,7 @@ async function renderCharts(index=seriesIndex,paging=false){
     label:key=>window.analysisSummary.itemLabel(visible.find(row=>row.key===key),true),
     pointNotice:i=>incomplete(points[i])?(points[i].missing?'Неполные данные: пропусков '+points[i].missing:'В некоторых строках сумма не указана.'):''});
   }
-  commitView(totals.granularity,metrics);seriesIndex=index;
+  commitView(totals.granularity,metrics,hasTablePager);seriesIndex=index;
   if(ranked)root.prepend(UI.el('p','До 10 работ и групп по каждому показателю. Полный список доступен в таблице.','muted small'));
   else if(!continuous)pager(root,index,i=>{seriesIndex=i;return renderCharts(i,true);},{size:pageSize,total:seriesTotal,count:rows.length,label:state.chart==='table'?'Страницы таблицы':'Работы на графике',current:isCurrent});
  }catch(error){if(isCurrent()){for(const id of ['chartsContainer','dataTable'])clear(id,'Не удалось построить аналитику. '+errorText(error));clear('chartOrgTotals');clear('chartHelp');commitView();}}

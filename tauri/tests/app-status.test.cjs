@@ -23,9 +23,14 @@ function setup({mounts=true,version=deferred(),operations=null,observerThrows=fa
   dispatchEvent(event){events.push(event);for(const fn of listeners[event.type]||[])fn(event);if(observerThrows)throw Error('observer failed');},tauriOperations:operations};
  class CustomEvent{constructor(type,init){this.type=type;this.detail=init.detail;}}
  const timers=new Map();let nextTimer=0;
- const runTimers=()=>{for(const [id,fn] of timers){timers.delete(id);fn();}};
+ const runTimers=(elapsed=Infinity)=>{
+  for(const [id,{fn,delay}] of timers){
+   if(delay>elapsed)continue;
+   timers.delete(id);fn();
+  }
+ };
  class MutationObserver{constructor(callback){this.callback=callback;}observe(){if(!observers.includes(this.callback))observers.push(this.callback);}}
- const context={window,document,console:{warn:(...args)=>warnings.push(args)},CustomEvent,MutationObserver,setInterval(){},clearInterval(){},setTimeout(fn){timers.set(++nextTimer,fn);return nextTimer;},clearTimeout(id){timers.delete(id);}};
+ const context={window,document,console:{warn:(...args)=>warnings.push(args)},CustomEvent,MutationObserver,setInterval(){},clearInterval(){},setTimeout(fn,delay){timers.set(++nextTimer,{fn,delay});return nextTimer;},clearTimeout(id){timers.delete(id);}};
  function loadBridge(){vm.runInNewContext(bridge,context);}
  function loadStatus(){vm.runInNewContext(statusSource(),context);}
  return{runTimers,notifyDom:()=>observers.forEach(callback=>callback()),window,document,ids,main,headerActions,events,pending,version,warnings,loadBridge,loadStatus};
@@ -118,9 +123,11 @@ test('dismissing an activity notification preserves the operation and resets for
  ui.pending[1].resolve(1);await next;
 });
 
-test('a completed short read never flashes a notification',async()=>{
+test('ordinary reads below one second stay busy without flashing a notification',async()=>{
  const ui=setup();ui.loadBridge();ui.loadStatus();
- const read=ui.window.desktopAPI.nativeRevision();assert.equal(ui.ids.appActivity.hidden,true);
+ const read=ui.window.desktopAPI.nativeRevision();ui.runTimers(850);
+ assert.equal(ui.ids.appActivity.hidden,true);
+ assert.equal(ui.main.attributes['aria-busy'],'true');
  ui.pending[0].resolve(1);await read;ui.runTimers();
  assert.equal(ui.ids.appActivity.hidden,true);assert.equal(ui.main.attributes['aria-busy'],'false');
 });
@@ -146,7 +153,7 @@ test('the active report describes the work and stays busy after IPC until render
  ui.ids.chartsContainer.setAttribute('aria-busy','true');
  ui.notifyDom();
  const read=ui.window.desktopAPI.nativeRevision();
- ui.runTimers();
+ ui.runTimers(1000);
  assert.equal(ui.ids.appActivity.hidden,false);
  assert.equal(ui.ids.appActivityText.textContent,'Обновляем таблицу значений…');
  ui.pending[0].resolve(1);await read;

@@ -124,13 +124,14 @@ test('work chart keeps a zero-total day with nonzero work on another page',async
  assert.equal(f.draws.at(-1)?.[0].length,1);
 });
 
-test('the works table switches period columns locally and keeps the full CSV interval',async()=>{
+test('the works table switches columns locally and keeps its period pager during a refresh',async()=>{
  const points=Array.from({length:49},(_,i)=>({
   start:new Date(Date.UTC(2024,0,1+i)).toISOString().slice(0,10),missing:0,total:{count:1,amount:i+1,average:i+1},
  }));
  const timeline=async()=>({granularity:'day',points});
+ let pending;
  const saves=[],f=fixture({
-  nativeAnalysisTimeline:timeline,nativeWorkTimeline:timeline,
+  nativeAnalysisTimeline:()=>pending?.promise??timeline(),nativeWorkTimeline:timeline,
   chooseCsvPath:async()=>'/tmp/dynamics.csv',referenceTrendCsv:async(scope)=>saves.push(scope),
  });
  f.window.referenceDetail={active:'chartPanel'};
@@ -159,6 +160,21 @@ test('the works table switches period columns locally and keeps the full CSV int
  assert.equal(f.calls.length,reads);
  await last.options.csvContext.export();
  assert.deepEqual([saves[0].from,saves[0].to],[filters.from,filters.to]);
+
+ const toolbar=f.nodes.get('chartTablePeriods'),metric=f.nodes.get('chartWorkMetric');
+ pending=deferred();metric.value='count';metric.dispatch('change');
+ assert.equal(toolbar.hidden,false);assert.equal(toolbar.inert,true);
+ assert.equal(periodNav.go(0),false);
+ pending.resolve(await timeline());await settle();
+ assert.equal(toolbar.hidden,false);assert.equal(toolbar.inert,false);
+ assert.equal(periodNav.index,2);
+ assert.equal(f.tables.at(-1).metric,'count');
+
+ pending=deferred();metric.value='amount';metric.dispatch('change');
+ assert.equal(toolbar.hidden,false);assert.equal(toolbar.inert,true);
+ pending.reject(Error('database unavailable'));await settle();
+ assert.equal(toolbar.hidden,true);assert.equal(toolbar.inert,false);
+ assert.match(f.nodes.get('dataTable').textContent,/database unavailable/);
 });
 
 test('hiding every reported period shows an empty result without a table or chart',async()=>{
