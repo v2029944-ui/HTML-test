@@ -73,6 +73,11 @@ test('release manifest points at a distinct HTTPS Tauri installer',()=>{
   assert.throws(()=>manifest('0.2.0','tauri-updates','sig'));assert.throws(()=>manifest('0.2.0','tag',''));
 });
 
+test('the signed Windows build passes --locked through to Cargo',()=>{
+ const source=fs.readFileSync(require.resolve('../release.cjs'),'utf8');
+ assert.match(source,/\['build','--config',override,'--','--locked'\]/);
+});
+
 test('Tauri WebView has an explicit local CSP without eval permissions',()=>{
   const config=JSON.parse(fs.readFileSync(path.join(__dirname,'../src-tauri/tauri.conf.json'),'utf8'));
   assert.match(config.app.security.csp,/default-src 'self'/);
