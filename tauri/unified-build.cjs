@@ -7,6 +7,29 @@ const headScripts=['shared-workspace','bridge'];
 const bodyScripts=['unified-original','unified-horizontal-bars','native-errors','native-period-selection','app-status','analysis-summary','unified-base','sql-row-scroll','unified-coverage','unified-management','database-backups','unified-reports','native-metric-kinds','unified-extended','unified-analytics','reference-calendar','reference-detail','reference-results','reference-filters','reference-desktop','unified-app','updates'];
 const dateIds=['overviewPeriod','rangeStart','rangeEnd','basePeriod','currentPeriod','baseRangeStart','baseRangeEnd','currentRangeStart','currentRangeEnd','comparisonPeriod','comparisonRangeStart','comparisonRangeEnd','structureBase','structureCurrent','usualPeriod','groupAuditFrom','groupAuditTo','changesFrom','changesTo'];
 const rangeBoundaries={rangeStart:'start',rangeEnd:'end',baseRangeStart:'start',baseRangeEnd:'end',currentRangeStart:'start',currentRangeEnd:'end',comparisonRangeStart:'start',comparisonRangeEnd:'end',groupAuditFrom:'start',groupAuditTo:'end',changesFrom:'start'};
+const browserOnlyControllers={
+ storage:['loadData','saveSettings','storeReports','storeAllData'],
+ import:['saveImport'],
+ 'group-save':['saveGroup'],
+ 'group-move':['moveWork'],
+ 'organization-edit':['saveOrganizations'],
+ 'json-import':['importGroupFile','importBackupFile'],
+ startup:['wire','main']
+};
+function excludeBrowserControllers(script){
+ for(const [section,names] of Object.entries(browserOnlyControllers)){
+  const start='// browser-only begin '+section+'\n',end='\n// browser-only end '+section+'\n';
+  const before=script.split(start);
+  const after=before.length===2?before[1].split(end):[];
+  const functions=after.length===2?Array.from(after[0].matchAll(/^(?:async )?function (\w+)\(/gm),match=>match[1]):[];
+  if(functions.join(',')!==names.join(',')||script.split(end).length!==2){
+   throw Error('Canonical browser-only controller changed: '+section);
+  }
+  const disabled=names.map(name=>`function ${name}(){throw Error("Полная загрузка истории и старые обработчики отключены.");}`).join('\n');
+  script=before[0]+disabled+'\n'+after[1];
+ }
+ return script;
+}
 function replaceChartPagination(source,replacements){
  for(const [fragment,replacement,expected=1] of replacements){
   const parts=source.split(fragment),found=parts.length-1;
@@ -20,7 +43,7 @@ function buildUnified(source){
  const inline=[...source.matchAll(/<script>([\s\S]*?)<\/script>/g)];
  const presentation=inline.find(item=>item[1].includes('const state =')&&item[1].includes('window.appReady=main();'));
  if(!presentation)throw Error('Original interface presentation markers changed');
- let script=presentation[1].replace('window.appReady=main();','').replace(/\r\n/g,'\n');
+ let script=excludeBrowserControllers(presentation[1].replace('window.appReady=main();','').replace(/\r\n/g,'\n'));
  // Fresh desktop installations follow the reference theme. Saved preferences,
  // including an explicit system theme, continue through the original helper.
  const appearanceDefault="legacy?(savedTheme==='neon'?'dark':'light'):'system'";
@@ -43,12 +66,6 @@ function buildUnified(source){
  const rankingHint="+'). Для динамики выберите несколько периодов.'";
  if(!script.includes(rankingHint))throw Error('Original ranking hint changed');
  script=script.replace(rankingHint,"+').'+(options.rankingHint===false?'':' Для динамики выберите несколько периодов.')");
- const chartValues="return value===null?[]:[value||0];";
- if(!script.includes(chartValues))throw Error('Original chart value marker changed');
- script=script.replace(chartValues,"return Number.isFinite(value)?[value]:[];");
- const chartPoint="if(raw===null){flush();return;}";
- if(!script.includes(chartPoint))throw Error('Original chart point marker changed');
- script=script.replace(chartPoint,"if(!Number.isFinite(raw)){flush();return;}");
  // Use the actual desktop plot width in SVG coordinates. Scaling a fixed
  // 760px viewBox up to a wide window also magnifies its height and labels.
  const plotGeometry=[
@@ -181,10 +198,8 @@ ${verticalStart}`,`    return;
  script=script.replace(patternOld,"const id='metric-pattern-'+(++metricPatternId),defs=svgEl('defs'),pattern=svgEl('pattern',{id,width:8,height:8,patternUnits:'userSpaceOnUse'});");
  script=script.replace(bgOld,"pattern.append(svgEl('rect',{width:8,height:8,fill:'var(--surface)'}));");
  script=script.replace(marksOld,"pattern.append(metric==='count'?svgEl('path',{d:'M-2 2L2 -2M0 8L8 0M6 10L10 6',stroke:color,'stroke-width':2.4}):svgEl('circle',{cx:4,cy:4,r:2.2,fill:color}));");
- // Never allow a paged UI to reach an old whole-database writer by accident.
- script+='\nmain=wire=loadData=saveSettings=storeReports=storeAllData=saveImport=saveGroup=moveWork=saveOrganizations=importGroupFile=importBackupFile=()=>{throw Error("Полная загрузка истории и старые обработчики отключены.");};\n';
  script+='notice=(message,error)=>window.showDesktopNotice(message,error);\n';
- script+='window.unifiedOriginal=Object.freeze({state,$,el:elem,notice,fmt:formatMetric,fmtNumber,averageQuantityReason,chartNiceScale,chartTickLabel,drawChart,drawDepartments:drawDepartmentMultiChart,makeTable,tableCsvButton,renderPeriodTables,initTheme,initChartTooltip,redrawCharts,renderMultiFilter,periodEnd,shiftPeriod,displayDay,displayPeriod,metricTitle,departmentChartTitle,chartRenders});\n';
+ script+='window.unifiedOriginal=Object.freeze({state,$,el:elem,notice,fmt:formatMetric,fmtNumber,averageQuantityReason,chartNiceScale,chartTickLabel,drawChart:(periods,orgs,metric,root,options)=>drawChart(periods,orgs,metric,root,{...options,missingWorkAsZero:false}),drawDepartments:drawDepartmentMultiChart,makeTable,tableCsvButton,renderPeriodTables,initTheme,initChartTooltip,redrawCharts,renderMultiFilter,periodEnd,shiftPeriod,displayDay,displayPeriod,metricTitle,departmentChartTitle,chartRenders});\n';
  let html=source.replace(/<script>[\s\S]*?<\/script>/g,'');
  const historyControls=[
   ['usualWindow','Окон для среднего','Длина каждого окна равна анализируемому диапазону.'],

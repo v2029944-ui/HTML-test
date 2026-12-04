@@ -75,6 +75,10 @@ test('generated helper script retains CSV support while every old writer is bloc
  const {script}=require('../unified-build.cjs').buildUnified(original),window={},context={window};vm.runInNewContext(script,context);
  assert.equal(typeof window.unifiedOriginal.tableCsvButton,'function');
  for(const name of ['main','wire','loadData','saveSettings','storeReports','storeAllData','saveImport','saveGroup','moveWork','saveOrganizations','importGroupFile','importBackupFile'])assert.throws(()=>vm.runInNewContext(name+'()',context),/отключены/);
+ assert.doesNotMatch(script,/browser-only begin|window\.desktopAPI\.(?:load|save)\(/);
+ assert.match(original,/window\.appReady=main\(\)/);
+ assert.throws(()=>prepareHtml(original.replace('// browser-only end storage','// missing storage boundary')),/Canonical browser-only controller changed: storage/);
+ assert.throws(()=>prepareHtml(original.replace('// browser-only begin startup','// browser-only begin startup\n// browser-only begin startup')),/Canonical browser-only controller changed: startup/);
 });
 test('distribution contains every referenced script and dynamically loaded native folder controller',()=>{
  const output=fs.mkdtempSync(path.join(os.tmpdir(),'unified-assets-'));
