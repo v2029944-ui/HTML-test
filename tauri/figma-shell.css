@@ -7,7 +7,7 @@
 
 #refRoot {
   --desktop-shell-styles: ready;
-  --max: calc(1720px / var(--desktop-ui-scale, 1));
+  --max: calc(2560px / var(--desktop-ui-scale, 1));
   --figma-line: 1.45;
   --figma-title-line: 1.2;
   --figma-body-size: 16px;

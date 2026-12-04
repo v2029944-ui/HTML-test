@@ -46,13 +46,14 @@ def check_dynamics_scroll(page):
             const x=left.getBoundingClientRect().x,y=top?.getBoundingClientRect().y;
             scroll.scrollLeft=130;
             if(top)scroll.scrollTop=180;
+            const immediate=left.getBoundingClientRect().x-x;
             await frame();
             const rows=new Map();
             for(const item of plot.querySelectorAll('.chart-legend > span')){
               rows.set(item.offsetTop,(rows.get(item.offsetTop)||0)+1);
             }
             charts.push({kind,direction,left:scroll.scrollLeft,top:scroll.scrollTop,
-              axisX:left.getBoundingClientRect().x-x,axisY:top?top.getBoundingClientRect().y-y:null,
+              axisX:left.getBoundingClientRect().x-x,immediate,axisY:top?top.getBoundingClientRect().y-y:null,
               marks:scroll.querySelectorAll(kind==='line'?'path.chart-series':'[data-chart-tooltip]').length,
               legend:[...rows.values()],
               page:!!plot.querySelector('[data-sql-scroll-host]')});
@@ -61,14 +62,22 @@ def check_dynamics_scroll(page):
           tableRoot.append(tableHost);
           o.makeTable(tableHost,'count','Период',['Работа / группа',...periods.map(p=>p.start)],
             Array.from({length:50},(_,i)=>[names[i%10],...periods.map(()=>100)]),{tableClass:'chart-work-table'});
+          await frame();
           const scroll=tableHost.querySelector('.table-scroll');
+          const track=tableHost.querySelector('.table-horizontal-scroll');
+          const trackAbove=track.getBoundingClientRect().bottom<=scroll.getBoundingClientRect().top;
           const head=scroll.querySelector('thead'), first=scroll.querySelector('tbody td');
           const x=first.getBoundingClientRect().x, next=first.nextElementSibling;
           const nextX=next.getBoundingClientRect().x;
-          scroll.scrollLeft=140;
+          track.scrollLeft=140;
           scroll.scrollTop=160;
+          await frame();
+          const fromTrack=scroll.scrollLeft;
+          scroll.scrollLeft=195;
+          await frame();
           return {charts,table:{position:scroll.scrollTop,first:first.getBoundingClientRect().x-x,
             next:next.getBoundingClientRect().x-nextX,
+            trackAbove,fromTrack,fromTable:track.scrollLeft,
             head:head.getBoundingClientRect().top-scroll.getBoundingClientRect().top}};
         } finally {
           plot.remove();
@@ -78,12 +87,13 @@ def check_dynamics_scroll(page):
     }''')
     for chart in results['charts']:
         assert chart['marks'] == (10 if chart['kind'] == 'line' else 350) and not chart['page'], chart
-        assert chart['left'] > 0 and abs(chart['axisX']) <= 1, chart
+        assert chart['left'] > 0 and abs(chart['axisX']) <= 1 and abs(chart['immediate']) <= 1, chart
         assert sum(chart['legend']) == 10 and max(chart['legend']) <= 5, chart
         if chart['direction'] == 'horizontal':
             assert chart['top'] > 0 and abs(chart['axisY']) <= 1, chart
     table = results['table']
     assert table['position'] == 160 and abs(table['first']) <= 1, table
+    assert table['trackAbove'] and table['fromTrack'] == 140 and table['fromTable'] == 195, table
     assert abs(table['head']) <= 2 and table['next'] < -50, table
     return results
 
@@ -809,6 +819,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 orientation = chart.get_by_role('group', name='Расположение столбцов')
                 grouping = chart.get_by_role('group', name='Шаг периода')
                 spacing = chart.get_by_role('slider', name='Расстояние между отметками')
+                bar_width = chart.get_by_role('slider', name='Ширина столбцов')
                 chart_height = chart.get_by_role('slider', name='Высота графика')
                 expect(grouping).to_be_visible()
                 if grouping.is_enabled():
@@ -820,8 +831,10 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 expect(orientation).to_be_visible()
                 expect(chart_height).to_be_visible()
                 if orientation.is_enabled():
+                    expect(bar_width).to_be_visible()
                     orientation.get_by_role('button', name='Горизонтально').click()
-                    expect(spacing).to_have_count(0)
+                    bar_width.press('End')
+                    expect(bar_width).to_have_attribute('aria-valuetext', '48 px')
                 else:
                     expect(chart.locator('#chartOrientationHint')).to_be_visible()
                 record('08-horizontal-chart', chart)
@@ -837,6 +850,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 expect(chart.locator('[data-chart="table"]')).to_have_attribute('aria-pressed', 'true')
                 expect(orientation).to_have_count(0)
                 expect(spacing).to_have_count(0)
+                expect(bar_width).to_have_count(0)
                 expect(chart_height).to_have_count(0)
                 line = chart.locator('[data-reference-line]')
                 if line.is_visible() and line.is_enabled():

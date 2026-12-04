@@ -56,10 +56,8 @@ function buildUnified(source){
   ['Math.max(760,periods.length*Math.max(110,bar?shown.length*18:110))','Math.max(root.clientWidth||0,left+right+periods.length*Math.max(90,bar?shown.length*18:0))'],
   ['phone?325:370','phone?390:450'],
   ['top=27,bottom=horizontal?20:80','top=horizontal?40.5:27,bottom=horizontal?30:80'],
-  ['const rowHeight=series.length*18+22;', 'const rowHeight=series.length*27+33;'],
-  ['top+shown.length*(series.length*18+22)+bottom', 'top+shown.length*(series.length*27+33)+bottom'],
-  ['top+i*rowHeight+index*18+3', 'top+i*rowHeight+index*27+3'],
-  ['top+i*rowHeight+index*18+14', 'top+i*rowHeight+index*27+14'],
+  ['barRowHeight=Math.max(18,barHeight+4)', 'barRowHeight=Math.max(27,barHeight+4)'],
+  ['const rowHeight=series.length*barRowHeight+22;', 'const rowHeight=series.length*barRowHeight+33;'],
   ['Math.max(800,periods.length*Math.max(116,bar?series.length*19:116))','Math.max(root.clientWidth||0,left+right+periods.length*Math.max(90,bar?series.length*19:0))']
  ];
  for(const [original,replacement] of plotGeometry){
@@ -77,6 +75,7 @@ function buildUnified(source){
       const note=svgEl('text',{x:px(i),y:height-13,'text-anchor':'middle',fill:'var(--warning)','font-size':13,
         tabindex:0,'aria-label':description,'aria-describedby':'chartTooltip'},'!');
       note.dataset.chartTooltip=description;
+      note.dataset.periodNotice=String(i);
       note.append(svgEl('title',{},description));
       periodNotices.push(description);
       `+script.slice(noteEnd);
@@ -332,19 +331,21 @@ ${verticalStart}`,`    return;
    ],{hidden:true,hintId:'chartOrientationHint',hint:'Рейтинг за один период показывается горизонтально'})}
  </div>`;
  const chartRange=(id,label,min,max,step,initial)=>`<label class="chart-range-field" id="${id}Label">
-   <span><span>${label}</span><span id="${id}Value" aria-hidden="true">${initial} px</span></span>
+   <span><span id="${id}Title">${label}</span><span id="${id}Value" aria-hidden="true">${initial} px</span></span>
    <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${initial}" aria-valuetext="${initial} px">
  </label>`;
  const chartSizeControls=chartRange('chartPeriodSpacing','Расстояние между отметками',24,176,1,90)
   +chartRange('chartHeight','Высота графика',230,640,10,420);
  const chartCoverageControl='<label class="chart-coverage-switch"><input id="hideEmptyPeriods" type="checkbox" class="desktop-switch" role="switch">Скрыть пропуски и нулевые периоды</label>';
+ const chartTablePeriods='<div id="chartTablePeriods" hidden><span class="analysis-choice-caption">Периоды таблицы</span><div id="chartTablePeriodPager"></div></div>';
  html=html.replace(originalChartModes,'')
   .replace('С периода<select id="groupAuditFrom">','Дата начала<select id="groupAuditFrom">')
   .replace('До периода<select id="groupAuditTo">','Дата окончания<select id="groupAuditTo">')
   .replace('Поиск по всем названиям<input id="groupAuditSearch"','Поиск по названиям<input id="groupAuditSearch"')
   .replace(/<label>Отбор названий<select id="groupAuditMode">[\s\S]*?<\/select><\/label>/,'');
  html=html.replace('<div class="chart-view-controls">',chartViewControls+'<div class="chart-view-controls">');
- html=html.replace(/(<\/div>\s*)(<\/div>\s*<details class="quick-help" id="chartNotes")/,`$1${chartSizeControls}${chartCoverageControl}$2`);
+ html=html.replace(/(<\/div>\s*)(<\/div>\s*<details class="quick-help" id="chartNotes")/,`$1${chartSizeControls}${chartTablePeriods}${chartCoverageControl}$2`)
+  .replace('<div id="dataTable" class="table-scroll" hidden>','<div id="dataTable" hidden>');
 
 
  for(const [id,title,options,settings] of [

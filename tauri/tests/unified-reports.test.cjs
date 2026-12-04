@@ -319,7 +319,8 @@ test('reports and their organizations request an arbitrary page directly and kee
  await ui.refresh();
  const root=ui.nodes.reports;
  assert.equal(root.scrollWindow.controlsOnly,true);
- assert.equal(root.children[0].tag,'table');
+ assert.equal(root.children[0].className,'table-scroll');
+ assert.equal(root.children[0].children[0].tag,'table');
  assert.equal(root.querySelectorAll('*').find(n=>n.tag==='th'&&n.textContent==='Сумма').title,undefined);
  assert.match(text(ui.nodes.reportCount.parentElement),/Единица суммы не указана/);
  await root.scrollWindow.go(3);assert.equal(root.children.length,1);assert.equal(root.scrollWindow.total,151);assert.equal(root.scrollWindow.index,3);
@@ -1190,7 +1191,7 @@ test('report list formats date boundaries and opens warnings for only the select
   unifiedQualityPage:async(_rev,query)=>{queries.push(query);return {issues:[],total:0,counts:{}};}
  });
  await ui.window.unifiedReports.openView('list');
- const table=ui.nodes.reports.children[0],body=table.children.at(-1),rows=body.children.filter(row=>row.className==='report-record');
+ const table=ui.nodes.reports.children[0].children[0],body=table.children.at(-1),rows=body.children.filter(row=>row.className==='report-record');
  assert.deepEqual(rows.map(row=>row.querySelectorAll('*').find(n=>n.tag==='strong').textContent),[
   '19–25 октября 2026','26 октября – 1 ноября 2026','28 декабря 2026 – 3 января 2027']);
  assert.match(ui.nodes.unifiedReportsPage.textContent,/Показаны все 3 отчёта/);

@@ -105,7 +105,7 @@
 #groupCatalog #catalogAdd {justify-self:start}
 #groupCatalog .catalog-table {width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed}
 #groupCatalog .catalog-table :is(th,td) {padding:2px 6px;text-align:left;overflow-wrap:anywhere;border-bottom:1px solid var(--border);font-size:13px}
-#groupCatalog .catalog-table th {position:sticky;top:var(--app-header-height,0px);z-index:2;background:var(--ui-surface)}
+#groupCatalog .catalog-table th {background:var(--ui-surface)}
 #groupCatalog .catalog-table th:nth-child(2) {width:36%}
 #groupCatalog .catalog-table th:last-child {width:8em}
 #groupCatalog .catalog-variant {display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:2px 0}
@@ -377,7 +377,7 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
 #groupAuditPanel .group-audit-dates {min-width:0;margin:0;padding:0;border:0}
 #groupAuditPanel .audit-table {width:100%;table-layout:fixed;border-spacing:0}
 #groupAuditPanel .audit-table :is(td,th) {text-align:left;border-bottom:1px solid var(--border);overflow-wrap:anywhere;font-size:13px;padding:3px 5px}
-#groupAuditPanel .audit-table th {position:sticky;top:var(--app-header-height,0px);z-index:2;background:var(--ui-surface)}
+#groupAuditPanel .audit-table th {background:var(--ui-surface)}
 #groupAuditPanel .audit-table th:first-child {width:36%}
 #groupAuditPanel .audit-table th:last-child {width:9em}
 #groupAuditPanel .audit-table td:last-child > .button {white-space:nowrap;padding-inline:6px;min-height:34px}

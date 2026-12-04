@@ -1499,7 +1499,7 @@ h1,h2,h3,.brand strong,#structurePanel>summary{font-family:var(--font-heading)}
           <div class="chart-view-controls">
             <label>Что сравнивать<select id="chartBreakdown"><option value="works">Работы и группы</option><option value="organizations">Подразделения по показателям</option></select></label>
             <label id="chartOrgScopeLabel" hidden>Какие услуги учитывать<select id="chartOrgScope"><option value="all">Все выполненные работы</option><option value="selected">Только отмеченные работы и группы</option></select></label>
-            <div id="chartMetricsWrap" class="chart-metric-control" hidden><span>Показатели этого графика</span><div id="chartMetrics" class="multi-choices"></div></div>
+            <div id="chartMetricsWrap" class="chart-metric-control" hidden><span id="chartMetricsCaption">Показатели этого графика</span><div id="chartMetrics" class="multi-choices" role="group" aria-labelledby="chartMetricsCaption"></div></div>
             <label id="chartSeriesLayoutLabel" hidden>Как расположить показатели<select id="chartSeriesLayout"><option value="separate">Отдельно — исходные значения</option><option value="combined">Вместе — % от максимума каждого показателя</option></select></label>
           </div>
         </div>
@@ -3425,17 +3425,23 @@ function groupingCoverage(){
   const grouped=new Set(state.settings.groups.flatMap(group=>group.works)),all=new Set([...distinctWorks(),...grouped]);
   return {grouped:grouped.size,total:all.size,ungrouped:all.size-grouped.size};
 }
-function renderMultiFilter(id,items,selected,onChange) {
+function renderMultiFilter(id,items,selected,onChange,{inline=false}={}) {
   const root=$(id),wasOpen=!!root.querySelector('details[open]');root.replaceChildren();
-  const dropdown=elem('details',null,'multi-dropdown');dropdown.open=wasOpen;
-  const heading=elem('summary'),selectedLabel=elem('span',null,'multi-selected-label'),menu=elem('div',null,'multi-menu');heading.append(selectedLabel);
+  const menu=inline?root:elem('div',null,'multi-menu');
+  let heading,selectedLabel;
+  if(!inline){
+    const dropdown=elem('details',null,'multi-dropdown');dropdown.open=wasOpen;
+    heading=elem('summary');selectedLabel=elem('span',null,'multi-selected-label');heading.append(selectedLabel);
+    dropdown.append(heading,menu);root.append(dropdown);
+  }
   const update=()=>{
+    if(inline)return;
     const labels=items.filter(([key])=>selected.has(key)).map(([,label])=>label);
     selectedLabel.textContent=id==='changesOrganizations'&&labels.length===items.length?'Все подразделения':labels.join(', ');
     heading.title=labels.join(', ');
   };
   items.forEach(([key,label])=>{
-    const row=elem('label',null,'filter-choice'),box=elem('input');box.type='checkbox';box.value=key;box.checked=selected.has(key);
+    const row=elem('label',null,inline?'multi-choice':'filter-choice'),box=elem('input');box.type='checkbox';box.value=key;box.checked=selected.has(key);
     box.addEventListener('change',()=>{
       if(!box.checked&&selected.size===1){box.checked=true;return;}
       if(box.checked)selected.add(key);else selected.delete(key);
@@ -3443,7 +3449,7 @@ function renderMultiFilter(id,items,selected,onChange) {
     });
     row.append(box,elem('span',label));menu.append(row);
   });
-  dropdown.append(heading,menu);root.append(dropdown);update();
+  update();
 }
 function renderAnalysisFilters() {
   const orgs=state.settings.orgNames;
@@ -3536,6 +3542,10 @@ function drawChartPeriodLabels(svg,periods,xAt,step,y,labels){
   // Start far enough from the fixed left axis to keep the first label readable.
   const first=Math.min(ticks.length-1,Math.max(0,Math.ceil((widest/step-1)/2)));
   ticks.forEach(({tick},i)=>{if(i<first||(i-first)%stride!==0)tick.remove();});
+  for(const notice of svg.querySelectorAll('[data-period-notice]')){
+    const index=Number(notice.dataset.periodNotice);
+    if(index<first||(index-first)%stride!==0)notice.remove();
+  }
 }
 // Записи соседних точек могут относиться к несмежным дням, неделям или месяцам.
 // Разрыв нельзя изображать непрерывной линией (отсутствующий период не равен нулю).
@@ -3667,8 +3677,9 @@ function drawChart(periods,orgs,metric,root,options={}) {
   const left=phone?(metric==='count'?64:94):85,right=phone?14:35,top=25,bottom=80;
   const height=requestedHeight||(phone?310:350);
   const periodWidth=!options.data&&periods.some(p=>!reportHasOrganizations(p,orgs))?150:74;
-  const spacing=options.periodSpacing?.();
-  const fixedWidth=spacing>0?left+right+periods.length*Math.max(spacing,bar?shown.length*(phone?14:18):0):0;
+  const spacing=options.periodSpacing?.(),barWidth=bar?options.barWidth?.():0;
+  const fixedWidth=barWidth>0?Math.max(root.clientWidth,left+right+periods.length*Math.max(64,(barWidth+4)*shown.length/.8)):
+    spacing>0?left+right+periods.length*Math.max(spacing,bar?shown.length*(phone?14:18):0):0;
   const width=fixedWidth||(phone?Math.max(root.clientWidth||Math.max(240,innerWidth-64),left+right+periods.length*Math.max(periodWidth,bar?shown.length*14:0)):
     Math.max(760,periods.length*Math.max(110,bar?shown.length*18:110)));
   const usableW=width-left-right,usableH=height-top-bottom;
@@ -3686,6 +3697,8 @@ function drawChart(periods,orgs,metric,root,options={}) {
   }
   svg.append(svgEl('line',{x1:left,y1:py(0),x2:width-right,y2:py(0),stroke:'var(--axis)'}));
   const step=usableW/periods.length,px=i=>left+step*(i+.5);
+  const barSlot=barWidth>0?barWidth+4:step*.8/shown.length;
+  const barCenter=(i,index)=>px(i)+(index-(shown.length-1)/2)*barSlot;
   const breaks=chartTimelineGaps(periods),gapStarts=new Set(breaks.map(gap=>gap.nextIndex));
   const missingRanges=[];
   breaks.forEach(({nextIndex,first,last})=>{
@@ -3755,8 +3768,8 @@ function drawChart(periods,orgs,metric,root,options={}) {
       const raw=(data[i].get(name)||{})[metric];if(raw===null){flush();return;}const value=raw||0,y=py(value);
       let mark;
       if(bar){
-        const w=step*.8/shown.length,x=px(i)-step*.4+index*w+1;
-        const rect={x,y:Math.min(y,py(0)),width:Math.max(1,w-2),height:Math.max(1,Math.abs(y-py(0)))};
+        const w=barWidth||Math.max(1,barSlot-2);
+        const rect={x:barCenter(i,index)-w/2,y:Math.min(y,py(0)),width:w,height:Math.max(1,Math.abs(y-py(0)))};
         if(compactBars){
           subpaths.push(`M${rect.x} ${rect.y}h${rect.width}v${rect.height}h${-rect.width}Z`);
           cursorPoints.push({index:i,name,value,...rect});
@@ -3768,7 +3781,7 @@ function drawChart(periods,orgs,metric,root,options={}) {
         else mark=svgEl('circle',{cx:x,cy:y,r:4,fill:seriesColor(name)});
       }
       if(number){
-        const x=bar?px(i)-step*.4+(index+.5)*step*.8/shown.length:px(i);
+        const x=bar?barCenter(i,index):px(i);
         numberMarks.push(departmentNumber(number,x,Math.max(12,y-7)));number=null;
       }
       if(!mark)return;
@@ -4638,9 +4651,12 @@ function drawDepartmentMultiChart(periods,organizations,metrics,data,root,option
   const phone=window.matchMedia?.('(max-width:740px)').matches||false;
   const requestedHeight=options.chartHeight?.();
   const left=horizontal?155:phone?55:76,right=phone?15:28,top=27,bottom=horizontal?20:80;
-  const height=horizontal?top+shown.length*(series.length*18+22)+bottom:requestedHeight||(phone?325:370);
+  const barWidth=bar?options.barWidth?.():0,barHeight=barWidth||14,barRowHeight=Math.max(18,barHeight+4);
+  const rowHeight=series.length*barRowHeight+22;
+  const height=horizontal?top+shown.length*rowHeight+bottom:requestedHeight||(phone?325:370);
   const spacing=options.periodSpacing?.();
-  const fixedWidth=!horizontal&&spacing>0?left+right+shown.length*Math.max(spacing,bar?series.length*(phone?16:19):0):0;
+  const fixedWidth=!horizontal&&barWidth>0?Math.max(root.clientWidth,left+right+shown.length*Math.max(64,(barWidth+4)*series.length/.84)):
+    !horizontal&&spacing>0?left+right+shown.length*Math.max(spacing,bar?series.length*(phone?16:19):0):0;
   const width=fixedWidth||(horizontal?Math.max(root.clientWidth||740,640):phone?Math.max(root.clientWidth||Math.max(240,innerWidth-64),left+right+periods.length*Math.max(84,bar?series.length*16:0)):
     Math.max(800,periods.length*Math.max(116,bar?series.length*19:116)));
   const usableW=width-left-right,usableH=height-top-bottom;
@@ -4658,7 +4674,8 @@ function drawDepartmentMultiChart(periods,organizations,metrics,data,root,option
     svg.append(svgEl('line',{x1:horizontal?x:left,y1:horizontal?top:y,x2:horizontal?x:width-right,y2:horizontal?height-bottom:y,stroke:value===0?'var(--axis)':'var(--grid)'}));
     svg.append(svgEl('text',{x:horizontal?x:left-8,y:horizontal?16:y+4,'text-anchor':horizontal?'middle':'end',fill:'var(--plot-label)','font-size':11},fmtNumber(value,'count')+'%'));
   }
-  const rowHeight=series.length*18+22;
+  const barSlot=barWidth>0?barWidth+4:step*.84/series.length;
+  const barCenter=(i,index)=>px(i)+(index-(series.length-1)/2)*barSlot;
   shown.forEach((period,i)=>{
     if(horizontal){
       const label=svgEl('text',{x:8,y:top+i*rowHeight+14,'data-fixed-axis':'left',fill:'var(--plot-label)','font-size':11},displayPeriod(period));
@@ -4688,9 +4705,9 @@ function drawDepartmentMultiChart(periods,organizations,metrics,data,root,option
       const normalized=maximum?value/maximum*100:0,y=py(normalized);
       let mark;
       if(bar){
-        const w=step*.84/series.length,x=px(i)-step*.42+index*w;
-        mark=horizontal?svgEl('rect',{x:Math.min(hx(0),hx(normalized)),y:top+i*rowHeight+index*18+3,width:Math.max(1,Math.abs(hx(normalized)-hx(0))),height:14,fill,stroke:color}):
-          svgEl('rect',{x:x+1,y:Math.min(y,py(0)),width:Math.max(1,w-2),height:Math.max(1,Math.abs(y-py(0))),fill,stroke:color,'stroke-width':1});
+        const w=barWidth||Math.max(1,barSlot-2);
+        mark=horizontal?svgEl('rect',{x:Math.min(hx(0),hx(normalized)),y:top+i*rowHeight+index*barRowHeight+3,width:Math.max(1,Math.abs(hx(normalized)-hx(0))),height:barHeight,fill,stroke:color}):
+          svgEl('rect',{x:barCenter(i,index)-w/2,y:Math.min(y,py(0)),width:w,height:Math.max(1,Math.abs(y-py(0))),fill,stroke:color,'stroke-width':1});
       }else{
         // A small, consistent offset within the date keeps coincident values inspectable.
         const x=px(i)+(index-(series.length-1)/2)*Math.min(10,step*.7/series.length);
@@ -4698,8 +4715,8 @@ function drawDepartmentMultiChart(periods,organizations,metrics,data,root,option
       }
       if(needsNumber){
         // Match each series to the numbered legend on its first available mark.
-        const x=bar?(horizontal?hx(normalized):px(i)-step*.42+(index+.5)*step*.84/series.length):segment.at(-1)[0];
-        const tagY=horizontal?top+i*rowHeight+index*18+14:Math.max(12,y-7);
+        const x=bar?(horizontal?hx(normalized):barCenter(i,index)):segment.at(-1)[0];
+        const tagY=horizontal?top+i*rowHeight+index*barRowHeight+barHeight:Math.max(12,y-7);
         numbers.push(departmentNumber(entry.orgIndex+1,x,tagY));needsNumber=false;
       }
       mark.dataset.chartTooltip=entry.label+' · '+displayPeriod(period)+': '+fmtNumber(value,entry.metric)+

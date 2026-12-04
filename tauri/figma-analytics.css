@@ -292,7 +292,7 @@
   #refNative[data-panel] .detail-workspace > .detail-local-note:first-child + .detail-settings {
     margin-block-start:calc(var(--figma-detail-note-inset) / 2);
   }
-  #refNative[data-panel] #chartPanel .detail-settings {min-height:232px}
+  #refNative[data-panel] #chartPanel .detail-settings:not(:has([data-chart=table][aria-pressed=true])) {min-height:232px}
   #refNative[data-panel] #regularityPanel .detail-empty {min-height:var(--figma-detail-empty-frequency-height)}
   #refNative[data-panel] :is(#usualPanel,#regularityPanel) .detail-empty {padding-block-end:var(--figma-detail-empty-action-inset)}
   #refNative[data-panel] :is(#usualPanel,#regularityPanel) .detail-empty-actions button {
@@ -406,38 +406,40 @@
 #refNative #comparison .detail-comparison-options > legend {
   margin:0 0 var(--field-gap);padding:0;font-size:var(--figma-label-size);line-height:var(--label-leading);
 }
-#refRoot #toolsPage #refNative :is(.analysis-choice-bar,#usualMetrics,#comparisonMetrics) {
+#refRoot #toolsPage #refNative :is(.analysis-choice-bar,#usualMetrics,#comparisonMetrics,#chartMetrics) {
   display:flex;gap:var(--figma-rule);flex-wrap:nowrap;min-height:var(--tool-control-height);
   margin:0;padding:var(--figma-rule);background:var(--field-bg);border:1px solid var(--border);
   border-radius:calc(var(--tool-button-radius) + var(--figma-rule));
 }
-#refRoot #toolsPage #refNative :is(.analysis-choice-bar > button,#usualMetrics .multi-choice,#comparisonMetrics .multi-choice) {
+#refRoot #toolsPage #refNative :is(.analysis-choice-bar > button,:is(#usualMetrics,#comparisonMetrics,#chartMetrics) .multi-choice) {
   position:relative;display:flex;flex:1 1 auto;align-items:center;justify-content:center;
   min-width:0;min-height:var(--tool-button-height);margin:0;padding:var(--figma-rule) var(--figma-gap-xs);
   background:transparent;border:0;border-radius:var(--tool-button-radius);font-size:var(--figma-label-size);
   color:var(--muted);line-height:1.2;font-weight:500;white-space:normal;text-align:center;cursor:pointer;
 }
-#refRoot #toolsPage #refNative #comparisonMetrics {flex-wrap:wrap}
-#refRoot #toolsPage #refNative #comparisonMetrics .multi-choice {
+#refRoot #toolsPage #refNative :is(#comparisonMetrics,#chartMetrics) {flex-wrap:wrap}
+#refRoot #toolsPage #refNative :is(#comparisonMetrics,#chartMetrics) .multi-choice {
   flex:1 0 auto;white-space:nowrap;overflow-wrap:normal;
 }
-#refRoot #toolsPage #refNative :is(.analysis-choice-bar > button[aria-pressed=true],#usualMetrics .multi-choice:has(:checked),#comparisonMetrics .multi-choice:has(:checked)) {
+#refRoot #toolsPage #refNative :is(.analysis-choice-bar > button[aria-pressed=true],:is(#usualMetrics,#comparisonMetrics,#chartMetrics) .multi-choice:has(:checked)) {
   background:var(--selected);color:var(--accent);
 }
-#refRoot #toolsPage #refNative :is(.analysis-choice-bar > button:not([aria-pressed=true]):enabled,#usualMetrics .multi-choice:not(:has(:checked)),#comparisonMetrics .multi-choice:not(:has(:checked))):hover {
+#refRoot #toolsPage #refNative :is(.analysis-choice-bar > button:not([aria-pressed=true]):enabled,:is(#usualMetrics,#comparisonMetrics,#chartMetrics) .multi-choice:not(:has(:checked))):hover {
   background:var(--hover);color:var(--text);
 }
-#refRoot #toolsPage #refNative :is(#usualMetrics,#comparisonMetrics) input[type=checkbox] {
+#refRoot #toolsPage #refNative :is(#usualMetrics,#comparisonMetrics,#chartMetrics) input[type=checkbox] {
   position:absolute;inset:0;inline-size:100%!important;block-size:100%!important;
   min-inline-size:0!important;min-block-size:0!important;margin:0;opacity:0;cursor:pointer;
 }
-#refRoot #toolsPage #refNative :is(.analysis-choice-bar > button:focus-visible,#usualMetrics .multi-choice:has(:focus-visible),#comparisonMetrics .multi-choice:has(:focus-visible)) {
+#refRoot #toolsPage #refNative :is(.analysis-choice-bar > button:focus-visible,:is(#usualMetrics,#comparisonMetrics,#chartMetrics) .multi-choice:has(:focus-visible)) {
   outline:2px solid transparent;outline-offset:-2px;box-shadow:inset 0 0 0 2px var(--focus);
 }
 @media(forced-colors:active) {
-  #refRoot #toolsPage #refNative :is(.analysis-choice-bar > button[aria-pressed=true],#usualMetrics .multi-choice:has(:checked),#comparisonMetrics .multi-choice:has(:checked)) {outline:1px solid Highlight;outline-offset:-1px}
-  #refRoot #toolsPage #refNative :is(.analysis-choice-bar > button:focus-visible,#usualMetrics .multi-choice:has(:focus-visible),#comparisonMetrics .multi-choice:has(:focus-visible)) {outline:2px solid Highlight;outline-offset:-2px}
+  #refRoot #toolsPage #refNative :is(.analysis-choice-bar > button[aria-pressed=true],:is(#usualMetrics,#comparisonMetrics,#chartMetrics) .multi-choice:has(:checked)) {outline:1px solid Highlight;outline-offset:-1px}
+  #refRoot #toolsPage #refNative :is(.analysis-choice-bar > button:focus-visible,:is(#usualMetrics,#comparisonMetrics,#chartMetrics) .multi-choice:has(:focus-visible)) {outline:2px solid Highlight;outline-offset:-2px}
 }
+#refNative #chartMetricsWrap > span {margin-block-end:var(--field-gap)}
+#refNative #chartTablePeriodPager .sql-pager {min-height:var(--tool-control-height);margin:0}
 
 @media screen {
   #refNative .detail-workspace:not(#changes) :is(.metric-table,.metric-chart,#structureResults > .metric-plot) {

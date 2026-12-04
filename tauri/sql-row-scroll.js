@@ -38,7 +38,7 @@ function navigate(state,index,trigger){
  const {root,options,pages}=state;
  if(!options||state.pending||!Number.isSafeInteger(index)||index<0||index>=pages||index===options.index)return;
  // Keep the controls at the same position when SQL clears or shortens a page.
- if(!options.controlsOnly)root.style.minHeight='min('+Math.ceil(root.getBoundingClientRect().height)+'px, 58vh, 36rem)';
+ if(!options.controlsOnly)root.style.minHeight='min('+Math.ceil(root.getBoundingClientRect().height)+'px, 72dvh, 52rem)';
  const pending={trigger};state.pending=pending;state.error.hidden=true;paint(state);
  Promise.resolve().then(()=>state.pending===pending&&options.go(index)).then(()=>{
   if(state.pending===pending){state.pending=null;paint(state);}
@@ -175,5 +175,41 @@ function reset(root){
  closeMenu(state,false);state.options=null;state.pending=null;state.nav.hidden=true;
 }
 function retire(...controls){for(const node of controls){node.hidden=true;node.classList.add('sql-obsolete-control');}}
-window.sqlRowScroll={attach,reset,retire};
+function observeTables(root){
+ const selector=':is(.table-scroll,.table-viewport,.sql-page-content) > table';
+ const tables=new Map();
+ function mount(table){
+  if(tables.has(table))return;
+  const viewport=table.parentElement,track=element('div'),extent=element('span');
+  track.className='table-horizontal-scroll';track.hidden=true;track.tabIndex=0;
+  track.setAttribute('role','region');track.setAttribute('aria-label','Горизонтальная прокрутка таблицы');
+  track.append(extent);viewport.before(track);viewport.classList.add('table-scroll-with-track');
+  const sync=(from,to)=>{if(Math.abs(to.scrollLeft-from.scrollLeft)>=1)to.scrollLeft=from.scrollLeft;};
+  const fromTable=()=>sync(viewport,track),fromTrack=()=>sync(track,viewport);
+  const refresh=()=>{
+   const overflow=viewport.scrollWidth-viewport.clientWidth;
+   track.hidden=overflow<1||!viewport.clientWidth;
+   if(track.hidden)return;
+   extent.style.width=track.clientWidth+overflow+'px';fromTable();
+  };
+  viewport.addEventListener('scroll',fromTable,{passive:true});
+  track.addEventListener('scroll',fromTrack,{passive:true});
+  const size=new ResizeObserver(refresh);size.observe(viewport);size.observe(table);
+  tables.set(table,()=>{
+   size.disconnect();viewport.removeEventListener('scroll',fromTable);
+   viewport.classList.remove('table-scroll-with-track');track.remove();
+  });
+  refresh();
+ }
+ new MutationObserver(records=>{
+  for(const [table,dispose] of tables)if(!root.contains(table)||!table.matches(selector)){dispose();tables.delete(table);}
+  for(const record of records)for(const node of record.addedNodes){
+   if(node.nodeType!==1)continue;
+   if(node.matches(selector))mount(node);
+   for(const table of node.querySelectorAll(selector))mount(table);
+  }
+ }).observe(root,{childList:true,subtree:true});
+ for(const table of root.querySelectorAll(selector))mount(table);
+}
+window.sqlRowScroll={attach,reset,retire,observeTables};
 })();

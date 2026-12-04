@@ -115,7 +115,10 @@ test('generated drawChart uses pointNotice at missing points as safe text and re
   append(...nodes){this.children.push(...nodes);}
   replaceChildren(...nodes){this.children=nodes;}
   contains(){return false;}
-  querySelectorAll(){return this.children.flatMap(n=>[...(n.dataset.chartTooltip&&n.attributes.tabindex!==undefined?[n]:[]),...n.querySelectorAll()]);}
+  querySelectorAll(selector){return this.children.flatMap(n=>{
+   const matches=selector==='[data-period-notice]'?n.dataset.periodNotice!==undefined:n.dataset.chartTooltip&&n.attributes.tabindex!==undefined;
+   return [...(matches?[n]:[]),...n.querySelectorAll(selector)];
+  });}
   addEventListener(){}
   setAttribute(key,value){this.attributes[key]=String(value);}
  }

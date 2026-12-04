@@ -74,11 +74,11 @@ def check_control_layout(page):
         for (const group of parameterGrid.children) {
           const field = [...group.querySelectorAll('select,.ref-calendar-field')].find(visible);
           if (!field) continue;
-          for (const {groupTop,fieldTop} of rowFields) {
-            if (close(groupTop,rect(group).top) && !close(fieldTop,rect(field).top))
-              errors.push([field.id,'import fields with adjacent captions start at different heights']);
+          for (const {groupTop,fieldTop,fieldBottom} of rowFields) {
+            if (close(groupTop,rect(group).top) && (!close(fieldTop,rect(field).top) || !close(fieldBottom,rect(field).bottom)))
+              errors.push([field.id,'import fields with adjacent captions are not aligned']);
           }
-          rowFields.push({groupTop:rect(group).top,fieldTop:rect(field).top});
+          rowFields.push({groupTop:rect(group).top,fieldTop:rect(field).top,fieldBottom:rect(field).bottom});
           if (field.tagName === 'SELECT' && CSS.supports('appearance','base-select')) {
             const style = getComputedStyle(field);
             if (!style.display.includes('flex') || style.alignItems !== 'center')

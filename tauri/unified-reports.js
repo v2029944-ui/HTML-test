@@ -553,7 +553,11 @@ function init(){
     header.append(th);
    }
    head.append(header);table.append(head,body);
-   if(rows.length)root.append(table);
+   if(rows.length){
+    const viewport=el('div',undefined,'table-scroll');
+    viewport.tabIndex=0;viewport.setAttribute('role','region');viewport.setAttribute('aria-label','Таблица загруженных отчётов');
+    viewport.append(table);root.append(viewport);
+   }
    for(const [position,r] of rows.entries()){body.append(...reportCard(r,rev,{position,pageChecks,listKind}));if(kinds[r.report_type]&&validDate(r.start))savedQualityPeriods.add(r.report_type+':'+r.start);}
    updatePageSelection?.();
    if($('qualitySource').value!=='pending')syncQualityPeriods();
@@ -1406,7 +1410,7 @@ function init(){
   const sourceHeading=el('h3','Выберите книгу Excel');
   source.append(sourceHeading,el('p','После выбора укажите период, структуру и лист.','upload-source-intro'));
   parameters.append(el('h3','Настройте чтение Excel'));
-  result.append(el('h3','Excel проверен'));
+  const reviewHeading=el('h3','Excel проверен');reviewHeading.tabIndex=-1;result.append(reviewHeading);
   const fileField=$('excelFile').closest('.import-file-field'),fileGrid=fileField.parentElement;
   const folder=$('desktopSource'),hint=el('p',undefined,'muted small');
   const filePicker=el('div',undefined,'import-grid upload-file-picker');filePicker.id='uploadFilePicker';filePicker.append(fileField);
@@ -1454,7 +1458,9 @@ function init(){
   toConfirmation.className='button secondary';
   const back=button('К структуре и листу',()=>goToControl($('importType')));
   const reviewButtons=el('div',undefined,'upload-review-actions');reviewButtons.append(back,toConfirmation);
-  confirmArea.append(confirmHeading,note,$('replaceExisting').parentElement,acknowledgements,save);
+  const confirmActions=el('div',undefined,'upload-review-actions');
+  confirmActions.append(button('К результатам проверки',()=>goToControl(reviewHeading)),save);
+  confirmArea.append(confirmHeading,note,$('replaceExisting').parentElement,acknowledgements,confirmActions);
   result.append($('importPreview'),reviewButtons,confirmArea);
   actions.remove();layout.append(stepLabel,outcome,source,examples,parameters,result);
   intro.after(layout);intro.hidden=true;updateImportStep();
