@@ -50,7 +50,11 @@ function displayPoint(point,metric,expected){
  const missing=point.missing??0;
  if(expected>0&&missing>=expected)return {value:null,status:'missing',missing};
  const note=metric==='average'?(value===null?O.averageQuantityReason?.(observed?.count)||'':A.averageNote(point)):'';
- return {value,status:value===null?'unknown':A.incomplete(point)?'partial':'complete',missing,note};
+ return {value,status:value===null?'unknown':incomplete(point,metric)?'partial':'complete',missing,note};
+}
+
+function incomplete(point,metric){
+ return metric==='count'?point.complete===false||point.missing>0:A.incomplete(point);
 }
 
 function capture(scope,ranges,settings){
@@ -155,7 +159,7 @@ async function totals(snapshot,channels,signal){
   const observedSide=(row,coverage,points)=>{
    const value=coverage.available_reports===0?null:finite(row?.[metric]);
    const status=coverage.available_reports===0?'missing':value===null?'unknown':
-    A.incomplete(coverage)||points?.some(point=>point.status!=='complete')?'partial':'complete';
+    incomplete(coverage,metric)||points?.some(point=>point.status!=='complete')?'partial':'complete';
    const note=metric==='average'&&value!==null?A.averageNote({available_total:row}):'';
    return {value,status,missing:coverage.missing,note};
   };
@@ -189,7 +193,7 @@ async function load(snapshot,signal){
  const {ranges,objects,step}=snapshot;
  const read=role=>side(snapshot,ranges[role],signal).catch(error=>{
   signal.throwIfAborted();
-  throw Error(roles[role]+' период. '+(window.analizUserError?.(error)||error.message));
+  throw Error(roles[role]+' период. '+(window.analizUserError?.(error)||error?.message||String(error)));
  });
  const [before,after]=await Promise.all([read('before'),read('after')]);
  const channels={before,after},summaries=await totals(snapshot,channels,signal);

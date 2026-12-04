@@ -155,10 +155,16 @@ test('weekly and monthly imports have one point per full stored report; long wee
   ['2020-01-01','2022-04-13',null],['2024-02-01','2024-02-08',null],['2022-04-20','2022-05-04',null]
  ]);
  const monthly=scope([items[0]],{source:'imported',type:'month',displayType:'month'});
- const modelMonth=capture(feature,pair('2024-01-01','2024-01-01','2024-02-01','2024-02-01'),{},monthly);
- assert.equal(modelMonth.step,'month');
- assert.equal(modelMonth.ranges.after.grid.length,1);
- assert.equal(modelMonth.ranges.after.grid[0].end,'2024-02-29');
+ const monthRead=workApi(from=>[bucket(from)]);
+ const monthFeature=fixture(monthRead.api);
+ const monthSnapshot=capture(monthFeature,pair('2024-01-01','2024-01-01','2024-02-01','2024-02-01'),{},monthly);
+ const monthModel=await monthFeature.load(monthSnapshot,new AbortController().signal);
+ assert.equal(monthModel.snapshot.step,'month');
+ assert.equal(monthModel.points.length,1);
+ assert.equal(monthModel.points[0].objects[0].after.end,'2024-02-29');
+ assert.deepEqual(monthRead.calls.map(call=>[call.type,call.from,call.to,call.grouping]),[
+  ['month','2024-01-01','2024-01-01',null],['month','2024-02-01','2024-02-01',null]
+ ]);
 });
 
 test('unknown amounts and native paired averages stay distinct; a failed or cancelled side never yields a model',async()=>{
@@ -170,6 +176,10 @@ test('unknown amounts and native paired averages stay distinct; a failed or canc
  assert.equal(model.points[0].objects[0].before.status,'unknown');
  assert.equal(model.points[0].objects[0].after.value,10);
  assert.equal(model.points[0].objects[0].after.status,'partial');
+ const count=await feature.load(capture(feature,ranges,{metric:'count'}),new AbortController().signal);
+ assert.equal(count.points[0].objects[0].before.value,100);
+ assert.equal(count.points[0].objects[0].before.status,'complete');
+ assert.equal(count.points[0].objects[0].after.status,'complete');
  const shifted=workApi(from=>[bucket(from==='2024-01-01'?'2024-01-02':from)]);
  const wrong=fixture(shifted.api);
  await assert.rejects(wrong.load(capture(wrong,ranges),new AbortController().signal),/Границы точки/);
