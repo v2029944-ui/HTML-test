@@ -1,5 +1,7 @@
 //! Private working SQLite and its verified transport payload, retained between launches.
 use super::*;
+use crate::storage::recovery::hash_sql_value;
+use rusqlite::Connection;
 use std::io::ErrorKind;
 
 const MARKER: &str = "checkout.json";
@@ -35,6 +37,41 @@ struct Record {
     leaf: String,
     generation: u64,
     digest: Option<[u8; 32]>,
+    #[serde(default)]
+    content_digest: Option<[u8; 32]>,
+}
+
+fn content_digest(connection: &Connection) -> Result<[u8; 32], String> {
+    let mut hash = Sha256::new();
+    hash.update(b"shared-checkout-content-v1\0");
+    for &(table, columns) in wire::TABLES {
+        // Local configuration and derived indexes are not shared. Updating
+        // the local configuration can also advance storage_revision.
+        let suffix = match table {
+            "reports" | "metric_report_docs" => "ORDER BY id",
+            "kv" => "WHERE name='settings'",
+            "report_source_diagnostic_links" => "ORDER BY report_id",
+            "metric_report_values" => "ORDER BY report_id,row_no,metric",
+            "import_receipts" => "ORDER BY operation_id",
+            "import_generation" | "metric_catalog_revision" => "ORDER BY singleton",
+            "storage_revision" => continue,
+            _ => return Err("Не задана проверка содержимого таблицы общей базы.".into()),
+        };
+        hash.update(table.as_bytes());
+        hash.update([0]);
+        let mut statement = connection
+            .prepare(&format!("SELECT {columns} FROM main.{table} {suffix}"))
+            .map_err(err)?;
+        let fields = statement.column_count();
+        let mut rows = statement.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            hash.update([0xff]);
+            for index in 0..fields {
+                hash_sql_value(&mut hash, row.get_ref(index).map_err(err)?);
+            }
+        }
+    }
+    Ok(hash.finalize().into())
 }
 
 pub(super) struct SavedCheckout {
@@ -78,6 +115,7 @@ impl SavedCheckout {
         if self.record.generation != generation || self.record.digest != digest {
             return None;
         }
+        let expected_content = self.record.content_digest?;
         let storage = Storage::new(self.dir.clone()).ok()?;
         let mut file = open_regular(&storage.db_path()).ok()?;
         let mut header = [0; 16];
@@ -103,14 +141,19 @@ impl SavedCheckout {
         // A readable revision and SQLite header don't establish that the
         // report tables survived a crash. A damaged copy must fall back to
         // Checkout::open's verified wire path.
-        let connection = storage.connect().ok()?;
-        let integrity: String = connection
+        let mut connection = storage.connect().ok()?;
+        let tx = connection.transaction().ok()?;
+        let integrity: String = tx
             .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
             .ok()?;
         if integrity != "ok" {
             return None;
         }
-        crate::storage::read_model::revision(&connection).ok()?;
+        crate::storage::read_model::revision(&tx).ok()?;
+        if content_digest(&tx).ok()? != expected_content {
+            return None;
+        }
+        tx.commit().ok()?;
         drop(connection);
         Some(Checkout {
             storage,
@@ -157,6 +200,11 @@ impl Checkout {
                 .persist(local.path.join(WIRE))
                 .map_err(err)?;
         }
+        let content = {
+            let mut connection = self.storage.connect()?;
+            let tx = connection.transaction().map_err(err)?;
+            content_digest(&tx)?
+        };
         let previous = SavedCheckout::read(parent, &snapshot.folder);
         let mut temporary = NamedTempFile::new_in(parent).map_err(err)?;
         serde_json::to_writer(
@@ -166,6 +214,7 @@ impl Checkout {
                 leaf: leaf.to_owned(),
                 generation: snapshot.generation,
                 digest: snapshot.digest,
+                content_digest: Some(content),
             },
         )
         .map_err(err)?;
@@ -183,5 +232,53 @@ impl Checkout {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn reports(id: &str) -> serde_json::Value {
+        json!({
+            "reports": [{"id":id,"type":"day","start":"2025-01-01","end":"2025-01-01","rows":[]}],
+            "settings": {"orgNames":["A","B","C","D"],"groups":[],"catalog":[]}
+        })
+    }
+
+    #[test]
+    fn retained_checkout_checks_shared_content_and_accepts_local_config_changes() {
+        let folder = tempfile::tempdir().unwrap();
+        let writer = tempfile::tempdir().unwrap();
+        let reader = tempfile::tempdir().unwrap();
+        let excel = tempfile::tempdir().unwrap();
+        let original = Checkout::open(folder.path(), writer.path()).unwrap();
+        original.storage.save(reports("verified")).unwrap();
+        let generation = original.commit().unwrap();
+        let mut checkout = Checkout::open(folder.path(), reader.path()).unwrap();
+        checkout.retain(None);
+
+        let folder = directory(folder.path()).unwrap();
+        let reader = directory(reader.path()).unwrap();
+        let mut record = SavedCheckout::read(&reader, &folder).unwrap();
+        let digest = record.record.digest;
+        let expected = record.record.content_digest.unwrap();
+        checkout.storage.set_folder(excel.path().to_str().unwrap().into()).unwrap();
+        let reopened = record.reopen(&folder, generation, digest).unwrap();
+        assert_eq!(reopened.storage.load().unwrap(), reports("verified"));
+        assert_eq!(reopened.storage.db_path(), checkout.storage.db_path());
+        drop(reopened);
+
+        let separate_copy = tempfile::tempdir().unwrap();
+        let other = checkout.snapshot.fork(&checkout.storage, separate_copy.path()).unwrap();
+        other.storage.save(reports("different")).unwrap();
+        let changed = content_digest(&other.storage.connect().unwrap()).unwrap();
+        assert_ne!(changed, expected);
+        record.record.content_digest = Some(changed);
+        assert!(record.reopen(&folder, generation, digest).is_none());
+        record.record.content_digest = None;
+        assert!(record.reopen(&folder, generation, digest).is_none());
+        assert!(record.open_wire().is_ok());
     }
 }

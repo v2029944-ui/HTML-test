@@ -39,6 +39,30 @@ pub(super) fn check_original_snapshot(path: &Path) -> Result<RestorePreview, Str
     read_snapshot(path, false)
 }
 
+pub(super) fn hash_sql_value(hasher: &mut Sha256, value: ValueRef<'_>) {
+    match value {
+        ValueRef::Null => hasher.update([0]),
+        ValueRef::Integer(value) => {
+            hasher.update([1]);
+            hasher.update(value.to_le_bytes());
+        }
+        ValueRef::Real(value) => {
+            hasher.update([2]);
+            hasher.update(value.to_bits().to_le_bytes());
+        }
+        ValueRef::Text(bytes) => {
+            hasher.update([3]);
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+        ValueRef::Blob(bytes) => {
+            hasher.update([4]);
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+    }
+}
+
 fn read_snapshot(path: &Path, check_report_row_links: bool) -> Result<RestorePreview, String> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
     // Keep integrity, schema, and every table in the same read snapshot. A
@@ -148,27 +172,7 @@ fn read_snapshot(path: &Path, check_report_row_links: bool) -> Result<RestorePre
         while let Some(row) = rows.next().map_err(err)? {
             hasher.update(b"\0row\0");
             for index in 0..fields {
-                match row.get_ref(index).map_err(err)? {
-                    ValueRef::Null => hasher.update([0]),
-                    ValueRef::Integer(value) => {
-                        hasher.update([1]);
-                        hasher.update(value.to_le_bytes());
-                    }
-                    ValueRef::Real(value) => {
-                        hasher.update([2]);
-                        hasher.update(value.to_bits().to_le_bytes());
-                    }
-                    ValueRef::Text(bytes) => {
-                        hasher.update([3]);
-                        hasher.update((bytes.len() as u64).to_le_bytes());
-                        hasher.update(bytes);
-                    }
-                    ValueRef::Blob(bytes) => {
-                        hasher.update([4]);
-                        hasher.update((bytes.len() as u64).to_le_bytes());
-                        hasher.update(bytes);
-                    }
-                }
+                hash_sql_value(&mut hasher, row.get_ref(index).map_err(err)?);
             }
         }
     }
