@@ -187,7 +187,11 @@ async function totals(snapshot,channels,signal){
 
 async function load(snapshot,signal){
  const {ranges,objects,step}=snapshot;
- const [before,after]=await Promise.all([side(snapshot,ranges.before,signal),side(snapshot,ranges.after,signal)]);
+ const read=role=>side(snapshot,ranges[role],signal).catch(error=>{
+  signal.throwIfAborted();
+  throw Error(roles[role]+' период. '+(window.analizUserError?.(error)||error.message));
+ });
+ const [before,after]=await Promise.all([read('before'),read('after')]);
  const channels={before,after},summaries=await totals(snapshot,channels,signal);
  const length=Math.max(ranges.before.grid.length,ranges.after.grid.length);
  const points=Array.from({length},(_,index)=>({
@@ -221,6 +225,7 @@ function clear(){
  const focused=output.contains(document.activeElement);
  window.sqlRowScroll?.reset(table);
  chart.replaceChildren();table.replaceChildren();result.replaceChildren();
+ scopeLabel.textContent='';notice.textContent='';retry.hidden=true;
  output.hidden=true;
  if(focused)toggle.focus();
 }
@@ -348,7 +353,6 @@ function render(model,current){
 async function refresh(scope,ranges){
  clear();update(scope);
  if(!active())return;
- retry.hidden=true;notice.textContent='';scopeLabel.textContent='';
  if(!scope){notice.textContent='Выберите интервалы в общих фильтрах.';return;}
  const control=new AbortController();run=control;
  const origin=UI.scope,generation=UI.generation,workspace=window.sharedWorkspace?.state?.workspace_token;

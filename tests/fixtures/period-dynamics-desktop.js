@@ -64,8 +64,10 @@
  const list=all=>({rows:all,total_rows:all.length,next:null,work_counts:{selected:all.length,total:names.length}});
  window.__TAURI__={
   core:{Channel:class{constructor(onmessage){this.onmessage=onmessage;}},async invoke(command,args={}){
-   fixture.calls.push({command,from:args.from,revision:args.revision,keys:args.keys,names:args.selectedNames,organizations:args.organizations});
+   fixture.calls.push({command,from:args.from,revision:args.revision,keys:args.keys,names:args.selectedNames,
+    organizations:args.organizations,workspace:args.workspaceToken});
    switch(command){
+    case 'shared_workspace_sync':
     case 'shared_workspace_status':return {mode:'personal',pending:false,available:true,workspace_token:fixture.workspace};
     case 'native_read_revision':return fixture.revision;
     case 'native_settings_bootstrap':return {revision:fixture.revision,org_names:orgs,reports:30,groups:1};

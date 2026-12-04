@@ -67,7 +67,8 @@ class PeriodDynamics(unittest.TestCase):
             target = Path(destination)
             target.mkdir(parents=True, exist_ok=True)
             self.page.evaluate('window.scrollTo(0,0)')
-            self.page.screenshot(path=str(target / name), animations='disabled', full_page=True)
+            self.page.screenshot(path=str(target / name), animations='disabled', full_page=True,
+                                 clip=self.panel.bounding_box())
 
     def test_comparison_paths_legends_csv_print_widths_and_return_to_totals(self):
         expect(self.totals).to_have_attribute('aria-pressed', 'true')
@@ -212,3 +213,20 @@ class PeriodDynamics(unittest.TestCase):
         expect(self.dynamic.locator('.chart-legend [data-period-role]')).to_have_count(2)
         self.page.evaluate("fixture.holds.forEach(read=>read.resolve())")
         expect(self.dynamic).to_contain_text('11.02.2024 — 12.02.2024')
+
+        self.page.evaluate("""() => {
+            fixture.delays.push('2024-02-13');
+            unifiedUI.publishScope(fixture.scope(8,'2024-02-13','2024-02-14',fixture.names.slice(0,1)));
+        }""")
+        self.page.wait_for_function("fixture.holds.some(read=>read.from==='2024-02-13')")
+        self.page.evaluate("""() => {
+            fixture.workspace='fixture-2';
+            document.querySelector('#sharedWorkspaceRetry').click();
+        }""")
+        self.page.wait_for_function("sharedWorkspace.state.workspace_token==='fixture-2' && !sharedWorkspace.busy")
+        self.page.evaluate("unifiedUI.publishScope(fixture.scope(8,'2024-02-15','2024-02-16',fixture.names.slice(0,1)))")
+        expect(self.dynamic.locator('.chart-legend [data-period-role]')).to_have_count(2)
+        self.page.evaluate("fixture.holds.forEach(read=>read.resolve())")
+        expect(self.dynamic).to_contain_text('15.02.2024 — 16.02.2024')
+        self.assertTrue(self.page.evaluate("""fixture.calls.some(call=>call.from==='2024-02-15'&&
+            call.command==='native_analysis_work_timelines'&&call.workspace==='fixture-2')"""))
