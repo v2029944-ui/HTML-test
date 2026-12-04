@@ -35,10 +35,13 @@
       opener=null;
     });
     flash.append(message,dismiss);
-    window.showDesktopNotice=(text,error)=>{
+    window.showDesktopNotice=(text,kind)=>{
       if(document.activeElement!==dismiss)opener=document.activeElement;
       message.textContent=text;
-      flash.classList.toggle('error',Boolean(error));
+      const warning=kind==='warning',info=kind==='info';
+      flash.classList.toggle('error',kind===true||kind==='error');
+      flash.classList.toggle('warning',warning);
+      flash.classList.toggle('info',info);
       flash.hidden=false;
     };
   }

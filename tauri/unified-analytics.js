@@ -146,8 +146,8 @@ async function top(eager=false){
  if(!scope)return false;const mine=ticket,request=++selectionTicket,s={...scope,organizations:orgs()};
  const current=()=>valid(mine,s.revision)&&request===selectionTicket;
  try{const result=await api.nativeAnalysisRanking(s.revision,s.type,s.from,s.to,s.organizations,null,chosenMetrics()[0]||'amount','selectable',null,s.excludedGroupKeys?.length?workSelection(s):null);if(!current())return null;
-  if(!result.complete&&!result.rows.length){if(!eager)UI.notice('Нет данных для рейтинга за выбранный диапазон.',true);return false;}
-  if(!eager&&!result.complete)UI.notice('Рейтинг рассчитан по доступным отчётам. В выбранном диапазоне есть пропуски.',true);
+  if(!result.complete&&!result.rows.length){if(!eager)UI.notice('Нет данных для рейтинга за выбранный диапазон.','info');return false;}
+  if(!eager&&!result.complete)UI.notice('Рейтинг рассчитан по доступным отчётам. В выбранном диапазоне есть пропуски.','warning');
   let rows=result.rows.slice(0,8);
   if(workTotal!==null&&rows.length){
    const options=await api.unifiedSelectedNameOptions(s.revision,rows.map(row=>row.key));
@@ -156,7 +156,7 @@ async function top(eager=false){
    rows=rows.flatMap(row=>metadata.has(row.key)?[metadata.get(row.key)]:[]);
   }
   selectedRows=new Map(rows.map(row=>[row.key,row]));allNames=false;excludedGroupKeys=[];selectionReady=true;selectionCount();return true;
- }catch(error){if(!current())return null;if(!eager)UI.notice(errorText(error),true);return false;}
+ }catch(error){if(!current())return null;if(!eager)UI.notice(errorText(error),'error');return false;}
 }
 function changeValue(delta,metric){return window.analysisSummary.displayedChange(delta,metric,fmt);}
 function changeClass(direction){return direction==='up'?'numeric-rise':direction==='down'?'numeric-fall':'';}

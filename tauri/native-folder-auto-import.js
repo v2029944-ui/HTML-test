@@ -164,17 +164,17 @@ function stop(){
  transition=transition.catch(()=>{}).then(()=>api.nativeFolderImportSession(false));
  return transition;
 }
+async function stopAndReport(message){
+ const revocation=stop(),version=toggleVersion;
+ status('Автоматический импорт выключается.');
+ try{await revocation;}
+ catch{message='Не удалось подтвердить остановку автоимпорта. Закройте программу.';}
+ if(version===toggleVersion)status(message);
+}
 control.checked=false;
 control.addEventListener('change',async()=>{
  if(!control.checked){
-  const revocation=stop(), version=toggleVersion;
-  status('Автоматический импорт выключается.');
-  try{
-   await revocation;
-   if(version===toggleVersion)status('Автоматический импорт выключен.');
-  }catch{
-   if(version===toggleVersion)status('Не удалось подтвердить остановку автоимпорта. Закройте программу.');
-  }
+  await stopAndReport('Автоматический импорт выключен.');
   return;
  }
  const version=++toggleVersion;
@@ -198,11 +198,12 @@ control.addEventListener('change',async()=>{
  }catch{
   if(version!==toggleVersion)return;
   control.checked=false;
-  try{await stop();}catch{/* The native lease expires when this window closes. */}
-  status('Не удалось запустить автоимпорт. Автоимпорт выключен.');
+  await stopAndReport('Не удалось запустить автоимпорт. Автоимпорт выключен.');
  }
 });
-window.addEventListener?.('pagehide',()=>{if(control.checked||session)void stop().catch(()=>{});},{once:true});
+window.addEventListener?.('pagehide',()=>{
+ if(control.checked||session)void stop().catch(()=>console.warn('Не удалось подтвердить остановку автоимпорта при закрытии окна.'));
+},{once:true});
 async function stopForWorkspaceChange(){
  const optedIn=control.checked||session!==null;
  if(optedIn){

@@ -7,7 +7,7 @@ const deferred=()=>{
 };
 function mount(options={}){
  const e={sourceAutoImport:{checked:false,events:{},addEventListener(k,v){this.events[k]=v;}},sourceAutoStatus:{}};
- const calls=[];
+ const calls=[],events={},warnings=[];
  const preview={reviewToken:'a'.repeat(64),reportCount:1,conflicts:{new_reports:1,replacements:0,cross_type_overlaps:0},quality:{issues:0,invalid:0,skipped:0,mismatches:0,other_notices:0,mismatch_reports:0,source_issues:0,relevant_source_issues:0,deferred_source_issues:0}};
  const snapshot={folder:'\\\\?\\C:\\Excel',revision:1,files:[],rules:{}};
  const add=(name,target=snapshot)=>{
@@ -15,18 +15,18 @@ function mount(options={}){
   target.rules[name]={format:'legacy',type:'day',start:'2024-01-01',sheet:''};
  };
  add('one.xlsx');
- const window={confirm:options.confirm||(()=>true),nativeWorkspaceRefresh:async()=>{calls.push('refresh');return true;},desktopAPI:{
-  nativeFolderImportSession:async enabled=>{calls.push(['session',enabled]);return enabled?'session-1':null;},
+ const window={addEventListener:(name,fn)=>{events[name]=fn;},confirm:options.confirm||(()=>true),nativeWorkspaceRefresh:async()=>{calls.push('refresh');return true;},desktopAPI:{
+  nativeFolderImportSession:async enabled=>{calls.push(['session',enabled]);return options.session?options.session(enabled):enabled?'session-1':null;},
   nativeFolderImportPreview:async request=>{calls.push(['preview',request]);return options.preview?options.preview(request,preview):preview;},
   nativeFolderImportApply:async(request,token)=>{calls.push(['apply',request,token]);return options.apply?options.apply(request):{reports:1,revision:request.revision+1};},
-  list:async()=>snapshot
+  list:async()=>options.list?options.list():snapshot
  }};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../native-folder-auto-import.js'),'utf8'),{
-  window,document:{getElementById:k=>e[k]},
+  window,document:{getElementById:k=>e[k]},console:{warn:(...args)=>warnings.push(args)},
   setTimeout:options.setTimeout??setTimeout,clearTimeout:options.clearTimeout??clearTimeout,Date:options.Date??Date
  });
  const auto=window.nativeFolderAutoImport;
- return {e,auto,calls,snapshot,preview,add,
+ return {e,auto,calls,snapshot,preview,add,events,warnings,
   requests:kind=>calls.filter(c=>c[0]===kind).map(c=>c[1]),
   toggle:enabled=>{e.sourceAutoImport.checked=enabled;return e.sourceAutoImport.events.change();}
  };
@@ -78,6 +78,28 @@ test('a rejected import never sets a successful sync time',async()=>{
  const x=mount({apply:()=>{throw Error('write failed');}});
  await x.toggle(true);
  assert.equal(x.auto.lastSuccessfulImport(x.snapshot.folder),null);
+});
+
+test('a failed start reports when revoking the native session also fails',async()=>{
+ const x=mount({
+  list:()=>{throw Error('listing failed');},
+  session:enabled=>{if(enabled)return 'session-1';throw Error('revoke failed');}
+ });
+ await x.toggle(true);
+ assert.equal(x.e.sourceAutoImport.checked,false);
+ assert.equal(x.auto.isEnabled(),false);
+ assert.match(x.e.sourceAutoStatus.textContent,/Не удалось подтвердить остановку автоимпорта/);
+});
+test('closing the page diagnoses a failed revocation without logging the native error',async()=>{
+ const x=mount({session:enabled=>{if(enabled)return 'session-1';throw Error('private revoke details');}});
+ await x.toggle(true);
+ x.events.pagehide();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(x.requests('session'),[true,false]);
+ assert.equal(x.auto.isEnabled(),false);
+ assert.equal(x.warnings.length,1);
+ assert.match(x.warnings[0][0],/Не удалось подтвердить остановку автоимпорта/);
+ assert.doesNotMatch(JSON.stringify(x.warnings),/session-1|private revoke details/);
 });
 test('a failed scan invalidates in-flight review without applying it',async()=>{
  const review=deferred(),started=deferred();
