@@ -362,6 +362,7 @@ def wait_for_text(page, selector, text, timeout_ms=30_000):
 def ready(page, count, *, shared=False):
     wait_for_app_state(page,'Boolean(window.appReady)', 'Unified SQLite startup',90_000)
     assert page.evaluate('window.appReady') is True, page.locator('#startupMessage').text_content()
+    ready_at = time.monotonic()
     expect(page.locator('#startupStatus')).to_be_hidden()
     shell = page.locator('#refRoot')
     expect(shell).to_be_visible()
@@ -380,6 +381,7 @@ def ready(page, count, *, shared=False):
     assert api(page,'nativeSettingsBootstrap')['reports']==count
     mode='Общая' if shared else 'Локальная'
     wait_for_text(page,'#unifiedIndexStatus',f'{mode} база SQLite. Отчётов: {count}',90_000)
+    return ready_at
 
 
 def check_runtime(page):
