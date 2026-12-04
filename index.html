@@ -2437,6 +2437,7 @@ function fallbackSave(reports=state.reports,settings=state.settings){
     throw new Error('Данные не сохранены: браузер запретил запись или хранилище заполнено. Прежние отчёты не заменены. Скачайте резервную копию и освободите место.',{cause:err});
   }
 }
+// browser-only begin storage
 async function loadData() {
   if(window.desktopAPI){
     const data=await window.desktopAPI.load();
@@ -2498,6 +2499,7 @@ async function storeAllData(reports,settings){
   await txDone(tx);
   state.reports=reports;state.settings=settings;
 }
+// browser-only end storage
 function orgName(text) {
   const wanted=normalized(text);
   return state.settings.orgNames.find(x=>normalized(x)===wanted)||null;
@@ -3345,6 +3347,7 @@ async function inspectImport() {
   const pending=buildPending();state.pending=pending;$('saveDailyFolderRule').hidden=!state.folderImport||$('importFormat').value!=='daily-wide';renderPreview(pending);$('qualitySource').value='pending';renderQuality();
   $('saveImport').disabled=!pending.length||pending.some(x=>!x.rows.length&&!x.explicitZero);
 }
+// browser-only begin import
 async function saveImport() {
   return withExcelImport(async()=>{
   if(await inspectImport()===false)return;
@@ -3379,6 +3382,7 @@ async function saveImport() {
     (window.desktopAPI?'. Данные сохранены на диске компьютера.':'. Данные находятся только в этом браузере.'));
   });
 }
+// browser-only end import
 function currentTypeReports() {
   return state.reports.filter(r=>r.type===$('periodType').value).slice().sort((a,b)=>a.start.localeCompare(b.start));
 }
@@ -3676,7 +3680,8 @@ function drawChart(periods,orgs,metric,root,options={}) {
   svg.style.minWidth=width+'px';
   if(fixedWidth)svg.style.width=width+'px';
   if(requestedHeight>0)svg.style.height=height+'px';
-  const values=shown.flatMap(k=>data.filter(Boolean).flatMap(m=>{const value=(m.get(k)||{})[metric];return value===null?[]:[value||0];}));
+  const hasValue=value=>options.missingWorkAsZero===false?Number.isFinite(value):value!==null;
+  const values=shown.flatMap(k=>data.filter(Boolean).flatMap(m=>{const value=(m.get(k)||{})[metric];return hasValue(value)?[value||0]:[];}));
   const scale=chartNiceScale(values),min=scale.min,ymax=scale.max;
   const py=v=>top+usableH-(v-min)/(ymax-min)*usableH;
   for(const val of scale.ticks){
@@ -3752,7 +3757,7 @@ function drawChart(periods,orgs,metric,root,options={}) {
     periods.forEach((_,i)=>{
       if(gapStarts.has(i))flush();
       if(!data[i]){flush();return;}
-      const raw=(data[i].get(name)||{})[metric];if(raw===null){flush();return;}const value=raw||0,y=py(value);
+      const raw=(data[i].get(name)||{})[metric];if(!hasValue(raw)){flush();return;}const value=raw||0,y=py(value);
       let mark;
       if(bar){
         const w=step*.8/shown.length,x=px(i)-step*.4+index*w+1;
@@ -5083,6 +5088,7 @@ function renderWorkList() {
 function resetGroup() {
   extendedState.workPage=0;state.editingGroup=null;state.selectedWorks.clear();$('groupName').value='';$('workSearch').value='';renderWorkList();
 }
+// browser-only begin group-save
 async function saveGroup() {
   const name=$('groupName').value.trim(),works=[...state.selectedWorks];
   if(!name||!works.length)throw Error('Введите имя группы и выберите минимум одну работу.');
@@ -5091,6 +5097,7 @@ async function saveGroup() {
   if(other.some(g=>normalized(g.name)===normalized(name)))throw Error('Группа с таким названием уже существует');
   other.push(item);await saveSettings({...state.settings,groups:other});resetGroup();state.selectionInitialized=false;renderAll();notice('Группа сохранена.');
 }
+// browser-only end group-save
 
 function remapCategorySelection(previousGroups) {
   const works=new Set();
@@ -5100,6 +5107,7 @@ function remapCategorySelection(previousGroups) {
   });
   state.selectedCategories=new Set([...works].map(categoryOf));
 }
+// browser-only begin group-move
 async function moveWork(work,targetId) {
   const old=state.settings.groups;
   if(targetId&&!old.some(g=>g.id===targetId))throw Error('Группа назначения не найдена');
@@ -5112,6 +5120,7 @@ async function moveWork(work,targetId) {
   resetGroup();renderAll();
   notice(targetId?'Работа перенесена в выбранную группу.':'Работа исключена из группы. Исходные отчёты сохранены.');
 }
+// browser-only end group-move
 function renderGroups() {
   renderGroupAudit();
   $('catalogStatus').textContent='В общем списке '+distinctWorks().length+' уникальных названий из отчётов и справочника.';
@@ -5170,6 +5179,7 @@ function organizationDraftChanged(){
   $('saveOrganizations').disabled=!changed;
   $('organizationSaveStatus').textContent=changed?'Есть несохранённые изменения':'';
 }
+// browser-only begin organization-edit
 async function saveOrganizations() {
   const names=[...$('organizationFields').querySelectorAll('input')].map(x=>x.value.trim());
   if(names.some(x=>!x)||new Set(names.map(normalized)).size!==4)throw Error('Нужны четыре непустых, разных названия подразделений.');
@@ -5184,6 +5194,7 @@ async function saveOrganizations() {
   state.selectedOrganizations=new Set(old.filter(x=>state.selectedOrganizations.has(x)).map(x=>names[old.indexOf(x)]));
   renderAll();$('organizationSaveStatus').textContent='Названия сохранены';notice('Названия подразделений сохранены.');
 }
+// browser-only end organization-edit
 function downloadJson(name,obj) {
   const blob=new Blob([JSON.stringify(obj,null,2)],{type:'application/json;charset=utf-8'}),url=URL.createObjectURL(blob);
   const link=elem('a');link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -5203,6 +5214,7 @@ function checkedGroups(groups) {
     return {id:typeof g.id==='string'?g.id:uuid(),name:g.name.trim(),works};
   });
 }
+// browser-only begin json-import
 async function importGroupFile(file) {
   const data=await readJsonFile(file,64);if(!data)return;
   if(data.format!=='work-groups' || data.version!==1)throw Error('Неизвестный формат настроек групп');
@@ -5221,6 +5233,7 @@ async function importBackupFile(file) {
   await storeAllData(data.reports,nextSettings);
   state.orgSelectionInitialized=false;state.selectionInitialized=false;resetGroup();renderAll();notice('Резервная копия восстановлена.');
 }
+// browser-only end json-import
 // One calculation path for both change-analysis views; no stored-data mutations.
 function changeMeasure(base,current,minimum,percentThreshold) {
   if(base===null||current===null)return {base,current,delta:null,percent:null,negative:false,smallBase:false,notable:false,significant:false};
@@ -5920,6 +5933,7 @@ function restoreView(){
   if(!selectView(view,false))selectView('dashboard',false);
 }
 
+// browser-only begin startup
 function wire() {
   $('printSummary').addEventListener('click',()=>{
     try{buildPrintReport();$('printReport').hidden=false;window.print();}
@@ -6098,6 +6112,7 @@ async function main(){
   }
   renderAll();restoreView();
 }
+// browser-only end startup
 window.appReady=main();
 
 </script>
