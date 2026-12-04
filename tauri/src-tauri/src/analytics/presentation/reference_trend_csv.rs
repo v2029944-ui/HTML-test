@@ -146,9 +146,8 @@ impl Analytics<'_> {
         }
         let member = if hierarchy {"tree.key"} else if works {"coalesce(g.key,'work:'||x.work)"} else {"v.org"};
         let tree_join = if hierarchy {"JOIN trend_tree_members tree ON tree.work=x.work"} else {""};
-        tx.execute("CREATE TEMP TABLE trend_dates AS SELECT start,
-            CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start,'-'||((cast(strftime('%w',start) AS integer)+6)%7)||' days')
-                    WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END label FROM an_periods WHERE slot=1",[mode]).map_err(err)?;
+        tx.execute(concat!("CREATE TEMP TABLE trend_dates AS SELECT start,
+            ", sql_timeline_bucket!("start"), " label FROM an_periods WHERE slot=1"),[mode]).map_err(err)?;
         tx.execute_batch("CREATE UNIQUE INDEX trend_date_start ON trend_dates(start);
             CREATE TEMP TABLE trend_missing AS SELECT m.org,d.label,count(*) missing
             FROM an_missing m JOIN trend_dates d USING(start) WHERE m.slot=1 GROUP BY m.org,d.label;

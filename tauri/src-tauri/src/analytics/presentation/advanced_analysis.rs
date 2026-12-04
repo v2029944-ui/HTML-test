@@ -76,7 +76,7 @@ impl Calendar {
         let (last, bucket) = match grouping {
             Some("week") => (
                 stop - Duration::days(6),
-                "date(start,'-'||((cast(strftime('%w',start) as integer)+6)%7)||' days')",
+                sql_week_start!("start"),
             ),
             Some("month") => (
                 stop.with_day(1).ok_or("Invalid month")?,
@@ -452,7 +452,11 @@ impl Analytics<'_> {
             key_bound(key)?;
         }
         let calendar = Calendar::new(s, q, grouping)?;
-        let mut conn = self.database.connect()?;
+        let mut conn = if self.control.is_some() {
+            self.database.connect_snapshot(self.control).map_err(err)?
+        } else {
+            self.database.connect()?
+        };
         let tx = conn.transaction().map_err(err)?;
         workspace(&tx, revision, s)?;
         let fingerprint=if let Some(options)=options {
@@ -462,15 +466,21 @@ impl Analytics<'_> {
         let cursor_offset=if let Some(fingerprint)=fingerprint.as_deref() {
             analysis_presentation::page_offset(after,fingerprint)?
         }else{0};
+        let usual = mode == "usual";
         calendar.facts(&tx, s, None)?;
         tx.execute_batch("CREATE TEMP TABLE adv_complete(label TEXT PRIMARY KEY) WITHOUT ROWID;
           CREATE TEMP TABLE adv_dates(label TEXT,slot INTEGER,batch INTEGER,observed INTEGER,PRIMARY KEY(label,slot)) WITHOUT ROWID;
           CREATE TEMP TABLE adv_tail(label TEXT PRIMARY KEY,distance INTEGER) WITHOUT ROWID;
-          CREATE TEMP TABLE adv_combined(key TEXT,label TEXT,count REAL,amount REAL,known_amount REAL,active INTEGER,paired_count REAL,source_work TEXT,PRIMARY KEY(key,label)) WITHOUT ROWID;
-          INSERT INTO adv_combined SELECT key,label,sum(count),CASE WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,SUM(known_amount),max(active),SUM(paired_count),
-                   CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END FROM adv_facts GROUP BY key,label;
           CREATE TEMP TABLE adv_keys(key TEXT PRIMARY KEY,name TEXT,kind TEXT) WITHOUT ROWID;
           INSERT INTO adv_keys SELECT key,name,kind FROM adv_facts GROUP BY key;").map_err(err)?;
+        if usual {
+            tx.execute_batch("CREATE TEMP TABLE adv_combined(key TEXT,label TEXT,count REAL,amount REAL,known_amount REAL,active INTEGER,paired_count REAL,source_work TEXT,PRIMARY KEY(key,label)) WITHOUT ROWID;
+                INSERT INTO adv_combined SELECT key,label,sum(count),CASE WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,SUM(known_amount),max(active),SUM(paired_count),
+                    CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END FROM adv_facts GROUP BY key,label;").map_err(err)?;
+        } else {
+            tx.execute_batch("CREATE TEMP TABLE adv_combined(key TEXT,label TEXT,active INTEGER,PRIMARY KEY(key,label)) WITHOUT ROWID;
+                INSERT INTO adv_combined SELECT key,label,max(active) FROM adv_facts GROUP BY key,label;").map_err(err)?;
+        }
         tx.execute("INSERT INTO adv_complete SELECT label FROM adv_coverage WHERE complete GROUP BY label HAVING count(*)=(SELECT count(*) FROM analysis_filter_items WHERE id=?1)",[&s.organizations]).map_err(err)?;
         if super::workspace::tree_indexed(&tx)? {
             tx.execute_batch("INSERT INTO adv_keys
@@ -480,7 +490,6 @@ impl Analytics<'_> {
             tx.execute("INSERT INTO adv_keys SELECT coalesce(g.key,'work:'||f.item),f.item,CASE WHEN g.key IS NULL THEN 'work' ELSE 'group' END FROM analysis_filter_items f
             LEFT JOIN analysis_group_names g ON g.name=f.item WHERE f.id=?1 AND NOT EXISTS(SELECT 1 FROM adv_keys k WHERE k.name=f.item)",[&s.names]).map_err(err)?;
         }
-        let usual = mode == "usual";
         let available = options.is_some();
         // Unified calculations accept any valid report in a period.
         let coverage_table = if available { "adv_reports" } else { "adv_complete" };
@@ -576,30 +585,51 @@ impl Analytics<'_> {
             }
             trailing_periods = (!available || distance > 0).then_some(distance);
         }
-        // The filtered path streams one computed row into a temporary SQL
-        // table at a time. Filtering/sorting/summary/LIMIT then share one view;
-        // neither historical reports nor all computed rows enter a JS array.
-        if options.is_some() {tx.execute_batch("CREATE TEMP TABLE unified_patterns(key TEXT PRIMARY KEY,name TEXT,data TEXT) WITHOUT ROWID").map_err(err)?;}
-        let sql=if options.is_some() {"SELECT key,name,kind FROM adv_keys WHERE ?1 IS NULL ORDER BY key"}else{"SELECT key,name,kind FROM adv_keys WHERE ?1 IS NULL OR key>?1 ORDER BY key LIMIT 51"};
-        let mut stmt=tx.prepare(sql).map_err(err)?;
-        let mut iterator=stmt.query([if options.is_some(){None}else{after}]).map_err(err)?;
-        let mut keys=Vec::new();
-        if options.is_none() {
-          while let Some(r)=iterator.next().map_err(err)? {keys.push((r.get::<_,String>(0).map_err(err)?,r.get::<_,String>(1).map_err(err)?,r.get::<_,String>(2).map_err(err)?));}
-        }
-        let next = if keys.len() > 50 {
-            keys.pop();
-            keys.last().map(|k| k.0.clone())
-        } else {
-            None
+        let term = options.map_or_else(String::new, |options| analysis_presentation::normalized(&options.search));
+        let order = if term.is_empty() {"key"} else {"(instr(classic_normalized(name),?1)<>1),name COLLATE classic_ru,key"};
+        // Status depends on the computed values. Name search and ordering
+        // only need the keys, so an unfiltered page can calculate those rows alone.
+        let materialize = options.is_some_and(|options| options.status != "all" || write.is_some());
+        let mut offset = cursor_offset;
+        let mut total_rows = count_sql(&tx, "SELECT count(*) FROM adv_keys")?;
+        let name_filter = "WHERE ?1='' OR instr(classic_normalized(name),?1)>0";
+        let sql = match options {
+            None => "SELECT key,name,kind FROM adv_keys WHERE ?1 IS NULL OR key>?1 ORDER BY key LIMIT 51".into(),
+            Some(_) if materialize => {
+                tx.execute_batch("CREATE TEMP TABLE unified_patterns(key TEXT PRIMARY KEY,name TEXT,data TEXT) WITHOUT ROWID").map_err(err)?;
+                format!("SELECT key,name,kind FROM adv_keys {name_filter} ORDER BY key")
+            }
+            Some(_) => {
+                if !term.is_empty() {
+                    total_rows = tx.query_row(&format!("SELECT count(*) FROM adv_keys {name_filter}"), [&term], |row| row.get(0)).map_err(err)?;
+                }
+                if let Some(index) = page_index {
+                    offset = crate::storage::direct_page_offset(index, 50, total_rows)?;
+                }
+                format!("SELECT key,name,kind FROM adv_keys {name_filter} ORDER BY {order} LIMIT 51 OFFSET ?2")
+            }
         };
+        let mut stmt=tx.prepare(&sql).map_err(err)?;
+        let mut iterator = match options {
+            None => stmt.query([after]),
+            Some(_) if materialize => stmt.query([&term]),
+            Some(_) => stmt.query(params![term,offset]),
+        }.map_err(err)?;
         let mut rows = Vec::new();
-        let mut legacy_keys=keys.into_iter();
-        loop {
-            let next_key=if options.is_some() {
-                iterator.next().map_err(err)?.map(|r|Ok::<_,String>((r.get::<_,String>(0).map_err(err)?,r.get::<_,String>(1).map_err(err)?,r.get::<_,String>(2).map_err(err)?))).transpose()?
-            }else{legacy_keys.next()};
-            let Some((key,name,kind))=next_key else {break};
+        let mut next = None;
+        let mut last_key = None;
+        while let Some(entry) = iterator.next().map_err(err)? {
+            self.check_read_control().map_err(err)?;
+            let key: String = entry.get(0).map_err(err)?;
+            let name: String = entry.get(1).map_err(err)?;
+            let kind: String = entry.get(2).map_err(err)?;
+            if !materialize && rows.len() == 50 {
+                next = match &fingerprint {
+                    Some(fingerprint) => Some(analysis_presentation::next_cursor(fingerprint,offset+50)?),
+                    None => last_key,
+                };
+                break;
+            }
             let mut row = if usual {
                 usual_row(&tx, &key, previous, used > 0, available, q.percent)?
             } else {
@@ -622,18 +652,25 @@ impl Analytics<'_> {
             };
             row["name"] = json!(name);
             row["kind"] = json!(kind);
-            if options.is_some() {
+            if materialize {
                 tx.execute("INSERT INTO unified_patterns VALUES(?1,?2,?3)",params![key,name,serde_json::to_string(&row).map_err(err)?]).map_err(err)?;
-            }else {rows.push(row);}
+            } else if options.is_some() {
+                // Preserve the same JSON numeric decoding as the filtered TEMP table.
+                let encoded = serde_json::to_string(&row).map_err(err)?;
+                rows.push(serde_json::from_str(&encoded).map_err(err)?);
+            } else {
+                rows.push(row);
+                if rows.len() == 50 {
+                    last_key = Some(key);
+                }
+            }
         }
-        let mut total_rows=count_sql(&tx,"SELECT count(*) FROM adv_keys")?;
-        let mut next=next;
-        if let Some(options)=options {
-            let term=analysis_presentation::normalized(&options.search);
-            tx.execute("DELETE FROM unified_patterns WHERE instr(classic_normalized(name),?1)=0 OR (?2<>'all' AND NOT EXISTS(SELECT 1 FROM json_each(json_extract(data,'$.statuses')) WHERE value=?2))",params![term,options.status]).map_err(err)?;
+        if let Some(options)=options.filter(|_|materialize) {
+            if options.status != "all" {
+                tx.execute("DELETE FROM unified_patterns WHERE NOT EXISTS(SELECT 1 FROM json_each(json_extract(data,'$.statuses')) WHERE value=?1)",[&options.status]).map_err(err)?;
+            }
             total_rows=count_sql(&tx,"SELECT count(*) FROM unified_patterns")?;
             let offset=match page_index {Some(index)=>crate::storage::direct_page_offset(index,50,total_rows)?,None=>cursor_offset};
-            let order=if term.is_empty(){"key"}else{"(instr(classic_normalized(name),?1)<>1),name COLLATE classic_ru,key"};
             if let Some(write) = write {
                 write(&tx, PatternExport {
                     term: &term,

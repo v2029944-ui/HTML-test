@@ -194,6 +194,7 @@ pub async fn unified_changes_csv(
 #[tauri::command]
 pub async fn unified_pattern_page(
     app: AppHandle,
+    webview: Webview,
     request: AdvancedRequest,
     mode: String,
     window_size: i32,
@@ -201,46 +202,25 @@ pub async fn unified_pattern_page(
     after: Option<String>,
     page_index: Option<usize>,
     workspace_token: Option<String>,
-) -> Result<PatternPage, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::CachedRead,
-            |routed_storage| {
-                if page_index.is_some() && after.is_some() {
-                    return Err("Do not combine a cursor and a page index".into());
-                }
-                let store = routed_storage;
-                request.with_scope(&store, |analysis, revision, scope, query, grouping| {
-                    if let Some(index) = page_index {
-                        return analysis.unified_pattern_page_at_page(
-                            revision,
-                            scope,
-                            query,
-                            grouping,
-                            &mode,
-                            window_size,
-                            &options,
-                            index,
-                        );
-                    }
-                    analysis.unified_pattern_page(
-                        revision,
-                        scope,
-                        query,
-                        grouping,
-                        &mode,
-                        window_size,
-                        &options,
-                        after.as_deref(),
-                    )
-                })
-            },
-        )
+    control: Option<JavaScriptChannelId>,
+) -> Result<PatternPage, AnalysisReadError> {
+    cancellable_read(app, webview, control, workspace_token, move |store, control| {
+        if page_index.is_some() && after.is_some() {
+            return Err("Do not combine a cursor and a page index".into());
+        }
+        request.with_scope(store, |analysis, revision, scope, query, grouping| {
+            let analysis = analysis.with_read_control(control);
+            if let Some(index) = page_index {
+                return analysis.unified_pattern_page_at_page(
+                    revision, scope, query, grouping, &mode, window_size, &options, index,
+                ).map_err(AnalysisReadError::from);
+            }
+            analysis.unified_pattern_page(
+                revision, scope, query, grouping, &mode, window_size, &options, after.as_deref(),
+            ).map_err(AnalysisReadError::from)
+        })
     })
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
