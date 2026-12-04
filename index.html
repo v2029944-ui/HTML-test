@@ -2343,6 +2343,7 @@ const DB_NAME = 'work-reports-local-v1';
 const DB_VERSION = 1;
 const COLORS = Array.from({length:8},(_,index)=>'var(--plot-'+index+')');
 const state = { db: null, reports: [], settings: { orgNames: DEFAULT_ORGS.slice(), groups: [], catalog: [] },
+  browserWriteBlock: 'Запись заблокирована до завершения чтения хранилища.',
   workbook: null, fileName: '', pending: [], catalogPreview: [], selectedCategories: new Set(), selectionInitialized: false,
   chart: 'line', chartMetrics:new Set(['amount','count','average']), editingGroup: null, selectedWorks: new Set(),
   selectedOrganizations:new Set(DEFAULT_ORGS), orgSelectionInitialized:false,
@@ -2431,33 +2432,36 @@ async function openDb() {
 }
 const FALLBACK_KEY='work-reports-local-json-v1';
 function fallbackSave(reports=state.reports,settings=state.settings){
+  if(state.browserWriteBlock)throw Error(state.browserWriteBlock);
   try{
     localStorage.setItem(FALLBACK_KEY,JSON.stringify({reports,settings}));
   }catch(err){
     throw new Error('Данные не сохранены: браузер запретил запись или хранилище заполнено. Прежние отчёты не заменены. Скачайте резервную копию и освободите место.',{cause:err});
   }
 }
-async function loadData() {
+async function loadData(db=state.db) {
   if(window.desktopAPI){
     const data=await window.desktopAPI.load();
     state.reports=data.reports;
     state.settings=data.settings;
     return;
   }
-  if(!state.db) {
-    try {
-      const v=JSON.parse(localStorage.getItem(FALLBACK_KEY)||'null');
-      if(v) {
-        state.reports=Array.isArray(v.reports)?v.reports:[];
-        if(v.settings && Array.isArray(v.settings.orgNames) && v.settings.orgNames.length===4)
-          state.settings={orgNames:v.settings.orgNames,groups:Array.isArray(v.settings.groups)?v.settings.groups:[],
-            catalog:Array.isArray(v.settings.catalog)?v.settings.catalog:[]};
-      }
-    }catch(err){notice('Локальное сохранение недоступно. Для защиты данных используйте резервную копию JSON.',true);}
+  if(!db) {
+    const stored=localStorage.getItem(FALLBACK_KEY);
+    if(stored===null)return;
+    const v=JSON.parse(stored);
+    if(!Array.isArray(v?.reports))throw Error('Запасное хранилище не содержит списка отчётов.');
+    state.reports=v.reports;
+    if(v.settings && Array.isArray(v.settings.orgNames) && v.settings.orgNames.length===4)
+      state.settings={orgNames:v.settings.orgNames,groups:Array.isArray(v.settings.groups)?v.settings.groups:[],
+        catalog:Array.isArray(v.settings.catalog)?v.settings.catalog:[]};
     return;
   }
-  state.reports=await request(state.db.transaction('reports','readonly').objectStore('reports').getAll());
-  const saved=await request(state.db.transaction('settings','readonly').objectStore('settings').get('main'));
+  const tx=db.transaction(['reports','settings'],'readonly');
+  const reportRead=tx.objectStore('reports').getAll();
+  const settingsRead=tx.objectStore('settings').get('main');
+  const [reports,saved]=await Promise.all([request(reportRead),request(settingsRead)]);
+  state.reports=reports;
   if(saved && saved.value) state.settings={
     orgNames:Array.isArray(saved.value.orgNames) && saved.value.orgNames.length===4 ? saved.value.orgNames : DEFAULT_ORGS.slice(),
     groups:Array.isArray(saved.value.groups) ? saved.value.groups : [],
@@ -5828,12 +5832,9 @@ function renderStorageModeInfo(){
     target.textContent='Настольная версия: отчёты и настройки сохраняются в папке «Документы / Анализ работ» на диске, а не в IndexedDB. Нужны резервные копии.';
     return;
   }
+  if(state.browserWriteBlock){target.textContent=state.browserWriteBlock;return;}
   if(state.db){target.textContent='Хранилище: IndexedDB этого браузера. Данные не синхронизируются с другими устройствами. Регулярно скачивайте резервную копию.';return;}
-  let readable=true;
-  try{localStorage.getItem(FALLBACK_KEY);}catch(err){readable=false;}
-  target.textContent=readable?
-    'Хранилище: запасной localStorage. Объём ограничен; при невозможности записи приложение покажет ошибку. Скачивайте резервные копии.':
-    'Внимание: браузерное хранилище недоступно. Не полагайтесь на сохранение отчётов; используйте резервную копию.';
+  target.textContent='Хранилище: запасной localStorage. Объём ограничен; при невозможности записи приложение покажет ошибку. Скачивайте резервные копии.';
 }
 function renderAll() {renderOrganizations();syncPeriods();renderDashboard(false);renderReports();renderReportCalendar();renderGroups();syncChangeFilters();renderQuality();renderStorageModeInfo();if($('changes').classList.contains('active'))renderChanges(false);}
 const THEME_KEY='work-reports-theme-v1';
@@ -6106,13 +6107,22 @@ async function main(){
     renderAll();restoreView();
     return;
   }
-  try {
-    state.db=('indexedDB' in window)?await openDb():null;
-    await loadData();
-  }catch(err) {
-    state.db=null;
-    await loadData();
-    notice('Браузер запретил IndexedDB. Используется запасное хранилище браузера с ограниченным объёмом. Делайте резервные копии.',true);
+  const hasIndexedDb='indexedDB' in window;
+  let db=null;
+  try{
+    db=hasIndexedDb?await openDb():null;
+    await loadData(db);
+    state.db=db;
+    state.browserWriteBlock=null;
+  }catch{
+    db?.close();
+    let unreadable=hasIndexedDb?'IndexedDB':'запасное хранилище браузера';
+    if(hasIndexedDb){
+      try{await loadData(null);}
+      catch{unreadable='запасное хранилище браузера';}
+    }
+    state.browserWriteBlock='Не удалось прочитать '+unreadable+'. Запись заблокирована. Перезагрузите страницу после восстановления доступа к хранилищу.';
+    notice(state.browserWriteBlock,true);
   }
   renderAll();restoreView();
 }
