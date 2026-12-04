@@ -293,9 +293,19 @@ impl Checkout {
             Some((input, digest, reset))
         };
         let digest = remote.as_ref().map(|(_, digest, _)| *digest);
-        let previous = cache::SavedCheckout::read(&parent, &folder);
-        if let Some(checkout) = previous.as_ref().and_then(|record| record.reopen(&folder, generation, digest).ok().flatten()) {
-            return Ok(checkout);
+        let previous = match cache::SavedCheckout::read(&parent, &folder) {
+            Ok(candidate) => candidate,
+            Err(issue) => {
+                issue.report(&parent);
+                None
+            }
+        };
+        if let Some(record) = &previous {
+            match record.reopen(&folder, generation, digest) {
+                Ok(Some(checkout)) => return Ok(checkout),
+                Ok(None) => {}
+                Err(issue) => issue.report(&parent),
+            }
         }
         let local = cache::LocalDirectory::new(&parent)?;
         let storage = Storage::new(local.path().to_owned())?;
@@ -304,7 +314,13 @@ impl Checkout {
             check_space(&parent, payload_bytes)?;
             let mut wire_file = NamedTempFile::new_in(local.path()).map_err(err)?;
             let offset = input.stream_position().map_err(err)?;
-            let cached_payload = previous.and_then(|record| record.open_wire().ok());
+            let cached_payload = previous.and_then(|record| match record.open_wire() {
+                Ok(wire) => wire,
+                Err(issue) => {
+                    issue.report(&parent);
+                    None
+                }
+            });
             let reused = cached_payload.is_some_and(|mut prior| {
                 let Ok(index) = blocks::BlockIndex::read(&folder, generation, &digest, payload_bytes) else {
                     return false;

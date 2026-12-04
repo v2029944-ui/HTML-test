@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use std::io::ErrorKind;
 
 const MARKER: &str = "checkout.json";
+const DIAGNOSTIC: &str = "checkout-diagnostic.txt";
 const DIRECTORY_PREFIX: &str = "checkout-";
 pub(super) const WIRE: &str = "snapshot.sqlite3";
 
@@ -79,31 +80,78 @@ pub(super) struct SavedCheckout {
     dir: PathBuf,
 }
 
-impl SavedCheckout {
-    pub(super) fn read(parent: &Path, folder: &Path) -> Option<Self> {
-        let mut bytes = Vec::new();
-        let file = open_regular(&parent.join(MARKER)).ok()?;
-        file.take(64 * 1024 + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.len() > 64 * 1024 {
-            return None;
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum CacheIssue {
+    MarkerUnreadable,
+    MarkerInvalid,
+    DirectoryInvalid,
+    SqliteUnreadable,
+    SqliteInvalid,
+    ContentChanged,
+    WireUnreadable,
+}
+
+impl CacheIssue {
+    pub(super) fn report(self, parent: &Path) {
+        let code = match self {
+            Self::MarkerUnreadable => "marker-unreadable",
+            Self::MarkerInvalid => "marker-invalid",
+            Self::DirectoryInvalid => "directory-invalid",
+            Self::SqliteUnreadable => "sqlite-unreadable",
+            Self::SqliteInvalid => "sqlite-invalid",
+            Self::ContentChanged => "content-changed",
+            Self::WireUnreadable => "wire-unreadable",
+        };
+        // The Windows GUI may have no stderr. Keep the last fixed code in the
+        // private cache without delaying or replacing recovery on write failure.
+        let written = NamedTempFile::new_in(parent).and_then(|mut file| {
+            writeln!(file, "{code}")?;
+            file.persist(parent.join(DIAGNOSTIC))?;
+            Ok(())
+        });
+        if written.is_err() {
+            let _ = writeln!(std::io::stderr().lock(), "shared-cache: {code}");
         }
-        let record: Record = serde_json::from_slice(&bytes).ok()?;
-        let suffix = record.leaf.strip_prefix(DIRECTORY_PREFIX)?;
-        if record.folder != folder
-            || suffix.is_empty()
-            || !suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        {
-            return None;
+    }
+}
+
+impl SavedCheckout {
+    pub(super) fn read(parent: &Path, folder: &Path) -> Result<Option<Self>, CacheIssue> {
+        let marker = parent.join(MARKER);
+        let file = match open_regular(&marker) {
+            Ok(file) => file,
+            Err(_) if fs::symlink_metadata(&marker).is_err_and(|e| e.kind() == ErrorKind::NotFound) => {
+                return Ok(None);
+            }
+            Err(_) => return Err(CacheIssue::MarkerUnreadable),
+        };
+        let mut bytes = Vec::new();
+        file.take(64 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| CacheIssue::MarkerUnreadable)?;
+        if bytes.len() > 64 * 1024 {
+            return Err(CacheIssue::MarkerInvalid);
+        }
+        let record: Record = serde_json::from_slice(&bytes).map_err(|_| CacheIssue::MarkerInvalid)?;
+        if record.folder != folder {
+            return Ok(None);
+        }
+        let suffix = record.leaf.strip_prefix(DIRECTORY_PREFIX).ok_or(CacheIssue::MarkerInvalid)?;
+        if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return Err(CacheIssue::MarkerInvalid);
         }
         let dir = parent.join(&record.leaf);
-        if directory(&dir).ok().as_ref() != Some(&dir) {
-            return None;
+        if directory(&dir).map_err(|_| CacheIssue::DirectoryInvalid)? != dir {
+            return Err(CacheIssue::DirectoryInvalid);
         }
-        Some(Self { record, dir })
+        Ok(Some(Self { record, dir }))
     }
 
-    pub(super) fn open_wire(&self) -> Result<File, String> {
-        open_regular(&self.dir.join(WIRE))
+    pub(super) fn open_wire(&self) -> Result<Option<File>, CacheIssue> {
+        if self.record.generation == 0 {
+            return Ok(None);
+        }
+        open_regular(&self.dir.join(WIRE)).map(Some).map_err(|_| CacheIssue::WireUnreadable)
     }
 
     pub(super) fn reopen(
@@ -111,21 +159,20 @@ impl SavedCheckout {
         folder: &Path,
         generation: u64,
         digest: Option<[u8; 32]>,
-    ) -> Result<Option<Checkout>, String> {
+    ) -> Result<Option<Checkout>, CacheIssue> {
         if self.record.generation != generation || self.record.digest != digest {
             return Ok(None);
         }
         let Some(expected_content) = self.record.content_digest else {
             return Ok(None);
         };
-        let storage = Storage::new(self.dir.clone())?;
-        let mut file = open_regular(&storage.db_path()).map_err(|error| {
-            format!("Не удалось открыть сохранённую SQLite: {error}")
-        })?;
+        let unreadable = |_| CacheIssue::SqliteUnreadable;
+        let storage = Storage::new(self.dir.clone()).map_err(unreadable)?;
+        let mut file = open_regular(&storage.db_path()).map_err(unreadable)?;
         let mut header = [0; 16];
-        file.read_exact(&mut header).map_err(err)?;
+        file.read_exact(&mut header).map_err(|_| CacheIssue::SqliteInvalid)?;
         if &header != b"SQLite format 3\0" {
-            return Err("Некорректный заголовок сохранённой SQLite.".into());
+            return Err(CacheIssue::SqliteInvalid);
         }
         drop(file);
         for sidecar in [
@@ -137,27 +184,27 @@ impl SavedCheckout {
             match fs::symlink_metadata(&path) {
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
                 Ok(_) => {
-                    open_regular(&path).map_err(|error| format!("{sidecar}: {error}"))?;
+                    open_regular(&path).map_err(unreadable)?;
                 }
-                Err(error) => return Err(format!("{sidecar}: {error}")),
+                Err(_) => return Err(CacheIssue::SqliteUnreadable),
             }
         }
         // A readable revision and SQLite header don't establish that the
         // report tables survived a crash. A damaged copy must fall back to
         // Checkout::open's verified wire path.
-        let mut connection = storage.connect()?;
-        let tx = connection.transaction().map_err(err)?;
+        let mut connection = storage.connect().map_err(unreadable)?;
+        let tx = connection.transaction().map_err(|_| CacheIssue::SqliteUnreadable)?;
         let integrity: String = tx
             .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-            .map_err(err)?;
+            .map_err(|_| CacheIssue::SqliteUnreadable)?;
         if integrity != "ok" {
-            return Err("Сохранённая SQLite не прошла проверку целостности.".into());
+            return Err(CacheIssue::SqliteInvalid);
         }
-        crate::storage::read_model::revision(&tx)?;
-        if content_digest(&tx)? != expected_content {
-            return Err("Изменилось содержимое сохранённой копии общей базы.".into());
+        crate::storage::read_model::revision(&tx).map_err(unreadable)?;
+        if content_digest(&tx).map_err(unreadable)? != expected_content {
+            return Err(CacheIssue::ContentChanged);
         }
-        tx.commit().map_err(err)?;
+        tx.commit().map_err(|_| CacheIssue::SqliteUnreadable)?;
         drop(connection);
         Ok(Some(Checkout {
             storage,
@@ -209,7 +256,9 @@ impl Checkout {
             let tx = connection.transaction().map_err(err)?;
             content_digest(&tx)?
         };
-        let previous = SavedCheckout::read(parent, &snapshot.folder);
+        // The previous marker is only needed for cleanup. Any read failure here
+        // must not prevent saving a fresh copy.
+        let previous = SavedCheckout::read(parent, &snapshot.folder).unwrap_or_default();
         let mut temporary = NamedTempFile::new_in(parent).map_err(err)?;
         serde_json::to_writer(
             &mut temporary,
@@ -265,7 +314,7 @@ mod tests {
 
         let folder = directory(folder.path()).unwrap();
         let reader = directory(reader.path()).unwrap();
-        let mut record = SavedCheckout::read(&reader, &folder).unwrap();
+        let mut record = SavedCheckout::read(&reader, &folder).unwrap().unwrap();
         let digest = record.record.digest;
         let expected = record.record.content_digest.unwrap();
         checkout.storage.set_folder(excel.path().to_str().unwrap().into()).unwrap();
@@ -283,9 +332,48 @@ mod tests {
         drop(reopened);
         record.record.content_digest = Some(changed);
         let mismatch = record.reopen(&folder, generation, digest);
-        assert!(matches!(mismatch,Err(message) if message.contains("Изменилось содержимое")));
+        assert!(matches!(mismatch, Err(CacheIssue::ContentChanged)));
         record.record.content_digest = None;
         assert!(record.reopen(&folder, generation, digest).unwrap().is_none());
-        assert!(record.open_wire().is_ok());
+        assert!(record.open_wire().unwrap().is_some());
+    }
+
+    #[test]
+    fn corrupt_local_checkout_and_marker_are_rebuilt_from_the_verified_snapshot() {
+        let folder = tempfile::tempdir().unwrap();
+        let writer = tempfile::tempdir().unwrap();
+        let reader = tempfile::tempdir().unwrap();
+        assert!(SavedCheckout::read(reader.path(), folder.path()).unwrap().is_none());
+        let original = Checkout::open(folder.path(), writer.path()).unwrap();
+        original.storage.save(reports("verified")).unwrap();
+        let generation = original.commit().unwrap();
+        let mut checkout = Checkout::open(folder.path(), reader.path()).unwrap();
+        checkout.retain(None);
+        let damaged = checkout.storage.db_path();
+        drop(checkout);
+
+        let diagnostic = reader.path().join(DIAGNOSTIC);
+        assert!(!diagnostic.exists());
+        fs::write(&damaged, [0; 16]).unwrap();
+        let mut rebuilt = Checkout::open(folder.path(), reader.path()).unwrap();
+        assert_eq!(fs::read_to_string(&diagnostic).unwrap(), "sqlite-invalid\n");
+        assert_ne!(rebuilt.storage.db_path(), damaged);
+        assert_eq!(rebuilt.snapshot.generation(), generation);
+        assert_eq!(rebuilt.storage.load().unwrap(), reports("verified"));
+        rebuilt.retain(None);
+        drop(rebuilt);
+
+        fs::write(reader.path().join(MARKER), b"invalid test marker").unwrap();
+        assert!(matches!(SavedCheckout::read(reader.path(), folder.path()), Err(CacheIssue::MarkerInvalid)));
+        let rebuilt = Checkout::open(folder.path(), reader.path()).unwrap();
+        assert_eq!(fs::read_to_string(&diagnostic).unwrap(), "marker-invalid\n");
+        assert_eq!(rebuilt.snapshot.generation(), generation);
+        assert_eq!(rebuilt.storage.load().unwrap(), reports("verified"));
+        assert_eq!(head(folder.path()).unwrap(), generation);
+
+        fs::remove_file(&diagnostic).unwrap();
+        fs::create_dir(&diagnostic).unwrap();
+        let rebuilt = Checkout::open(folder.path(), reader.path()).unwrap();
+        assert_eq!(rebuilt.storage.load().unwrap(), reports("verified"));
     }
 }
