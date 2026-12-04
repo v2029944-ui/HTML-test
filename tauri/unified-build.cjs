@@ -360,14 +360,13 @@ ${verticalStart}`,`    return;
  const chartTablePeriods='<div id="chartTablePeriods" hidden><span class="analysis-choice-caption">Периоды таблицы</span><div id="chartTablePeriodPager"></div></div>';
  html=replaceRequired(html, [
   [originalChartModes, ''],
-  ['С периода<select id="groupAuditFrom">','Дата начала<select id="groupAuditFrom">'],
-  ['До периода<select id="groupAuditTo">','Дата окончания<select id="groupAuditTo">'],
+  ['>С<input id="groupAuditFrom"','>Дата начала<input id="groupAuditFrom"'],
+  ['>По<input id="groupAuditTo"','>Дата окончания<input id="groupAuditTo"'],
   ['Поиск по всем названиям<input id="groupAuditSearch"', 'Поиск по названиям<input id="groupAuditSearch"'],
   [/<label>Отбор названий<select id="groupAuditMode">[\s\S]*?<\/select><\/label>/, '']
  ]);
  html=replaceRequired(html, [['<div class="chart-view-controls">', chartViewControls+'<div class="chart-view-controls">']]);
  html=replaceRequired(html, [[/(<\/div>\s*)(<\/div>\s*<details class="quick-help" id="chartNotes")/, `$1${chartSizeControls}${chartTablePeriods}${chartCoverageControl}$2`]]);
- html=replaceRequired(html, [['<div id="dataTable" class="table-scroll" hidden>', '<div id="dataTable" hidden>']]);
 
 
  for(const [id,title,options,settings] of [
