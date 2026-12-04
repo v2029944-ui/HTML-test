@@ -9,6 +9,12 @@
     ?window.sharedWorkspace.invoke(command,args||{}):tauri.core.invoke(command,args||{});
   const operations=window.tauriOperations={saves:0,reads:0,updating:false};
   const activeCommands=new Set();
+  const warningCodes=new Set();
+  function warnIpc(code,command){
+    if(warningCodes.has(code))return;
+    warningCodes.add(code);
+    console.warn('Сбой вспомогательного IPC Tauri.',{code,command});
+  }
   function reportOperation(command){
     // Activity observers must never interrupt IPC or hide its original error.
     try{
@@ -16,7 +22,7 @@
         window.dispatchEvent(new CustomEvent('tauri-operation-change',{
           detail:{reads:operations.reads,saves:operations.saves,command,activeCommands:[...activeCommands].map(operation=>operation.command)}
         }));
-    }catch{}
+    }catch{warnIpc('operation-notification-failed',command);}
   }
   async function tracked(command,args,kind){
     if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
@@ -172,7 +178,11 @@
     if(!signal)return tracked(command,args,'reads');
     const control=new tauri.core.Channel();
     let eventName=null;
-    const abort=()=>{if(eventName)void tauri.event.emit(eventName).catch(()=>{});};
+    const abort=async()=>{
+      if(!eventName)return;
+      try{await tauri.event.emit(eventName);}
+      catch{warnIpc('read-cancellation-failed',command);}
+    };
     control.onmessage=name=>{
       eventName=name;
       if(signal.aborted)abort();

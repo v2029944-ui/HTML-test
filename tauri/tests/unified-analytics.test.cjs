@@ -945,7 +945,14 @@ test('top-eight selection uses ranked work from partial reports',async()=>{
  assert.deepEqual(Array.from(f.published.at(-1).selectedKeys),[work.key]);
  f.nodes.get('selectTop').dispatch('click');await settle();
  assert.deepEqual(Array.from(f.published.at(-1).selectedKeys),[work.key]);
- assert.ok(f.notices.some(([message])=>message.includes('по доступным отчётам')));
+ assert.ok(f.notices.some(([message,severity])=>message.includes('по доступным отчётам')&&severity==='warning'));
+});
+
+test('an empty ranking gives an informational notice',async()=>{
+ const f=fixture({nativeAnalysisRanking:async()=>({complete:false,rows:[]})});
+ await f.bootstrap();
+ f.nodes.get('selectTop').dispatch('click');await settle();
+ assert.ok(f.notices.some(([message,severity])=>message.includes('Нет данных для рейтинга')&&severity==='info'));
 });
 
 test('the local all-works control stays accurate when same-name series cannot be selected individually',async()=>{

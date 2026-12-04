@@ -124,6 +124,30 @@ test('work timeline cancellation is delivered even before SQLite reports readine
  pending[0].args.control.onmessage('work-timelines-cancel-obsolete');
  assert.deepEqual(sent,['work-timelines-cancel-7']);
 });
+test('a failed cancellation is diagnosed without exposing the event or replacing the read result',async()=>{
+ const pending=[],warnings=[];
+ const window={__TAURI__:{
+  core:{Channel:class{},invoke:(command,args)=>new Promise(resolve=>pending.push({args,resolve}))},
+  dialog:{open:async()=>null},
+  event:{emit:async()=>{throw Error('private cancellation failure');}}
+ }};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../bridge.js'),'utf8'),{
+  window,console:{warn:(...args)=>warnings.push(args)}
+ });
+ const controller=new AbortController();
+ const series=window.desktopAPI.nativeWorkTimelines(
+  7,'day','2024-01-01','2024-01-07',['A'],['work:Шины'],null,null,controller.signal
+ );
+ pending[0].args.control.onmessage('private cancellation event');
+ controller.abort();
+ pending[0].resolve([]);
+ assert.deepEqual(await series,[]);
+ assert.equal(window.tauriOperations.reads,0);
+ assert.equal(warnings.length,1);
+ assert.equal(warnings[0][1].code,'read-cancellation-failed');
+ assert.equal(warnings[0][1].command,'native_analysis_work_timelines');
+ assert.doesNotMatch(JSON.stringify(warnings),/private cancellation/);
+});
 test('direct pages carry absolute indices and exact server filters without invented cursors',async()=>{
  const m=mount(),request={revision:7,source:'daily'},options={search:'Работа'},before={from:'2024-01-01',to:'2024-01-31'};
  await m.api.unifiedNameOptionsAtPage(7,'Ёж',6,10);
