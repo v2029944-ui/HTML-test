@@ -14,6 +14,7 @@ const preparedImport = '../../import-core/src/prepared.rs';
 const wideImport = '../../import-core/src/wide.rs';
 const legacyImport = '../../import-core/src/legacy_layout.rs';
 const referenceCommands = 'commands/native_reference_changes.rs';
+const groupCommands = 'commands/unified_management.rs';
 
 const structures = [
   ['UnifiedNameOption', unifiedResponses],
@@ -44,7 +45,10 @@ const structures = [
   ['ImportProgress', importApply],
   ['ReferenceChangesRequest', 'analytics/presentation/reference_changes.rs', 'Deserialize']
 ];
-const deletionScope = 'UnifiedReportDeletion';
+const taggedUnions = [
+  ['UnifiedReportDeletion', 'management/unified_data_admin.rs', 'tag="kind",rename_all="snake_case",deny_unknown_fields'],
+  ['GroupTreeAction', groupCommands, 'tag="kind",rename_all="snake_case"']
+];
 const commands = [
   ['unified_name_options', unifiedCommands, 'UnifiedNameOptionsArgs', 'UnifiedNameOptions'],
   ['native_import_sheets', importCommands, 'NativeImportSheetsArgs', 'Vec<NativeWorksheet>'],
@@ -53,6 +57,12 @@ const commands = [
   ['unified_clear_reports', unifiedCommands, 'UnifiedClearReportsArgs', 'ManagementReceipt'],
   ['unified_report_deletion_count', unifiedCommands, 'UnifiedReportDeletionCountArgs', 'i64'],
   ['unified_delete_reports', unifiedCommands, 'UnifiedDeleteReportsArgs', 'ManagementReceipt'],
+  ['unified_group_save', groupCommands, 'UnifiedGroupSaveArgs', 'ManagementReceipt'],
+  ['unified_group_tree_edit', groupCommands, 'UnifiedGroupTreeEditArgs', 'ManagementReceipt'],
+  ['unified_groups_delete', groupCommands, 'UnifiedGroupsDeleteArgs', 'ManagementReceipt'],
+  ['unified_work_assign', groupCommands, 'UnifiedWorkAssignArgs', 'ManagementReceipt'],
+  ['unified_works_assign', groupCommands, 'UnifiedWorksAssignArgs', 'ManagementReceipt'],
+  ['unified_groups_export', groupCommands, 'UnifiedGroupsExportArgs', '()'],
   ['native_folder_import_session', importCommands, 'NativeFolderImportSessionArgs', 'Option<String>'],
   ['native_folder_import_preview', importCommands, 'NativeFolderImportPreviewArgs', 'NativeWideReview'],
   ['native_folder_import_apply', importCommands, 'NativeFolderImportApplyArgs', 'ImportReceipt'],
@@ -84,11 +94,11 @@ const primitives = {
   '[String; 4]': '[string, string, string, string]',
   '()': 'null'
 };
-const structureNames = new Set([...structures.map(([name]) => name), deletionScope]);
+const structureNames = new Set([...structures, ...taggedUnions].map(([name]) => name));
 const qualifiedTypes = {
   'crate::storage::Rule': 'Rule',
   'crate::storage::FolderImportRequest': 'FolderImportRequest',
-  'crate::storage::UnifiedReportDeletion': deletionScope,
+  'crate::storage::UnifiedReportDeletion': 'UnifiedReportDeletion',
   'storage::RestorePreview': 'RestorePreview',
   'storage::ScheduledRestore': 'ScheduledRestore',
   JavaScriptChannelId: 'TauriIpcChannel<ImportProgress>',
@@ -174,24 +184,28 @@ function structDeclaration(name, file, direction = 'Serialize') {
   return interfaceDeclaration(name, fields);
 }
 
-function deletionDeclaration() {
-  const definition = /^#\[derive\(Deserialize\)\]\n#\[serde\(([^\n]+)\)\]\npub enum UnifiedReportDeletion \{\n([^]*?)^\}/m
-    .exec(readRust('management/unified_data_admin.rs'));
-  if (!definition || compactAttribute(definition[1]) !== 'tag="kind",rename_all="snake_case",deny_unknown_fields') {
-    throw new Error('Unsupported serde declaration for UnifiedReportDeletion');
+function taggedUnionDeclaration(name, file, serde) {
+  const definition = new RegExp(
+    `^#\\[derive\\((?:serde::)?Deserialize\\)\\]\\n#\\[serde\\(([^\\n]+)\\)\\]\\npub enum ${name} \\{\\n([^]*?)^\\}`,
+    'm'
+  ).exec(readRust(file));
+  if (!definition || compactAttribute(definition[1]) !== serde) {
+    throw new Error(`Unsupported serde declaration for ${name}`);
   }
   const variants = definition[2].trim().split('\n').map(line => {
     const variant = /^(\w+) \{ (.+) \},$/.exec(line.trim());
-    if (!variant) throw new Error(`Unsupported UnifiedReportDeletion variant: ${line}`);
+    if (!variant) throw new Error(`Unsupported ${name} variant: ${line}`);
     const tag = variant[1][0].toLowerCase() + variant[1].slice(1).replace(/[A-Z]/g, letter => '_' + letter.toLowerCase());
     const fields = variant[2].split(', ').map(field => {
-      const property = /^(\w+): (.+)$/.exec(field);
-      if (!property) throw new Error(`Unsupported UnifiedReportDeletion field: ${field}`);
-      return `${property[1]}: ${fieldType(property[2])}`;
+      const match = /^(\w+): (.+)$/.exec(field);
+      if (!match) throw new Error(`Unsupported ${name} field: ${field}`);
+      const [ , fieldName, rustType ] = match;
+      const optional = rustType.startsWith('Option<') ? '?' : '';
+      return `${fieldName}${optional}: ${fieldType(rustType)}`;
     });
     return `  | { kind: '${tag}'; ${fields.join('; ')} }`;
   });
-  return `export type ${deletionScope} =\n${variants.join('\n')};`;
+  return `export type ${name} =\n${variants.join('\n')};`;
 }
 
 function commandDeclaration(command, file, args, result) {
@@ -221,7 +235,7 @@ for (const [command] of commands) {
 const declarations = [
   ...commands.map(command => commandDeclaration(...command)),
   ...structures.map(structure => structDeclaration(...structure)),
-  deletionDeclaration(),
+  ...taggedUnions.map(union => taggedUnionDeclaration(...union)),
   interfaceDeclaration('IpcCommands', commands.map(([command, , args, result]) =>
     `  ${command}: { args: ${args}; result: ${fieldType(result)} };`))
 ];

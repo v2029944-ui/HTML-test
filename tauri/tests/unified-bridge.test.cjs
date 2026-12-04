@@ -17,6 +17,7 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
  const worksheets='src-tauri/src/commands/native_import.rs';
  const indexPage='src-tauri/src/commands/native_analysis_queries.rs';
  const deletion='src-tauri/src/management/unified_data_admin.rs';
+ const groups='src-tauri/src/commands/unified_management.rs';
  const main='src-tauri/src/main.rs';
  for(const file of [
   'check-ipc.cjs',
@@ -36,6 +37,7 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
   'import-core/src/legacy_layout.rs',
   main,
   deletion,
+  groups,
   worksheets,
   indexPage,
   'bridge.js',
@@ -56,7 +58,8 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
   [worksheets,'rename="dailyWide"','rename="wideDaily"'],
   [indexPage,'processed: usize','processed_count: usize'],
   [main,'revision: Option<i64>,','revision: i64,'],
-  [deletion,'Selected { ids:','Chosen { ids:']
+  [deletion,'Selected { ids:','Chosen { ids:'],
+  [groups,'Delete { group:','Remove { group:']
  ]){
   const destination=path.join(cwd,file);
   const contents=fs.readFileSync(destination,'utf8');
@@ -93,16 +96,21 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
    "'native_legacy_import_apply',{source,options,reviewToken,confrimation:confirmation},onProgress)")
   .replace("'reference_summary_csv',{request,destination},'saves')",
    "'reference_summary_csv',{request,destinatoin:destination},'saves')")
+  .replace("'unified_group_tree_edit',{revision,action},'saves')",
+   "'unified_group_tree_edit',{revision,action:{kind:'delete',group:'one',deleteDescendants:true,confirmed:true}},'saves')")
+  .replace("'unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:true},'saves')",
+   "'unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:'yes'},'saves')")
   .replace("'native_folder_import_apply',{request,reviewToken},'saves')",
    "'native_folder_import_apply',{request,reviewTokne:reviewToken},'saves').then(receipt=>receipt.reportCount)");
  assert.notEqual(withTypos,contents);
  fs.writeFileSync(bridge,withTypos);
  const invalid=spawnSync(process.execPath,[require.resolve('typescript/bin/tsc'),'--project','tsconfig.ipc.json'],{cwd,encoding:'utf8'});
  assert.equal(invalid.status,2,invalid.stderr);
- for(const typo of ['soruce','dailyWdie','reportTpye','procesed','reviewTokne','reportCount','confrimation','destinatoin']){
+ for(const typo of ['soruce','dailyWdie','reportTpye','procesed','reviewTokne','reportCount','confrimation','destinatoin','deleteDescendants']){
   assert.match(invalid.stdout,new RegExp(`Property '${typo}'|'${typo}' does not exist`));
  }
  assert.match(invalid.stdout,/Type 'null' is not assignable to type 'number'/);
+ assert.match(invalid.stdout,/Type 'string' is not assignable to type 'boolean'/);
  assert.match(invalid.stdout,/Type '"unknown"' is not assignable to type/);
 });
 
