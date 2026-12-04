@@ -21,7 +21,9 @@ window.appReady=Promise.resolve().then(async()=>{
  for(const name of ['unifiedManagement','unifiedReports','unifiedExtended','unifiedAnalytics','databaseBackups']){
   if(typeof window[name]?.init!=='function')throw Error('Не загружен модуль '+name+'.');
  }
- for(const name of ['unifiedManagement','unifiedReports','unifiedExtended','unifiedAnalytics','databaseBackups'])window[name].init();
+ window.unifiedManagement.init(window.showDesktopConfirmation);
+ window.unifiedReports.init(window.showDesktopConfirmation);
+ for(const name of ['unifiedExtended','unifiedAnalytics','databaseBackups'])window[name].init();
  UI.init();
  await window.sharedWorkspace?.init();
  window.referenceDesktop?.init();
