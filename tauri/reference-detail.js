@@ -100,7 +100,6 @@
     const displayMode = single && chartMode === 'line' ? 'bar' : chartMode;
     state.chart = displayMode;
     const orientation = $('chartOrientationLabel');
-    orientation.hidden = displayMode !== 'bar';
     const ranking = single && ($('chartBreakdown').value !== 'organizations' || $('chartSeriesLayout').value !== 'combined' || state.chartMetrics.size < 2);
     orientation.disabled = $('chartOrientation').disabled = ranking;
     $('chartOrientationHint').hidden = !ranking;

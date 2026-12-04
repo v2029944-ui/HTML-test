@@ -1303,6 +1303,20 @@ def check_analytics(page, temporary, output):
         assert geometry['scrolled']>0 and abs(geometry['axisShift'])<=1,geometry
     page.locator('#chartOrientationLabel button[value="vertical"]').click()
     wait_for_app_state(page,'document.querySelector("#chartsContainer .horizontal-bar-scroll")===null','SQLite restored vertical bar chart')
+    page.locator('#chartPanel [data-chart="table"]').click()
+    wait_for_app_state(page,'''document.querySelector('#dataTable[aria-busy="false"]:not([hidden]) table')!==null''',
+                       'SQLite department trend table')
+    pending_layout = page.locator('#chartPanel [data-chart="bar"]').evaluate('''button => {
+      const table=document.querySelector('#dataTable');
+      const settings=document.querySelector('#chartPanel .detail-settings');
+      const before=settings.getBoundingClientRect().height;
+      button.click();
+      return {busy:table.getAttribute('aria-busy'),hidden:table.hidden,
+        shift:settings.getBoundingClientRect().height-before};
+    }''')
+    assert pending_layout['busy']=='true' and not pending_layout['hidden'] and abs(pending_layout['shift'])<=1,pending_layout
+    wait_for_app_state(page,'''document.querySelector('#chartsContainer[aria-busy="false"]:not([hidden]) svg')!==null''',
+                       'SQLite bar chart after leaving the table')
     navigate(page,'dashboard')
     organization=page.locator('#orgFilter input')
     assert organization.count()==4
