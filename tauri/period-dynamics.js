@@ -311,7 +311,7 @@ function render(model,current){
    Object.keys(roles).map(role=>roles[role]+': '+tooltipPoint(object[role],metric)).join(' / ');
  };
  UI.drawChart(plotPeriods,new Set(snapshot.scope.organizations),metric,chart,{
-  chart:'line',comparison:true,continuous:true,relativeAxis:true,periodLabels:labels,
+  chart:'line',comparison:true,continuous:true,relativeAxis:true,separateCoincident:true,periodLabels:labels,
   categories:keys,data,label:name=>series.get(name).label+' · '+roles[series.get(name).role],
   seriesStyle:name=>({color:colors(series.get(name).key),role:series.get(name).role}),
   tooltipRows:(index,shown)=>shown.map(name=>({label:series.get(name).label+' · '+roles[series.get(name).role],

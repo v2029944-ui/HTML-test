@@ -149,6 +149,31 @@ class PeriodDynamics(unittest.TestCase):
         expect(self.panel.get_by_label('Линии', exact=True)).to_have_value('organizations')
         expect(self.panel.get_by_label('Состав показателя')).to_have_value('selected')
 
+    def test_equal_values_keep_each_period_line_visible(self):
+        self.page.evaluate("""async () => {
+            const work=fixture.names[0];
+            await referenceFilters.setOrganizations(['Север','Юг','Запад','Восток']);
+            await referenceFilters.setWorks(false,new Map([[work.key,work]]));
+        }""")
+        self.view.click()
+        self.panel.get_by_label('Линии', exact=True).select_option('organizations')
+        self.panel.get_by_label('Состав показателя').select_option('selected')
+        self.panel.get_by_label('Показатель динамики').select_option('count')
+        paths = self.dynamic.locator('svg .chart-series')
+        expect(paths).to_have_count(8)
+        self.screenshot('coincident-lines.png')
+        positions = paths.evaluate_all('paths=>paths.map(path=>path.getPointAtLength(0).y)')
+        self.assertEqual(len(set(positions)),8)
+        expect(self.dynamic).to_contain_text('Совпадающие линии разнесены')
+        plot = self.dynamic.locator('.chart-plot-scroll')
+        plot.focus()
+        plot.press('Home')
+        tooltip = self.dynamic.locator('.chart-period-tooltip')
+        expect(tooltip).to_be_visible()
+        values = tooltip.locator('div > b').all_text_contents()
+        self.assertEqual(len(values),8)
+        self.assertTrue(all(' · 2 · ' in value for value in values), values)
+
     def test_long_range_keeps_work_pairs_and_only_shows_point_pager_for_the_table(self):
         self.view.click()
         self.page.evaluate("""() => {

@@ -1481,6 +1481,10 @@ def check_period_dynamics(page):
     expect(legend).to_have_count(2*len(previous['organizations']),timeout=90_000)
     for organization in previous['organizations']:
         expect(legend.filter(has_text=organization)).to_have_count(2)
+    paths=view.locator('svg .chart-series')
+    expect(paths).to_have_count(2*len(previous['organizations']))
+    assert paths.evaluate_all('paths=>new Set(paths.map(path=>path.getPointAtLength(0).y)).size')==paths.count()
+    expect(view).to_contain_text('Совпадающие линии разнесены')
     pager=view.get_by_role('navigation',name='Точки динамики периодов',include_hidden=True)
     expect(pager).to_have_count(1)
     expect(pager).to_be_hidden()

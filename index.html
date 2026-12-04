@@ -3572,6 +3572,34 @@ function chartTickLabel(value,step){
   const digits=Math.min(9,Math.max(0,-exponent+(hasHalf?1:0)));
   return new Intl.NumberFormat('ru-RU',{maximumFractionDigits:digits}).format(value);
 }
+function separateCoincidentChartPoints(data,shown,metric){
+  const spacing=5;
+  let previous=new Map(),inset=0;
+  const offsets=data.map(points=>{
+    const byValue=new Map(),groups=new Map(),position=new Map();
+    for(const name of shown){
+      const value=points?.get(name)?.[metric];
+      if(!Number.isFinite(value))continue;
+      if(!byValue.has(value))byValue.set(value,[]);
+      byValue.get(value).push(name);
+    }
+    for(const names of byValue.values()){
+      if(names.length<2)continue;
+      const preceding=previous.get(names[0]);
+      // When a coincident line ends, keep the remaining lines in their lanes.
+      const group=preceding&&names.every(name=>previous.get(name)===preceding)?preceding:
+        new Map(names.map((name,i)=>[name,(i-(names.length-1)/2)*spacing]));
+      for(const name of names){
+        const offset=group.get(name);
+        groups.set(name,group);position.set(name,offset);
+        inset=Math.max(inset,Math.abs(offset)+spacing/2);
+      }
+    }
+    previous=groups;
+    return position;
+  });
+  return inset?{offsets,inset}:null;
+}
 // Один период — это сравнение величин, а не динамика: показываем рейтинг.
 const defaultHideZeroRankingRows=false;
 function averageQuantityReason(count) {
@@ -3676,13 +3704,15 @@ function drawChart(periods,orgs,metric,root,options={}) {
   const width=fixedWidth||(phone?Math.max(root.clientWidth||Math.max(240,innerWidth-64),left+right+periods.length*Math.max(periodWidth,bar?shown.length*14:0)):
     Math.max(760,periods.length*Math.max(110,bar?shown.length*18:110)));
   const usableW=width-left-right,usableH=height-top-bottom;
+  const overlap=!bar&&options.separateCoincident?separateCoincidentChartPoints(data,shown,metric):null;
+  const inset=overlap?.inset??0;
   const svg=svgEl('svg',{viewBox:'0 0 '+width+' '+height,role:'img','aria-label':'Динамика по периодам'});
   svg.style.minWidth=width+'px';
   if(fixedWidth)svg.style.width=width+'px';
   if(requestedHeight>0)svg.style.height=height+'px';
   const values=shown.flatMap(k=>data.filter(Boolean).flatMap(m=>{const value=(m.get(k)||{})[metric];return value===null?[]:[value||0];}));
   const scale=chartNiceScale(values),min=scale.min,ymax=scale.max;
-  const py=v=>top+usableH-(v-min)/(ymax-min)*usableH;
+  const py=v=>top+usableH-inset-(v-min)/(ymax-min)*(usableH-2*inset);
   for(const val of scale.ticks){
     const y=py(val);
     svg.append(svgEl('line',{x1:left,y1:y,x2:width-right,y2:y,stroke:'var(--grid)'}));
@@ -3763,7 +3793,8 @@ function drawChart(periods,orgs,metric,root,options={}) {
     periods.forEach((_,i)=>{
       if(gapStarts.has(i))flush();
       if(!data[i]){flush();return;}
-      const raw=(data[i].get(name)||{})[metric];if(raw===null){flush();return;}const value=raw||0,y=py(value);
+      const raw=(data[i].get(name)||{})[metric];if(raw===null){flush();return;}const value=raw||0;
+      const y=py(value)+(overlap?.offsets[i].get(name)??0);
       let mark;
       if(bar){
         const w=step*.8/shown.length,x=px(i)-step*.4+index*w+1;
@@ -3823,6 +3854,7 @@ function drawChart(periods,orgs,metric,root,options={}) {
       (missingRanges.length>3?'; и ещё '+(missingRanges.length-3)+' промежутков':'')+
       '. Линии через пропуски не соединяются.','warn small'));
   }
+  if(overlap)root.append(elem('p','Совпадающие линии разнесены для читаемости. Точные значения — в подсказке и таблице.','muted small'));
   if(groups.length>shown.length)root.append(elem('p','Показаны серии '+(page*limit+1)+'–'+(page*limit+shown.length)+'. '+(options.selectionLabel||'Все выбранные работы доступны в таблице.'),'muted small'));
 }
 function makeTable(root,metric,caption,headers,rows,options={}) {
