@@ -493,6 +493,7 @@
       preview.id='referenceContributionPreview';preview.hidden=true;
       box.after(summary,preview);
       preview.after($('comparisonCharts'),$('comparisonTable'));
+      window.periodDynamics?.mount(panel,settings,()=>window.unifiedExtended.openComparison());
     } else {
       const lead=panel.querySelector(':scope > p.muted'), fields=panel.querySelector('.extended-filters');
       const guide=panel.querySelector(':scope > .quick-help');

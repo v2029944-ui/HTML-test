@@ -3525,10 +3525,10 @@ function redrawCharts(root=document,resizeOnly=false){
     if(plot.clientWidth>0&&(!resizeOnly||chartViewports.get(plot)!==chartViewport(plot)))chartRenders.get(plot)?.();
   }
 }
-function drawChartPeriodLabels(svg,periods,xAt,step,y,labels){
+function drawChartPeriodLabels(svg,periods,xAt,step,y,labels,relative=false){
   const axis=svgEl('g',{'class':'chart-period-labels',fill:'var(--plot-label)','text-anchor':'middle'});
   const captions=periods.map((period,i)=>labels?.[i]||plotPeriodLabel(period));
-  const years=periods.map(period=>period.start.slice(0,4));
+  const years=relative?[]:periods.map(period=>period.start.slice(0,4));
   const measure=svgEl('g',{visibility:'hidden','aria-hidden':'true'});
   for(const caption of new Set(captions))measure.append(svgEl('text',{'font-size':11},caption));
   for(const year of new Set(years))measure.append(svgEl('text',{'font-size':10},year));
@@ -3544,8 +3544,9 @@ function drawChartPeriodLabels(svg,periods,xAt,step,y,labels){
   for(let i=first;i<periods.length;i+=stride){
     const tick=svgEl('g'),x=xAt(i);
     const label=svgEl('text',{x,y,'font-size':11},captions[i]);
-    label.append(svgEl('title',{},displayPeriod(periods[i])));
-    tick.append(label,svgEl('text',{x,y:y+17,'font-size':10},years[i]));
+    label.append(svgEl('title',{},relative?captions[i]:displayPeriod(periods[i])));
+    tick.append(label);
+    if(!relative)tick.append(svgEl('text',{x,y:y+17,'font-size':10},years[i]));
     axis.append(tick);
   }
 }
@@ -3582,6 +3583,34 @@ function chartTickLabel(value,step){
   const hasHalf=Math.abs(step/base-2.5)<1e-7;
   const digits=Math.min(9,Math.max(0,-exponent+(hasHalf?1:0)));
   return new Intl.NumberFormat('ru-RU',{maximumFractionDigits:digits}).format(value);
+}
+function separateCoincidentChartPoints(data,shown,metric){
+  const spacing=5;
+  let previous=new Map(),inset=0;
+  const offsets=data.map(points=>{
+    const byValue=new Map(),groups=new Map(),position=new Map();
+    for(const name of shown){
+      const value=points?.get(name)?.[metric];
+      if(!Number.isFinite(value))continue;
+      if(!byValue.has(value))byValue.set(value,[]);
+      byValue.get(value).push(name);
+    }
+    for(const names of byValue.values()){
+      if(names.length<2)continue;
+      const preceding=previous.get(names[0]);
+      // When a coincident line ends, keep the remaining lines in their lanes.
+      const group=preceding&&names.every(name=>previous.get(name)===preceding)?preceding:
+        new Map(names.map((name,i)=>[name,(i-(names.length-1)/2)*spacing]));
+      for(const name of names){
+        const offset=group.get(name);
+        groups.set(name,group);position.set(name,offset);
+        inset=Math.max(inset,Math.abs(offset)+spacing/2);
+      }
+    }
+    previous=groups;
+    return position;
+  });
+  return inset?{offsets,inset}:null;
 }
 // Один период — это сравнение величин, а не динамика: показываем рейтинг.
 const defaultHideZeroRankingRows=false;
@@ -3664,15 +3693,18 @@ function drawChart(periods,orgs,metric,root,options={}) {
     select.value=String(page);select.addEventListener('change',()=>{options.seriesPage=Number(select.value);drawChart(periods,orgs,metric,root,options);root.querySelector('select')?.focus();});
     control.append(select);root.append(control);if(restoreSeriesFocus)select.focus({preventScroll:true});
   }
-  const seriesColor=options.seriesType==='organizations'?visibleDepartmentColors(shown):visibleWorkColors(shown);
-  const seriesNumbers=(options.continuous||options.seriesType==='organizations')&&groups.length>COLORS.length?
+  const seriesColor=options.seriesStyle?name=>options.seriesStyle(name).color:
+    options.seriesType==='organizations'?visibleDepartmentColors(shown):visibleWorkColors(shown);
+  const seriesNumbers=!options.seriesStyle&&(options.continuous||options.seriesType==='organizations')&&groups.length>COLORS.length?
     new Map(shown.map((name,i)=>[name,page*limit+i+1])):null;
   const data=options.data||periods.map(p=>reportHasOrganizations(p,orgs)?summary(p,orgs).by:null);
   if(periods.length===1){
-    renderSinglePeriodRanking(root,periods[0],shown,data[0],metric,options,seriesColor);
-    if(groups.length>shown.length)
-      root.append(elem('p','Показаны серии '+(page*limit+1)+'–'+(page*limit+shown.length)+'. Все выбранные работы доступны в таблице.','muted small'));
-    return;
+    if(!options.relativeAxis){
+      renderSinglePeriodRanking(root,periods[0],shown,data[0],metric,options,seriesColor);
+      if(groups.length>shown.length)
+        root.append(elem('p','Показаны серии '+(page*limit+1)+'–'+(page*limit+shown.length)+'. Все выбранные работы доступны в таблице.','muted small'));
+      return;
+    }
   }
   const phone=window.matchMedia?.('(max-width:740px)').matches||false;
   const requestedHeight=options.chartHeight?.();
@@ -3684,6 +3716,8 @@ function drawChart(periods,orgs,metric,root,options={}) {
   const width=fixedWidth||(phone?Math.max(root.clientWidth||Math.max(240,innerWidth-64),left+right+periods.length*Math.max(periodWidth,bar?shown.length*14:0)):
     Math.max(760,periods.length*Math.max(110,bar?shown.length*18:110)));
   const usableW=width-left-right,usableH=height-top-bottom;
+  const overlap=!bar&&options.separateCoincident?separateCoincidentChartPoints(data,shown,metric):null;
+  const inset=overlap?.inset??0;
   const svg=svgEl('svg',{viewBox:'0 0 '+width+' '+height,role:'img','aria-label':'Динамика по периодам'});
   svg.style.minWidth=width+'px';
   if(fixedWidth)svg.style.width=width+'px';
@@ -3691,7 +3725,7 @@ function drawChart(periods,orgs,metric,root,options={}) {
   const hasValue=value=>options.missingWorkAsZero===false?Number.isFinite(value):value!==null;
   const values=shown.flatMap(k=>data.filter(Boolean).flatMap(m=>{const value=(m.get(k)||{})[metric];return hasValue(value)?[value||0]:[];}));
   const scale=chartNiceScale(values),min=scale.min,ymax=scale.max;
-  const py=v=>top+usableH-(v-min)/(ymax-min)*usableH;
+  const py=v=>top+usableH-inset-(v-min)/(ymax-min)*(usableH-2*inset);
   for(const val of scale.ticks){
     const y=py(val);
     svg.append(svgEl('line',{x1:left,y1:y,x2:width-right,y2:y,stroke:'var(--grid)'}));
@@ -3757,15 +3791,23 @@ function drawChart(periods,orgs,metric,root,options={}) {
   shown.forEach((name,index)=>{
     let segment=[],number=seriesNumbers?.get(name);
     const subpaths=[];
+    const role=options.seriesStyle?.(name).role;
+    const attrs=role?{'data-period-role':role,'stroke-dasharray':role==='before'?'6 4':'none'}:{};
+    const markPeriod=(x,y)=>{
+      if(role==='before')svg.append(svgEl('rect',{x:x-3,y:y-3,width:6,height:6,fill:'var(--surface)',stroke:seriesColor(name),transform:'rotate(45 '+x+' '+y+')','data-period-point':role}));
+      else svg.append(svgEl('circle',{cx:x,cy:y,r:3,fill:seriesColor(name),'data-period-point':role}));
+    };
     const flush=()=>{
-      if(compactLine&&segment.length)subpaths.push('M'+segment.join(' ')+(segment.length===1?'h0':''));
-      else if(segment.length>1)svg.append(svgEl('polyline',{points:segment.map(p=>p.join(',')).join(' '),fill:'none',stroke:seriesColor(name),'stroke-width':2.5,'class':'chart-series'}));
+      if(role&&segment.length===1)markPeriod(...segment[0]);
+      else if(compactLine&&segment.length)subpaths.push('M'+segment.join(' ')+(segment.length===1?'h0':''));
+      else if(segment.length>1)svg.append(svgEl('polyline',{points:segment.map(p=>p.join(',')).join(' '),fill:'none',stroke:seriesColor(name),'stroke-width':2.5,'class':'chart-series',...attrs}));
       segment=[];
     };
     periods.forEach((_,i)=>{
       if(gapStarts.has(i))flush();
       if(!data[i]){flush();return;}
-      const raw=(data[i].get(name)||{})[metric];if(!hasValue(raw)){flush();return;}const value=raw||0,y=py(value);
+      const raw=(data[i].get(name)||{})[metric];if(!hasValue(raw)){flush();return;}const value=raw||0;
+      const y=py(value)+(overlap?.offsets[i].get(name)??0);
       let mark;
       if(bar){
         const w=step*.8/shown.length,x=px(i)-step*.4+index*w+1;
@@ -3776,7 +3818,9 @@ function drawChart(periods,orgs,metric,root,options={}) {
         }else mark=svgEl('rect',{...rect,fill:seriesColor(name)});
       }else{
         const x=px(i);
-        segment.push([x,y]);
+        const partial=options.partialPoint?.(i,name);
+        if(partial&&role){flush();markPeriod(x,y);}
+        else segment.push([x,y]);
         if(compactLine)cursorPoints.push({index:i,x,y,name,value});
         else mark=svgEl('circle',{cx:x,cy:y,r:4,fill:seriesColor(name)});
       }
@@ -3786,20 +3830,22 @@ function drawChart(periods,orgs,metric,root,options={}) {
       }
       if(!mark)return;
       const label=bar?(options.label?options.label(name):name):'';
-      mark.dataset.chartTooltip=coincidentTooltips?.[i].get(value)
+      mark.dataset.chartTooltip=options.describePoint?.(i,name)??coincidentTooltips?.[i].get(value)
         ?? (label??'')+' · '+periodLabels[i]+': '+fmtNumber(value,metric);
       mark.setAttribute('tabindex','0');mark.setAttribute('aria-label',mark.dataset.chartTooltip);mark.setAttribute('aria-describedby','chartTooltip');svg.append(mark);
     });flush();
     if(subpaths.length)svg.append(svgEl('path',compactBars?{d:subpaths.join(' '),fill:seriesColor(name),'class':'chart-bar-series'}:
-      {d:subpaths.join(' '),fill:'none',stroke:seriesColor(name),'stroke-width':2.5,'stroke-linecap':'round','class':'chart-series'}));
+      {d:subpaths.join(' '),fill:'none',stroke:seriesColor(name),'stroke-width':2.5,'stroke-linecap':'round','class':'chart-series',...attrs}));
   });
   if(periodCursor)window.unifiedPeriodCursor(svg,{
     left,step,top,bottom:height-bottom,periodCount:periods.length,points:cursorPoints,bars:compactBars,seriesColor,
-    labelAt:index=>periodLabels[index],
+    labelAt:index=>options.tooltipLabel?.(index)??periodLabels[index],
     noticeAt:index=>pointNotices[index],
-    rowsAt:index=>shown.map(name=>({label:options.label?options.label(name):name,
+    roleAt:options.seriesStyle?name=>options.seriesStyle(name).role:null,
+    rowsAt:index=>options.tooltipRows?.(index,shown)??shown.map(name=>({label:options.label?options.label(name):name,
       value:fmtNumber(data[index]?.get(name)?.[metric],metric),color:seriesColor(name)})),
     describe:point=>{
+      if(options.describePoint)return options.describePoint(point.index,point.name);
       if(compactBars)return (options.label?options.label(point.name):point.name)+' · '+periodLabels[point.index]+': '+fmtNumber(point.value,metric);
       const labels=shown.filter(name=>data[point.index]?.get(name)?.[metric]===point.value)
         .map(name=>options.label?options.label(name):name);
@@ -3807,19 +3853,22 @@ function drawChart(periods,orgs,metric,root,options={}) {
     }
   });
   svg.append(...numberMarks);root.append(svg);
-  drawChartPeriodLabels(svg,periods,px,step,height-49,options.periodLabels);
+  drawChartPeriodLabels(svg,periods,px,step,height-49,options.periodLabels,options.relativeAxis);
   const legend=elem('div',null,'chart-legend');
   shown.forEach(name=>{
     const label=options.label?options.label(name):name;
     const tag=elem('span',seriesNumbers?seriesNumbers.get(name)+' · '+label:label);
-    tag.title=label;tag.style.setProperty('--series',seriesColor(name));legend.append(tag);
+    tag.title=label;tag.style.setProperty('--series',seriesColor(name));
+    if(options.seriesStyle)tag.dataset.periodRole=options.seriesStyle(name).role;
+    legend.append(tag);
   });root.append(legend);
   if(missingRanges.length){
     root.append(elem('p','Между показанными точками нет отчётов за: '+missingRanges.slice(0,3).join('; ')+
       (missingRanges.length>3?'; и ещё '+(missingRanges.length-3)+' промежутков':'')+
       '. Линии через пропуски не соединяются.','warn small'));
   }
-  if(groups.length>shown.length)root.append(elem('p','Показаны серии '+(page*limit+1)+'–'+(page*limit+shown.length)+'. Все выбранные работы доступны в таблице.','muted small'));
+  if(overlap)root.append(elem('p','Совпадающие линии разнесены для читаемости. Точные значения — в подсказке и таблице.','muted small'));
+  if(groups.length>shown.length)root.append(elem('p','Показаны серии '+(page*limit+1)+'–'+(page*limit+shown.length)+'. '+(options.selectionLabel||'Все выбранные работы доступны в таблице.'),'muted small'));
 }
 function makeTable(root,metric,caption,headers,rows,options={}) {
   const section=elem('section',null,'metric-table');section.append(elem('h3',options.title||metricTitle(metric)));

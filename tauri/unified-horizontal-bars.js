@@ -30,7 +30,7 @@ function roundedBarSegment({x,y,width:w,height:h},radius){
   `a${r} ${r} 0 0 1 ${-r} ${r}h${2*r-w}a${r} ${r} 0 0 1 ${-r} ${-r}v${2*r-h}`+
   `a${r} ${r} 0 0 1 ${r} ${-r}Z`;
 }
-function periodCursor(svg,{left,step,top,bottom,periodCount,labelAt,noticeAt,rowsAt,points,bars,seriesColor,describe}){
+function periodCursor(svg,{left,step,top,bottom,periodCount,labelAt,noticeAt,rowsAt,points,bars,seriesColor,describe,roleAt}){
  if(points&&!bars)compactLineLayouts.set(svg,{left,step,periodCount});
  svg.setAttribute('data-period-cursor','');
  const guide=make('line',{class:'chart-period-guide',y1:top,y2:bottom,visibility:'hidden','aria-hidden':'true'});
@@ -109,6 +109,10 @@ function periodCursor(svg,{left,step,top,bottom,periodCount,labelAt,noticeAt,row
     marker.setAttribute('cx',keyboardPoint.x);marker.setAttribute('cy',keyboardPoint.y);
    }
    marker.setAttribute('fill',seriesColor(keyboardPoint.name));marker.setAttribute('visibility','visible');
+   if(roleAt){
+    marker.dataset.periodRole=roleAt(keyboardPoint.name);
+    marker.setAttribute('stroke',seriesColor(keyboardPoint.name));
+   }
    marker.setAttribute('aria-label',describe(keyboardPoint));
    marker.focus({preventScroll:true});marker.scrollIntoView({block:'nearest',inline:'nearest'});schedule();
   });

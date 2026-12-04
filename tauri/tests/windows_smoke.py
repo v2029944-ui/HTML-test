@@ -1457,6 +1457,49 @@ def check_analytics(page, temporary, output):
     dashboard_month(page)
 
 
+def check_period_dynamics(page):
+    previous=page.evaluate("""() => {
+        const {revision,allNames,nameRows,organizations,excludedGroupKeys}=unifiedUI.scope;
+        return {revision,allNames,nameRows,organizations,excludedGroupKeys};
+    }""")
+    choices=api(page,'unifiedNameOptions',previous['revision'],'Альфа',None,50)['rows']
+    work=next(row for row in choices if row['name']=='Альфа' and row['kind']=='work')
+    page.evaluate("row=>referenceFilters.setWorks(false,new Map([[row.key,row]]))",work)
+    comparison=page.locator('#comparison')
+    comparison.get_by_role('button',name='Динамика периодов',exact=True).click()
+    view=comparison.locator('.period-dynamics')
+    legend=view.locator('.chart-legend [data-period-role]')
+    expect(legend).to_have_count(2,timeout=90_000)
+    expect(legend.first).to_contain_text('Альфа')
+    expect(view.locator('.chart-period-labels')).to_contain_text('День 1')
+    expect(view.locator('[data-period-role="before"].chart-series').first).to_have_attribute('stroke-dasharray','6 4')
+    view.get_by_role('button',name='Таблица точек').click()
+    expect(view.get_by_role('row').filter(has_text='День 1').filter(has_text='Альфа').first).to_contain_text('01.02.2024')
+    comparison.get_by_role('group',name='Линии',exact=True).get_by_role('button',name='Подразделения').click()
+    comparison.get_by_label('Состав показателя').select_option('selected')
+    view.get_by_role('button',name='Линии',exact=True).click()
+    expect(legend).to_have_count(2*len(previous['organizations']),timeout=90_000)
+    for organization in previous['organizations']:
+        expect(legend.filter(has_text=organization)).to_have_count(2)
+    paths=view.locator('svg .chart-series')
+    expect(paths).to_have_count(2*len(previous['organizations']))
+    assert paths.evaluate_all('paths=>new Set(paths.map(path=>path.getPointAtLength(0).y)).size')==paths.count()
+    expect(view).to_contain_text('Совпадающие линии разнесены')
+    pager=view.get_by_role('navigation',name='Точки динамики периодов',include_hidden=True)
+    expect(pager).to_have_count(1)
+    expect(pager).to_be_hidden()
+    view.screenshot(path=str(ROOT/'tauri/test-artifacts/windows-sql-period-dynamics.png'))
+    view.get_by_role('button',name='Таблица точек').click()
+    expect(pager).to_be_visible()
+    view.get_by_role('button',name='Линии',exact=True).click()
+    comparison.get_by_role('button',name='Итоги',exact=True).click()
+    expect(view).to_be_hidden()
+    page.evaluate("""saved=>referenceFilters.setWorks(saved.allNames,
+        new Map(saved.nameRows.map(row=>[row.key,row])),false,false,saved.excludedGroupKeys||[])
+    """,previous)
+    expect(comparison.locator('#comparisonTable table').first).to_be_visible(timeout=90_000)
+
+
 def check_extended(page):
     assert page.locator('#printSummary').is_enabled()
     page.emulate_media(media='print')
@@ -1520,6 +1563,7 @@ def check_extended(page):
     expect(page.locator('#contributions > h3')).to_be_visible()
     expect(page.locator('#contributions')).to_have_js_property('tagName', 'SECTION')
     wait_for_text(page,'#contributionCheck','совпадает',90_000)
+    check_period_dynamics(page)
     navigate(page,'structurePanel')
     expect(page.locator('#structurePanel > h2')).to_be_visible()
     expect(page.locator('#chartPanel')).to_be_hidden()
