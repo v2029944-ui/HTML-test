@@ -19,6 +19,8 @@ import time
 import urllib.request
 import uuid
 from contextlib import contextmanager, ExitStack, closing
+from datetime import date, timedelta
+from statistics import median
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -175,6 +177,7 @@ class InstalledClient:
         with socket.socket() as probe:
             if probe.connect_ex(('127.0.0.1', self.port)) == 0:
                 raise RuntimeError('Independent CDP port already in use: ' + str(self.port))
+        launched = time.monotonic()
         self.process = subprocess.Popen([str(self.executable)], env=self.env)
         self.verified = False
         try:
@@ -195,7 +198,7 @@ class InstalledClient:
             self.page = wait_for_webview_page(self.browser)
             self.errors = []
             self.page.on('pageerror', lambda error: self.errors.append(str(error)))
-            ready(self.page, reports, shared=shared)
+            self.ready_ms = (ready(self.page, reports, shared=shared) - launched) * 1000
             info = api(self.page, 'info')
             database = Path(require_private_database(info['dataFile'], self.data))
             self.verified = True
@@ -570,6 +573,43 @@ def verify_explicit_reset(writer, peer, folder, root):
     assert [personal_reports(client) for client in (writer, peer)] == personal_before
 
 
+def startup_timings(client):
+    timings = client.page.evaluate('''() => ({
+        ...window.sharedWorkspace.state.startup,
+        bootstrap_ms: performance.getEntriesByName('analiz-startup-bootstrap', 'measure')[0]?.duration,
+        indexing_ms: performance.getEntriesByName('analiz-startup-indexing', 'measure')[0]?.duration
+    })''')
+    for phase in ('verification_ms', 'checkout_ms', 'bootstrap_ms', 'indexing_ms'):
+        assert 0 <= timings[phase] < float('inf'), (phase, timings)
+    return {**timings, 'ready_ms': client.ready_ms}
+
+
+def measure_paging(page):
+    navigate(page, 'upload')
+    page.locator('#unifiedUploadList').click()
+    pager = page.locator('#unifiedReportsPager nav')
+    expect(pager).to_have_attribute('data-sql-window', '0')
+    expect(page.locator('#reports .report-record').first).to_have_attribute('data-start', '2024-12-31')
+    probe = Path(__file__).with_name('shared_report_paging.js').read_text(encoding='utf-8')
+    samples = []
+    previous = 0
+    for index in (1, 2, 3, 4, 5, 6, 7, 6, 5, 4):
+        direction = 'next' if index > previous else 'previous'
+        first_date = (date(2024, 12, 31) - timedelta(days=index * 50)).isoformat()
+        trigger = pager.locator(f'[data-page-action="{direction}"]')
+        trigger.evaluate(probe, {'index': index, 'firstDate': first_date})
+        trigger.click()
+        wait_for_app_state(page, 'window.reportPagingSample !== null', f'Render report page {index + 1}')
+        sample = page.evaluate('window.reportPagingSample')
+        assert 'error' not in sample and sample['ipc_count'] >= 1, sample
+        samples.append(sample)
+        previous = index
+    return {'samples': samples, 'summary': {
+        key: {'median': median(row[key] for row in samples), 'max': max(row[key] for row in samples)}
+        for key in ('click_to_rows_ms', 'render_ms', 'sql_ipc_ms', 'ipc_count')
+    }}
+
+
 def run():
     if sys.platform != 'win32' or os.environ.get('GITHUB_ACTIONS') != 'true':
         raise RuntimeError('Run only on an isolated Windows GitHub Actions runner')
@@ -579,7 +619,9 @@ def run():
     assert len(installers) == 1, 'Expected one separately compiled GUI installer'
     preserved = output / 'setup.exe'
     assert preserved.is_file() and file_hash(preserved) != file_hash(installers[0]), 'Do not run the distributable build'
-    proof = {'status': 'running', 'guiSha256': file_hash(installers[0]), 'steps': []}
+    proof = {'status': 'running', 'guiSha256': file_hash(installers[0]),
+             'ciCheckoutSha': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+             'steps': []}
     record = output / 'shared-smb-proof.json'
 
     def note(step, **values):
@@ -621,6 +663,11 @@ def run():
                 assert b.state()['generation'] == generation
                 note('two-independent-clients-connected', writer=a.state(), reader=b.state(),
                      writerPid=a.process.pid, readerPid=b.process.pid, folder=str(folder))
+                offline = clients.enter_context(InstalledClient(
+                    playwright, executables[0], root / 'perf-reader', 'perf-reader', 9236, output))
+                connect_shared(offline, folder)
+                assert offline.state()['generation'] == generation
+                offline.stop()
                 preview_xlsx(a, workbook)
                 save = a.page.locator('#saveImport')
                 prompt = 'Повторно проверить Excel и атомарно сохранить 366 отчётов'
@@ -662,16 +709,34 @@ def run():
                 assert generations(folder) == committed
                 assert summary(a) == summary(b)
                 note('repeat-source-is-replacement-not-duplicate', reader=b.state(), totals=summary(b))
+                # This reader last saw the previous generation. A published while it was stopped.
+                for scenario, port in (('new-generation', 9237), ('cold', 9238), ('warm', 9239)):
+                    offline.restart(366, port)
+                    state = offline.state()
+                    assert state['available'] and not state['pending'] and state['generation'] == generation + 1, state
+                    assert windows_path(state['folder']) == windows_path(folder)
+                    database = require_private_database(api(offline.page, 'info')['dataFile'], offline.data)
+                    if scenario == 'cold':
+                        assert database != previous_database, 'Expected a fresh local checkout'
+                        cold_database = database
+                    if scenario == 'warm':
+                        assert database == cold_database, 'Expected reuse of the cold launch checkout'
+                    note('startup-' + scenario, topology='localhost-SMB', generation=state['generation'],
+                         reports=state['reports'], **startup_timings(offline))
+                    if scenario == 'new-generation':
+                        previous_database = database
+                        offline.stop()
+                        cache = offline.data / 'shared-runtime' / 'shared-cache'
+                        assert cache.is_dir() and not list(cache.rglob('pending'))
+                        cache.rename(offline.root / 'retained-before-cold-launch')
+                offline.page.bring_to_front()
+                note('ten-report-page-clicks', topology='localhost-SMB', **measure_paging(offline.page))
+                offline.stop()
+                assert generations(folder) == committed, 'Measurements changed the shared snapshots'
                 startup = {}
                 for client, port in ((a, 9234), (b, 9235)):
                     launch_ms = client.restart(366, port)
-                    timings = client.page.evaluate('''() => ({
-                        ...window.sharedWorkspace.state.startup,
-                        bootstrap_ms: performance.getEntriesByName('analiz-startup-bootstrap', 'measure')[0]?.duration,
-                        indexing_ms: performance.getEntriesByName('analiz-startup-indexing', 'measure')[0]?.duration
-                    })''')
-                    for phase in ('verification_ms', 'checkout_ms', 'bootstrap_ms', 'indexing_ms'):
-                        assert 0 <= timings[phase] < float('inf'), (phase, timings)
+                    timings = startup_timings(client)
                     startup[client.name] = {**timings, 'launch_ms': launch_ms}
                 for client in (a, b):
                     state = client.state()
@@ -711,7 +776,7 @@ def run():
                 verify_explicit_reset(b, a, folder, root)
                 note('explicit-reset-retains-snapshots-and-recovers-same-path-for-two-clients', writer=b.state(), reader=a.state())
         # windows_test_workspace has now released its profile-specific workers.
-        for port in (9231, 9232, 9234, 9235):
+        for port in (9231, 9232, 9234, 9235, 9236, 9237, 9238, 9239):
             wait_for_webview_shutdown(port)
         proof['status'] = 'passed'
         record.write_text(json.dumps(proof, ensure_ascii=False, indent=2), encoding='utf-8')
