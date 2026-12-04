@@ -193,10 +193,10 @@ def check_dense_chart_interaction(page):
             if(direction==='horizontal'){
               result.keyboardTip=keyboardTip;result.keyboardTipVisible=keyboardTipVisible;
               // Scroll to the second period and hit a negative bar on its packed path.
-              const nextPeriod=svg.querySelectorAll('[data-plot-axis=left] text')[1];
+              const nextPeriod=wrap.querySelectorAll('[data-plot-axis=left] text')[1];
               wrap.scrollTop=Number(nextPeriod.getAttribute('y'))-80;
               await frame();
-              const axis=svg.querySelector('[data-plot-axis=top] rect').getBoundingClientRect();
+              const axis=wrap.querySelector('[data-plot-axis=top] rect').getBoundingClientRect();
               const g=svg.getScreenCTM(),y=Number(nextPeriod.getAttribute('y'))-14+(kind==='ordinary'?27:9);
               const path=paths[0],bounds=wrap.getBoundingClientRect();
               const cy=y*g.d+g.f;
