@@ -51,8 +51,10 @@ test('bridge activity remains visible until concurrent reads and writes settle, 
  const ui=setup();ui.loadBridge();ui.loadStatus();ui.version.resolve('1.6.2');
  assert.equal(ui.ids.appActivity.hidden,true);
  const read=ui.window.desktopAPI.nativeReportPage(1,{});
+ assert.equal(ui.ids.appActivity.classList.contains('app-activity-read'),true);
  const save=ui.window.desktopAPI.nativeSetRuleChecked('Отчёт.xlsx',{type:'day',start:'2025-01-01'},7,'C:/Reports','test-signature');
  assert.equal(ui.ids.appActivity.hidden,false);
+ assert.equal(ui.ids.appActivity.classList.contains('app-activity-read'),false);
  assert.equal(ui.main.attributes['aria-busy'],'true');
  assert.match(ui.ids.appActivityText.textContent,/Сохран|Загруз/i);
  assert.equal(ui.events.length,2);
@@ -137,6 +139,7 @@ test('the indicator names the active stage and removes it when that request fini
  const prepare=ui.window.desktopAPI.nativeAnalysisIndexPage(1,'day');
  const picker=ui.window.desktopAPI.unifiedWorkPickerAtPage(1,'',0);
  ui.runTimers();
+ assert.equal(ui.ids.appActivity.classList.contains('app-activity-read'),false);
  assert.equal(ui.ids.appActivityText.textContent,'Подготавливаем отчёты для анализа…');
  ui.pending[0].resolve({});await prepare;
  assert.equal(ui.ids.appActivityText.textContent,'Загружаем работы и группы…');
@@ -155,6 +158,7 @@ test('the active report describes the work and stays busy after IPC until render
  const read=ui.window.desktopAPI.nativeRevision();
  ui.runTimers(1000);
  assert.equal(ui.ids.appActivity.hidden,false);
+ assert.equal(ui.ids.appActivity.classList.contains('app-activity-read'),true);
  assert.equal(ui.ids.appActivityText.textContent,'Обновляем таблицу значений…');
  ui.pending[0].resolve(1);await read;
  assert.equal(ui.ids.appActivity.hidden,false);

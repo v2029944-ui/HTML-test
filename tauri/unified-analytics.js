@@ -492,7 +492,7 @@ async function renderCharts(index=seriesIndex,paging=false){
  const signal=(chartRequest=new AbortController()).signal;
  const isCurrent=()=>chartTicket===mine&&UI.revision===revision;
  const requestedScope=scope;
- if(displayedChart?.scope.revision!==revision)for(const id of chartResults)clear(id,'Загрузка…',!paging);
+ if(displayedChart?.scope.revision!==revision)for(const id of chartResults)clear(id,detail?'':'Загрузка…',!paging);
  chartBusy(true);
  window.referenceDetail?.resetEmpty?.('chartPanel');
  const commitView=(granularity,metrics=[],hasTablePager=false)=>{
