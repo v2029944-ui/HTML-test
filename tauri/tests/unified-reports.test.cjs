@@ -182,57 +182,64 @@ test('old deferred calendar replies cannot replace a newer snapshot',async()=>{
  let resolve;const ui=mount({unifiedCalendar:(rev,year)=>rev===1?new Promise(r=>resolve=r):Promise.resolve({year,days:[]})});const pending=ui.refresh();await flush();ui.UI.revision=2;await ui.refresh();resolve({year:2024,days:[{date:'2024-02-29',day_reports:1,warnings:999}]});await pending;assert.equal(ui.nodes.reportCalendar.children.length,12);assert.doesNotMatch(text(ui.nodes.reportCalendar),/999/);
 });
 test('canonical XLSX chooser cancellation never previews or saves',async()=>{let previews=0,applies=0;const ui=mount({nativeLegacyImportPreview:async()=>{previews++;},nativeLegacyImportApply:async()=>{applies++;}});await ui.nodes.excelFile.click();assert.match(ui.nodes.unifiedImportStatus.textContent,/отменён|Настройки/);assert.equal(ui.nodes.inspectFile.disabled,true);assert.equal(previews,0);assert.equal(applies,0);});
-test('reviewed replacements in both formats require acknowledgements and apply without a backup dialog',async()=>{
+test('reviewed replacements in both formats still require the replacement checkbox and final confirmation',async()=>{
  for(const format of ['legacy','daily-wide']){
   const writes=[],token='a'.repeat(64);
   const preview=async()=>({reviewToken:token,reportCount:2,rowCount:3,conflicts:{replacements:1,cross_type_overlaps:2},quality:{issues:1},sampleReports:[]});
   const apply=async(_source,_options,reviewToken,flags)=>{writes.push({reviewToken,flags});return {reports:2,rows:3,revision:2};};
   const ui=mount({chooseWideXlsx:async()=>'/tmp/book.xlsx',nativeLegacyImportPreview:preview,nativeWideImportPreview:preview,nativeLegacyImportApply:apply,nativeWideImportApply:apply,chooseSqliteBackupPath:undefined});
+  let confirmations=0;ui.window.confirm=()=>{confirmations++;return true;};
   await ui.nodes.excelFile.click();
   ui.nodes.importFormat.value=format;await ui.nodes.importFormat.fire('change');
   if(format==='daily-wide')ui.nodes.dailyYear.value='2024';
   await ui.nodes.inspectFile.click();
   assert.equal(ui.nodes.saveImport.disabled,false);
-  for(const name of ['replaceExisting','unifiedAcceptOverlap','unifiedAcceptQuality']){
-   await ui.nodes.saveImport.click();
-   assert.equal(writes.length,0);
-   assert.match(ui.nodes.unifiedImportStatus.textContent,/Подтвердите/);
-   ui.nodes[name].checked=true;
-  }
   await ui.nodes.saveImport.click();
+  assert.equal(writes.length,0);assert.equal(confirmations,0);
+  assert.match(ui.nodes.unifiedImportStatus.textContent,/Подтвердите найденные замены отчётов/);
+  ui.nodes.replaceExisting.checked=true;
+  await ui.nodes.saveImport.click();
+  assert.equal(confirmations,1);
   assert.deepEqual(JSON.parse(JSON.stringify(writes)),[{reviewToken:token,flags:{replaceExact:true,acceptCrossType:true,acceptQuality:true}}]);
   assert.match(ui.nodes.unifiedImportStatus.textContent,/Сохранено отчётов: 2/);
  }
 });
-test('import acknowledgements are hidden until current SQL preview identifies a matching reason',async()=>{
- let result={reviewToken:'a'.repeat(64),reportCount:1,rowCount:2,conflicts:{},quality:{},sampleReports:[]};
- const ui=mount({chooseWideXlsx:async()=>'/tmp/review.xlsx',nativeLegacyImportPreview:async()=>result});
- const overlap=ui.nodes.unifiedAcceptOverlap,quality=ui.nodes.unifiedAcceptQuality,box=ui.nodes.unifiedImportAcknowledgements;
- assert.equal(box.hidden,true);assert.equal(overlap.parentElement.hidden,true);assert.equal(quality.parentElement.hidden,true);
- await ui.nodes.excelFile.click();await ui.nodes.inspectFile.click();assert.equal(box.hidden,true);
- result={...result,conflicts:{cross_type_overlaps:3}};await ui.nodes.inspectFile.click();
- assert.equal(box.hidden,false);assert.equal(overlap.parentElement.hidden,false);assert.equal(quality.parentElement.hidden,true);
- assert.match(text(overlap.parentElement),/3/);assert.match(text(overlap.parentElement),/период|дат/);assert.equal(overlap.checked,false);
- for(const [key,count] of [['issues',2],['mismatch_reports',4],['relevant_source_issues',5]]){
-  result={...result,conflicts:{},quality:{[key]:count}};await ui.nodes.inspectFile.click();
-  assert.equal(overlap.parentElement.hidden,true);assert.equal(quality.parentElement.hidden,false);
-  assert.match(text(quality.parentElement),new RegExp(String(count)));assert.equal(quality.checked,false);
+test('final confirmation accepts only reported overlaps and actionable quality notices without separate checkboxes',async()=>{
+ for(const [conflicts,quality,stat,acceptCrossType,acceptQuality] of [
+  [{},{},null,false,false],
+  [{cross_type_overlaps:3},{},'3 Пересечений',true,false],
+  [{},{issues:2},'2 Ошибок',false,true],
+  [{},{mismatch_reports:4},'4 Отчётов с расхождениями',false,true],
+  [{},{relevant_source_issues:5},'5 Замечаний источника',false,true],
+  [{},{source_issues:7,deferred_source_issues:7},null,false,false]
+ ]){
+  const token='a'.repeat(64),writes=[];
+  const ui=mount({chooseWideXlsx:async()=>'/tmp/review.xlsx',
+   nativeLegacyImportPreview:async()=>({reviewToken:token,reportCount:1,rowCount:2,conflicts,quality,sampleReports:[]}),
+   nativeLegacyImportApply:async(_source,_options,reviewToken,flags)=>{writes.push({reviewToken,flags});return {reports:1,rows:2,revision:2};}});
+  const prompts=[];ui.window.confirm=message=>{prompts.push(message);return true;};
+  await ui.nodes.excelFile.click();await ui.nodes.inspectFile.click();
+  assert.equal(ui.nodes.replaceExisting.parentElement.hidden,true);
+  assert.equal(ui.nodes.unifiedAcceptOverlap,undefined);assert.equal(ui.nodes.unifiedAcceptQuality,undefined);
+  if(stat)assert.ok(text(ui.nodes.importPreview).includes(stat),stat);
+  await ui.nodes.saveImport.click();
+  assert.equal(prompts.length,1);assert.match(prompts[0],/Повторно проверить Excel/);
+  assert.deepEqual(JSON.parse(JSON.stringify(writes)),[{reviewToken:token,flags:{replaceExact:false,acceptCrossType,acceptQuality}}]);
  }
- result={...result,quality:{source_issues:7,deferred_source_issues:7}};await ui.nodes.inspectFile.click();assert.equal(box.hidden,true);
 });
-test('conditional agreements reset on new review, changed parameters and another source, with no writes on denial',async()=>{
- let source='/tmp/A.xlsx',applies=0;
+test('final confirmation can be cancelled and parameter or source changes still invalidate the preview',async()=>{
+ let source='/tmp/A.xlsx',applies=0,prompts=0;
  const ui=mount({chooseWideXlsx:async()=>source,nativeLegacyImportPreview:async()=>({reviewToken:'a'.repeat(64),reportCount:1,rowCount:2,conflicts:{cross_type_overlaps:1},quality:{issues:2},sampleReports:[]}),nativeLegacyImportApply:async()=>{applies++;}});
  await ui.nodes.excelFile.click();await ui.nodes.inspectFile.click();
- await ui.nodes.saveImport.click();assert.equal(applies,0);assert.match(ui.nodes.unifiedImportStatus.textContent,/Подтвердите/);
- ui.nodes.unifiedAcceptOverlap.checked=true;ui.nodes.unifiedAcceptQuality.checked=true;
- ui.window.confirm=async()=>false;await ui.nodes.saveImport.click();assert.equal(applies,0);assert.equal(ui.UI.revision,1);
+ ui.window.confirm=async()=>{prompts++;return false;};
+ await ui.nodes.saveImport.click();assert.equal(applies,0);assert.equal(ui.UI.revision,1);
  assert.match(ui.nodes.unifiedImportStatus.textContent,/отменено/);
- await ui.nodes.inspectFile.click();assert.equal(ui.nodes.unifiedAcceptOverlap.checked,false);assert.equal(ui.nodes.unifiedAcceptQuality.checked,false);
- ui.nodes.importWeek.value='2024-02-01';await ui.nodes.importWeek.fire('change');assert.equal(ui.nodes.unifiedImportAcknowledgements.hidden,true);
- await ui.nodes.inspectFile.click();ui.nodes.unifiedAcceptOverlap.checked=true;ui.nodes.unifiedAcceptQuality.checked=true;
- source='/tmp/B.xlsx';await ui.nodes.excelFile.click();assert.equal(ui.nodes.unifiedImportAcknowledgements.hidden,true);
- assert.equal(ui.nodes.unifiedAcceptOverlap.checked,false);assert.equal(ui.nodes.unifiedAcceptQuality.checked,false);assert.equal(applies,0);
+ ui.nodes.importWeek.value='2024-02-01';await ui.nodes.importWeek.fire('change');
+ assert.equal(ui.nodes.saveImport.disabled,true);await ui.nodes.saveImport.click();
+ await ui.nodes.inspectFile.click();assert.equal(ui.nodes.saveImport.disabled,false);
+ source='/tmp/B.xlsx';await ui.nodes.excelFile.click();
+ assert.equal(ui.nodes.saveImport.disabled,true);await ui.nodes.saveImport.click();
+ assert.equal(prompts,1);assert.equal(applies,0);
 });
 test('quality date fields, individual saved periods and all-period reset match the native query',async()=>{
  const calls=[],report={id:'saved',report_type:'week',start:'2024-02-26',end:'2024-03-03'};

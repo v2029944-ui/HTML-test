@@ -547,9 +547,6 @@ def set_calendar_field(page, field_id, value):
 
 
 def import_year(page, workbook, confirmations):
-    expect(page.locator('#unifiedImportAcknowledgements')).not_to_be_visible()
-    expect(page.locator('#unifiedAcceptOverlap')).not_to_be_visible()
-    expect(page.locator('#unifiedAcceptQuality')).not_to_be_visible()
     page.locator('#sourceFolderRows tr').filter(has_text=workbook.name).get_by_role('button',name='Открыть для проверки '+workbook.name,exact=True).click()
     wait_for_text(page,'#excelFileStatus',workbook.name)
     page.locator('#importType').select_option('day')
@@ -574,18 +571,7 @@ def import_year(page, workbook, confirmations):
     assert api(page,'nativeSettingsBootstrap')['reports']==0
     assert not page.locator('#saveDailyFolderRule').is_visible()
     check_control_layout(page)
-    offered=[]
-    for field,reason in [('unifiedAcceptOverlap','Проверьте даты и типы'),
-                         ('unifiedAcceptQuality','замечаний качества')]:
-        acknowledgement=page.locator('#'+field)
-        expect(acknowledgement).not_to_be_checked()
-        if acknowledgement.is_visible():
-            label=acknowledgement.locator('xpath=parent::label')
-            expect(label).to_contain_text(reason)
-            assert re.search(r'\d+',label.inner_text()), 'Consent must explain the actual preview count'
-            offered.append(field)
-            acknowledgement.check()
-    assert page.locator('#unifiedImportAcknowledgements').is_visible()==bool(offered)
+    expect(page.locator('#unifiedAcceptOverlap, #unifiedAcceptQuality')).to_have_count(0)
     confirmations.cancel_then_accept(page.locator('#saveImport'),
         'Повторно проверить Excel и атомарно сохранить 366 отчётов')
     wait_for_text(page,'#unifiedImportStatus','Сохранено отчётов: 366',120_000)

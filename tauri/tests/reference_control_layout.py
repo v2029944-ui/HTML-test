@@ -211,13 +211,12 @@ def check_control_layout(page):
             errors.push([group.parentElement.id, other.parentElement.id, 'chart button groups are not aligned']);
         }
       }
-      for (const id of ['replaceExisting','unifiedAcceptOverlap','unifiedAcceptQuality']) {
-        const box = document.getElementById(id);
-        if (!visible(box)) continue;
-        const r = rect(box), text = titleBox(box.parentElement);
+      const replacement = document.getElementById('replaceExisting');
+      if (visible(replacement)) {
+        const r = rect(replacement), text = titleBox(replacement.parentElement);
         if (!text || text.left-r.right < 0 || text.left-r.right > 16 || r.width > 28 ||
             Math.abs((r.top+r.bottom-text.top-text.bottom)/2)>3)
-          errors.push([id,'checkbox separated from its caption']);
+          errors.push([replacement.id,'checkbox separated from its caption']);
       }
       return errors;
     }"""

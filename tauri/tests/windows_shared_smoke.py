@@ -339,10 +339,7 @@ def preview_xlsx(client, workbook, *, year=2024, report_count=366):
     page.locator('#inspectFile').click()
     wait_for_text(page, '#unifiedImportStatus', 'Проверка завершена', 120_000)
     assert page.locator('#importPreview .kpi').first.locator('strong').inner_text() == str(report_count)
-    for field in ('unifiedAcceptQuality', 'unifiedAcceptOverlap'):
-        acknowledgement = page.locator('#' + field)
-        if acknowledgement.is_visible():
-            acknowledgement.check()
+    expect(page.locator('#unifiedAcceptOverlap, #unifiedAcceptQuality')).to_have_count(0)
 
 
 def summary(client):

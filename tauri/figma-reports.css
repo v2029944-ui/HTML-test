@@ -304,7 +304,6 @@
   display:grid;gap:var(--figma-gap-sm);border-top:1px solid var(--border);padding-top:var(--figma-gap);
 }
 #refNative[data-panel="upload"] #uploadConfirmationNote {margin:0;line-height:var(--figma-line)}
-#refNative[data-panel="upload"] #unifiedImportAcknowledgements {display:grid;gap:var(--figma-gap-xs);margin:0}
 #refNative[data-panel="upload"] #uploadConfirmation .checkline {
   align-items:flex-start;gap:var(--figma-gap-xs);padding:var(--figma-gap-xs) var(--figma-gap-sm);
   background:var(--field-bg);border-radius:var(--radius-control);font-size:var(--figma-label-size);
