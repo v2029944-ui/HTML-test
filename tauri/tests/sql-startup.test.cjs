@@ -15,3 +15,26 @@ test('clean rebuild removes obsolete routes and startup preference without touch
   assert.doesNotMatch(fs.readFileSync(path.join(output,'index.html'),'utf8'),/sqlStartupPreference|startup-preference|native-workspace|legacyWorkspaceLink/);
  }finally{fs.rmSync(output,{recursive:true,force:true});}
 });
+
+test('the default installer frontend contains exactly the current generated files after rebuilding',()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'tauri-distribution-'));
+ try{
+  const tauri=path.join(__dirname,'..'),copy=path.join(root,'tauri'),output=path.join(copy,'web');
+  fs.cpSync(tauri,copy,{recursive:true,filter:file=>{
+   const [top]=path.relative(tauri,file).split(path.sep);
+   return !top||top==='assets'||/\.(?:js|cjs|css|html)$/.test(top);
+  }});
+  fs.copyFileSync(path.join(tauri,'../index.html'),path.join(root,'index.html'));
+  const prepareDistribution=require(path.join(copy,'prepare.cjs')).prepare;
+  prepareDistribution();
+  const entries=()=>fs.readdirSync(output,{recursive:true}).sort();
+  const expected=entries();
+  for(const name of ['tauri-retired-extra.js','assets/fonts/embedded-999.woff2','assets/figma/obsolete.png','legacy/index.html']){
+   const file=path.join(output,name);
+   fs.mkdirSync(path.dirname(file),{recursive:true});
+   fs.writeFileSync(file,'obsolete generated resource');
+  }
+  prepareDistribution();
+  assert.deepEqual(entries(),expected);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});

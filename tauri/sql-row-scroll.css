@@ -1,4 +1,4 @@
-.sql-page-content {box-sizing:border-box;min-width:0;max-width:100%;max-block-size:min(58vh,36rem);overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-gutter:stable}
+.sql-page-content {box-sizing:border-box;min-width:0;max-width:100%;max-block-size:min(72dvh,52rem);overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-gutter:stable}
 .sql-page-content[data-page-axis=x] {max-block-size:none;scrollbar-gutter:auto}
 :is(.sql-pager,.change-pagination,.unified-pager) {--sql-page-button-size:28px}
 .sql-pager {display:flex;align-items:center;flex-wrap:wrap;gap:.4em .9em;margin-block:.4em;max-width:100%;font:500 13px/1.2 var(--font-body,system-ui,sans-serif);font-variant-numeric:tabular-nums;color:var(--muted,#aebccb)}
@@ -61,9 +61,18 @@
     scrollbar-gutter:auto;
   }
   :is(.table-scroll,.table-viewport) {
-    max-block-size:min(58vh,36rem);
+    max-block-size:min(72dvh,52rem);
     overflow:auto;
   }
+  .table-scroll-with-track::-webkit-scrollbar:horizontal {height:0}
+  .table-horizontal-scroll {
+    position:sticky;top:calc(var(--app-header-height,0px) + var(--sticky-filter-height,0px));
+    z-index:4;max-width:100%;overflow-x:scroll;overflow-y:hidden;
+    overscroll-behavior-x:contain;background:var(--field-bg);
+  }
+  .table-horizontal-scroll > span {display:block;height:1px}
+  .table-horizontal-scroll::-webkit-scrollbar {height:10px}
+  .table-horizontal-scroll::-webkit-scrollbar-thumb {background:var(--scroll-thumb);border-radius:var(--radius-control)}
   :is(.table-scroll,.table-viewport,.sql-page-content) > table {
     border-collapse:separate;
     border-spacing:0;
@@ -79,3 +88,4 @@
     inset-block-start:auto;
   }
 }
+@media print {.table-horizontal-scroll {display:none!important}}

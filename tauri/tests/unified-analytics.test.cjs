@@ -37,7 +37,8 @@ function matrixPage(revision,kind,from,to,organizations,missing=()=>true){
 function fixture(overrides={}){
  const nodes=new Map();for(const m of original.matchAll(/<([a-z][\w-]*)\b[^>]*\bid="([^"]+)"[^>]*>/gi)){const n=new Element(m[1]);n.id=m[2];nodes.set(n.id,n);}
  for(const id of ['unifiedSource','hideEmptyPeriods','chartOrientation','analysisBasePeriod','workViewMode',
-  'chartPeriodGrouping','chartPeriodSpacing','chartPeriodSpacingLabel','chartPeriodSpacingValue',
+  'chartPeriodGrouping','chartPeriodSpacing','chartPeriodSpacingLabel','chartPeriodSpacingValue','chartPeriodSpacingTitle',
+  'chartTablePeriods','chartTablePeriodPager',
   'chartHeight','chartHeightLabel','chartHeightValue','chartWorkMetric',
   'chartWorkMetricLabel','chartOrgScopeLabel','chartSeriesLayoutLabel']){
   const node=new Element('input');node.id=id;nodes.set(id,node);
@@ -133,6 +134,10 @@ test('the works table switches period columns locally and keeps the full CSV int
   chooseCsvPath:async()=>'/tmp/dynamics.csv',referenceTrendCsv:async(scope)=>saves.push(scope),
  });
  f.window.referenceDetail={active:'chartPanel'};
+ let periodNav;
+ f.window.sqlRowScroll={reset(){},attach(root,options){
+  if(root===f.nodes.get('chartTablePeriodPager')){periodNav=options;return true;}
+ }};
  f.UI.request=scope=>scope;
  f.UI.state.chart='table';f.nodes.get('advancedAnalytics').open=true;
  const filters={revision:1,type:'day',displayType:'day',source:'daily',overviewMode:'range',
@@ -142,8 +147,11 @@ test('the works table switches period columns locally and keeps the full CSV int
  const first=f.tables.at(-1),reads=f.calls.length;
  assert.equal(first.rows[1].length,25);
  assert.equal(first.rows[1].at(-1),'24');
- const select=f.nodes.get('dataTable').children[0].children[1];
- select.value='48';select.dispatch('change');
+ assert.equal(periodNav.label,'Периоды таблицы');
+ assert.equal(periodNav.index,0);
+ assert.equal(periodNav.go(1),true);
+ assert.equal(f.tables.at(-1).rows[1][1],'25');
+ assert.equal(periodNav.go(2),true);
  const last=f.tables.at(-1);
  assert.deepEqual(Array.from(last.rows[1]),['W','49']);
  assert.equal(last.options.csvRows[1].length,50);
@@ -492,6 +500,7 @@ test('Dynamics changes calendar buckets, chart metric and dimensions independent
  await settle();
  assert.equal(f.draws.at(-1)[2],'amount');
  assert.deepEqual([...f.UI.state.selectedMetrics],['count']);
+ f.buttons.find(button=>button.dataset.chart==='line').dispatch('click');await settle();
  const requestCount=f.calls.length;
  assert.equal(f.draws.at(-1)[4].periodSpacing(),90);
  assert.equal(f.draws.at(-1)[4].chartHeight(),420);
@@ -520,6 +529,16 @@ test('Dynamics changes calendar buckets, chart metric and dimensions independent
  assert.equal(f.draws.at(-1)[4].chartHeight(),440);
  assert.deepEqual(redraws,[changes('chartsContainer')]);
  assert.equal(f.calls.length,requestCount);
+ f.buttons.find(button=>button.dataset.chart==='bar').dispatch('click');await settle();
+ assert.equal(changes('chartPeriodSpacingTitle').textContent,'Ширина столбцов');
+ assert.equal(f.draws.at(-1)[4].barWidth(),16);
+ assert.equal(f.draws.at(-1)[4].chartHeight(),420);
+ changes('chartPeriodSpacing').value='30';changes('chartPeriodSpacing').dispatch('input');
+ assert.equal(f.draws.at(-1)[4].barWidth(),30);
+ f.buttons.find(button=>button.dataset.chart==='line').dispatch('click');await settle();
+ assert.equal(changes('chartPeriodSpacingTitle').textContent,'Расстояние между отметками');
+ assert.equal(f.draws.at(-1)[4].periodSpacing(),144);
+ assert.equal(f.draws.at(-1)[4].chartHeight(),440);
  f.buttons.find(button=>button.dataset.chart==='table').dispatch('click');
  await settle();
  assert.equal(changes('chartHeightLabel').hidden,true);
@@ -945,7 +964,14 @@ test('top-eight selection uses ranked work from partial reports',async()=>{
  assert.deepEqual(Array.from(f.published.at(-1).selectedKeys),[work.key]);
  f.nodes.get('selectTop').dispatch('click');await settle();
  assert.deepEqual(Array.from(f.published.at(-1).selectedKeys),[work.key]);
- assert.ok(f.notices.some(([message])=>message.includes('по доступным отчётам')));
+ assert.ok(f.notices.some(([message,severity])=>message.includes('по доступным отчётам')&&severity==='warning'));
+});
+
+test('an empty ranking gives an informational notice',async()=>{
+ const f=fixture({nativeAnalysisRanking:async()=>({complete:false,rows:[]})});
+ await f.bootstrap();
+ f.nodes.get('selectTop').dispatch('click');await settle();
+ assert.ok(f.notices.some(([message,severity])=>message.includes('Нет данных для рейтинга')&&severity==='info'));
 });
 
 test('the local all-works control stays accurate when same-name series cannot be selected individually',async()=>{

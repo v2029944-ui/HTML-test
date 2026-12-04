@@ -301,10 +301,31 @@
 #refNative[data-panel="upload"] .upload-outcome[data-kind="saved"] {border-color:var(--accent)}
 #refNative[data-panel="upload"] .upload-review-actions {display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
 #refNative[data-panel="upload"] #uploadConfirmation {
-  border-top:1px solid var(--border);padding-top:20px;
+  display:grid;gap:var(--figma-gap-sm);border-top:1px solid var(--border);padding-top:var(--figma-gap);
 }
-#refNative[data-panel="upload"] #uploadConfirmation #saveImport {display:block;margin-inline-start:auto}
-#refNative[data-panel="upload"] #uploadReviewCard:not(:has(#uploadConfirmation:not([hidden]))) .upload-review-actions,
+#refNative[data-panel="upload"] #uploadConfirmationNote {margin:0;line-height:var(--figma-line)}
+#refNative[data-panel="upload"] #uploadConfirmation .checkline {
+  align-items:flex-start;gap:var(--figma-gap-xs);padding:var(--figma-gap-xs) var(--figma-gap-sm);
+  background:var(--field-bg);border-radius:var(--radius-control);font-size:var(--figma-label-size);
+}
+#refNative[data-panel="upload"] #uploadConfirmation .checkline input {flex:none;margin:0}
+#refNative[data-panel="upload"] #uploadConfirmation .upload-review-actions {align-items:center;margin-top:var(--figma-gap-xs)}
+#refRoot #toolsPage #refNative #upload #uploadConfirmation #saveImport:enabled {
+  color:var(--on-accent);background:var(--accent-fill);border-color:var(--accent-fill);margin-inline-start:auto;
+}
+#refRoot #toolsPage #refNative #upload #uploadConfirmation #saveImport:enabled:hover {background:var(--accent-hover)}
+#refNative[data-panel="upload"] #uploadParameterCard > .import-grid > label {
+  font-size:var(--figma-label-size);color:var(--muted);font-weight:500;line-height:var(--label-leading);
+}
+#refRoot #toolsPage #refNative[data-panel="upload"] #uploadParameterCard > .import-grid > label > :is(select,.ref-calendar-field,#dailyYear) {
+  min-height:var(--figma-field-height);height:auto;align-self:stretch;padding-inline:var(--figma-gap-sm);
+  border-color:var(--border);border-radius:var(--figma-filter-corner);font-size:var(--figma-body-size);font-weight:400;
+}
+#refNative[data-panel="upload"] #importPreview > .kpi-grid {
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));
+  gap:var(--figma-gap-xs);margin-block-end:var(--figma-gap-sm);
+}
+#refNative[data-panel="upload"] #uploadReviewCard:not(:has(#uploadConfirmation:not([hidden]))) > .upload-review-actions,
 #refNative[data-panel="upload"] #uploadReviewCard:not(:has(#uploadConfirmation:not([hidden])))>h3 {display:none}
 #refNative[data-panel="upload"] #importPreview .table-scroll {overflow-x:auto}
 #refNative[data-panel="upload"] #importPreview table {width:100%;border-collapse:collapse}

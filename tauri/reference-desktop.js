@@ -207,6 +207,7 @@
 
   function init() {
     const root = byId('refRoot'), tools = byId('toolsPage');
+    window.sqlRowScroll.observeTables(root);
     // A short tab, or an empty calendar while its SQL request is pending,
     // otherwise shortens the document and clamps the user's scroll position.
     tools.addEventListener('click', event => {

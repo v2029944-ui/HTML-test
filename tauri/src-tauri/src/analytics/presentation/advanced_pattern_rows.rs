@@ -1,4 +1,5 @@
 //! Statistical values and row formatting for frequency and deviation tables.
+//! Reuse each row query on the SQLite connection when exporting many works.
 use super::*;
 
 fn usual_metric(
@@ -54,7 +55,7 @@ pub(super) fn usual_row(
         base_paired_count, base_work, known_samples, current_count, current_amount,
         current_known_amount, current_paired_count, current_work,
     ): (f64, f64, f64, i64, Option<f64>, Option<f64>, Option<String>, i64,
-        f64, Option<f64>, Option<f64>, Option<f64>, Option<String>) = tx.query_row(
+        f64, Option<f64>, Option<f64>, Option<f64>, Option<String>) = tx.prepare_cached(
         "WITH historical AS (
             SELECT batch, SUM(count) AS quantity,
                 CASE WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END AS amount,
@@ -80,6 +81,7 @@ pub(super) fn usual_row(
                 CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END AS source_work
             FROM adv_combined JOIN adv_dates USING(label) WHERE key=?1 AND slot=1 AND observed
          ) SELECT baseline.*, current.* FROM baseline CROSS JOIN current",
+    ).map_err(err)?.query_row(
         params![key, previous, selection_total],
         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,
                  r.get(8)?,r.get(9)?,r.get(10)?,r.get(11)?,r.get(12)?)),
@@ -123,12 +125,12 @@ pub(super) fn regularity_row(
     gap: i64,
     trailing_periods: Option<i64>,
 ) -> Result<Value, String> {
-    let (first,last,hits,old_hits,last_index):(Option<String>,Option<String>,i64,i64,Option<i64>)=tx.query_row(
+    let (first,last,hits,old_hits,last_index):(Option<String>,Option<String>,i64,i64,Option<i64>)=tx.prepare_cached(
         "SELECT min(f.label),max(f.label),count(CASE WHEN d.observed THEN 1 END),
             (SELECT count(*) FROM adv_baseline_active WHERE key=?1),min(t.distance)
          FROM adv_combined f LEFT JOIN adv_dates d ON d.label=f.label AND d.slot=1
          LEFT JOIN adv_tail t ON t.label=f.label WHERE f.key=?1 AND f.active AND f.label<=?2",
-        params![key,to],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(err)?;
+    ).map_err(err)?.query_row(params![key,to],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(err)?;
     let trailing = last.as_ref().and(trailing_periods).map(|n| last_index.unwrap_or(n));
     let frequency = (used > 0).then(|| hits as f64 / used as f64 * 100.);
     let old_frequency = (previous > 0).then(|| old_hits as f64 / previous as f64 * 100.);

@@ -253,8 +253,11 @@ impl LocalConnections {
         self.catalog_metrics.read()
     }
 
-    fn ordinary_slot(&self) -> Result<MutexGuard<'_, Option<Connection>>, String> {
-        self.analysis.lock().map_err(err)
+    fn ordinary_slot(&self, control: Option<&AnalysisReadControl>) -> Result<MutexGuard<'_, Option<Connection>>, String> {
+        match control {
+            Some(control) => control.wait_for_lock(|| self.analysis.try_lock()).map_err(Into::into),
+            None => self.analysis.lock().map_err(err),
+        }
     }
 
     fn snapshot_stats(&self) -> AnalysisCacheStats {
@@ -335,15 +338,16 @@ impl Storage {
     }
 
     pub(super) fn connect_analysis(&self) -> Result<AnalysisConnection<'_>, String> {
-        self.connect_analysis_with(|| self.connect())
+        self.connect_analysis_with(None, || self.connect())
     }
 
     pub(super) fn connect_analysis_with(
         &self,
+        control: Option<&AnalysisReadControl>,
         open: impl FnOnce() -> Result<Connection, String>,
     ) -> Result<AnalysisConnection<'_>, String> {
-        let slot = self.local_connections.ordinary_slot()?;
-        self.analysis_session(slot, None, None, || {
+        let slot = self.local_connections.ordinary_slot(control)?;
+        self.analysis_session(slot, None, control, || {
             // Preserve each caller's initialization rules before converting
             // the long-lived connection into a read-only SQLite handle.
             drop(open()?);
@@ -510,7 +514,7 @@ mod tests {
             .is_empty());
         assert_eq!(store.management_revision().unwrap(), revision);
         let connection = store
-            .connect_analysis_with(|| panic!("read connection was not retained"))
+            .connect_analysis_with(None, || panic!("read connection was not retained"))
             .unwrap();
         assert_eq!(
             connection

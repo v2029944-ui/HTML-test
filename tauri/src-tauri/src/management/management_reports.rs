@@ -648,6 +648,47 @@ mod query_plan_tests {
     use super::*;
 
     #[test]
+    fn existing_reports_gain_an_ordered_list_index_without_changing_their_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Storage::new(dir.path().into()).unwrap();
+        let conn = store.management_connect().unwrap();
+        conn.execute_batch(
+            "DROP INDEX reports_by_list_date;
+             PRAGMA user_version=3;
+             INSERT INTO reports VALUES
+               ('c', 'week', '2025-01-06', '2025-01-12', NULL, '{}'),
+               ('b', 'day', '2025-01-06', '2025-01-06', NULL, '{}'),
+               ('a', 'day', '2025-01-05', '2025-01-05', NULL, '{}');
+             INSERT INTO management_report_meta SELECT id, 0, 0, 0, 0 FROM reports;
+             INSERT INTO report_row_index SELECT id, 0 FROM reports;",
+        ).unwrap();
+        let revision: i64 = conn.query_row(
+            "SELECT revision FROM storage_revision WHERE singleton=1", [], |row| row.get(0),
+        ).unwrap();
+        drop(conn);
+        drop(store);
+
+        let store = Storage::new(dir.path().into()).unwrap();
+        assert_eq!(store.revision().unwrap(), revision);
+        let filter = ManagementReportFilter::default();
+        let first = store.management_report_window(revision, &filter, 0, 2).unwrap();
+        assert_eq!(first.total_rows, 3);
+        assert_eq!(first.rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        let last = store.management_report_window(revision, &filter, 1, 2).unwrap();
+        assert_eq!(last.rows[0].id, "a");
+
+        let conn = store.management_connect().unwrap();
+        let (sql, values) = report_rows_query(&filter, None, 2, 0);
+        let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan = statement.query_map(params_from_iter(values), |row| row.get::<_, String>(3))
+            .unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(plan.iter().any(|step| step.contains("reports_by_list_date")), "{plan:?}");
+        assert!(!plan.iter().any(|step| step.contains("TEMP B-TREE")), "{plan:?}");
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+    }
+
+    #[test]
     fn filtered_report_windows_search_the_existing_period_index() {
         let dir = tempfile::tempdir().unwrap();
         let store = Storage::new(dir.path().into()).unwrap();

@@ -1,5 +1,36 @@
 use super::*;
 use tempfile::tempdir;
+
+#[test]
+fn cancellable_pattern_reads_keep_the_warm_range_snapshot_and_can_retry() {
+    let (_dir, store, revision, scope) = fixture();
+    let q = query();
+    let range = RangeQuery { from: q.from.clone(), to: q.to.clone() };
+    let first = store.analysis_range_page(revision, &scope, &range, None, None, 1).unwrap();
+    let snapshot = json!(store.analysis_cache_diagnostics())["snapshot"].clone();
+    assert!(snapshot["retainedTempBytes"].as_u64().unwrap() > 0);
+    let options = UnifiedPatternOptions {
+        range_window: false, baseline: None, search: String::new(), status: "all".into(),
+    };
+    let cancelled = AnalysisReadControl::default();
+    cancelled.cancel();
+    let read = |control: &AnalysisReadControl, mode: &str| {
+        store.with_analysis_work_selection(revision, "day", &["A".into()], &[], &[], |analysis, scope| {
+            analysis.with_read_control(Some(control))
+                .unified_pattern_page_at_page(revision, scope, &q, None, mode, 4, &options, 1)
+        })
+    };
+    for (mode, total) in [("usual", 76), ("regularity", 75)] {
+        assert!(matches!(read(&cancelled, mode), Err(message) if message == AnalysisReadError::Cancelled.to_string()));
+        let page = read(&AnalysisReadControl::default(), mode).unwrap();
+        assert_eq!(page.total_rows, total);
+        assert_eq!(page.rows.len() as i64, total - 50);
+    }
+    let repeated = store.analysis_range_page(revision, &scope, &range, None, None, 1).unwrap();
+    assert_eq!(json!(repeated), json!(first));
+    let hits = json!(store.analysis_cache_diagnostics())["snapshot"]["hits"].as_u64().unwrap();
+    assert_eq!(hits, snapshot["hits"].as_u64().unwrap() + 1);
+}
 fn fixture() -> (tempfile::TempDir, Storage, i64, AnalysisScope) {
     fixture_with_works(75)
 }
@@ -648,6 +679,61 @@ fn partial_pattern_scope(store: &Storage, revision: i64) -> AnalysisScope {
     store.analysis_filter_append(revision, &organizations, &["A".into(), "B".into()]).unwrap();
     store.analysis_filter_seal(revision, &organizations).unwrap();
     AnalysisScope { report_type: "day".into(), organizations, names: None }
+}
+
+#[test]
+fn pattern_pages_preserve_search_order_totals_and_cursor_pagination() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let reports: Vec<_> = (1..=4).map(|day| {
+        let start = format!("2024-01-{day:02}");
+        let rows: Vec<_> = (0..116)
+            .filter(|index| day <= 3 || index % 2 == 0)
+            .map(|index| {
+                let name = if index < 64 {format!("Ремонт {index:03}")} else {format!("Аварийный ремонт {index:03}")};
+                json!({"organization":"A","work":name,"count":1,"amount":10})
+            }).collect();
+        json!({"id":start,"type":"day","start":start,"end":start,"organizations":["A"],"rows":rows})
+    }).collect();
+    store.save(json!({"reports":reports,"settings":{"orgNames":["A","B","C","D"],"groups":[],"catalog":[]}})).unwrap();
+    let revision = store.revision().unwrap();
+    for day in 1..=4 {
+        store.analysis_index_report(&format!("2024-01-{day:02}"),revision).unwrap();
+    }
+    store.analysis_index_settings(revision).unwrap();
+    let scope = partial_pattern_scope(&store,revision);
+    let q = ChangeQuery {from:"2024-01-03".into(),to:"2024-01-04".into(),..query()};
+    for mode in ["usual","regularity"] {
+        let options = UnifiedPatternOptions {
+            search:"РЕМОНТ".into(),status:"all".into(),range_window:mode=="usual",baseline:None,
+        };
+        let page = |options: &UnifiedPatternOptions, index| {
+            store.unified_pattern_page_at_page(revision,&scope,&q,None,mode,1,options,index)
+        };
+        let first = page(&options,0).unwrap();
+        let second = page(&options,1).unwrap();
+        let last = page(&options,2).unwrap();
+        assert_eq!((first.total_rows,second.total_rows,last.total_rows),(116,116,116));
+        assert_eq!((first.rows.len(),second.rows.len(),last.rows.len()),(50,50,16));
+        assert_eq!(first.rows[0]["name"],"Ремонт 000");
+        assert_eq!(second.rows[0]["name"],"Ремонт 050");
+        assert_eq!(second.rows[14]["name"],"Аварийный ремонт 064");
+        assert!(last.next.is_none());
+        assert!(page(&options,3).is_err());
+        let from_cursor = store.unified_pattern_page(revision,&scope,&q,None,mode,1,&options,first.next.as_deref()).unwrap();
+        assert_eq!(from_cursor.rows,second.rows);
+        let no_match = UnifiedPatternOptions {search:"другое".into(), ..options.clone()};
+        assert_eq!(page(&no_match,0).unwrap().total_rows,0);
+        assert!(store.unified_pattern_page(revision,&scope,&q,None,mode,1,&no_match,first.next.as_deref()).is_err());
+        if mode=="regularity" {
+            let frequent = UnifiedPatternOptions {status:"frequent".into(), ..options};
+            let first_frequent = page(&frequent,0).unwrap();
+            let last_frequent = page(&frequent,1).unwrap();
+            assert_eq!(first_frequent.total_rows,58);
+            assert_eq!(last_frequent.rows.len(),8);
+            assert!(last_frequent.next.is_none());
+        }
+    }
 }
 
 #[test]

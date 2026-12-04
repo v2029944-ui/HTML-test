@@ -16,7 +16,7 @@ test('generated frontend keeps canonical markup, retires inline bootstrap and re
  assert.throws(()=>prepareHtml(out),/уже присутствуют/);
 });
 
-test('bridge passes load, save and configured Excel directory operations to native commands',async()=>{
+test('bridge forwards configured Excel directory operations to native commands',async()=>{
   const calls=[],window={__TAURI__:{
     core:{invoke:async(name,args)=>{calls.push([name,args]);return name==='list_excel'?{folder:'C:/Reports',files:[]}:name==='get_info'?{dataFile:'C:/Db/reports.sqlite3'}:{ok:true};}},
     dialog:{open:async()=> 'C:/Reports'}
@@ -24,18 +24,34 @@ test('bridge passes load, save and configured Excel directory operations to nati
   const context={window,setInterval:()=>11,clearInterval:()=>{}};
   const text=fs.readFileSync(path.join(__dirname,'../bridge.js'),'utf8');
   vm.runInNewContext(text,context);
-  assert.equal(typeof window.desktopAPI.load,'function');
-  await window.desktopAPI.load();
-  await window.desktopAPI.save({reports:[],settings:{}});
   await window.desktopAPI.chooseFolder();
-  await window.desktopAPI.setRule('Анализ.xlsx',{type:'week',start:'2026-10-19'});
   await window.desktopAPI.nativeSetRuleChecked('Анализ.xlsx',{type:'week',start:'2026-10-19'},42,'C:/Reports','10:11:12');
   const methods=calls.map(x=>x[0]);
-  assert.deepEqual(methods,['load_data','save_data','set_folder','set_rule','native_set_rule_checked']);
-  assert.equal(JSON.stringify(calls[4][1]),JSON.stringify({
+  assert.deepEqual(methods,['set_folder','native_set_rule_checked']);
+  assert.equal(JSON.stringify(calls[1][1]),JSON.stringify({
     name:'Анализ.xlsx',rule:{type:'week',start:'2026-10-19'},
     revision:42,folder:'C:/Reports',signature:'10:11:12'
   }));
+});
+
+test('production IPC and the bridge exclude superseded storage and Excel commands',()=>{
+  const main=fs.readFileSync(path.join(__dirname,'../src-tauri/src/main.rs'),'utf8');
+  const handlers=main.match(/\.invoke_handler\(tauri::generate_handler!\[([\s\S]*?)\]\)/);
+  assert.ok(handlers,'missing production Tauri command registration');
+  assert.doesNotMatch(handlers[1],/\b(?:load_data|save_data|set_rule|read_excel|check_excel)\b/);
+  assert.match(handlers[1],/\bnative_settings_bootstrap\b/);
+  assert.match(handlers[1],/\bunified_report_window\b/);
+  assert.match(handlers[1],/\bnative_set_rule_checked\b/);
+  assert.match(handlers[1],/\bnative_folder_import_preview\b/);
+
+  const window={__TAURI__:{
+    core:{invoke:async()=>assert.fail('unexpected IPC on bridge load')},
+    dialog:{open:async()=>null}
+  }};
+  const bridge=fs.readFileSync(path.join(__dirname,'../bridge.js'),'utf8');
+  vm.runInNewContext(bridge,{window});
+  for(const name of ['load','save','setRule','readExcel','checkExcel'])
+    assert.equal(name in window.desktopAPI,false,name);
 });
 
 test('native command bridge is absent from the original browser-only HTML',()=>{

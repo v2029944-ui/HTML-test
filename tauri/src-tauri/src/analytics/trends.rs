@@ -99,11 +99,9 @@ pub(super) fn fill_timeline_report_buckets(c: &Connection, mode: i64, s: &Analys
     c.execute_batch("CREATE TEMP TABLE timeline_report_buckets(label TEXT PRIMARY KEY) WITHOUT ROWID;")
         .map_err(err)?;
     let period_index = ReportPeriodIndex::detect(c)?;
-    c.execute(&period_index.sql(r#"
+    c.execute(&period_index.sql(concat!(r#"
         WITH bounds AS (
-            SELECT CASE ?1 WHEN 1 THEN substr(start,1,7)
-                           WHEN 2 THEN date(start,'-'||((cast(strftime('%w',start) AS integer)+6)%7)||' days')
-                           WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
+            SELECT "#, sql_timeline_bucket!("start"), r#" AS label,
                    CASE WHEN ?2='week' THEN date(start,'-6 days') ELSE start END AS first_start,
                    CASE WHEN ?2='week' THEN date(start,'+6 days') ELSE start END AS last_start
             FROM temp.an_periods WHERE slot=1
@@ -116,7 +114,7 @@ pub(super) fn fill_timeline_report_buckets(c: &Connection, mode: i64, s: &Analys
         ) OR EXISTS (
             SELECT 1 FROM reports r INDEXED BY reports_by_period JOIN analysis_reports a ON a.report_id=r.id
             WHERE r.report_type=?2 AND r.period_start BETWEEN b.first_start AND b.last_start AND a.valid=0
-        )"#), params![mode, &s.report_type, &s.organizations]).map_err(err)?;
+        )"#)), params![mode, &s.report_type, &s.organizations]).map_err(err)?;
     Ok(())
 }
 
@@ -128,17 +126,17 @@ fn timeline_report_buckets(c: &Connection, mode: i64, s: &AnalysisScope) -> Resu
 }
 
 // Aggregate missing evidence separately to avoid multiplying amounts by detail rows.
-pub(super) const TIMELINE_BUCKET_TOTALS: &str = r#"
+pub(super) const TIMELINE_BUCKET_TOTALS: &str = concat!(r#"
             WITH buckets AS (
-                SELECT CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
+                SELECT "#, sql_timeline_bucket!("start"), r#" AS label,
                        COUNT(*) AS periods, MIN(start) AS first_start, MAX(start) AS last_start
                 FROM temp.an_periods WHERE slot=1 GROUP BY label
             ), missing AS (
-                SELECT CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
+                SELECT "#, sql_timeline_bucket!("start"), r#" AS label,
                        COUNT(*) AS missing
                 FROM temp.an_missing WHERE slot=1 GROUP BY label
             ), values_by_bucket AS (
-                SELECT CASE ?1 WHEN 1 THEN substr(p.start,1,7) WHEN 2 THEN date(p.start, '-' || ((CAST(strftime('%w',p.start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(p.start,1,4)||'-01-01' ELSE p.start END AS label,
+                SELECT "#, sql_timeline_bucket!("p.start"), r#" AS label,
                        SUM(x.count) AS count, CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END AS amount, MAX(x.count<>0 OR x.amount IS NULL OR x.amount<>0) AS active, SUM(x.amount) AS known_amount, CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL) THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count
                 FROM temp.an_periods p
                 JOIN temp.an_valid v ON v.start=p.start
@@ -156,7 +154,7 @@ pub(super) const TIMELINE_BUCKET_TOTALS: &str = r#"
             LEFT JOIN missing m ON m.label=b.label
             LEFT JOIN values_by_bucket v ON v.label=b.label
             ORDER BY b.label
-        "#;
+        "#);
 
 // A nonzero work on another page keeps the period visible even when the
 // selected works offset one another in the overall total.
@@ -182,10 +180,8 @@ fn zero_buckets_with_nonzero_works(
         insert.execute([label]).map_err(err)?;
     }
     let mut stmt = conn.prepare(
-        "WITH dates AS (
-            SELECT start, CASE ?1 WHEN 1 THEN substr(start,1,7)
-                WHEN 2 THEN date(start,'-'||((CAST(strftime('%w',start) AS INTEGER)+6)%7)||' days')
-                WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label
+        concat!("WITH dates AS (
+            SELECT start, ", sql_timeline_bucket!("start"), " AS label
             FROM an_periods WHERE slot=1
          ), nonzero AS (
             SELECT d.label FROM dates d JOIN trend_zero_buckets z USING(label)
@@ -198,7 +194,7 @@ fn zero_buckets_with_nonzero_works(
             GROUP BY d.label,CASE WHEN g.selected IS NULL THEN COALESCE(g.key,'work:'||x.work)
                 ELSE 'work:'||x.work END
             HAVING SUM(x.count)<>0 OR SUM(x.amount)<>0
-         ) SELECT DISTINCT label FROM nonzero ORDER BY label"
+         ) SELECT DISTINCT label FROM nonzero ORDER BY label")
     ).map_err(err)?;
     let rows = stmt.query_map(params![mode, &scope.organizations, &scope.names], |row| row.get(0)).map_err(err)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(err)
@@ -295,23 +291,23 @@ impl Analytics<'_> {
         let total_limit = MAX_TREND_ORGANIZATIONS * point_limit;
         // Missing evidence and values are aggregated separately, otherwise
         // a join on detail rows duplicates both missing counts and amounts.
-        let sql = r#"
+        let sql = concat!(r#"
             WITH selected AS (
                 SELECT item AS org,ordinal FROM analysis_filter_items
                 WHERE id=?2 ORDER BY ordinal LIMIT ?4
             ), buckets AS (
-                SELECT CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
+                SELECT "#, sql_timeline_bucket!("start"), r#" AS label,
                        COUNT(*) AS periods, MIN(start) AS first_start, MAX(start) AS last_start
                 FROM temp.an_periods WHERE slot=1 GROUP BY label
             ), missing AS (
                 SELECT org,
-                       CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
+                       "#, sql_timeline_bucket!("start"), r#" AS label,
                        COUNT(*) AS missing
                 FROM temp.an_missing WHERE slot=1
                 GROUP BY org,label
             ), values_by_bucket AS (
                 SELECT v.org,
-                       CASE ?1 WHEN 1 THEN substr(p.start,1,7) WHEN 2 THEN date(p.start, '-' || ((CAST(strftime('%w',p.start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(p.start,1,4)||'-01-01' ELSE p.start END AS label,
+                       "#, sql_timeline_bucket!("p.start"), r#" AS label,
                        SUM(x.count) AS count,CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END AS amount, MAX(x.count<>0 OR x.amount IS NULL OR x.amount<>0) AS active, SUM(x.amount) AS known_amount, CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL) THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count,
                        TOTAL(ABS(x.count)) AS absolute_count, TOTAL(ABS(x.amount)) AS absolute_amount
                 FROM temp.an_periods p
@@ -331,7 +327,7 @@ impl Analytics<'_> {
             LEFT JOIN missing m ON m.org=s.org AND m.label=b.label
             LEFT JOIN values_by_bucket v ON v.org=s.org AND v.label=b.label
             ORDER BY s.ordinal,b.label
-        "#;
+        "#);
         let mut stmt = tx.prepare(sql).map_err(err)?;
         let mut rows = stmt.query(params![mode,&s.organizations,&s.names,MAX_TREND_ORGANIZATIONS]).map_err(err)?;
         let mut series: Vec<OrganizationTrendSeries> = Vec::new();
@@ -420,7 +416,7 @@ impl Analytics<'_> {
         // The only dynamic SQL below is a fixed fragment selected by an enum.
         let bucket = match granularity {
             "day" => "start",
-            "week" => "date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days')",
+            "week" => sql_week_start!("start"),
             "month" => "substr(start,1,7)||'-01'",
             _ => "substr(start,1,4)||'-01-01'",
         };
@@ -634,18 +630,18 @@ impl WorkTimelineQuery<'_> {
                 return Err("Selected work/group not found in analysis scope".into());
             }
         }
-        let sql = r#"
+        let sql = concat!(r#"
             WITH buckets AS (
-                SELECT CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
+                SELECT "#, sql_timeline_bucket!("start"), r#" AS label,
                        COUNT(*) AS periods, MIN(start) AS first_start, MAX(start) AS last_start
                 FROM temp.an_periods WHERE slot=1 GROUP BY label
             ), missing AS (
-                SELECT CASE ?1 WHEN 1 THEN substr(start,1,7) WHEN 2 THEN date(start, '-' || ((CAST(strftime('%w',start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(start,1,4)||'-01-01' ELSE start END AS label,
+                SELECT "#, sql_timeline_bucket!("start"), r#" AS label,
                        COUNT(*) AS missing
                 FROM temp.an_missing
                 WHERE slot=1 AND (?2 IS NULL OR org=?2) GROUP BY label
             ), aggregates AS (
-                SELECT CASE ?1 WHEN 1 THEN substr(p.start,1,7) WHEN 2 THEN date(p.start, '-' || ((CAST(strftime('%w',p.start) AS INTEGER)+6)%7) || ' days') WHEN 3 THEN substr(p.start,1,4)||'-01-01' ELSE p.start END AS label,
+                SELECT "#, sql_timeline_bucket!("p.start"), r#" AS label,
                        SUM(x.count) AS count,CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END AS amount, MAX(x.count<>0 OR x.amount IS NULL OR x.amount<>0) AS active, SUM(x.amount) AS known_amount, CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL) THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count
                 FROM temp.an_periods p
                 JOIN temp.an_valid v ON v.start=p.start
@@ -667,7 +663,7 @@ impl WorkTimelineQuery<'_> {
             LEFT JOIN missing m ON m.label=b.label
             LEFT JOIN aggregates a ON a.label=b.label
             ORDER BY b.label
-        "#;
+        "#);
         let mut stmt = tx.prepare_cached(sql)?;
         let mut rows = stmt.query(params![mode,organization,key,hierarchy,raw_work])?;
         let mut points=Vec::new();

@@ -75,6 +75,10 @@ test('generated helper script retains CSV support while every old writer is bloc
  const {script}=require('../unified-build.cjs').buildUnified(original),window={},context={window};vm.runInNewContext(script,context);
  assert.equal(typeof window.unifiedOriginal.tableCsvButton,'function');
  for(const name of ['main','wire','loadData','saveSettings','storeReports','storeAllData','saveImport','saveGroup','moveWork','saveOrganizations','importGroupFile','importBackupFile'])assert.throws(()=>vm.runInNewContext(name+'()',context),/отключены/);
+ assert.doesNotMatch(script,/browser-only begin|window\.desktopAPI\.(?:load|save)\(/);
+ assert.match(original,/window\.appReady=main\(\)/);
+ assert.throws(()=>prepareHtml(original.replace('// browser-only end storage','// missing storage boundary')),/Canonical browser-only controller changed: storage/);
+ assert.throws(()=>prepareHtml(original.replace('// browser-only begin startup','// browser-only begin startup\n// browser-only begin startup')),/Canonical browser-only controller changed: startup/);
 });
 test('distribution contains every referenced script and dynamically loaded native folder controller',()=>{
  const output=fs.mkdtempSync(path.join(os.tmpdir(),'unified-assets-'));
@@ -115,7 +119,10 @@ test('generated drawChart uses pointNotice at missing points as safe text and re
   append(...nodes){this.children.push(...nodes);}
   replaceChildren(...nodes){this.children=nodes;}
   contains(){return false;}
-  querySelectorAll(){return this.children.flatMap(n=>[...(n.dataset.chartTooltip&&n.attributes.tabindex!==undefined?[n]:[]),...n.querySelectorAll()]);}
+  querySelectorAll(selector){return this.children.flatMap(n=>{
+   const matches=selector==='[data-period-notice]'?n.dataset.periodNotice!==undefined:n.dataset.chartTooltip&&n.attributes.tabindex!==undefined;
+   return [...(matches?[n]:[]),...n.querySelectorAll(selector)];
+  });}
   addEventListener(){}
   setAttribute(key,value){this.attributes[key]=String(value);}
  }
@@ -177,6 +184,15 @@ test('desktop preparation rejects moved chart pagination anchors in LF and CRLF'
   const mutated=source.replace(anchor,changed);
   assert.throws(()=>prepareHtml(mutated),/Chart pagination source changed/,'LF: '+anchor);
   assert.throws(()=>prepareHtml(mutated.replace(/\n/g,'\r\n')),/Chart pagination source changed/,'CRLF: '+anchor);
+ }
+});
+
+test('desktop preparation requires a unique source marker for chart axes and controls',()=>{
+ const source=original.replace(/\r\n/g,'\n');
+ for(const anchor of ["x:left-9,y:y+4,'text-anchor'", '<div class="chart-view-controls">']){
+  assert.ok(source.includes(anchor));
+  assert.throws(()=>prepareHtml(source.replace(anchor,'changed-marker')), /expected 1, found 0/);
+  assert.throws(()=>prepareHtml(source.replace(anchor,anchor+anchor)), /expected 1, found 2/);
  }
 });
 

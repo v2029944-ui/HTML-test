@@ -167,7 +167,7 @@ function renderFiles(){
  // Update row metadata on every scan, keeping the open chooser when its pages still apply.
  if(!pagerView||pagerView.folder!==folder||pagerView.index!==pageIndex||pagerView.total!==listedFiles.length){
    pagerView={folder,index:pageIndex,total:listedFiles.length};
-   window.sqlRowScroll.attach(rows,{index:pageIndex,size:maxVisible,count:rows.children.length,total:listedFiles.length,controlsOnly:true,footer:pager,label:'Страницы файлов Excel',go:index=>{if(busy||changing)return false;pageIndex=index;renderFiles();}});
+   window.sqlRowScroll.attach(rows,{index:pageIndex,size:maxVisible,count:rows.children.length,total:listedFiles.length,controlsOnly:true,footer:pager,label:'Страницы файлов Excel',go:index=>{if(changing)return false;pageIndex=index;renderFiles();}});
  }
  refreshImportStatus();
  lock();

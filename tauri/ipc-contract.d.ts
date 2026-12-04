@@ -28,6 +28,164 @@ export interface NativeAnalysisIndexPageArgs {
   workspaceToken?: string | null;
 }
 
+export interface NativeDeleteReportArgs {
+  revision: number;
+  id: string;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedClearReportsArgs {
+  revision: number;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedReportDeletionCountArgs {
+  revision: number;
+  scope: UnifiedReportDeletion;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedDeleteReportsArgs {
+  revision: number;
+  scope: UnifiedReportDeletion;
+  confirmedCount: number;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedGroupSaveArgs {
+  revision: number;
+  handle?: string | null;
+  id: string;
+  name: string;
+  works: Array<string>;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedGroupTreeEditArgs {
+  revision: number;
+  action: GroupTreeAction;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedGroupsDeleteArgs {
+  revision: number;
+  handles?: Array<string> | null;
+  confirmedCount: number;
+  backup?: string | null;
+  confirmed: boolean;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedWorkAssignArgs {
+  revision: number;
+  work: string;
+  group?: string | null;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedWorksAssignArgs {
+  revision: number;
+  works: Array<string>;
+  group?: string | null;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedGroupsExportArgs {
+  revision: number;
+  destination: string;
+  workspaceToken?: string | null;
+}
+
+export interface NativeFolderImportSessionArgs {
+  enabled: boolean;
+  workspaceToken?: string | null;
+}
+
+export interface NativeFolderImportPreviewArgs {
+  request: FolderImportRequest;
+  workspaceToken?: string | null;
+}
+
+export interface NativeFolderImportApplyArgs {
+  request: FolderImportRequest;
+  reviewToken: string;
+  workspaceToken?: string | null;
+}
+
+export interface NativeBackupSqliteArgs {
+  destination: string;
+  workspaceToken?: string | null;
+}
+
+export interface NativeRestorePendingArgs {
+  workspaceToken?: string | null;
+}
+
+export interface NativeRestorePreviewArgs {
+  source: string;
+  workspaceToken?: string | null;
+}
+
+export interface NativeRestoreCopyArgs {
+  source: string;
+  verification: string;
+  destination: string;
+  workspaceToken?: string | null;
+}
+
+export interface NativeRestoreScheduleArgs {
+  source: string;
+  verification: string;
+  revision?: number | null;
+  workspaceToken?: string | null;
+}
+
+export interface NativeRestoreCancelArgs {
+  workspaceToken?: string | null;
+}
+
+export interface NativeWideImportPreviewArgs {
+  source: string;
+  options: WideOptions;
+  workspaceToken?: string | null;
+}
+
+export interface NativeWideImportApplyArgs {
+  source: string;
+  options: WideOptions;
+  reviewToken: string;
+  confirmation: NativeWideConfirmation;
+  workspaceToken?: string | null;
+  progress?: TauriIpcChannel<ImportProgress> | null;
+}
+
+export interface NativeLegacyImportPreviewArgs {
+  source: string;
+  options: LegacyOptions;
+  workspaceToken?: string | null;
+}
+
+export interface NativeLegacyImportApplyArgs {
+  source: string;
+  options: LegacyOptions;
+  reviewToken: string;
+  confirmation: NativeWideConfirmation;
+  workspaceToken?: string | null;
+  progress?: TauriIpcChannel<ImportProgress> | null;
+}
+
+export interface ReferenceChangesCsvArgs {
+  request: ReferenceChangesRequest;
+  destination: string;
+  workspaceToken?: string | null;
+}
+
+export interface ReferenceSummaryCsvArgs {
+  request: ReferenceChangesRequest;
+  destination: string;
+  workspaceToken?: string | null;
+}
+
 export interface UnifiedNameOption {
   key: string;
   name: string;
@@ -86,8 +244,210 @@ export interface NativeAnalysisProgress {
   done: boolean;
 }
 
-export interface IpcReadCommands {
+export interface ManagementReceipt {
+  revision: number;
+  deleted: number;
+  cleanup_error: string | null;
+}
+
+export interface RestorePreview {
+  reportCount: number;
+  bytes: number;
+  verification: string;
+}
+
+export interface ScheduledRestore {
+  reportCount: number;
+  restartRequired: boolean;
+}
+
+export interface FolderImportRequest {
+  session: string;
+  folder: string;
+  revision: number;
+  name: string;
+  signature: string;
+}
+
+export interface ImportReceipt {
+  operation_id: string;
+  revision: number;
+  reports: number;
+  rows: number;
+  replaced: number;
+}
+
+export interface ImportCounts {
+  new_reports: number;
+  replacements: number;
+  cross_type_overlaps: number;
+}
+
+export interface QualityCounts {
+  reports: number;
+  rows: number;
+  issues: number;
+  invalid: number;
+  skipped: number;
+  mismatches: number;
+  other_notices: number;
+  controls: number;
+  mismatch_reports: number;
+  source_issues: number;
+  relevant_source_issues: number;
+  deferred_source_issues: number;
+}
+
+export interface SourceDiagnostics {
+  issues: number;
+  relevant: number;
+  deferred: number;
+  sha256: string;
+}
+
+export interface NativePeriodRange {
+  kind: string;
+  from: string;
+  to: string;
+  mixedWeekStarts?: boolean;
+}
+
+export interface NativeReportSample {
+  id: string;
+  kind: string;
+  start: string;
+  end: string;
+  rows: number;
+  issues: number;
+}
+
+export interface NativeWideReview {
+  reviewToken: string;
+  sourceName: string;
+  sourceHash: string;
+  revision: number;
+  reportCount: number;
+  periodRange: NativePeriodRange | null;
+  rowCount: number;
+  processedCellCount: number;
+  catalogEntries: number;
+  conflicts: ImportCounts;
+  quality: QualityCounts;
+  diagnostics: SourceDiagnostics;
+  qualityPeriodMonths: Record<string, number>;
+  qualityPeriodsPartial: boolean;
+  sampleReports: Array<NativeReportSample>;
+  sampleReportIssues: Array<unknown>;
+  sampleSourceIssues: unknown;
+}
+
+export interface WideMapping {
+  work_col: number;
+  header_row: number;
+  first_day_col: number;
+  total_count_col?: number | null;
+  total_amount_col?: number | null;
+}
+
+export interface WideSequentialPeriod {
+  year: number;
+  quarter?: number | null;
+}
+
+export interface WideOptions {
+  kind?: string;
+  start?: string | null;
+  year?: number | null;
+  sheets?: Array<string>;
+  mappings?: Record<string, WideMapping>;
+  sequential_periods?: Record<string, WideSequentialPeriod>;
+  organizations?: [string, string, string, string];
+}
+
+export interface TripleMapping {
+  header_row: number;
+  work_col: number;
+  count_col: number;
+  amount_col: number;
+}
+
+export interface LegacyOptions {
+  sheet: string;
+  kind: string;
+  start: string;
+  organizations: [string, string, string, string];
+  mappings?: Array<TripleMapping> | null;
+  periodDates?: Array<string> | null;
+}
+
+export interface NativeWideConfirmation {
+  replaceExact: boolean;
+  acceptCrossType: boolean;
+  acceptQuality: boolean;
+  backupDestination?: string | null;
+}
+
+export interface ImportProgress {
+  phase: string;
+  bytes: number;
+  reports: number;
+  elapsed_millis: number;
+}
+
+export interface ReferenceChangesRequest {
+  revision: number;
+  reportType: string;
+  from: string;
+  to: string;
+  baseFrom: string;
+  baseTo: string;
+  organizations: Array<string>;
+  metric: string;
+  percent: number;
+  minCount: number;
+  minAmount: number;
+  kind: string;
+  search: string;
+  sort: string;
+  page: number;
+}
+
+export type UnifiedReportDeletion =
+  | { kind: 'selected'; ids: Array<string> }
+  | { kind: 'period'; from: string; to: string };
+
+export type GroupTreeAction =
+  | { kind: 'create'; id: string; name: string; parent?: string | null }
+  | { kind: 'move'; group: string; parent?: string | null }
+  | { kind: 'delete'; group: string; delete_descendants: boolean; confirmed: boolean; backup?: string | null };
+
+export interface IpcCommands {
   unified_name_options: { args: UnifiedNameOptionsArgs; result: UnifiedNameOptions };
   native_import_sheets: { args: NativeImportSheetsArgs; result: Array<NativeWorksheet> };
   native_analysis_index_page: { args: NativeAnalysisIndexPageArgs; result: NativeAnalysisProgress };
+  native_delete_report: { args: NativeDeleteReportArgs; result: ManagementReceipt };
+  unified_clear_reports: { args: UnifiedClearReportsArgs; result: ManagementReceipt };
+  unified_report_deletion_count: { args: UnifiedReportDeletionCountArgs; result: number };
+  unified_delete_reports: { args: UnifiedDeleteReportsArgs; result: ManagementReceipt };
+  unified_group_save: { args: UnifiedGroupSaveArgs; result: ManagementReceipt };
+  unified_group_tree_edit: { args: UnifiedGroupTreeEditArgs; result: ManagementReceipt };
+  unified_groups_delete: { args: UnifiedGroupsDeleteArgs; result: ManagementReceipt };
+  unified_work_assign: { args: UnifiedWorkAssignArgs; result: ManagementReceipt };
+  unified_works_assign: { args: UnifiedWorksAssignArgs; result: ManagementReceipt };
+  unified_groups_export: { args: UnifiedGroupsExportArgs; result: null };
+  native_folder_import_session: { args: NativeFolderImportSessionArgs; result: string | null };
+  native_folder_import_preview: { args: NativeFolderImportPreviewArgs; result: NativeWideReview };
+  native_folder_import_apply: { args: NativeFolderImportApplyArgs; result: ImportReceipt };
+  native_backup_sqlite: { args: NativeBackupSqliteArgs; result: number };
+  native_restore_pending: { args: NativeRestorePendingArgs; result: boolean };
+  native_restore_preview: { args: NativeRestorePreviewArgs; result: RestorePreview };
+  native_restore_copy: { args: NativeRestoreCopyArgs; result: RestorePreview };
+  native_restore_schedule: { args: NativeRestoreScheduleArgs; result: ScheduledRestore };
+  native_restore_cancel: { args: NativeRestoreCancelArgs; result: boolean };
+  native_wide_import_preview: { args: NativeWideImportPreviewArgs; result: NativeWideReview };
+  native_wide_import_apply: { args: NativeWideImportApplyArgs; result: ImportReceipt };
+  native_legacy_import_preview: { args: NativeLegacyImportPreviewArgs; result: NativeWideReview };
+  native_legacy_import_apply: { args: NativeLegacyImportApplyArgs; result: ImportReceipt };
+  reference_changes_csv: { args: ReferenceChangesCsvArgs; result: null };
+  reference_summary_csv: { args: ReferenceSummaryCsvArgs; result: null };
 }

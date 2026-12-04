@@ -19,8 +19,18 @@ function chartPager(plot,key,options){
  plot.append(host);
  window.sqlRowScroll.attach(host,{...options,footer:host,controlsOnly:true});
 }
-const periodCursorControls=new WeakMap(),compactLineLayouts=new WeakMap();
-function periodCursor(svg,{left,step,top,bottom,periodCount,labelAt,noticeAt,rowsAt,points,bars,seriesColor,describe}){
+const chartCursorControls=new WeakMap(),compactLineLayouts=new WeakMap();
+function placeBarMarker(marker,{x,y,width,height}){
+ for(const [attribute,value] of Object.entries({x,y,width,height}))marker.setAttribute(attribute,value);
+}
+function roundedBarSegment({x,y,width:w,height:h},radius){
+ const r=Math.min(radius,w/2,h/2);
+ if(!r)return `M${x} ${y}h${w}v${h}h${-w}Z`;
+ return `M${x+r} ${y}h${w-2*r}a${r} ${r} 0 0 1 ${r} ${r}v${h-2*r}`+
+  `a${r} ${r} 0 0 1 ${-r} ${r}h${2*r-w}a${r} ${r} 0 0 1 ${-r} ${-r}v${2*r-h}`+
+  `a${r} ${r} 0 0 1 ${r} ${-r}Z`;
+}
+function periodCursor(svg,{left,step,top,bottom,periodCount,labelAt,noticeAt,rowsAt,points,bars,seriesColor,describe,roleAt}){
  if(points&&!bars)compactLineLayouts.set(svg,{left,step,periodCount});
  svg.setAttribute('data-period-cursor','');
  const guide=make('line',{class:'chart-period-guide',y1:top,y2:bottom,visibility:'hidden','aria-hidden':'true'});
@@ -29,7 +39,7 @@ function periodCursor(svg,{left,step,top,bottom,periodCount,labelAt,noticeAt,row
  }):null;
  svg.append(guide);
  if(marker)svg.append(marker);
- periodCursorControls.set(svg,{keyboard:Boolean(marker),mount(root,wrap,notices){
+ chartCursorControls.set(svg,{keyboard:Boolean(marker),mount(root,wrap,notices){
   const tip=document.createElement('div');
   tip.className='chart-period-tooltip';tip.hidden=true;
   tip.setAttribute('aria-hidden','true');
@@ -87,19 +97,23 @@ function periodCursor(svg,{left,step,top,bottom,periodCount,labelAt,noticeAt,row
   wrap.addEventListener('keydown',event=>{
    if(event.key==='Escape'){pointer=null;keyboardPoint=null;hide();return;}
    if(!marker)return;
-   const notice=notices.indexOf(event.target);
+   const visibleNotices=notices.filter(notice=>notice.isConnected);
+   const notice=visibleNotices.indexOf(event.target);
    if(event.target!==wrap&&event.target!==marker&&notice<0)return;
-   const next=nextChartPoint(event.key,event.target===marker?selected:notice,notices.length+points.length);
+   const next=nextChartPoint(event.key,event.target===marker?selected:notice,visibleNotices.length+points.length);
    if(next===null)return;
    event.preventDefault();
-   if(next<notices.length){notices[next].focus();return;}
-   selected=next;keyboardPoint=points[next-notices.length];pointer=null;
-   if(bars){
-    for(const attribute of ['x','y','width','height'])marker.setAttribute(attribute,keyboardPoint[attribute]);
-   }else{
+   if(next<visibleNotices.length){visibleNotices[next].focus();return;}
+   selected=next;keyboardPoint=points[next-visibleNotices.length];pointer=null;
+   if(bars)placeBarMarker(marker,keyboardPoint);
+   else{
     marker.setAttribute('cx',keyboardPoint.x);marker.setAttribute('cy',keyboardPoint.y);
    }
    marker.setAttribute('fill',seriesColor(keyboardPoint.name));marker.setAttribute('visibility','visible');
+   if(roleAt){
+    marker.dataset.periodRole=roleAt(keyboardPoint.name);
+    marker.setAttribute('stroke',seriesColor(keyboardPoint.name));
+   }
    marker.setAttribute('aria-label',describe(keyboardPoint));
    marker.focus({preventScroll:true});marker.scrollIntoView({block:'nearest',inline:'nearest'});schedule();
   });
@@ -114,6 +128,69 @@ function nextChartPoint(key,index,total){
  if(index<0)return forward?0:total-1;
  return Math.max(0,Math.min(total-1,index+(forward?1:-1)));
 }
+function compactHorizontalBars(root,svg,points,{left,top,groupHeight,describe}){
+ if(!points.length)return;
+ const radius=parseFloat(getComputedStyle(root).getPropertyValue('--radius-control'))||0;
+ const series=new Map(),barsByPath=new Map();
+ for(const point of points){
+  if(!series.has(point.series))series.set(point.series,{paint:point.paint,bars:new Map(),segments:[]});
+  const {bars,segments}=series.get(point.series);
+  segments.push(roundedBarSegment(point,radius));
+  bars.set(point.index,point);
+ }
+ for(const {paint,bars,segments} of series.values()){
+  const path=make('path',{...paint,d:segments.join(' '),class:'chart-bar-series'});
+  svg.append(path);barsByPath.set(path,bars);
+ }
+ const focus=make('rect',{visibility:'hidden',tabindex:-1,'pointer-events':'none'});
+ const hover=make('rect',{visibility:'hidden',fill:'none',stroke:'var(--text)','stroke-width':2,'pointer-events':'none','aria-hidden':'true'});
+ svg.append(hover,focus);
+ chartCursorControls.set(svg,{keyboard:true,mount(_root,wrap){
+  let selected=-1,hovered=null,hoveredPoint=null;
+  function clearHover(){
+   if(!hovered)return;
+   hovered.removeAttribute('data-chart-tooltip');hovered=null;
+   hoveredPoint=null;
+   hover.setAttribute('visibility','hidden');
+  }
+  svg.addEventListener('pointermove',event=>{
+   const path=event.target,bars=barsByPath.get(path);
+   if(hovered!==path)clearHover();
+   if(!bars)return;
+   const matrix=svg.getScreenCTM(),area=wrap.getBoundingClientRect();
+   if(!matrix||event.clientX<area.left+left*matrix.a||event.clientY<area.top+top*matrix.d){clearHover();return;}
+   // The hit path identifies the series. The SVG coordinate identifies the period after scrolling.
+   const {y}=new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
+   const point=bars.get(Math.floor((y-top)/groupHeight));
+   if(!point){clearHover();return;}
+   if(point===hoveredPoint)return;
+   hovered=path;
+   hoveredPoint=point;
+   path.dataset.chartTooltip=describe(point);
+   placeBarMarker(hover,point);hover.setAttribute('visibility','visible');
+  });
+  svg.addEventListener('pointerleave',clearHover);
+  wrap.addEventListener('scroll',clearHover,{passive:true});
+  wrap.addEventListener('keydown',event=>{
+   if(event.target!==wrap&&event.target!==focus)return;
+   const next=nextChartPoint(event.key,event.target===focus?selected:-1,points.length);
+   if(next===null)return;
+   event.preventDefault();
+   selected=next;
+   const point=points[next],label=describe(point);
+   placeBarMarker(focus,point);
+   for(const [attribute,value] of Object.entries(point.paint))focus.setAttribute(attribute,value);
+   focus.dataset.chartTooltip=label;focus.setAttribute('aria-label',label);
+   focus.setAttribute('aria-describedby','chartTooltip');
+   focus.setAttribute('visibility','visible');
+   focus.focus({preventScroll:true});focus.scrollIntoView({block:'nearest',inline:'nearest'});
+   requestAnimationFrame(()=>{
+    if(document.activeElement===focus)focus.dispatchEvent(new Event('chart-point-change',{bubbles:true}));
+   });
+  });
+  focus.addEventListener('blur',()=>focus.setAttribute('visibility','hidden'));
+ }});
+}
 function chartPlot(root,svg,className='chart-plot-scroll',left=0,top=0,maxHeight=0){
  const wrap=document.createElement('div');
  wrap.className=className;
@@ -121,41 +198,47 @@ function chartPlot(root,svg,className='chart-plot-scroll',left=0,top=0,maxHeight
  wrap.tabIndex=0;
  wrap.setAttribute('role','region');
  const marks=Array.from(svg.querySelectorAll('[data-chart-tooltip][tabindex]'));
- const cursor=periodCursorControls.get(svg),compactCursor=cursor?.keyboard;
+ const cursor=chartCursorControls.get(svg),compactCursor=cursor?.keyboard;
  wrap.setAttribute('aria-label',marks.length||compactCursor?'Область графика. Для выбора точки используйте стрелки, Home и End.':'Область графика');
  for(const mark of marks)mark.setAttribute('tabindex','-1');
  if(!compactCursor&&marks.length)wrap.addEventListener('keydown',event=>{
-  const index=marks.indexOf(event.target);
+  const visibleMarks=marks.filter(mark=>mark.isConnected);
+  const index=visibleMarks.indexOf(event.target);
   if(event.target!==wrap&&index<0)return;
-  const next=nextChartPoint(event.key,index,marks.length);
+  const next=nextChartPoint(event.key,index,visibleMarks.length);
   if(next===null)return;
   event.preventDefault();
-  marks[next].focus();
+  visibleMarks[next]?.focus();
  });
+ wrap.append(svg);root.append(wrap);
  const viewBox=svg.getAttribute?.('viewBox');
  if(left&&viewBox){
   const [,,width,height]=viewBox.split(' ').map(Number);
-  const fill='var(--plot-axis-background, var(--surface))';
+  wrap.classList.add('chart-fixed-axes');
   const leftAxis=moveAxis('left',left,height);
   const topAxis=top?moveAxis('top',width,top):null;
   function moveAxis(side,width,height){
    const labels=svg.querySelectorAll('[data-fixed-axis="'+side+'"]');
-   const axis=make('g',{'pointer-events':'none','data-plot-axis':side});
-   axis.append(make('rect',{width,height,fill}),...labels);
-   svg.append(axis);
+   const axis=make('svg',{viewBox:`0 0 ${width} ${height}`,width,height,'aria-hidden':'true','data-plot-axis':side});
+   axis.append(make('rect',{width,height,fill:'var(--plot-axis-background, var(--surface))'}),...labels);
+   wrap.append(axis);
    return axis;
   }
-  wrap.style.scrollPaddingLeft=left+'px';
-  if(top)wrap.style.scrollPaddingTop=top+'px';
-  wrap.addEventListener('scroll',()=>{
-   const clientWidth=svg.clientWidth,clientHeight=topAxis?svg.clientHeight:0;
-   const x=clientWidth?wrap.scrollLeft*width/clientWidth:0;
-   const y=clientHeight?wrap.scrollTop*height/clientHeight:0;
-   if(clientWidth)leftAxis.setAttribute('transform','translate('+x+' 0)');
-   if(clientHeight)topAxis.setAttribute('transform','translate(0 '+y+')');
-  },{passive:true});
+  const align=()=>{
+   const scale=Math.min(svg.clientWidth/width,svg.clientHeight/height);
+   if(!scale)return;
+   const xInset=(svg.clientWidth-width*scale)/2,yInset=(svg.clientHeight-height*scale)/2;
+   leftAxis.style.width=left*scale+'px';leftAxis.style.height=height*scale+'px';
+   leftAxis.style.marginBlockStart=yInset+'px';wrap.style.scrollPaddingLeft=left*scale+'px';
+   if(topAxis){
+    topAxis.style.width=width*scale+'px';topAxis.style.height=top*scale+'px';
+    topAxis.style.marginInlineStart=xInset+'px';wrap.style.scrollPaddingTop=top*scale+'px';
+   }
+  };
+  align();
+  const size=new ResizeObserver(()=>{if(svg.isConnected)align();else size.disconnect();});
+  size.observe(svg);
  }
- wrap.append(svg);root.append(wrap);
  cursor?.mount(root,wrap,marks);
 }
 function chartLegend(root,legend){
@@ -189,9 +272,9 @@ function printableLine(plot,source,index){
  const definitions=make('svg',{width:0,height:0,'aria-hidden':'true'}),defs=make('defs');
  const content=make('g',{id:plotId}),copy=source.cloneNode(true);
  copy.querySelectorAll('.chart-line-cursor,.chart-period-guide').forEach(node=>node.remove());
- const axis=copy.querySelector('[data-plot-axis="left"]');
- axis.id=axisId;axis.removeAttribute('transform');
- axis.remove();
+ const axis=make('g',{id:axisId});
+ const fixedAxis=source.parentElement.querySelector('[data-plot-axis="left"]');
+ axis.append(...[...fixedAxis.children].map(node=>node.cloneNode(true)));
  content.append(...copy.children);
  defs.append(content,axis);definitions.append(defs);section.append(definitions);
  const paperPlotWidth=720,periodsPerPlot=Math.max(1,Math.floor((paperPlotWidth-left)/step));
@@ -237,7 +320,8 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
  const values=data.flatMap(point=>point?shown.map(name=>point.get(name)?.[metric]).filter(Number.isFinite):[]);
  const scale=presentation.chartNiceScale(values),{min,max}=scale;
  const left=160,right=30,top=54,bottom=57,width=Math.max(740,root.clientWidth||740);
- const rowHeight=28.5,plotWidth=width-left-right,groupHeight=shown.length*rowHeight+52.5;
+ const barHeight=options.barWidth?.()??13,rowHeight=Math.max(28.5,barHeight+12);
+ const plotWidth=width-left-right,groupHeight=shown.length*rowHeight+52.5;
  const height=top+visible.length*groupHeight+bottom;
  const px=v=>left+(v-min)/(max-min)*plotWidth;
  const svg=make('svg',{viewBox:'0 0 '+width+' '+height,role:'img','aria-label':'Горизонтальные столбцы по отчётным периодам'});
@@ -248,6 +332,9 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
  }
  const zero=px(0);
  const numbered=new Set();
+ const points=visible.length*shown.length>1000?[]:null;
+ const paints=shown.map(name=>({fill:color(name)}));
+ const describe=({name,caption,value})=>(options.label?options.label(name):name)+' · '+caption+': '+presentation.fmt(value,metric);
  let hasCompleteValue=false;
  visible.forEach((period,index)=>{
   const originalIndex=start+index,y=top+index*groupHeight,point=data[originalIndex];
@@ -275,11 +362,14 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
     numbered.add(name);
    }
    const x=px(v);
-   const mark=make('rect',{x:Math.min(x,zero),y:ybar,width:Math.max(1,Math.abs(x-zero)),height:13,rx:2,fill:color(name),tabindex:0});
-   const accessible=(options.label?options.label(name):name)+' · '+caption+': '+presentation.fmt(v,metric);
+   const rect={x:Math.min(x,zero),y:ybar,width:Math.max(1,Math.abs(x-zero)),height:barHeight};
+   if(points){points.push({...rect,index,series:j,name,caption,value:v,paint:paints[j]});return;}
+   const mark=make('rect',{...rect,rx:2,...paints[j],tabindex:0});
+   const accessible=describe({name,caption,value:v});
    mark.dataset.chartTooltip=accessible;mark.setAttribute('aria-describedby','chartTooltip');mark.setAttribute('aria-label',accessible);mark.append(make('title',{},accessible));svg.append(mark);
   });
  });
+ if(points)compactHorizontalBars(root,svg,points,{left,top,groupHeight,describe});
  chartPlot(root,svg,'horizontal-bar-scroll',left,top,options.chartHeight?.());
  if(pageCount>1){
   chartPager(root,'chart-periods',{index:page,size:pageSize,count:visible.length,total:periods.length,
@@ -300,5 +390,7 @@ window.unifiedPeriodCursor=periodCursor;
 window.unifiedChartLegend=chartLegend;
 window.unifiedChartPrint=chartPrint;
 window.unifiedHorizontalBars=horizontalBars;
+window.unifiedCompactHorizontalBars=compactHorizontalBars;
+window.unifiedRoundedBarSegment=roundedBarSegment;
 if(typeof module==='object'&&module?.exports)module.exports={horizontalBars};
 })();

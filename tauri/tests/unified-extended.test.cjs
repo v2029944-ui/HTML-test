@@ -360,9 +360,10 @@ test('reference comparison uses exact shared intervals and preserves selected or
 });
 
 test('switching from settings recalculates frequency when the shared scope changes before dashboard activation',async()=>{
- const calls=[];
- const f=fixture({unifiedPatternPage:async(req,mode)=>{
-  calls.push([req.query.from,mode]);
+ const calls=[],pending=deferred();
+ const f=fixture({unifiedPatternPageAtPage:async(req,mode,_size,_options,_page,signal)=>{
+  calls.push([req.query.from,mode,signal]);
+  if(calls.length===1)await pending.promise;
   return {rows:[],total_rows:0,used:1,expected:1,previous_used:1,baseline_from:req.query.from,baseline_to:req.query.from,current_complete:true};
  }});
  f.publish();
@@ -372,9 +373,12 @@ test('switching from settings recalculates frequency when the shared scope chang
  const first=f.window.unifiedExtended.openPatterns('regularity');
  f.publish({from:'2024-01-02',to:'2024-01-02'});
  f.view('dashboard');
+ pending.reject(Error('cancelled old request'));
  await first;
  await settle();
- assert.deepEqual(calls,[['2024-01-01','regularity'],['2024-01-02','regularity']]);
+ assert.deepEqual(calls.map(([date,mode])=>[date,mode]),[['2024-01-01','regularity'],['2024-01-02','regularity']]);
+ assert.equal(calls[0][2].aborted,true);
+ assert.equal(calls[1][2].aborted,false);
  assert.match(f.nodes.get('regularityCoverage').textContent,/Периодов с отчётами/);
 });
 

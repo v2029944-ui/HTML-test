@@ -46,13 +46,14 @@ def check_dynamics_scroll(page):
             const x=left.getBoundingClientRect().x,y=top?.getBoundingClientRect().y;
             scroll.scrollLeft=130;
             if(top)scroll.scrollTop=180;
+            const immediate=left.getBoundingClientRect().x-x;
             await frame();
             const rows=new Map();
             for(const item of plot.querySelectorAll('.chart-legend > span')){
               rows.set(item.offsetTop,(rows.get(item.offsetTop)||0)+1);
             }
             charts.push({kind,direction,left:scroll.scrollLeft,top:scroll.scrollTop,
-              axisX:left.getBoundingClientRect().x-x,axisY:top?top.getBoundingClientRect().y-y:null,
+              axisX:left.getBoundingClientRect().x-x,immediate,axisY:top?top.getBoundingClientRect().y-y:null,
               marks:scroll.querySelectorAll(kind==='line'?'path.chart-series':'[data-chart-tooltip]').length,
               legend:[...rows.values()],
               page:!!plot.querySelector('[data-sql-scroll-host]')});
@@ -61,14 +62,22 @@ def check_dynamics_scroll(page):
           tableRoot.append(tableHost);
           o.makeTable(tableHost,'count','Период',['Работа / группа',...periods.map(p=>p.start)],
             Array.from({length:50},(_,i)=>[names[i%10],...periods.map(()=>100)]),{tableClass:'chart-work-table'});
+          await frame();
           const scroll=tableHost.querySelector('.table-scroll');
+          const track=tableHost.querySelector('.table-horizontal-scroll');
+          const trackAbove=track.getBoundingClientRect().bottom<=scroll.getBoundingClientRect().top;
           const head=scroll.querySelector('thead'), first=scroll.querySelector('tbody td');
           const x=first.getBoundingClientRect().x, next=first.nextElementSibling;
           const nextX=next.getBoundingClientRect().x;
-          scroll.scrollLeft=140;
+          track.scrollLeft=140;
           scroll.scrollTop=160;
+          await frame();
+          const fromTrack=scroll.scrollLeft;
+          scroll.scrollLeft=195;
+          await frame();
           return {charts,table:{position:scroll.scrollTop,first:first.getBoundingClientRect().x-x,
             next:next.getBoundingClientRect().x-nextX,
+            trackAbove,fromTrack,fromTable:track.scrollLeft,
             head:head.getBoundingClientRect().top-scroll.getBoundingClientRect().top}};
         } finally {
           plot.remove();
@@ -78,12 +87,13 @@ def check_dynamics_scroll(page):
     }''')
     for chart in results['charts']:
         assert chart['marks'] == (10 if chart['kind'] == 'line' else 350) and not chart['page'], chart
-        assert chart['left'] > 0 and abs(chart['axisX']) <= 1, chart
+        assert chart['left'] > 0 and abs(chart['axisX']) <= 1 and abs(chart['immediate']) <= 1, chart
         assert sum(chart['legend']) == 10 and max(chart['legend']) <= 5, chart
         if chart['direction'] == 'horizontal':
             assert chart['top'] > 0 and abs(chart['axisY']) <= 1, chart
     table = results['table']
     assert table['position'] == 160 and abs(table['first']) <= 1, table
+    assert table['trackAbove'] and table['fromTrack'] == 140 and table['fromTable'] == 195, table
     assert abs(table['head']) <= 2 and table['next'] < -50, table
     return results
 
@@ -132,6 +142,90 @@ def check_dense_vertical_bars(page):
                       'last': 'Работа 50 · 31.12.2025: -364', 'lastFocused': True,
                       'tooltip': '01.01.2025', 'values': 50}, result
     return result
+
+
+def check_dense_chart_interaction(page):
+    results = page.evaluate('''async () => {
+        const o=window.unifiedOriginal,plot=o.el('div',null,'metric-plot');
+        plot.style.inlineSize='min(100%, 840px)';
+        const periods=Array.from({length:365},(_,i)=>({
+          type:'day',start:new Date(Date.UTC(2025,0,i+1)).toISOString().slice(0,10)
+        }));
+        const names=Array.from({length:8},(_,i)=>'Подразделение '+(i+1));
+        const data=periods.map((_,i)=>new Map(names.map(name=>[name,{
+          count:i===0?0:-i,amount:i===0?10:i*10
+        }])));
+        const options={continuous:true,periodSpacing:()=>30,chartHeight:()=>420};
+        const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const press=key=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+        const previousFocus=document.activeElement,previousChart=o.state.chart,results={};
+        o.$('chartPanel').append(plot);
+        try {
+          o.drawChart(periods,new Set(names),'amount',plot,{
+            ...options,chart:'line',categories:names,data,limit:names.length
+          });
+          const labels=[...plot.querySelectorAll('.chart-period-labels > g')];
+          results.axis={labels:labels.length,overlap:labels.some((label,i)=>{
+            if(!i)return false;
+            const previous=labels[i-1].getBBox(),current=label.getBBox();
+            return previous.x+previous.width>current.x;
+          })};
+          for(const [kind,direction] of [['ordinary','horizontal'],['combined','horizontal'],['combined','vertical']]){
+            if(kind==='ordinary')o.drawChart(periods,new Set(names),'count',plot,{
+              ...options,chart:'bar',orientation:direction,categories:names,data,limit:names.length
+            });
+            else{
+              o.state.chart='bar';
+              o.drawDepartments(periods,names,['count','amount'],data,plot,{...options,orientation:direction});
+            }
+            const wrap=plot.querySelector('.horizontal-bar-scroll,.chart-plot-scroll'),svg=wrap.querySelector('svg');
+            const paths=[...svg.querySelectorAll('path.chart-bar-series')];
+            const individualMarks=svg.querySelectorAll('[data-chart-tooltip]').length;
+            wrap.focus();press('End');await frame();
+            const marker=document.activeElement,last=marker.getAttribute('aria-label');
+            press('Home');await frame();
+            const first=marker.getAttribute('aria-label');
+            const keyboardTip=o.$('chartTooltip').textContent;
+            const keyboardTipVisible=!o.$('chartTooltip').hidden;
+            const hasFocus=marker===document.activeElement&&marker.tagName==='rect';
+            const result={paths:paths.length,individualMarks,hasFocus,first,last,
+              complete:paths.every(path=>path.getAttribute('d').split('M').length===366)};
+            if(direction==='horizontal'){
+              result.keyboardTip=keyboardTip;result.keyboardTipVisible=keyboardTipVisible;
+              // Scroll to the second period and hit a negative bar on its packed path.
+              const nextPeriod=wrap.querySelectorAll('[data-plot-axis=left] text')[1];
+              wrap.scrollTop=Number(nextPeriod.getAttribute('y'))-80;
+              await frame();
+              const axis=wrap.querySelector('[data-plot-axis=top] rect').getBoundingClientRect();
+              const g=svg.getScreenCTM(),y=Number(nextPeriod.getAttribute('y'))-14+(kind==='ordinary'?27:9);
+              const path=paths[0],bounds=wrap.getBoundingClientRect();
+              const cy=y*g.d+g.f;
+              for(let cx=Math.max(bounds.left,axis.left)+160;cx<bounds.right;cx+=0.5){
+                if(document.elementFromPoint(cx,cy)!==path)continue;
+                path.dispatchEvent(new PointerEvent('pointermove',{clientX:cx,clientY:cy,bubbles:true}));
+                result.pointerTip=!o.$('chartTooltip').hidden&&o.$('chartTooltip').textContent;
+                break;
+              }
+            }
+            results[kind+'-'+direction]=result;
+          }
+          return results;
+        } finally {
+          plot.remove();o.state.chart=previousChart;
+          previousFocus?.focus({preventScroll:true});
+        }
+    }''')
+    assert results['axis'] == {'labels': 182, 'overlap': False}, results
+    for mode, result in results.items():
+        if mode == 'axis':
+            continue
+        assert result['paths'] == (8 if mode == 'ordinary-horizontal' else 16), result
+        assert result['complete'] and result['hasFocus'] and result['individualMarks'] == 0, result
+        assert '01.01.2025: 0' in result['first'] and '31.12.2025:' in result['last'], result
+        if mode.endswith('horizontal'):
+            assert result['keyboardTipVisible'] and result['keyboardTip'] == result['first'], result
+            assert '02.01.2025: -1' in result.get('pointerTip', ''), result
+    return results
 
 
 def measure_compact_lines(page):
@@ -197,7 +291,7 @@ def measure_compact_lines(page):
           const index=periods.findIndex(period=>!visible.has(o.displayPeriod(period)));
           if(index>=0){
             const matrix=dense.getScreenCTM();
-            const left=Number(dense.querySelector('[data-plot-axis="left"] rect').getAttribute('width'));
+            const left=Number(dense.parentElement.querySelector('[data-plot-axis="left"] rect').getAttribute('width'));
             const at=new DOMPoint(left+24*(index+.5),50).matrixTransform(matrix);
             dense.dispatchEvent(new PointerEvent('pointermove',{clientX:at.x,clientY:at.y,bubbles:true}));
             await frame();
@@ -809,6 +903,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 orientation = chart.get_by_role('group', name='Расположение столбцов')
                 grouping = chart.get_by_role('group', name='Шаг периода')
                 spacing = chart.get_by_role('slider', name='Расстояние между отметками')
+                bar_width = chart.get_by_role('slider', name='Ширина столбцов')
                 chart_height = chart.get_by_role('slider', name='Высота графика')
                 expect(grouping).to_be_visible()
                 if grouping.is_enabled():
@@ -820,14 +915,17 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 expect(orientation).to_be_visible()
                 expect(chart_height).to_be_visible()
                 if orientation.is_enabled():
+                    expect(bar_width).to_be_visible()
                     orientation.get_by_role('button', name='Горизонтально').click()
-                    expect(spacing).to_have_count(0)
+                    bar_width.press('End')
+                    expect(bar_width).to_have_attribute('aria-valuetext', '48 px')
                 else:
                     expect(chart.locator('#chartOrientationHint')).to_be_visible()
                 record('08-horizontal-chart', chart)
                 if has_reports:
                     inventory.append({'step': '08-dynamics-scroll', **check_dynamics_scroll(page)})
                     inventory.append({'step': '08-dense-vertical-bars', **check_dense_vertical_bars(page)})
+                    inventory.append({'step': '08-dense-chart-interaction', **check_dense_chart_interaction(page)})
                     if not screenshot_scope:
                         inventory.append({'step': '08-compact-line-performance', **measure_compact_lines(page)})
                 chart_hover(chart)
@@ -837,6 +935,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                 expect(chart.locator('[data-chart="table"]')).to_have_attribute('aria-pressed', 'true')
                 expect(orientation).to_have_count(0)
                 expect(spacing).to_have_count(0)
+                expect(bar_width).to_have_count(0)
                 expect(chart_height).to_have_count(0)
                 line = chart.locator('[data-reference-line]')
                 if line.is_visible() and line.is_enabled():

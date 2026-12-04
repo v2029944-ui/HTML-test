@@ -273,10 +273,17 @@ function sampleNote(root,sample,message,compareAvailable=false){
 }
 function organizationRange(){return referencePanel('comparison')?scope?.overviewMode==='range':value('comparisonScope')==='range';}
 function comparisonLayout(){const organizations=value('comparisonMode')==='organizations',ranges=value('periodComparisonScope')==='range',orgRange=value('comparisonScope')==='range';
+ const dynamics=window.periodDynamics?.active()===true;
+ window.periodDynamics?.update(scope);
  $('periodComparisonFilters').hidden=organizations;$('orgComparisonFilters').hidden=!organizations;$('kpis').classList.toggle('kpis',!organizations);const charts=$('comparisonCharts');
- charts.hidden=false;
+ for(const id of ['comparisonCharts','comparisonTable','comparisonCoverage','comparisonHelp','kpis']){
+  if($(id))$(id).hidden=dynamics;
+ }
+ const help=$('comparisonHelp')?.nextElementSibling;
+ if(help?.classList?.contains('quick-help'))help.hidden=dynamics;
+ $('comparisonMetrics').closest?.('fieldset')?.toggleAttribute('hidden',dynamics);
  charts.setAttribute('aria-label',organizations?'Графики сравнения подразделений':'Графики сравнения периодов');
- $('comparisonDynamics').hidden=!organizations;$('contributions').hidden=organizations;
+ $('comparisonDynamics').hidden=!organizations;$('contributions').hidden=organizations||dynamics;
  $('periodComparisonSingle').hidden=ranges;$('periodComparisonRanges').hidden=!ranges;$('comparisonPeriodLabel').hidden=orgRange;$('comparisonRangeGroup').hidden=!orgRange;
 }
 function addBoundedPager(root,state,rows,run,total){
@@ -289,7 +296,14 @@ function addBoundedPager(root,state,rows,run,total){
 const contributionFields=['contributionResults','contributionCheck'];
 async function comparison(index=0,paging=false){
  if(window.referenceDetail?.active&&!referencePanel('comparison'))return;
- comparisonLayout();if(emptyDatabase('comparison')||!scope)return;
+ comparisonLayout();
+ if(window.periodDynamics?.active()){
+  invalidate('comparison').renderedRevision=null;
+  invalidate('contribution').renderedRevision=null;
+  window.referenceDetail.resetEmpty('comparison');
+  return window.periodDynamics.refresh(scope,scope&&comparisonRanges());
+ }
+ if(emptyDatabase('comparison')||!scope)return;
  const mode=value('comparisonMode'),state=slot('comparison');
  if(state.renderedMode!==mode){
   // Results for a different comparison type no longer match the active controls.
@@ -616,7 +630,7 @@ async function patterns(mode,index=0,paging=false){
    else if(($('regularityUseBaseline')?.checked??true)&&scope.baseFrom&&scope.baseTo)opts.baseline={from:scope.baseFrom,to:scope.baseTo};
   }
   const req=request(s,{method:'range',percent:mode==='usual'?number('usualPercent'):0,min_count:0,min_amount:0});
-  const page=await api.unifiedPatternPageAtPage(req,mode,windowSize,opts,index);if(!task.valid())return;clear(name+'Results','',false);clear(name+'Coverage','',false);
+  const page=await api.unifiedPatternPageAtPage(req,mode,windowSize,opts,index,task.signal);if(!task.valid())return;clear(name+'Results','',false);clear(name+'Coverage','',false);
   const coverage=$(name+'Coverage');
   if(s.excludedGroupKeys?.length)coverage.append(UI.el('p',excludedWorksLabel+'.','muted small'));
   const baselineCaption=opts.baseline?caption({...s,...opts.baseline}):sampleCaption(page.baseline_from,page.baseline_to,s.displayType);
@@ -666,7 +680,7 @@ async function patterns(mode,index=0,paging=false){
   pager(name,page,index);
  }catch(error){task.error(error);}finally{task.done();}
 }
-function clearExtended(){for(const name of channels.keys())invalidate(name);for(const id of ['comparisonTable','comparisonCoverage','comparisonCharts','comparisonDynamicsPlots','kpis','contributionResults','contributionCheck','structureResults','usualResults','usualCoverage','regularityResults','regularityCoverage','changesResults','changesWarnings','changesSummary'])clear(id);$('analyticsDetails').hidden=true;$('changeDetails').hidden=true;}
+function clearExtended(){window.periodDynamics?.clear();for(const name of channels.keys())invalidate(name);for(const id of ['comparisonTable','comparisonCoverage','comparisonCharts','comparisonDynamicsPlots','kpis','contributionResults','contributionCheck','structureResults','usualResults','usualCoverage','regularityResults','regularityCoverage','changesResults','changesWarnings','changesSummary'])clear(id);$('analyticsDetails').hidden=true;$('changeDetails').hidden=true;}
 
 const localPeriods={
  comparison:['basePeriod','currentPeriod','baseRangeStart','baseRangeEnd','currentRangeStart','currentRangeEnd','comparisonPeriod','comparisonRangeStart','comparisonRangeEnd'],
@@ -790,6 +804,7 @@ function init(){if(initialized)return;initialized=true;explainSensitivity();desc
  UI.onView('changes',()=>{activeView='changes';const saved=slot('changes');if(scope&&!(saved.renderedRevision===UI.revision&&saved.captured&&saved.page))changes();});UI.onView('dashboard',()=>{activeView='dashboard';if(scope?.revision===UI.revision&&$('advancedAnalytics').open){comparison();if(compositionVisible())structure();}});for(const view of ['upload','groups','storage'])UI.onView(view,()=>{activeView=view;});
 }
 function leaveDetail(){
+ window.periodDynamics?.clear();
  for(const key of ['analyticsHistory','comparison','contribution','structure','usual','regularity'])if(channels.has(key))invalidate(key);
  historyTriggers.delete('analytics');$('analyticsDetails').hidden=true;
 }

@@ -8,7 +8,7 @@ const partialChartNote=' Частичные значения рассчитан�
 const UI=window.unifiedUI,O=window.unifiedOriginal,api=UI.api,$=UI.$;
 const titles=window.analysisSummary.titles;
 let initialized=false,scope=null,ticket=0,nameTicket=0,selectionTicket=0,chartTicket=0,selectionReady=false,allNames=false,totalNames=0;
-let chartRequest=null,dailyChartGrouping='day';
+let chartRequest=null,dailyChartGrouping='day',tablePeriodPage=0;
 let displayedOverviewScope=null,displayedChart=null,lastReferenceMetric=null,workTotal=null,workCountTicket=0;
 const overviewResults=['overviewKpis','overviewInsights','overviewOrganizations','overviewAlerts'];
 const chartResults=['chartsContainer','dataTable','chartOrgTotals'];
@@ -27,9 +27,32 @@ function chartBusy(busy){
 }
 function clearChart(){
  displayedChart=null;
+ resetTablePeriods();
  for(const id of chartResults)clear(id);
  clear('chartHelp');
  chartBusy(false);
+}
+function resetTablePeriods(){
+ $('chartTablePeriods').hidden=true;
+ window.sqlRowScroll?.reset($('chartTablePeriodPager'));
+}
+function renderChartTablePeriods(root,periods,isCurrent,renderPage){
+ const size=24,total=periods.length,host=$('chartTablePeriodPager');
+ const pages=Math.max(1,Math.ceil(total/size));
+ function draw(index){
+  if(!isCurrent())return false;
+  tablePeriodPage=index;
+  root.replaceChildren();
+  const start=index*size,page=periods.slice(start,start+size);
+  renderPage(root,page,start);
+  if(pages>1){
+   $('chartTablePeriods').hidden=false;
+   window.sqlRowScroll.attach(host,{index,size,total,count:page.length,axis:'x',label:'Периоды таблицы',
+    controlsOnly:true,footer:host,go:draw});
+  }
+  return true;
+ }
+ draw(Math.min(tablePeriodPage,pages-1));
 }
 function invalidateChart(){
  chartRequest?.abort();chartRequest=null;
@@ -47,7 +70,26 @@ function valid(mine,revision){return ticket===mine&&UI.revision===revision;}
 function fmt(n,m='count'){return UI.fmt(n,m);}
 function errorText(e){return window.analizUserError?window.analizUserError(e):(e?.message||String(e));}
 function chosenMetrics(){return [...state.selectedMetrics].filter(m=>titles[m]);}
-const chartSizing={periodSpacing:()=>$('chartPeriodSpacing').valueAsNumber,chartHeight:()=>$('chartHeight').valueAsNumber};
+const chartSizes={line:{spacing:90,height:420},bar:{spacing:16,height:420}};
+function chartSizing(mode){
+ const size=chartSizes[mode];
+ return {chartHeight:()=>size.height,[mode==='bar'?'barWidth':'periodSpacing']:()=>size.spacing};
+}
+function updateSizeLabel(slider){
+ const description=`${slider.valueAsNumber} px`;
+ $(slider.id+'Value').textContent=description;
+ slider.setAttribute('aria-valuetext',description);
+ const progress=(slider.valueAsNumber-Number(slider.min))/(Number(slider.max)-Number(slider.min));
+ slider.style.setProperty('--chart-range-progress',`${progress*100}%`);
+}
+function syncChartSize(){
+ const size=chartSizes[state.chart];if(!size)return;
+ const bar=state.chart==='bar',spacing=$('chartPeriodSpacing'),height=$('chartHeight');
+ spacing.min=bar?'4':'24';spacing.max=bar?'48':'176';spacing.value=String(size.spacing);
+ $('chartPeriodSpacingTitle').textContent=bar?'Ширина столбцов':'Расстояние между отметками';
+ height.value=String(size.height);
+ updateSizeLabel(spacing);updateSizeLabel(height);
+}
 function orgs(){return [...state.selectedOrganizations];}
 function shift(date,kind,n){const d=new Date(date+'T00:00:00Z');if(kind==='month')d.setUTCMonth(d.getUTCMonth()+n);else if(kind==='year')d.setUTCFullYear(d.getUTCFullYear()+n);else d.setUTCDate(d.getUTCDate()+n*(kind==='week'?7:1));return window.nativePeriodSelection.toIsoDate(d);}
 function rangeFromIso(kind,from,to,source){if(!from||!to)return null;return UI.range(kind,window.nativePeriodSelection.fromIsoDate(from,kind),window.nativePeriodSelection.fromIsoDate(to,kind),source);}
@@ -76,8 +118,9 @@ function layout(){const single=value('overviewMode')==='single';$('overviewSingl
  $('chartPeriodGrouping').disabled=!daily;
  $('chartPeriodGrouping').value=daily?dailyChartGrouping:'';
  $('chartWorkMetricLabel').hidden=departments;
- $('chartPeriodSpacingLabel').hidden=state.chart==='table'||state.chart==='bar'&&(orientation()==='horizontal'||$('chartOrientation').disabled);
+ $('chartPeriodSpacingLabel').hidden=state.chart==='table'||state.chart==='bar'&&$('chartOrientation').disabled;
  $('chartHeightLabel').hidden=state.chart==='table';
+ syncChartSize();
  $('chartOrgScopeLabel').hidden=!departments;$('chartMetricsWrap').hidden=!departments;$('chartSeriesLayoutLabel').hidden=!departments||chosen.length<2;$('chartNotes').hidden=!departments||window.referenceDetail?.active==='chartPanel';$('chartComparisonHint').hidden=!departments;$('chartReadGuide').hidden=!departments||state.chart==='table';
  for(const group of document.querySelectorAll('#chartPanel [data-chart-choice]')){
   const input=$(group.dataset.chartChoice);
@@ -92,7 +135,7 @@ function layout(){const single=value('overviewMode')==='single';$('overviewSingl
  document.querySelectorAll('[data-chart]').forEach(button=>button.classList.toggle('active',button.dataset.chart===state.chart));
 }
 function filters(){O.renderMultiFilter('orgFilter',(UI.snapshot?.org_names||[]).map(n=>[n,n]),state.selectedOrganizations,()=>window.referenceDetail?.active==='overviewPanel'
- ?window.referenceFilters.setOrganizations(orgs()):calculate());O.renderMultiFilter('metric',[['amount','Сумма'],['count','Количество']],state.selectedMetrics,()=>{if(printCapture?.revision===UI.revision)drawOverview(printCapture.result,printCapture.organizations,printCapture.scope,printCapture.before);publish();renderCharts();});O.renderMultiFilter('chartMetrics',[['amount','Сумма'],['count','Количество'],['average','Сумма / количество']],state.chartMetrics,()=>renderCharts());}
+ ?window.referenceFilters.setOrganizations(orgs()):calculate());O.renderMultiFilter('metric',[['amount','Сумма'],['count','Количество']],state.selectedMetrics,()=>{if(printCapture?.revision===UI.revision)drawOverview(printCapture.result,printCapture.organizations,printCapture.scope,printCapture.before);publish();renderCharts();});O.renderMultiFilter('chartMetrics',Object.entries(titles),state.chartMetrics,()=>renderCharts(),{inline:true});}
 function publish(){
  if(!scope)return;
  scope={...scope,organizations:orgs(),allNames,selectedNames:allNames?[]:[...selectedRows.values()].map(r=>r.name),selectedKeys:allNames?[]:[...selectedRows.keys()],nameRows:[...selectedRows.values()]};
@@ -125,7 +168,7 @@ function changeWorks(refreshNames=false){
 function pager(root,index,run,options){
  const pages=Math.max(1,Math.ceil(options.total/options.size));
  const go=i=>{if(options.current()&&Number.isSafeInteger(i)&&i>=0&&i<pages&&i!==index)return run(i);return false;};
- if(window.sqlRowScroll?.attach(root,{index,size:options.size,total:options.total,count:options.count,hasNext:index+1<pages,label:options.label,controlsOnly:root.id==='chartsContainer',direct:true,go}))return;
+ if(window.sqlRowScroll?.attach(root,{index,size:options.size,total:options.total,count:options.count,hasNext:index+1<pages,label:options.label,controlsOnly:['chartsContainer','dataTable'].includes(root.id),direct:true,go}))return;
  const bar=UI.el('div',null,'change-pagination'),previous=UI.el('button','← Предыдущая','button secondary'),forward=UI.el('button','Следующая →','button secondary');previous.type=forward.type='button';previous.disabled=index===0;forward.disabled=index+1>=pages;previous.addEventListener('click',()=>go(index-1));forward.addEventListener('click',()=>go(index+1));bar.append(previous,UI.el('span','Показано '+options.count+' из '+options.total,'muted small'),forward);root.append(bar);
 }
 async function names(index=0,paging=false){
@@ -146,8 +189,8 @@ async function top(eager=false){
  if(!scope)return false;const mine=ticket,request=++selectionTicket,s={...scope,organizations:orgs()};
  const current=()=>valid(mine,s.revision)&&request===selectionTicket;
  try{const result=await api.nativeAnalysisRanking(s.revision,s.type,s.from,s.to,s.organizations,null,chosenMetrics()[0]||'amount','selectable',null,s.excludedGroupKeys?.length?workSelection(s):null);if(!current())return null;
-  if(!result.complete&&!result.rows.length){if(!eager)UI.notice('Нет данных для рейтинга за выбранный диапазон.',true);return false;}
-  if(!eager&&!result.complete)UI.notice('Рейтинг рассчитан по доступным отчётам. В выбранном диапазоне есть пропуски.',true);
+  if(!result.complete&&!result.rows.length){if(!eager)UI.notice('Нет данных для рейтинга за выбранный диапазон.','info');return false;}
+  if(!eager&&!result.complete)UI.notice('Рейтинг рассчитан по доступным отчётам. В выбранном диапазоне есть пропуски.','warning');
   let rows=result.rows.slice(0,8);
   if(workTotal!==null&&rows.length){
    const options=await api.unifiedSelectedNameOptions(s.revision,rows.map(row=>row.key));
@@ -156,7 +199,7 @@ async function top(eager=false){
    rows=rows.flatMap(row=>metadata.has(row.key)?[metadata.get(row.key)]:[]);
   }
   selectedRows=new Map(rows.map(row=>[row.key,row]));allNames=false;excludedGroupKeys=[];selectionReady=true;selectionCount();return true;
- }catch(error){if(!current())return null;if(!eager)UI.notice(errorText(error),true);return false;}
+ }catch(error){if(!current())return null;if(!eager)UI.notice(errorText(error),'error');return false;}
 }
 function changeValue(delta,metric){return window.analysisSummary.displayedChange(delta,metric,fmt);}
 function changeClass(direction){return direction==='up'?'numeric-rise':direction==='down'?'numeric-fall':'';}
@@ -435,6 +478,7 @@ function printWorkTree(section,interval,scope){
 }
 async function renderCharts(index=seriesIndex,paging=false){
  const mine=invalidateChart();
+ resetTablePeriods();
  layout();
  if(UI.snapshot?.reports===0&&window.referenceDetail?.setEmpty?.('chartPanel','database'))return;
  if(window.referenceDetail?.active&&window.referenceDetail.active!=='chartPanel')return;
@@ -504,7 +548,7 @@ async function renderCharts(index=seriesIndex,paging=false){
   if(state.chart==='table'){
    const detailed=s.chartGroupDetails,csvHeaders=['Работа / группа',...periods.map(O.displayPeriod)];
    let labels=[];
-   O.renderPeriodTables(root,periods,(tableRoot,page,offset)=>{
+   renderChartTablePeriods(root,periods,isCurrent,(tableRoot,page,offset)=>{
     if(!isCurrent())return;
     for(const label of labels)label.clearTree?.();
     labels=[];
@@ -550,7 +594,7 @@ async function renderCharts(index=seriesIndex,paging=false){
    const visible=chartRanks.get(metric)??rows;
    const plot=plotSection($('chartsContainer'),metric,titles[metric]+' · '+chartInterval(s));
    if(!visible.length){plot.append(UI.el('p','Нет ненулевых значений по показателю за выбранный диапазон.','muted small'));continue;}
-   UI.drawChart(periods,new Set(s.organizations),metric,plot,{chart:state.chart,orientation:orientation(),continuous,...chartSizing,
+   UI.drawChart(periods,new Set(s.organizations),metric,plot,{chart:state.chart,orientation:orientation(),continuous,...chartSizing(state.chart),
     hiddenPeriods,categories:visible.map(row=>row.key),limit:pageSize,data,
     label:key=>window.analysisSummary.itemLabel(visible.find(row=>row.key===key),true),
     pointNotice:i=>incomplete(points[i])?(points[i].missing?'Неполные данные: пропусков '+points[i].missing:'В некоторых строках сумма не указана.'):''});
@@ -624,8 +668,9 @@ async function departmentCharts(base,isCurrent){
   if(!filteredAll)drawPage(0);
  }else if(!filteredAll){
   const continuous=window.referenceDetail?.active==='chartPanel';
-  if(chosen.length>1&&value('chartSeriesLayout')==='combined')UI.drawDepartments(periods,s.organizations,chosen,data,plotSection($('chartsContainer'),'amount',O.departmentChartTitle(s.organizations.length,chosen.length)+' · '+chartInterval(s)),{orientation:orientation(),continuous,...chartSizing});
-  else for(const metric of chosen)UI.drawChart(periods,new Set(s.organizations),metric,plotSection($('chartsContainer'),metric,titles[metric]+' · '+chartInterval(s)),{chart:state.chart,orientation:orientation(),continuous,...chartSizing,limit:continuous?s.organizations.length:undefined,hiddenPeriods,seriesType:'organizations',categories:s.organizations,data,pointNotice});
+  const sizing=chartSizing(state.chart);
+  if(chosen.length>1&&value('chartSeriesLayout')==='combined')UI.drawDepartments(periods,s.organizations,chosen,data,plotSection($('chartsContainer'),'amount',O.departmentChartTitle(s.organizations.length,chosen.length)+' · '+chartInterval(s)),{orientation:orientation(),continuous,...sizing});
+  else for(const metric of chosen)UI.drawChart(periods,new Set(s.organizations),metric,plotSection($('chartsContainer'),metric,titles[metric]+' · '+chartInterval(s)),{chart:state.chart,orientation:orientation(),continuous,...sizing,limit:continuous?s.organizations.length:undefined,hiddenPeriods,seriesType:'organizations',categories:s.organizations,data,pointNotice});
  }
  const raw=organizations.map(org=>[org.org,...chosen.map(metric=>observed(org)?.[metric]??null),incomplete(org)?(org.missing?'Пропусков: '+org.missing:'Есть строки без суммы'):'Полные данные']);
  UI.table($('chartOrgTotals'),'amount',chartInterval(s),['Подразделение',...chosen.map(m=>titles[m]),'Полнота данных'],raw.map(row=>[row[0],...row.slice(1,-1).map((n,i)=>fmt(n,chosen[i])),row.at(-1)]),{title:'Итог по подразделениям за диапазон',totalRow:false,csvRows:raw,
@@ -682,21 +727,15 @@ function init(){if(initialized)return;initialized=true;state.selectedMetrics=sta
  });
  $('chartPeriodGrouping').addEventListener('change',()=>{
   if(!['day','week','month'].includes(value('chartPeriodGrouping')))return;
-  dailyChartGrouping=value('chartPeriodGrouping');seriesIndex=0;void renderCharts();
+  dailyChartGrouping=value('chartPeriodGrouping');seriesIndex=0;tablePeriodPage=0;void renderCharts();
  });
  let sizingFramePending=false;
- for(const id of ['chartPeriodSpacing','chartHeight']){
+ for(const [id,key] of [['chartPeriodSpacing','spacing'],['chartHeight','height']]){
   const slider=$(id);
-  const sync=()=>{
-   const description=`${slider.valueAsNumber} px`;
-   $(id+'Value').textContent=description;
-   slider.setAttribute('aria-valuetext',description);
-   const progress=(slider.valueAsNumber-Number(slider.min))/(Number(slider.max)-Number(slider.min));
-   slider.style.setProperty('--chart-range-progress',`${progress*100}%`);
-  };
-  sync();
   slider.addEventListener('input',()=>{
-   sync();
+   const size=chartSizes[state.chart];if(!size)return;
+   size[key]=slider.valueAsNumber;
+   updateSizeLabel(slider);
    if(sizingFramePending)return;
    sizingFramePending=true;
    requestAnimationFrame(()=>{
@@ -705,6 +744,7 @@ function init(){if(initialized)return;initialized=true;state.selectedMetrics=sta
    });
   });
  }
+ syncChartSize();
  $('workViewMode').addEventListener('change',()=>{void renderCharts();});
  document.querySelectorAll('[data-chart]').forEach(button=>button.addEventListener('click',()=>{state.chart=button.dataset.chart;seriesIndex=0;void renderCharts();}));
  $('categorySearch').addEventListener('input',()=>{nameTicket++;window.sqlRowScroll?.reset($('categories'));if(searchTimer)clearTimeout(searchTimer);searchTimer=setTimeout(()=>{searchTimer=null;void names();},160);});
@@ -726,7 +766,7 @@ function applyReferenceScope(shared){
  if(window.referenceDetail?.active!=='overviewPanel'||lastReferenceMetric!==shared.metric)state.selectedMetrics=new Set([shared.metric]);
  lastReferenceMetric=shared.metric;
  selectedRows=new Map(shared.nameRows.map(row=>[row.key,row]));
- allNames=shared.allNames;excludedGroupKeys=[...(shared.excludedGroupKeys||[])];selectionReady=true;seriesIndex=0;nameIndex=0;
+ allNames=shared.allNames;excludedGroupKeys=[...(shared.excludedGroupKeys||[])];selectionReady=true;seriesIndex=0;nameIndex=0;tablePeriodPage=0;
  filters();selectionCount();return calculate(shared);
 }
 window.unifiedAnalytics=Object.freeze({init,applyReferenceScope,get displayedOverviewScope(){return displayedOverviewScope;},get displayedChartScope(){return displayedChart?.scope||null;}});

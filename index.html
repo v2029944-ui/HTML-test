@@ -1499,7 +1499,7 @@ h1,h2,h3,.brand strong,#structurePanel>summary{font-family:var(--font-heading)}
           <div class="chart-view-controls">
             <label>Что сравнивать<select id="chartBreakdown"><option value="works">Работы и группы</option><option value="organizations">Подразделения по показателям</option></select></label>
             <label id="chartOrgScopeLabel" hidden>Какие услуги учитывать<select id="chartOrgScope"><option value="all">Все выполненные работы</option><option value="selected">Только отмеченные работы и группы</option></select></label>
-            <div id="chartMetricsWrap" class="chart-metric-control" hidden><span>Показатели этого графика</span><div id="chartMetrics" class="multi-choices"></div></div>
+            <div id="chartMetricsWrap" class="chart-metric-control" hidden><span id="chartMetricsCaption">Показатели этого графика</span><div id="chartMetrics" class="multi-choices" role="group" aria-labelledby="chartMetricsCaption"></div></div>
             <label id="chartSeriesLayoutLabel" hidden>Как расположить показатели<select id="chartSeriesLayout"><option value="separate">Отдельно — исходные значения</option><option value="combined">Вместе — % от максимума каждого показателя</option></select></label>
           </div>
         </div>
@@ -2343,6 +2343,7 @@ const DB_NAME = 'work-reports-local-v1';
 const DB_VERSION = 1;
 const COLORS = Array.from({length:8},(_,index)=>'var(--plot-'+index+')');
 const state = { db: null, reports: [], settings: { orgNames: DEFAULT_ORGS.slice(), groups: [], catalog: [] },
+  browserWriteBlock: 'Запись заблокирована до завершения чтения хранилища.',
   workbook: null, fileName: '', pending: [], catalogPreview: [], selectedCategories: new Set(), selectionInitialized: false,
   chart: 'line', chartMetrics:new Set(['amount','count','average']), editingGroup: null, selectedWorks: new Set(),
   selectedOrganizations:new Set(DEFAULT_ORGS), orgSelectionInitialized:false,
@@ -2431,33 +2432,37 @@ async function openDb() {
 }
 const FALLBACK_KEY='work-reports-local-json-v1';
 function fallbackSave(reports=state.reports,settings=state.settings){
+  if(state.browserWriteBlock)throw Error(state.browserWriteBlock);
   try{
     localStorage.setItem(FALLBACK_KEY,JSON.stringify({reports,settings}));
   }catch(err){
     throw new Error('Данные не сохранены: браузер запретил запись или хранилище заполнено. Прежние отчёты не заменены. Скачайте резервную копию и освободите место.',{cause:err});
   }
 }
-async function loadData() {
+// browser-only begin storage
+async function loadData(db=state.db) {
   if(window.desktopAPI){
     const data=await window.desktopAPI.load();
     state.reports=data.reports;
     state.settings=data.settings;
     return;
   }
-  if(!state.db) {
-    try {
-      const v=JSON.parse(localStorage.getItem(FALLBACK_KEY)||'null');
-      if(v) {
-        state.reports=Array.isArray(v.reports)?v.reports:[];
-        if(v.settings && Array.isArray(v.settings.orgNames) && v.settings.orgNames.length===4)
-          state.settings={orgNames:v.settings.orgNames,groups:Array.isArray(v.settings.groups)?v.settings.groups:[],
-            catalog:Array.isArray(v.settings.catalog)?v.settings.catalog:[]};
-      }
-    }catch(err){notice('Локальное сохранение недоступно. Для защиты данных используйте резервную копию JSON.',true);}
+  if(!db) {
+    const stored=localStorage.getItem(FALLBACK_KEY);
+    if(stored===null)return;
+    const v=JSON.parse(stored);
+    if(!Array.isArray(v?.reports))throw Error('Запасное хранилище не содержит списка отчётов.');
+    state.reports=v.reports;
+    if(v.settings && Array.isArray(v.settings.orgNames) && v.settings.orgNames.length===4)
+      state.settings={orgNames:v.settings.orgNames,groups:Array.isArray(v.settings.groups)?v.settings.groups:[],
+        catalog:Array.isArray(v.settings.catalog)?v.settings.catalog:[]};
     return;
   }
-  state.reports=await request(state.db.transaction('reports','readonly').objectStore('reports').getAll());
-  const saved=await request(state.db.transaction('settings','readonly').objectStore('settings').get('main'));
+  const tx=db.transaction(['reports','settings'],'readonly');
+  const reportRead=tx.objectStore('reports').getAll();
+  const settingsRead=tx.objectStore('settings').get('main');
+  const [reports,saved]=await Promise.all([request(reportRead),request(settingsRead)]);
+  state.reports=reports;
   if(saved && saved.value) state.settings={
     orgNames:Array.isArray(saved.value.orgNames) && saved.value.orgNames.length===4 ? saved.value.orgNames : DEFAULT_ORGS.slice(),
     groups:Array.isArray(saved.value.groups) ? saved.value.groups : [],
@@ -2498,6 +2503,7 @@ async function storeAllData(reports,settings){
   await txDone(tx);
   state.reports=reports;state.settings=settings;
 }
+// browser-only end storage
 function orgName(text) {
   const wanted=normalized(text);
   return state.settings.orgNames.find(x=>normalized(x)===wanted)||null;
@@ -3345,6 +3351,7 @@ async function inspectImport() {
   const pending=buildPending();state.pending=pending;$('saveDailyFolderRule').hidden=!state.folderImport||$('importFormat').value!=='daily-wide';renderPreview(pending);$('qualitySource').value='pending';renderQuality();
   $('saveImport').disabled=!pending.length||pending.some(x=>!x.rows.length&&!x.explicitZero);
 }
+// browser-only begin import
 async function saveImport() {
   return withExcelImport(async()=>{
   if(await inspectImport()===false)return;
@@ -3379,6 +3386,7 @@ async function saveImport() {
     (window.desktopAPI?'. Данные сохранены на диске компьютера.':'. Данные находятся только в этом браузере.'));
   });
 }
+// browser-only end import
 function currentTypeReports() {
   return state.reports.filter(r=>r.type===$('periodType').value).slice().sort((a,b)=>a.start.localeCompare(b.start));
 }
@@ -3425,17 +3433,23 @@ function groupingCoverage(){
   const grouped=new Set(state.settings.groups.flatMap(group=>group.works)),all=new Set([...distinctWorks(),...grouped]);
   return {grouped:grouped.size,total:all.size,ungrouped:all.size-grouped.size};
 }
-function renderMultiFilter(id,items,selected,onChange) {
+function renderMultiFilter(id,items,selected,onChange,{inline=false}={}) {
   const root=$(id),wasOpen=!!root.querySelector('details[open]');root.replaceChildren();
-  const dropdown=elem('details',null,'multi-dropdown');dropdown.open=wasOpen;
-  const heading=elem('summary'),selectedLabel=elem('span',null,'multi-selected-label'),menu=elem('div',null,'multi-menu');heading.append(selectedLabel);
+  const menu=inline?root:elem('div',null,'multi-menu');
+  let heading,selectedLabel;
+  if(!inline){
+    const dropdown=elem('details',null,'multi-dropdown');dropdown.open=wasOpen;
+    heading=elem('summary');selectedLabel=elem('span',null,'multi-selected-label');heading.append(selectedLabel);
+    dropdown.append(heading,menu);root.append(dropdown);
+  }
   const update=()=>{
+    if(inline)return;
     const labels=items.filter(([key])=>selected.has(key)).map(([,label])=>label);
     selectedLabel.textContent=id==='changesOrganizations'&&labels.length===items.length?'Все подразделения':labels.join(', ');
     heading.title=labels.join(', ');
   };
   items.forEach(([key,label])=>{
-    const row=elem('label',null,'filter-choice'),box=elem('input');box.type='checkbox';box.value=key;box.checked=selected.has(key);
+    const row=elem('label',null,inline?'multi-choice':'filter-choice'),box=elem('input');box.type='checkbox';box.value=key;box.checked=selected.has(key);
     box.addEventListener('change',()=>{
       if(!box.checked&&selected.size===1){box.checked=true;return;}
       if(box.checked)selected.add(key);else selected.delete(key);
@@ -3443,7 +3457,7 @@ function renderMultiFilter(id,items,selected,onChange) {
     });
     row.append(box,elem('span',label));menu.append(row);
   });
-  dropdown.append(heading,menu);root.append(dropdown);update();
+  update();
 }
 function renderAnalysisFilters() {
   const orgs=state.settings.orgNames;
@@ -3517,25 +3531,34 @@ function redrawCharts(root=document,resizeOnly=false){
     if(plot.clientWidth>0&&(!resizeOnly||chartViewports.get(plot)!==chartViewport(plot)))chartRenders.get(plot)?.();
   }
 }
-function drawChartPeriodLabels(svg,periods,xAt,step,y,labels){
+function drawChartPeriodLabels(svg,periods,xAt,step,y,labels,relative=false){
   const axis=svgEl('g',{'class':'chart-period-labels',fill:'var(--plot-label)','text-anchor':'middle'});
-  const ticks=periods.map((period,i)=>{
-    const tick=svgEl('g'),x=xAt(i);
-    const label=svgEl('text',{x,y,'font-size':11},labels?.[i]||plotPeriodLabel(period));
-    label.append(svgEl('title',{},displayPeriod(period)));
-    const year=svgEl('text',{x,y:y+17,'font-size':10},period.start.slice(0,4));
-    tick.append(label,year);
-    return {tick,label,year};
-  });
-  axis.append(...ticks.map(({tick})=>tick));
+  const captions=periods.map((period,i)=>labels?.[i]||plotPeriodLabel(period));
+  const years=relative?[]:periods.map(period=>period.start.slice(0,4));
+  const measure=svgEl('g',{visibility:'hidden','aria-hidden':'true'});
+  for(const caption of new Set(captions))measure.append(svgEl('text',{'font-size':11},caption));
+  for(const year of new Set(years))measure.append(svgEl('text',{'font-size':10},year));
+  axis.append(measure);
   const fixedAxis=svg.querySelector?.('[data-plot-axis="left"]');
   if(fixedAxis)fixedAxis.before(axis);else svg.append(axis);
-  const widest=ticks.reduce((width,{label,year})=>Math.max(width,
-    label.getComputedTextLength?.()||0,year.getComputedTextLength?.()||0),0);
+  // Center the probes on the same point to get the widest label in one SVG layout read.
+  const widest=measure.getBBox?.().width||0;
+  axis.replaceChildren();
   const stride=Math.max(1,Math.ceil((widest+8)/step));
   // Start far enough from the fixed left axis to keep the first label readable.
-  const first=Math.min(ticks.length-1,Math.max(0,Math.ceil((widest/step-1)/2)));
-  ticks.forEach(({tick},i)=>{if(i<first||(i-first)%stride!==0)tick.remove();});
+  const first=Math.max(0,Math.min(periods.length-1,Math.ceil((widest/step-1)/2)));
+  for(let i=first;i<periods.length;i+=stride){
+    const tick=svgEl('g'),x=xAt(i);
+    const label=svgEl('text',{x,y,'font-size':11},captions[i]);
+    label.append(svgEl('title',{},relative?captions[i]:displayPeriod(periods[i])));
+    tick.append(label);
+    if(!relative)tick.append(svgEl('text',{x,y:y+17,'font-size':10},years[i]));
+    axis.append(tick);
+  }
+  for(const notice of svg.querySelectorAll('[data-period-notice]')){
+    const index=Number(notice.dataset.periodNotice);
+    if(index<first||(index-first)%stride!==0)notice.remove();
+  }
 }
 // Записи соседних точек могут относиться к несмежным дням, неделям или месяцам.
 // Разрыв нельзя изображать непрерывной линией (отсутствующий период не равен нулю).
@@ -3570,6 +3593,34 @@ function chartTickLabel(value,step){
   const hasHalf=Math.abs(step/base-2.5)<1e-7;
   const digits=Math.min(9,Math.max(0,-exponent+(hasHalf?1:0)));
   return new Intl.NumberFormat('ru-RU',{maximumFractionDigits:digits}).format(value);
+}
+function separateCoincidentChartPoints(data,shown,metric){
+  const spacing=5;
+  let previous=new Map(),inset=0;
+  const offsets=data.map(points=>{
+    const byValue=new Map(),groups=new Map(),position=new Map();
+    for(const name of shown){
+      const value=points?.get(name)?.[metric];
+      if(!Number.isFinite(value))continue;
+      if(!byValue.has(value))byValue.set(value,[]);
+      byValue.get(value).push(name);
+    }
+    for(const names of byValue.values()){
+      if(names.length<2)continue;
+      const preceding=previous.get(names[0]);
+      // When a coincident line ends, keep the remaining lines in their lanes.
+      const group=preceding&&names.every(name=>previous.get(name)===preceding)?preceding:
+        new Map(names.map((name,i)=>[name,(i-(names.length-1)/2)*spacing]));
+      for(const name of names){
+        const offset=group.get(name);
+        groups.set(name,group);position.set(name,offset);
+        inset=Math.max(inset,Math.abs(offset)+spacing/2);
+      }
+    }
+    previous=groups;
+    return position;
+  });
+  return inset?{offsets,inset}:null;
 }
 // Один период — это сравнение величин, а не динамика: показываем рейтинг.
 const defaultHideZeroRankingRows=false;
@@ -3652,33 +3703,40 @@ function drawChart(periods,orgs,metric,root,options={}) {
     select.value=String(page);select.addEventListener('change',()=>{options.seriesPage=Number(select.value);drawChart(periods,orgs,metric,root,options);root.querySelector('select')?.focus();});
     control.append(select);root.append(control);if(restoreSeriesFocus)select.focus({preventScroll:true});
   }
-  const seriesColor=options.seriesType==='organizations'?visibleDepartmentColors(shown):visibleWorkColors(shown);
-  const seriesNumbers=(options.continuous||options.seriesType==='organizations')&&groups.length>COLORS.length?
+  const seriesColor=options.seriesStyle?name=>options.seriesStyle(name).color:
+    options.seriesType==='organizations'?visibleDepartmentColors(shown):visibleWorkColors(shown);
+  const seriesNumbers=!options.seriesStyle&&(options.continuous||options.seriesType==='organizations')&&groups.length>COLORS.length?
     new Map(shown.map((name,i)=>[name,page*limit+i+1])):null;
   const data=options.data||periods.map(p=>reportHasOrganizations(p,orgs)?summary(p,orgs).by:null);
   if(periods.length===1){
-    renderSinglePeriodRanking(root,periods[0],shown,data[0],metric,options,seriesColor);
-    if(groups.length>shown.length)
-      root.append(elem('p','Показаны серии '+(page*limit+1)+'–'+(page*limit+shown.length)+'. Все выбранные работы доступны в таблице.','muted small'));
-    return;
+    if(!options.relativeAxis){
+      renderSinglePeriodRanking(root,periods[0],shown,data[0],metric,options,seriesColor);
+      if(groups.length>shown.length)
+        root.append(elem('p','Показаны серии '+(page*limit+1)+'–'+(page*limit+shown.length)+'. Все выбранные работы доступны в таблице.','muted small'));
+      return;
+    }
   }
   const phone=window.matchMedia?.('(max-width:740px)').matches||false;
   const requestedHeight=options.chartHeight?.();
   const left=phone?(metric==='count'?64:94):85,right=phone?14:35,top=25,bottom=80;
   const height=requestedHeight||(phone?310:350);
   const periodWidth=!options.data&&periods.some(p=>!reportHasOrganizations(p,orgs))?150:74;
-  const spacing=options.periodSpacing?.();
-  const fixedWidth=spacing>0?left+right+periods.length*Math.max(spacing,bar?shown.length*(phone?14:18):0):0;
+  const spacing=options.periodSpacing?.(),barWidth=bar?options.barWidth?.():0;
+  const fixedWidth=barWidth>0?Math.max(root.clientWidth,left+right+periods.length*Math.max(64,(barWidth+4)*shown.length/.8)):
+    spacing>0?left+right+periods.length*Math.max(spacing,bar?shown.length*(phone?14:18):0):0;
   const width=fixedWidth||(phone?Math.max(root.clientWidth||Math.max(240,innerWidth-64),left+right+periods.length*Math.max(periodWidth,bar?shown.length*14:0)):
     Math.max(760,periods.length*Math.max(110,bar?shown.length*18:110)));
   const usableW=width-left-right,usableH=height-top-bottom;
+  const overlap=!bar&&options.separateCoincident?separateCoincidentChartPoints(data,shown,metric):null;
+  const inset=overlap?.inset??0;
   const svg=svgEl('svg',{viewBox:'0 0 '+width+' '+height,role:'img','aria-label':'Динамика по периодам'});
   svg.style.minWidth=width+'px';
   if(fixedWidth)svg.style.width=width+'px';
   if(requestedHeight>0)svg.style.height=height+'px';
-  const values=shown.flatMap(k=>data.filter(Boolean).flatMap(m=>{const value=(m.get(k)||{})[metric];return value===null?[]:[value||0];}));
+  const hasValue=value=>options.missingWorkAsZero===false?Number.isFinite(value):value!==null;
+  const values=shown.flatMap(k=>data.filter(Boolean).flatMap(m=>{const value=(m.get(k)||{})[metric];return hasValue(value)?[value||0]:[];}));
   const scale=chartNiceScale(values),min=scale.min,ymax=scale.max;
-  const py=v=>top+usableH-(v-min)/(ymax-min)*usableH;
+  const py=v=>top+usableH-inset-(v-min)/(ymax-min)*(usableH-2*inset);
   for(const val of scale.ticks){
     const y=py(val);
     svg.append(svgEl('line',{x1:left,y1:y,x2:width-right,y2:y,stroke:'var(--grid)'}));
@@ -3686,6 +3744,8 @@ function drawChart(periods,orgs,metric,root,options={}) {
   }
   svg.append(svgEl('line',{x1:left,y1:py(0),x2:width-right,y2:py(0),stroke:'var(--axis)'}));
   const step=usableW/periods.length,px=i=>left+step*(i+.5);
+  const barSlot=barWidth>0?barWidth+4:step*.8/shown.length;
+  const barCenter=(i,index)=>px(i)+(index-(shown.length-1)/2)*barSlot;
   const breaks=chartTimelineGaps(periods),gapStarts=new Set(breaks.map(gap=>gap.nextIndex));
   const missingRanges=[];
   breaks.forEach(({nextIndex,first,last})=>{
@@ -3744,49 +3804,61 @@ function drawChart(periods,orgs,metric,root,options={}) {
   shown.forEach((name,index)=>{
     let segment=[],number=seriesNumbers?.get(name);
     const subpaths=[];
+    const role=options.seriesStyle?.(name).role;
+    const attrs=role?{'data-period-role':role,'stroke-dasharray':role==='before'?'6 4':'none'}:{};
+    const markPeriod=(x,y)=>{
+      if(role==='before')svg.append(svgEl('rect',{x:x-3,y:y-3,width:6,height:6,fill:'var(--surface)',stroke:seriesColor(name),transform:'rotate(45 '+x+' '+y+')','data-period-point':role}));
+      else svg.append(svgEl('circle',{cx:x,cy:y,r:3,fill:seriesColor(name),'data-period-point':role}));
+    };
     const flush=()=>{
-      if(compactLine&&segment.length)subpaths.push('M'+segment.join(' ')+(segment.length===1?'h0':''));
-      else if(segment.length>1)svg.append(svgEl('polyline',{points:segment.map(p=>p.join(',')).join(' '),fill:'none',stroke:seriesColor(name),'stroke-width':2.5,'class':'chart-series'}));
+      if(role&&segment.length===1)markPeriod(...segment[0]);
+      else if(compactLine&&segment.length)subpaths.push('M'+segment.join(' ')+(segment.length===1?'h0':''));
+      else if(segment.length>1)svg.append(svgEl('polyline',{points:segment.map(p=>p.join(',')).join(' '),fill:'none',stroke:seriesColor(name),'stroke-width':2.5,'class':'chart-series',...attrs}));
       segment=[];
     };
     periods.forEach((_,i)=>{
       if(gapStarts.has(i))flush();
       if(!data[i]){flush();return;}
-      const raw=(data[i].get(name)||{})[metric];if(raw===null){flush();return;}const value=raw||0,y=py(value);
+      const raw=(data[i].get(name)||{})[metric];if(!hasValue(raw)){flush();return;}const value=raw||0;
+      const y=py(value)+(overlap?.offsets[i].get(name)??0);
       let mark;
       if(bar){
-        const w=step*.8/shown.length,x=px(i)-step*.4+index*w+1;
-        const rect={x,y:Math.min(y,py(0)),width:Math.max(1,w-2),height:Math.max(1,Math.abs(y-py(0)))};
+        const w=barWidth||Math.max(1,barSlot-2);
+        const rect={x:barCenter(i,index)-w/2,y:Math.min(y,py(0)),width:w,height:Math.max(1,Math.abs(y-py(0)))};
         if(compactBars){
           subpaths.push(`M${rect.x} ${rect.y}h${rect.width}v${rect.height}h${-rect.width}Z`);
           cursorPoints.push({index:i,name,value,...rect});
         }else mark=svgEl('rect',{...rect,fill:seriesColor(name)});
       }else{
         const x=px(i);
-        segment.push([x,y]);
+        const partial=options.partialPoint?.(i,name);
+        if(partial&&role){flush();markPeriod(x,y);}
+        else segment.push([x,y]);
         if(compactLine)cursorPoints.push({index:i,x,y,name,value});
         else mark=svgEl('circle',{cx:x,cy:y,r:4,fill:seriesColor(name)});
       }
       if(number){
-        const x=bar?px(i)-step*.4+(index+.5)*step*.8/shown.length:px(i);
+        const x=bar?barCenter(i,index):px(i);
         numberMarks.push(departmentNumber(number,x,Math.max(12,y-7)));number=null;
       }
       if(!mark)return;
       const label=bar?(options.label?options.label(name):name):'';
-      mark.dataset.chartTooltip=coincidentTooltips?.[i].get(value)
+      mark.dataset.chartTooltip=options.describePoint?.(i,name)??coincidentTooltips?.[i].get(value)
         ?? (label??'')+' · '+periodLabels[i]+': '+fmtNumber(value,metric);
       mark.setAttribute('tabindex','0');mark.setAttribute('aria-label',mark.dataset.chartTooltip);mark.setAttribute('aria-describedby','chartTooltip');svg.append(mark);
     });flush();
     if(subpaths.length)svg.append(svgEl('path',compactBars?{d:subpaths.join(' '),fill:seriesColor(name),'class':'chart-bar-series'}:
-      {d:subpaths.join(' '),fill:'none',stroke:seriesColor(name),'stroke-width':2.5,'stroke-linecap':'round','class':'chart-series'}));
+      {d:subpaths.join(' '),fill:'none',stroke:seriesColor(name),'stroke-width':2.5,'stroke-linecap':'round','class':'chart-series',...attrs}));
   });
   if(periodCursor)window.unifiedPeriodCursor(svg,{
     left,step,top,bottom:height-bottom,periodCount:periods.length,points:cursorPoints,bars:compactBars,seriesColor,
-    labelAt:index=>periodLabels[index],
+    labelAt:index=>options.tooltipLabel?.(index)??periodLabels[index],
     noticeAt:index=>pointNotices[index],
-    rowsAt:index=>shown.map(name=>({label:options.label?options.label(name):name,
+    roleAt:options.seriesStyle?name=>options.seriesStyle(name).role:null,
+    rowsAt:index=>options.tooltipRows?.(index,shown)??shown.map(name=>({label:options.label?options.label(name):name,
       value:fmtNumber(data[index]?.get(name)?.[metric],metric),color:seriesColor(name)})),
     describe:point=>{
+      if(options.describePoint)return options.describePoint(point.index,point.name);
       if(compactBars)return (options.label?options.label(point.name):point.name)+' · '+periodLabels[point.index]+': '+fmtNumber(point.value,metric);
       const labels=shown.filter(name=>data[point.index]?.get(name)?.[metric]===point.value)
         .map(name=>options.label?options.label(name):name);
@@ -3794,19 +3866,22 @@ function drawChart(periods,orgs,metric,root,options={}) {
     }
   });
   svg.append(...numberMarks);root.append(svg);
-  drawChartPeriodLabels(svg,periods,px,step,height-49,options.periodLabels);
+  drawChartPeriodLabels(svg,periods,px,step,height-49,options.periodLabels,options.relativeAxis);
   const legend=elem('div',null,'chart-legend');
   shown.forEach(name=>{
     const label=options.label?options.label(name):name;
     const tag=elem('span',seriesNumbers?seriesNumbers.get(name)+' · '+label:label);
-    tag.title=label;tag.style.setProperty('--series',seriesColor(name));legend.append(tag);
+    tag.title=label;tag.style.setProperty('--series',seriesColor(name));
+    if(options.seriesStyle)tag.dataset.periodRole=options.seriesStyle(name).role;
+    legend.append(tag);
   });root.append(legend);
   if(missingRanges.length){
     root.append(elem('p','Между показанными точками нет отчётов за: '+missingRanges.slice(0,3).join('; ')+
       (missingRanges.length>3?'; и ещё '+(missingRanges.length-3)+' промежутков':'')+
       '. Линии через пропуски не соединяются.','warn small'));
   }
-  if(groups.length>shown.length)root.append(elem('p','Показаны серии '+(page*limit+1)+'–'+(page*limit+shown.length)+'. Все выбранные работы доступны в таблице.','muted small'));
+  if(overlap)root.append(elem('p','Совпадающие линии разнесены для читаемости. Точные значения — в подсказке и таблице.','muted small'));
+  if(groups.length>shown.length)root.append(elem('p','Показаны серии '+(page*limit+1)+'–'+(page*limit+shown.length)+'. '+(options.selectionLabel||'Все выбранные работы доступны в таблице.'),'muted small'));
 }
 function makeTable(root,metric,caption,headers,rows,options={}) {
   const section=elem('section',null,'metric-table');section.append(elem('h3',options.title||metricTitle(metric)));
@@ -4638,9 +4713,12 @@ function drawDepartmentMultiChart(periods,organizations,metrics,data,root,option
   const phone=window.matchMedia?.('(max-width:740px)').matches||false;
   const requestedHeight=options.chartHeight?.();
   const left=horizontal?155:phone?55:76,right=phone?15:28,top=27,bottom=horizontal?20:80;
-  const height=horizontal?top+shown.length*(series.length*18+22)+bottom:requestedHeight||(phone?325:370);
+  const barWidth=bar?options.barWidth?.():0,barHeight=barWidth||14,barRowHeight=Math.max(18,barHeight+4);
+  const rowHeight=series.length*barRowHeight+22;
+  const height=horizontal?top+shown.length*rowHeight+bottom:requestedHeight||(phone?325:370);
   const spacing=options.periodSpacing?.();
-  const fixedWidth=!horizontal&&spacing>0?left+right+shown.length*Math.max(spacing,bar?series.length*(phone?16:19):0):0;
+  const fixedWidth=!horizontal&&barWidth>0?Math.max(root.clientWidth,left+right+shown.length*Math.max(64,(barWidth+4)*series.length/.84)):
+    !horizontal&&spacing>0?left+right+shown.length*Math.max(spacing,bar?series.length*(phone?16:19):0):0;
   const width=fixedWidth||(horizontal?Math.max(root.clientWidth||740,640):phone?Math.max(root.clientWidth||Math.max(240,innerWidth-64),left+right+periods.length*Math.max(84,bar?series.length*16:0)):
     Math.max(800,periods.length*Math.max(116,bar?series.length*19:116)));
   const usableW=width-left-right,usableH=height-top-bottom;
@@ -4658,7 +4736,8 @@ function drawDepartmentMultiChart(periods,organizations,metrics,data,root,option
     svg.append(svgEl('line',{x1:horizontal?x:left,y1:horizontal?top:y,x2:horizontal?x:width-right,y2:horizontal?height-bottom:y,stroke:value===0?'var(--axis)':'var(--grid)'}));
     svg.append(svgEl('text',{x:horizontal?x:left-8,y:horizontal?16:y+4,'text-anchor':horizontal?'middle':'end',fill:'var(--plot-label)','font-size':11},fmtNumber(value,'count')+'%'));
   }
-  const rowHeight=series.length*18+22;
+  const barSlot=barWidth>0?barWidth+4:step*.84/series.length;
+  const barCenter=(i,index)=>px(i)+(index-(series.length-1)/2)*barSlot;
   shown.forEach((period,i)=>{
     if(horizontal){
       const label=svgEl('text',{x:8,y:top+i*rowHeight+14,'data-fixed-axis':'left',fill:'var(--plot-label)','font-size':11},displayPeriod(period));
@@ -4669,10 +4748,21 @@ function drawDepartmentMultiChart(periods,organizations,metrics,data,root,option
   });
   const seriesColor=visibleDepartmentColors(organizations),numbered=organizations.length>COLORS.length;
   const numbers=[],fills=[],gaps=new Set(chartTimelineGaps(periods).map(gap=>gap.nextIndex));
+  const compactBars=bar&&options.continuous&&series.length*shown.length>1000&&
+    typeof window.unifiedRoundedBarSegment==='function'&&typeof window.unifiedCompactHorizontalBars==='function';
+  const cursorPoints=compactBars?[]:null;
+  const radius=compactBars&&!horizontal?parseFloat(getComputedStyle(root).getPropertyValue('--radius-control'))||0:0;
+  const periodLabels=shown.map(displayPeriod);
+  const describe=({series:seriesIndex,index,value,normalized})=>{
+    const entry=series[seriesIndex];
+    return entry.label+' · '+periodLabels[index]+': '+fmtNumber(value,entry.metric)+
+      ' (шкала: '+fmtNumber(normalized,'count')+'% от максимума показателя)';
+  };
   series.forEach((entry,index)=>{
     const color=seriesColor(entry.organization),maximum=scales.get(entry.metric)||0;
     const style=departmentMetricStyle(entry.metric),dash=style.dash;
     const fill=bar?metricBarFill(svg,entry.metric,color):color;fills.push(fill);
+    const paint={fill,stroke:color,'stroke-width':1},barSegments=[];
     let segment=[],needsNumber=numbered;
     const flush=()=>{
       if(segment.length>1){
@@ -4682,15 +4772,20 @@ function drawDepartmentMultiChart(periods,organizations,metrics,data,root,option
       }
       segment=[];
     };
-    shown.forEach((period,i)=>{
+    shown.forEach((_,i)=>{
       const value=entry.values[start+i];if(gaps.has(start+i))flush();
       if(!Number.isFinite(value)){flush();return;}
       const normalized=maximum?value/maximum*100:0,y=py(normalized);
       let mark;
       if(bar){
-        const w=step*.84/series.length,x=px(i)-step*.42+index*w;
-        mark=horizontal?svgEl('rect',{x:Math.min(hx(0),hx(normalized)),y:top+i*rowHeight+index*18+3,width:Math.max(1,Math.abs(hx(normalized)-hx(0))),height:14,fill,stroke:color}):
-          svgEl('rect',{x:x+1,y:Math.min(y,py(0)),width:Math.max(1,w-2),height:Math.max(1,Math.abs(y-py(0))),fill,stroke:color,'stroke-width':1});
+        const w=barWidth||Math.max(1,barSlot-2);
+        const rect=horizontal?{x:Math.min(hx(0),hx(normalized)),y:top+i*rowHeight+index*barRowHeight+3,
+          width:Math.max(1,Math.abs(hx(normalized)-hx(0))),height:barHeight}:
+          {x:barCenter(i,index)-w/2,y:Math.min(y,py(0)),width:w,height:Math.max(1,Math.abs(y-py(0)))};
+        if(compactBars){
+          cursorPoints.push({...rect,index:i,series:index,name:index,value,normalized,paint});
+          if(!horizontal)barSegments.push(window.unifiedRoundedBarSegment(rect,radius));
+        }else mark=svgEl('rect',{...rect,...paint});
       }else{
         // A small, consistent offset within the date keeps coincident values inspectable.
         const x=px(i)+(index-(series.length-1)/2)*Math.min(10,step*.7/series.length);
@@ -4698,20 +4793,23 @@ function drawDepartmentMultiChart(periods,organizations,metrics,data,root,option
       }
       if(needsNumber){
         // Match each series to the numbered legend on its first available mark.
-        const x=bar?(horizontal?hx(normalized):px(i)-step*.42+(index+.5)*step*.84/series.length):segment.at(-1)[0];
-        const tagY=horizontal?top+i*rowHeight+index*18+14:Math.max(12,y-7);
+        const x=bar?(horizontal?hx(normalized):barCenter(i,index)):segment.at(-1)[0];
+        const tagY=horizontal?top+i*rowHeight+index*barRowHeight+barHeight:Math.max(12,y-7);
         numbers.push(departmentNumber(entry.orgIndex+1,x,tagY));needsNumber=false;
       }
-      mark.dataset.chartTooltip=entry.label+' · '+displayPeriod(period)+': '+fmtNumber(value,entry.metric)+
-        ' (шкала: '+fmtNumber(normalized,'count')+'% от максимума показателя)';
+      if(!mark)return;
+      mark.dataset.chartTooltip=describe({series:index,index:i,value,normalized});
       mark.setAttribute('tabindex','0');mark.setAttribute('aria-label',mark.dataset.chartTooltip);
       mark.setAttribute('aria-describedby','chartTooltip');svg.append(mark);
     });
     flush();
+    if(barSegments.length)svg.append(svgEl('path',{...paint,d:barSegments.join(' '),class:'chart-bar-series'}));
   });
+  if(compactBars&&horizontal)window.unifiedCompactHorizontalBars(root,svg,cursorPoints,{left,top,groupHeight:rowHeight,describe});
   if(!horizontal&&options.continuous&&typeof window.unifiedPeriodCursor==='function')window.unifiedPeriodCursor(svg,{
     left,step,top,bottom:height-bottom,periodCount:shown.length,
-    labelAt:index=>displayPeriod(shown[index]),
+    points:cursorPoints,bars:compactBars,seriesColor:index=>fills[index],describe,
+    labelAt:index=>periodLabels[index],
     rowsAt:index=>series.map(entry=>({label:entry.label,value:fmtNumber(entry.values[start+index],entry.metric),
       color:seriesColor(entry.organization)}))
   });
@@ -4857,24 +4955,6 @@ function ruPlural(number,one,few,many){
   if(last===1)return one;
   if(last>=2&&last<=4)return few;
   return many;
-}
-function reportNoticeCount(report){
-  return new Set([...(report.warnings||[]),...(report.issues||[]).map(issue=>issue.reason)].filter(Boolean)).size;
-}
-function calendarReportStatus(reports,period,organizations){
-  const matching=reports.filter(r=>r.start===period.start&&r.end===period.end);
-  const overlapping=reports.filter(r=>r.start<=period.end&&r.end>=period.start);
-  if(!matching.length)return {kind:overlapping.length?'overlap':'missing',matching:overlapping,
-    label:overlapping.length?'Пересечение':'Нет отчёта'};
-  if(matching.length>1)return {kind:'overlap',matching,label:'Повторный период'};
-  const report=matching[0];
-  const present=new Set(report.organizations||report.rows?.map(x=>x.organization)||[]);
-  const missing=organizations.filter(org=>!present.has(org));
-  const notices=reportNoticeCount(report);
-  const suffix=notices?' · '+notices+' '+ruPlural(notices,'замечание','замечания','замечаний'):'';
-  if(missing.length)return {kind:'partial',matching,label:'Неполный'+suffix,missing};
-  if(notices)return {kind:'warn',matching,label:notices+' '+ruPlural(notices,'замечание','замечания','замечаний')};
-  return {kind:'complete',matching,label:'Загружен'};
 }
 // Monthly calendar: display helpers only; analytics and stored report shapes are unchanged.
 let calendarYear=null,calendarSelectedMonth=null;
@@ -5101,6 +5181,7 @@ function renderWorkList() {
 function resetGroup() {
   extendedState.workPage=0;state.editingGroup=null;state.selectedWorks.clear();$('groupName').value='';$('workSearch').value='';renderWorkList();
 }
+// browser-only begin group-save
 async function saveGroup() {
   const name=$('groupName').value.trim(),works=[...state.selectedWorks];
   if(!name||!works.length)throw Error('Введите имя группы и выберите минимум одну работу.');
@@ -5109,6 +5190,7 @@ async function saveGroup() {
   if(other.some(g=>normalized(g.name)===normalized(name)))throw Error('Группа с таким названием уже существует');
   other.push(item);await saveSettings({...state.settings,groups:other});resetGroup();state.selectionInitialized=false;renderAll();notice('Группа сохранена.');
 }
+// browser-only end group-save
 
 function remapCategorySelection(previousGroups) {
   const works=new Set();
@@ -5118,6 +5200,7 @@ function remapCategorySelection(previousGroups) {
   });
   state.selectedCategories=new Set([...works].map(categoryOf));
 }
+// browser-only begin group-move
 async function moveWork(work,targetId) {
   const old=state.settings.groups;
   if(targetId&&!old.some(g=>g.id===targetId))throw Error('Группа назначения не найдена');
@@ -5130,6 +5213,7 @@ async function moveWork(work,targetId) {
   resetGroup();renderAll();
   notice(targetId?'Работа перенесена в выбранную группу.':'Работа исключена из группы. Исходные отчёты сохранены.');
 }
+// browser-only end group-move
 function renderGroups() {
   renderGroupAudit();
   $('catalogStatus').textContent='В общем списке '+distinctWorks().length+' уникальных названий из отчётов и справочника.';
@@ -5188,6 +5272,7 @@ function organizationDraftChanged(){
   $('saveOrganizations').disabled=!changed;
   $('organizationSaveStatus').textContent=changed?'Есть несохранённые изменения':'';
 }
+// browser-only begin organization-edit
 async function saveOrganizations() {
   const names=[...$('organizationFields').querySelectorAll('input')].map(x=>x.value.trim());
   if(names.some(x=>!x)||new Set(names.map(normalized)).size!==4)throw Error('Нужны четыре непустых, разных названия подразделений.');
@@ -5202,6 +5287,7 @@ async function saveOrganizations() {
   state.selectedOrganizations=new Set(old.filter(x=>state.selectedOrganizations.has(x)).map(x=>names[old.indexOf(x)]));
   renderAll();$('organizationSaveStatus').textContent='Названия сохранены';notice('Названия подразделений сохранены.');
 }
+// browser-only end organization-edit
 function downloadJson(name,obj) {
   const blob=new Blob([JSON.stringify(obj,null,2)],{type:'application/json;charset=utf-8'}),url=URL.createObjectURL(blob);
   const link=elem('a');link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -5221,6 +5307,7 @@ function checkedGroups(groups) {
     return {id:typeof g.id==='string'?g.id:uuid(),name:g.name.trim(),works};
   });
 }
+// browser-only begin json-import
 async function importGroupFile(file) {
   const data=await readJsonFile(file,64);if(!data)return;
   if(data.format!=='work-groups' || data.version!==1)throw Error('Неизвестный формат настроек групп');
@@ -5239,6 +5326,7 @@ async function importBackupFile(file) {
   await storeAllData(data.reports,nextSettings);
   state.orgSelectionInitialized=false;state.selectionInitialized=false;resetGroup();renderAll();notice('Резервная копия восстановлена.');
 }
+// browser-only end json-import
 // One calculation path for both change-analysis views; no stored-data mutations.
 function changeMeasure(base,current,minimum,percentThreshold) {
   if(base===null||current===null)return {base,current,delta:null,percent:null,negative:false,smallBase:false,notable:false,significant:false};
@@ -5828,12 +5916,9 @@ function renderStorageModeInfo(){
     target.textContent='Настольная версия: отчёты и настройки сохраняются в папке «Документы / Анализ работ» на диске, а не в IndexedDB. Нужны резервные копии.';
     return;
   }
+  if(state.browserWriteBlock){target.textContent=state.browserWriteBlock;return;}
   if(state.db){target.textContent='Хранилище: IndexedDB этого браузера. Данные не синхронизируются с другими устройствами. Регулярно скачивайте резервную копию.';return;}
-  let readable=true;
-  try{localStorage.getItem(FALLBACK_KEY);}catch(err){readable=false;}
-  target.textContent=readable?
-    'Хранилище: запасной localStorage. Объём ограничен; при невозможности записи приложение покажет ошибку. Скачивайте резервные копии.':
-    'Внимание: браузерное хранилище недоступно. Не полагайтесь на сохранение отчётов; используйте резервную копию.';
+  target.textContent='Хранилище: запасной localStorage. Объём ограничен; при невозможности записи приложение покажет ошибку. Скачивайте резервные копии.';
 }
 function renderAll() {renderOrganizations();syncPeriods();renderDashboard(false);renderReports();renderReportCalendar();renderGroups();syncChangeFilters();renderQuality();renderStorageModeInfo();if($('changes').classList.contains('active'))renderChanges(false);}
 const THEME_KEY='work-reports-theme-v1';
@@ -5910,10 +5995,12 @@ function initChartTooltip() {
     const mark=event.target.closest?.('[data-chart-tooltip]');
     if(mark&&!mark.closest('svg[data-period-cursor]'))show(mark,event.clientX,event.clientY);else hide();
   });
-  document.addEventListener('focusin',event=>{
+  const showFocused=event=>{
     const mark=event.target.closest?.('[data-chart-tooltip]');
     if(mark){const bounds=mark.getBoundingClientRect();show(mark,bounds.x,bounds.y);}else hide();
-  });
+  };
+  document.addEventListener('focusin',showFocused);
+  document.addEventListener('chart-point-change',showFocused);
   document.addEventListener('scroll',hide,true);
   document.addEventListener('keydown',event=>{if(event.key==='Escape')hide();});
   document.documentElement.addEventListener('pointerleave',hide);
@@ -5938,6 +6025,7 @@ function restoreView(){
   if(!selectView(view,false))selectView('dashboard',false);
 }
 
+// browser-only begin startup
 function wire() {
   $('printSummary').addEventListener('click',()=>{
     try{buildPrintReport();$('printReport').hidden=false;window.print();}
@@ -6106,16 +6194,26 @@ async function main(){
     renderAll();restoreView();
     return;
   }
-  try {
-    state.db=('indexedDB' in window)?await openDb():null;
-    await loadData();
-  }catch(err) {
-    state.db=null;
-    await loadData();
-    notice('Браузер запретил IndexedDB. Используется запасное хранилище браузера с ограниченным объёмом. Делайте резервные копии.',true);
+  const hasIndexedDb='indexedDB' in window;
+  let db=null;
+  try{
+    db=hasIndexedDb?await openDb():null;
+    await loadData(db);
+    state.db=db;
+    state.browserWriteBlock=null;
+  }catch{
+    db?.close();
+    let unreadable=hasIndexedDb?'IndexedDB':'запасное хранилище браузера';
+    if(hasIndexedDb){
+      try{await loadData(null);}
+      catch{unreadable='запасное хранилище браузера';}
+    }
+    state.browserWriteBlock='Не удалось прочитать '+unreadable+'. Запись заблокирована. Перезагрузите страницу после восстановления доступа к хранилищу.';
+    notice(state.browserWriteBlock,true);
   }
   renderAll();restoreView();
 }
+// browser-only end startup
 window.appReady=main();
 
 </script>

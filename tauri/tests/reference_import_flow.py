@@ -159,10 +159,7 @@ def check_reference_import_flow(page, temporary, confirmations, output):
     expect(page.locator('#saveImport')).to_be_disabled()
     page.locator('#inspectFile').click()
     expect(page.locator('#importPreview')).to_contain_text('2031-01-08 — 2031-02-18', timeout=90_000)
-    for control in ('unifiedAcceptOverlap', 'unifiedAcceptQuality'):
-        field = page.locator('#'+control)
-        if field.is_visible():
-            field.check()
+    expect(page.locator('#unifiedAcceptOverlap, #unifiedAcceptQuality')).to_have_count(0)
     confirmations.cancel_then_accept(page.locator('#saveImport'),
         'Повторно проверить Excel и атомарно сохранить 6 отчётов')
     wait_for_text(page, '#unifiedImportStatus', 'Сохранено отчётов: 6', 90_000)

@@ -51,8 +51,8 @@ struct TemporarySelection<'a> {
 }
 
 impl AnalysisDatabase for TemporarySelection<'_> {
-    fn connect(&self) -> Result<AnalysisConnection<'_>, String> {
-        let connection = self.store.connect_analysis()?;
+    fn connect_with_control(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, String> {
+        let connection = self.store.connect_analysis_with(control, || self.store.connect())?;
         self.install_filters(connection)
     }
 

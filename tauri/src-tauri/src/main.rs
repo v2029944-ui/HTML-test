@@ -54,7 +54,7 @@ use native_import::{
     native_import_sheets, native_legacy_import_sheets, native_legacy_import_preview, native_legacy_import_apply,
 };
 
-use storage::{ManagementJob, ReadExcel, ReadFilter, ReportHeader, Rule};
+use storage::{ManagementJob, ReadFilter, ReportHeader, Rule};
 use std::sync::Arc;
 use tauri::{Manager, State};
 
@@ -206,42 +206,6 @@ async fn native_metric_summary(
     .await
     .map_err(|e| e.to_string())?
 }
-
-#[tauri::command]
-async fn load_data(
-    app: tauri::AppHandle,
-    workspace_token: Option<String>,
-) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            storage::shared_runtime::Access::Read,
-            |store| store.load(),
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn save_data(
-    app: tauri::AppHandle,
-    data: serde_json::Value,
-    workspace_token: Option<String>,
-) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            storage::shared_runtime::Access::Write,
-            |store| store.save(data),
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct NativeReportCursor {
@@ -615,25 +579,6 @@ async fn set_folder(
 }
 
 #[tauri::command]
-async fn set_rule(
-    app: tauri::AppHandle,
-    name: String,
-    rule: Rule,
-    workspace_token: Option<String>,
-) -> Result<Rule, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            storage::shared_runtime::Access::Local,
-            |store| store.set_rule(name, rule),
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
 async fn native_set_rule_checked(
     app: tauri::AppHandle,
     name: String,
@@ -688,45 +633,6 @@ async fn list_excel(
     })
     .await
     .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn read_excel(
-    app: tauri::AppHandle,
-    name: String,
-    workspace_token: Option<String>,
-) -> Result<ReadExcel, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            storage::shared_runtime::Access::Read,
-            |store| store.read_excel(name),
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn check_excel(
-    app: tauri::AppHandle,
-    name: String,
-    signature: String,
-    workspace_token: Option<String>,
-) -> bool {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            storage::shared_runtime::Access::Read,
-            |store| Ok(store.check_excel(name, signature)),
-        )
-    })
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .unwrap_or(false)
 }
 
 #[tauri::command]
@@ -977,8 +883,6 @@ fn main() {
             unified_catalog_preview,
             unified_catalog_apply,
             updater_configured,
-            load_data,
-            save_data,
             native_read_revision,
             native_report_page,
             native_report_calendar,
@@ -1041,11 +945,8 @@ fn main() {
             native_metric_xlsx_apply,
             get_info,
             set_folder,
-            set_rule,
             native_set_rule_checked,
             list_excel,
-            read_excel,
-            check_excel,
             open_data_folder
         ])
         .run(context)
