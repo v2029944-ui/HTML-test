@@ -343,7 +343,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let writer = tempfile::tempdir().unwrap();
         let reader = tempfile::tempdir().unwrap();
-        assert!(SavedCheckout::read(reader.path(), folder.path()).unwrap().is_none());
+        // Match Checkout::open: the verified Windows handle uses canonical paths.
+        let reader_path = directory(reader.path()).unwrap();
+        let folder_path = directory(folder.path()).unwrap();
+        assert!(SavedCheckout::read(&reader_path, &folder_path).unwrap().is_none());
         let original = Checkout::open(folder.path(), writer.path()).unwrap();
         original.storage.save(reports("verified")).unwrap();
         let generation = original.commit().unwrap();
@@ -364,7 +367,7 @@ mod tests {
         drop(rebuilt);
 
         fs::write(reader.path().join(MARKER), b"invalid test marker").unwrap();
-        assert!(matches!(SavedCheckout::read(reader.path(), folder.path()), Err(CacheIssue::MarkerInvalid)));
+        assert!(matches!(SavedCheckout::read(&reader_path, &folder_path), Err(CacheIssue::MarkerInvalid)));
         let rebuilt = Checkout::open(folder.path(), reader.path()).unwrap();
         assert_eq!(fs::read_to_string(&diagnostic).unwrap(), "marker-invalid\n");
         assert_eq!(rebuilt.snapshot.generation(), generation);
