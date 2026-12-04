@@ -28,7 +28,7 @@ function build(){
     fs.writeFileSync(override,JSON.stringify({bundle:{createUpdaterArtifacts:true},plugins:{updater:{pubkey:key}}}));
     require('./prepare.cjs').prepare();
     const cli=path.join(path.dirname(require.resolve('@tauri-apps/cli')),'tauri.js');
-    for(const args of [['icon','assets/icon.svg','--output','src-tauri/icons'],['build','--config',override]]){
+    for(const args of [['icon','assets/icon.svg','--output','src-tauri/icons'],['build','--config',override,'--','--locked']]){
       const result=spawnSync(process.execPath,[cli,...args],{cwd:__dirname,stdio:'inherit',env:{...process.env,ANALIZ_UPDATER_PUBLIC_KEY:key}});
       if(result.error)throw result.error;
       if(result.status!==0)throw Error('Сборка Tauri завершилась с ошибкой.');

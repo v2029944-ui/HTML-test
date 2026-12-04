@@ -6,9 +6,11 @@ const filename=path.join(__dirname,'../app-status.js');
 const statusSource=()=>fs.existsSync(filename)?fs.readFileSync(filename,'utf8'):'';
 function deferred(){let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};}
 function setup({mounts=true,version=deferred(),operations=null,observerThrows=false}={}){
- const ids={},listeners={},events=[],pending=[],observers=[];
+ const ids={},listeners={},events=[],pending=[],observers=[],warnings=[];
  function node(tag='div'){
+  const classes=new Set();
   return {tagName:tag.toUpperCase(),children:[],attributes:{},dataset:{},hidden:false,textContent:'',className:'',
+   classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);},contains:name=>classes.has(name)},
    append(...children){this.children.push(...children);for(const child of children)if(child.id)ids[child.id]=child;},
    getAttribute(k){return this.attributes[k]??null;},setAttribute(k,v){this.attributes[k]=String(v);},removeAttribute(k){delete this.attributes[k];}};
  }
@@ -23,10 +25,10 @@ function setup({mounts=true,version=deferred(),operations=null,observerThrows=fa
  const timers=new Map();let nextTimer=0;
  const runTimers=()=>{for(const [id,fn] of timers){timers.delete(id);fn();}};
  class MutationObserver{constructor(callback){this.callback=callback;}observe(){if(!observers.includes(this.callback))observers.push(this.callback);}}
- const context={window,document,CustomEvent,MutationObserver,setInterval(){},clearInterval(){},setTimeout(fn){timers.set(++nextTimer,fn);return nextTimer;},clearTimeout(id){timers.delete(id);}};
+ const context={window,document,console:{warn:(...args)=>warnings.push(args)},CustomEvent,MutationObserver,setInterval(){},clearInterval(){},setTimeout(fn){timers.set(++nextTimer,fn);return nextTimer;},clearTimeout(id){timers.delete(id);}};
  function loadBridge(){vm.runInNewContext(bridge,context);}
  function loadStatus(){vm.runInNewContext(statusSource(),context);}
- return{runTimers,notifyDom:()=>observers.forEach(callback=>callback()),window,document,ids,main,headerActions,events,pending,version,loadBridge,loadStatus};
+ return{runTimers,notifyDom:()=>observers.forEach(callback=>callback()),window,document,ids,main,headerActions,events,pending,version,warnings,loadBridge,loadStatus};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 test('installed version comes from runtime independently of available updater version',async()=>{
@@ -44,7 +46,7 @@ test('bridge activity remains visible until concurrent reads and writes settle, 
  const ui=setup();ui.loadBridge();ui.loadStatus();ui.version.resolve('1.6.2');
  assert.equal(ui.ids.appActivity.hidden,true);
  const read=ui.window.desktopAPI.nativeReportPage(1,{});
- const save=ui.window.desktopAPI.save({});
+ const save=ui.window.desktopAPI.nativeSetRuleChecked('Отчёт.xlsx',{type:'day',start:'2025-01-01'},7,'C:/Reports','test-signature');
  assert.equal(ui.ids.appActivity.hidden,false);
  assert.equal(ui.main.attributes['aria-busy'],'true');
  assert.match(ui.ids.appActivityText.textContent,/Сохран|Загруз/i);
@@ -71,9 +73,23 @@ test('observer exceptions never replace original IPC errors or corrupt operation
  assert.equal(ui.pending.length,1);assert.equal(ui.window.tauriOperations.reads,1);
  const rejected=assert.rejects(read,/original database error/);ui.pending[0].reject(Error('original database error'));await rejected;
  assert.equal(ui.window.tauriOperations.reads,0);assert.equal(ui.events.length,2);
+ assert.equal(ui.warnings.length,1);
+ assert.equal(ui.warnings[0][1].code,'operation-notification-failed');
+ assert.equal(ui.warnings[0][1].command,'native_read_revision');
+ assert.doesNotMatch(JSON.stringify(ui.warnings),/observer failed|original database error/);
  ui.window.tauriOperations.updating=true;
  await assert.rejects(ui.window.desktopAPI.nativeRevision(),/обновления/);
  assert.equal(ui.events.length,2);assert.equal(ui.pending.length,1);
+});
+test('notices distinguish incomplete results, missing data and errors',()=>{
+ const ui=setup(),flash=ui.ids.flash=ui.document.createElement('div');
+ ui.loadStatus();
+ for(const [severity,expected] of [['warning',['warning']],[true,['error']],['info',['info']],['error',['error']],['success',[]],[false,[]]]){
+  ui.window.showDesktopNotice('Сообщение',severity);
+  assert.deepEqual(['warning','error','info'].filter(name=>flash.classList.contains(name)),expected);
+  assert.equal(flash.children[0].textContent,'Сообщение');
+  assert.equal(flash.hidden,false);
+ }
 });
 test('classic shell receives accessible version and activity mounts without HTML injection',async()=>{
  const ui=setup({mounts:false});ui.loadStatus();ui.version.resolve('1.6.2');await flush();

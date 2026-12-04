@@ -2,7 +2,7 @@
 (function(){
 'use strict';
 let initialized=false;
-function init(){
+function init(showConfirmation){
  if(initialized)return;initialized=true;
  const U=window.unifiedUI,{api,$,el}=U,LIMIT=50;
  const {workLabel:displayWork}=window.analysisSummary;
@@ -13,7 +13,7 @@ function init(){
  const valid=r=>Number.isSafeInteger(r)&&r===revision&&r===U.revision;
  async function confirmAction(expected,message,prompt){const generation=U.generation,token=window.sharedWorkspace?.state?.workspace_token;
   const accepted=prompt&&$('groupExchange')?await groupMessage(prompt):await window.confirm(message);if(!valid(expected)||generation!==U.generation||token!==window.sharedWorkspace?.state?.workspace_token)throw Error('База изменилась. Повторите действие.');return accepted===true;}
- function groupMessage({title,description,filename,primary,danger=false,result=false,recovery}){
+ async function groupMessage({title,description,filename,primary,danger=false,result=false,recovery}){
   const dialog=el('dialog',null,'group-message'),heading=el('h2',title),actions=el('div',null,'actions');
   dialog.dataset.kind=result?'result':filename?'file':'confirm';
   heading.id='groupMessageHeading';dialog.setAttribute('aria-labelledby',heading.id);dialog.append(heading);
@@ -32,18 +32,10 @@ function init(){
   dialog.append(actions);
   const cancel=el('button','Отмена','button secondary'),accept=el('button',primary,'button '+(danger?'danger-button':'primary'));
   cancel.type=accept.type='button';if(!result)actions.append(cancel);actions.append(accept);
-  const opener=document.activeElement;
-  return new Promise((resolve,reject)=>{
-   let accepted=false;
-   cancel.addEventListener('click',()=>dialog.close());
-   accept.addEventListener('click',()=>{
-    if(recoveryChoice)recovery.enabled=recoveryChoice.checked;
-    accepted=true;dialog.close();
-   });
-   dialog.addEventListener('close',()=>{dialog.remove();if(opener?.isConnected&&!opener.disabled)opener.focus({preventScroll:true});resolve(accepted);},{once:true});
-   $('refNative').append(dialog);
-   try{dialog.showModal();(result?accept:cancel).focus();}catch(error){dialog.remove();reject(error);}
-  });
+  const accepted=await showConfirmation({dialog,host:$('refNative'),initialFocus:result?accept:cancel,
+   choices:result?[[accept,true]]:[[cancel,false],[accept,true]],dismissed:false,opener:document.activeElement});
+  if(accepted&&recoveryChoice)recovery.enabled=recoveryChoice.checked;
+  return accepted;
  }
  function requestGroupName(anchor,group,create=false){
   const dialog=el('dialog'),form=el('form'),heading=el('h2',create?'Создать подгруппу в «'+group.name+'»':'Переименовать группу');
@@ -484,24 +476,18 @@ function init(){
   const dialog=el('dialog'),heading=el('h2','Удалить группу «'+group.name+'»?');
   dialog.id='groupTreeDeletion';heading.id='groupTreeDeletionTitle';dialog.setAttribute('aria-labelledby',heading.id);
   const actions=el('div',null,'actions');
-  const choices=[
+  const buttons=[
    ['Отмена',null,'button secondary'],
    ['Перенести подгруппы на уровень выше',false,'button secondary'],
    ['Удалить группу и подгруппы',true,'button danger-button']
   ];
   const host=anchor.closest('dialog[open]')||anchor.closest('#refNative')||document.body;
-  return new Promise((resolve,reject)=>{
-   let answer=null;
-   for(const [label,choice,style] of choices){
-    const action=el('button',label,style);action.type='button';
-    action.addEventListener('click',()=>{answer=choice;dialog.close();});actions.append(action);
-   }
-   dialog.append(heading,el('p','Непосредственных подгрупп: '+group.children+'. Исходные работы и отчёты сохранятся.'),actions);
-   dialog.addEventListener('cancel',event=>{event.preventDefault();dialog.close();});
-   dialog.addEventListener('close',()=>{dialog.remove();resolve(answer);},{once:true});
-   host.append(dialog);
-   try{dialog.showModal();actions.children[0].focus();}catch(error){dialog.remove();reject(error);}
+  const choices=buttons.map(([label,choice,style])=>{
+   const action=el('button',label,style);action.type='button';actions.append(action);
+   return [action,choice];
   });
+  dialog.append(heading,el('p','Непосредственных подгрупп: '+group.children+'. Исходные работы и отчёты сохранятся.'),actions);
+  return showConfirmation({dialog,host,initialFocus:choices[0][0],choices,dismissed:null});
  }
  function renderGroupRow(root,group,expected,hierarchy,depth=0){
   const details=el('details',null,'group-details'),summary=el('summary');
@@ -862,16 +848,7 @@ function init(){
   cancel.type='button';remove.type='button';cancel.autofocus=true;
   actions.append(cancel,remove);dialog.append(header,location,details,actions);
   const host=clearReports.closest('dialog[open]')||clearReports.closest('#refNative')||document.body;
-  return new Promise((resolve,reject)=>{
-   let accepted=false;
-   close.addEventListener('click',()=>dialog.close());
-   cancel.addEventListener('click',()=>dialog.close());
-   remove.addEventListener('click',()=>{accepted=true;dialog.close();});
-   dialog.addEventListener('cancel',event=>{event.preventDefault();dialog.close();});
-   dialog.addEventListener('close',()=>{dialog.remove();resolve(accepted);},{once:true});
-   host.append(dialog);
-   try{dialog.showModal();cancel.focus();}catch(error){dialog.remove();reject(error);}
-  });
+  return showConfirmation({dialog,host,initialFocus:cancel,choices:[[close,false],[cancel,false],[remove,true]],dismissed:false});
  }
  bind('clearReports',async()=>{
   if(busy||!valid(revision))return;

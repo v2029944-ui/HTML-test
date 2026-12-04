@@ -17,7 +17,7 @@ function mount(options={}){
   let listing=options.listing===undefined?{folder:null,revision:12,files:[],rules:{}}:options.listing;
   const calls=[],confirmations=[];let onChanged=null;let unsubscribed=false;
   const api={
-    list:async()=>{calls.push('list');if(options.failList)throw Error('disk unavailable');return listing;},
+    list:async()=>{calls.push('list');if(options.failList)throw Error('disk unavailable');await options.waitForList?.();return listing;},
     nativeSetRuleChecked:async(name,rule,revision,folder,signature)=>{
       calls.push({kind:'rule',name,rule,revision,folder,signature});
       if(options.failRule)throw Error('Stale storage revision; refresh the selection.');
@@ -289,4 +289,21 @@ test('rescanning a file preserves its page chooser while refreshing row metadata
  files.pop();await x.window.unifiedReports.refreshFolder();
  assert.equal(rows.scrollWindow.index,1);
  assert.equal(rows.scrollWindow.total,100);
+});
+
+test('a page choice takes effect while the same Excel folder is being scanned',async()=>{
+ const files=Array.from({length:101},(_,i)=>({name:i+'.xlsx',size:1024,nativeSignature:'sig',tooLarge:false}));
+ let waiting;
+ const x=mount({listing:{folder:'C:/reports',revision:1,files,rules:{}},waitForList:()=>waiting?.promise});
+ await x.window.nativeFolderReady;
+ waiting=deferredConsent();
+ const refresh=x.window.unifiedReports.refreshFolder(),rows=x.nodes.sourceFolderRows;
+ assert.equal(x.nodes.sourceFolderRefresh.disabled,true);
+ try{
+  await rows.scrollWindow.go(1);
+  assert.equal(rows.scrollWindow.index,1);
+  assert.equal(rows.children[0].children[0].textContent,'50.xlsx');
+ }finally{waiting.resolve();await refresh;}
+ assert.equal(rows.scrollWindow.index,1);
+ assert.equal(rows.children.length,50);
 });

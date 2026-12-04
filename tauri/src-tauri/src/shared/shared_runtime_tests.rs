@@ -828,7 +828,11 @@ fn selected_share_offline_at_restart_never_falls_back_to_personal_and_reconnects
     let parent = tempfile::tempdir().unwrap();
     let folder = parent.path().join("team");
     fs::create_dir(&folder).unwrap();
-    connect(&a, &folder);
+    let shared = connect(&a, &folder);
+    a.execute(Some(&shared.workspace_token), Access::Write, |store| {
+        store.save(data("shared"))
+    })
+    .unwrap();
     drop(a);
     let away = parent.path().join("away");
     fs::rename(&folder, &away).unwrap();
@@ -836,17 +840,19 @@ fn selected_share_offline_at_restart_never_falls_back_to_personal_and_reconnects
     let status = restarted.status().unwrap();
     assert_eq!(status.mode, "shared");
     assert!(!status.available);
+    assert!(status.error.as_ref().is_some_and(|error| !error.is_empty()));
     assert!(restarted
-        .execute(Some(&status.workspace_token), Access::Read, |store| store
-            .load())
+        .execute(Some(&status.workspace_token), Access::CachedRead, |store| store.load())
+        .is_err());
+    assert!(restarted
+        .execute(Some(&status.workspace_token), Access::Write, |_| -> Result<(), String> {
+            panic!("a retained checkout must not accept writes while the share is unavailable")
+        })
         .is_err());
     fs::rename(&away, &folder).unwrap();
     let recovered = restarted.sync().unwrap();
     assert!(recovered.available);
-    assert!(read(&restarted, &recovered.workspace_token)["reports"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert_eq!(read(&restarted, &recovered.workspace_token), data("shared"));
     let personal = restarted.disconnect(Some(&recovered.workspace_token)).unwrap();
     assert_eq!(
         read(&restarted, &personal.workspace_token)["reports"][0]["id"],

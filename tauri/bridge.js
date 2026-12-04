@@ -1,14 +1,21 @@
 (function(){
   'use strict';
-  /** @import { IpcReadCommands } from './ipc-contract' */
-  const tauri=window.__TAURI__;
-  if(!tauri?.core?.invoke || !tauri?.dialog?.open) {
+  /** @import { IpcCommands, FolderImportRequest, UnifiedReportDeletion, WideOptions, LegacyOptions, NativeWideConfirmation, ImportProgress, ReferenceChangesRequest } from './ipc-contract' */
+  const host=window.__TAURI__;
+  if(!host?.core?.invoke || !host?.dialog?.open) {
     throw Error('Tauri API не инициализирован. Откройте приложение через Tauri, а не как файл HTML.');
   }
+  const tauri=host;
   const invoke=(command,args)=>window.sharedWorkspace
     ?window.sharedWorkspace.invoke(command,args||{}):tauri.core.invoke(command,args||{});
   const operations=window.tauriOperations={saves:0,reads:0,updating:false};
   const activeCommands=new Set();
+  const warningCodes=new Set();
+  function warnIpc(code,command){
+    if(warningCodes.has(code))return;
+    warningCodes.add(code);
+    console.warn('Сбой вспомогательного IPC Tauri.',{code,command});
+  }
   function reportOperation(command){
     // Activity observers must never interrupt IPC or hide its original error.
     try{
@@ -16,7 +23,7 @@
         window.dispatchEvent(new CustomEvent('tauri-operation-change',{
           detail:{reads:operations.reads,saves:operations.saves,command,activeCommands:[...activeCommands].map(operation=>operation.command)}
         }));
-    }catch{}
+    }catch{warnIpc('operation-notification-failed',command);}
   }
   async function tracked(command,args,kind){
     if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
@@ -27,13 +34,14 @@
     try{return await invoke(command,args);}finally{activeCommands.delete(operation);operations[kind]--;reportOperation(command);}
   }
   /**
-   * @template {keyof IpcReadCommands} Command
+   * @template {keyof IpcCommands} Command
    * @param {Command} command
-   * @param {IpcReadCommands[NoInfer<Command>]['args']} args
-   * @returns {Promise<IpcReadCommands[Command]['result']>}
+   * @param {IpcCommands[NoInfer<Command>]['args']} args
+   * @param {'reads' | 'saves' | null} [kind]
+   * @returns {Promise<IpcCommands[Command]['result']>}
    */
-  function checkedRead(command,args){
-    return tracked(command,args,'reads');
+  function checkedCall(command,args,kind='reads'){
+    return /** @type {Promise<IpcCommands[Command]['result']>} */ (kind===null?invoke(command,args):tracked(command,args,kind));
   }
   // Native pickers disable their owner HWND; remember the actual visible opener
   // before an async controller disables its hidden file input or button.
@@ -143,12 +151,16 @@
     }
   }
   async function referenceChangesPrint(request,onRows,signal){
+    /** @type {TauriIpcChannel<{kind:'ready',control:string}|{kind:'done'}|{kind:'rows',offset:number,rows:unknown[]}>} */
     const batches=new tauri.core.Channel();
-    let control=null,offset=0,abort;
+    /** @type {string|null} */
+    let control=null;
+    let offset=0,abort;
     // The producer allows one outstanding batch. Cancellation also interrupts SQLite preparation.
+    /** @type {Promise<void>} */
     const delivered=new Promise((resolve,reject)=>{
-      const reply=value=>tauri.event.emit(control,value).catch(reject);
-      abort=()=>{if(control)void reply(null);};
+      const reply=(name,value)=>tauri.event.emit(name,value).catch(reject);
+      abort=()=>{if(control)void reply(control,null);};
       batches.onmessage=event=>{
         try{
           if(event.kind==='ready'){control=event.control;if(signal?.aborted)abort();return;}
@@ -157,7 +169,7 @@
           if(event.kind!=='rows'||!control||event.offset!==offset||!Array.isArray(event.rows)||
              !event.rows.length||event.rows.length>128)throw Error('Нарушен порядок строк печати.');
           onRows(event.rows);
-          offset+=event.rows.length;void reply(offset);
+          offset+=event.rows.length;void reply(control,offset);
         }catch(error){abort();reject(error);}
       };
     });
@@ -170,9 +182,14 @@
   async function cancellableRead(command,args,signal){
     if(signal?.aborted)throw signal.reason;
     if(!signal)return tracked(command,args,'reads');
+    /** @type {TauriIpcChannel<string>} */
     const control=new tauri.core.Channel();
     let eventName=null;
-    const abort=()=>{if(eventName)void tauri.event.emit(eventName).catch(()=>{});};
+    const abort=async()=>{
+      if(!eventName)return;
+      try{await tauri.event.emit(eventName);}
+      catch{warnIpc('read-cancellation-failed',command);}
+    };
     control.onmessage=name=>{
       eventName=name;
       if(signal.aborted)abort();
@@ -190,37 +207,44 @@
     return cancellableRead('native_analysis_work_timelines',
       {revision,reportType,from,to,organizations,keys,grouping,selectedNames},signal);
   }
+  /**
+   * @template {'native_wide_import_apply' | 'native_legacy_import_apply'} Command
+   * @param {Command} command
+   * @param {IpcCommands[NoInfer<Command>]['args']} args
+   * @param {(progress: ImportProgress)=>void} [onProgress]
+   */
   function applyImport(command,args,onProgress){
     if(operations.updating||typeof onProgress!=='function'||typeof tauri.core.Channel!=='function')
-      return tracked(command,args,'saves');
+      return checkedCall(command,args,'saves');
     const progress=new tauri.core.Channel(onProgress);
-    return tracked(command,{...args,progress},'saves').finally(()=>{progress.onmessage=()=>{};});
+    return checkedCall(command,{...args,progress},'saves').finally(()=>{progress.onmessage=()=>{};});
   }
   window.desktopAPI=Object.freeze({
-    load:()=>invoke('load_data'),
     referenceChangesPrint,
     referenceChanges:(request,signal)=>cancellableRead('reference_changes',{request},signal),
-    referenceChangesCsv:(request,destination)=>tracked('reference_changes_csv',{request,destination},'saves'),
-    referenceSummaryCsv:(request,destination)=>tracked('reference_summary_csv',{request,destination},'saves'),
+    /** @param {ReferenceChangesRequest} request @param {string} destination */
+    referenceChangesCsv:(request,destination)=>checkedCall('reference_changes_csv',{request,destination},'saves'),
+    /** @param {ReferenceChangesRequest} request @param {string} destination */
+    referenceSummaryCsv:(request,destination)=>checkedCall('reference_summary_csv',{request,destination},'saves'),
     unifiedQualityCsv:(revision,filter,destination)=>tracked('unified_quality_csv',{revision,filter,destination},'saves'),
     unifiedGroupAuditCsv:(request,mode,search,destination)=>tracked('unified_group_audit_csv',{request,mode,search,destination},'saves'),
     nativePreviewQualityPage:(query,offset)=>tracked('native_preview_quality_page',{query,offset},'reads'),
     nativePreviewQualityCsv:(query,destination)=>tracked('native_preview_quality_csv',{query,destination},'saves'),
     unifiedPeriodOptions:(revision,reportType,grouping=null,after=null,limit=100,weekCalendarMonth=null)=>tracked('unified_period_options',{revision,reportType,grouping,after,limit,weekCalendarMonth},'reads'),
     /** @param {number} revision @param {string | null} [after] */
-    unifiedNameOptions:(revision,search='',after=null,limit=50)=>checkedRead('unified_name_options',{revision,search,after,limit}),
+    unifiedNameOptions:(revision,search='',after=null,limit=50)=>checkedCall('unified_name_options',{revision,search,after,limit}),
     /** @param {number} revision @param {string[]} selectedKeys */
-    unifiedSelectedNameOptions:(revision,selectedKeys)=>checkedRead('unified_name_options',{revision,search:'',after:null,limit:50,selectedKeys}),
+    unifiedSelectedNameOptions:(revision,selectedKeys)=>checkedCall('unified_name_options',{revision,search:'',after:null,limit:50,selectedKeys}),
     /** @param {number} revision @param {string} search @param {number} pageIndex @param {string | null} [parentKey] */
-    unifiedWorkPickerAtPage:(revision,search,pageIndex,parentKey=null)=>checkedRead('unified_name_options',{revision,search,pageIndex,parentKey,limit:50,workPicker:true}),
+    unifiedWorkPickerAtPage:(revision,search,pageIndex,parentKey=null)=>checkedCall('unified_name_options',{revision,search,pageIndex,parentKey,limit:50,workPicker:true}),
     /** @param {number} revision @param {string} parentKey @param {number} pageIndex @param {string[]} [excludedGroupKeys] */
-    unifiedGroupChildrenAtPage:(revision,parentKey,pageIndex,excludedGroupKeys)=>checkedRead('unified_name_options',{
+    unifiedGroupChildrenAtPage:(revision,parentKey,pageIndex,excludedGroupKeys)=>checkedCall('unified_name_options',{
       revision,search:'',limit:50,pageIndex,parentKey,...(excludedGroupKeys?.length?{excludedGroupKeys}:{})
     }),
     /** @param {number} revision @param {string[]} [excludedGroupKeys] */
     unifiedNameOptionsAtPage:(revision,search='',pageIndex=0,limit=50,allSeries=false,excludedGroupKeys)=>{
       const args={revision,search,after:null,limit,pageIndex,...(excludedGroupKeys?.length?{excludedGroupKeys}:{})};
-      return allSeries?checkedRead('unified_name_options',{...args,allSeries:true}):checkedRead('unified_name_options',args);
+      return allSeries?checkedCall('unified_name_options',{...args,allSeries:true}):checkedCall('unified_name_options',args);
     },
     unifiedChangesPage:(request,options,after=null,signal)=>cancellableRead('unified_changes_page',{request,options,after},signal),
     unifiedChangesPageAtPage:(request,options,pageIndex=0,signal)=>cancellableRead('unified_changes_page',{request,options,after:null,pageIndex},signal),
@@ -228,8 +252,8 @@
     unifiedChangesCsv:(request,options,destination)=>tracked('unified_changes_csv',{request,options,destination},'saves'),
     referenceTrendCsv:(request,options,destination)=>tracked('reference_trend_csv',{request,options,destination},'saves'),
     referenceDetailCsv:(payload,destination)=>tracked('reference_detail_csv',{payload,destination},'saves'),
-    unifiedPatternPage:(request,mode,windowSize,options,after=null)=>tracked('unified_pattern_page',{request,mode,windowSize,options,after},'reads'),
-    unifiedPatternPageAtPage:(request,mode,windowSize,options,pageIndex=0)=>tracked('unified_pattern_page',{request,mode,windowSize,options,after:null,pageIndex},'reads'),
+    unifiedPatternPage:(request,mode,windowSize,options,after=null,signal)=>cancellableRead('unified_pattern_page',{request,mode,windowSize,options,after},signal),
+    unifiedPatternPageAtPage:(request,mode,windowSize,options,pageIndex=0,signal)=>cancellableRead('unified_pattern_page',{request,mode,windowSize,options,after:null,pageIndex},signal),
     unifiedComparisonPage:(request,before,organization=null,after=null,limit=50)=>tracked('unified_comparison_page',{request,before,organization,after,limit},'reads'),
     unifiedOrganizationWorkWindow:(request,pageIndex=0,limit=50,selectedKeys=null,signal)=>cancellableRead(
       'unified_organization_work_window',{request,pageIndex,limit,...(selectedKeys?{selectedKeys}:{})},signal),
@@ -238,22 +262,31 @@
     unifiedGroupAuditAssign:(request,mode,search,excluded,expectedCount,group)=>tracked('unified_group_audit_assign',{request,mode,search,excluded,expectedCount,group},'saves'),
     unifiedManagementPage:(revision,kind,query='',group=null,offset=0,limit=50)=>tracked('unified_management_page',{revision,kind,query,group,offset,limit},'reads'),
     unifiedGroupMemberNames:(revision,group)=>tracked('unified_group_member_names',{revision,group},'reads'),
-    unifiedGroupSave:(revision,handle,id,name,works)=>tracked('unified_group_save',{revision,handle,id,name,works},'saves'),
-    unifiedGroupTreeEdit:(revision,action)=>tracked('unified_group_tree_edit',{revision,action},'saves'),
-    unifiedWorksAssign:(revision,works,group)=>tracked('unified_works_assign',{revision,works,group},'saves'),
-    unifiedWorkAssign:(revision,work,group)=>tracked('unified_work_assign',{revision,work,group},'saves'),
+    /** @param {number} revision @param {string|null} handle @param {string} id @param {string} name @param {string[]} works */
+    unifiedGroupSave:(revision,handle,id,name,works)=>checkedCall('unified_group_save',{revision,handle,id,name,works},'saves'),
+    /** @param {number} revision @param {import('./ipc-contract').GroupTreeAction} action */
+    unifiedGroupTreeEdit:(revision,action)=>checkedCall('unified_group_tree_edit',{revision,action},'saves'),
+    /** @param {number} revision @param {string[]} works @param {string|null} group */
+    unifiedWorksAssign:(revision,works,group)=>checkedCall('unified_works_assign',{revision,works,group},'saves'),
+    /** @param {number} revision @param {string} work @param {string|null} group */
+    unifiedWorkAssign:(revision,work,group)=>checkedCall('unified_work_assign',{revision,work,group},'saves'),
     unifiedGroupsPreview:(revision,source)=>tracked('unified_groups_preview',{revision,source},'reads'),
     unifiedGroupsImport:(revision,source,hash,confirmed,createRecovery)=>tracked('unified_groups_import',{
       revision,source,hash,confirmed,...(createRecovery===false?{createRecovery}:{}),
     },'saves'),
-    unifiedGroupsDelete:(revision,handles,confirmedCount,backup)=>tracked('unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:true},'saves'),
-    unifiedGroupsExport:(revision,destination)=>tracked('unified_groups_export',{revision,destination},'saves'),
+    /** @param {number} revision @param {string[]|null} handles @param {number} confirmedCount @param {string|null} backup */
+    unifiedGroupsDelete:(revision,handles,confirmedCount,backup)=>checkedCall('unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:true},'saves'),
+    /** @param {number} revision @param {string} destination */
+    unifiedGroupsExport:(revision,destination)=>checkedCall('unified_groups_export',{revision,destination},'saves'),
     unifiedCatalogPreview:(revision,source)=>tracked('unified_catalog_preview',{revision,source},'reads'),
     unifiedCatalogApply:(revision,source,hash,confirmed)=>tracked('unified_catalog_apply',{revision,source,hash,confirmed},'saves'),
     unifiedRenameOrganizations:(revision,names,destination)=>tracked('unified_rename_organizations',{revision,names,destination},'saves'),
-    unifiedClearReports:revision=>tracked('unified_clear_reports',{revision},'saves'),
-    unifiedReportDeletionCount:(revision,scope)=>tracked('unified_report_deletion_count',{revision,scope},'reads'),
-    unifiedDeleteReports:(revision,scope,confirmedCount)=>tracked('unified_delete_reports',{revision,scope,confirmedCount},'saves'),
+    /** @param {number} revision */
+    unifiedClearReports:revision=>checkedCall('unified_clear_reports',{revision},'saves'),
+    /** @param {number} revision @param {UnifiedReportDeletion} scope */
+    unifiedReportDeletionCount:(revision,scope)=>checkedCall('unified_report_deletion_count',{revision,scope}),
+    /** @param {number} revision @param {UnifiedReportDeletion} scope @param {number} confirmedCount */
+    unifiedDeleteReports:(revision,scope,confirmedCount)=>checkedCall('unified_delete_reports',{revision,scope,confirmedCount},'saves'),
     managementReportPage:(revision,filter,after=null,limit=50)=>tracked('unified_report_page',{revision,filter,after,limit},'reads'),
     managementReportWindow:(revision,filter,pageIndex=0,limit=50)=>tracked('unified_report_window',{revision,filter,pageIndex,limit},'reads'),
     managementReportSummary:(revision,filter)=>tracked('unified_report_summary',{revision,filter},'reads'),
@@ -291,12 +324,13 @@
       'native_catalog_page',{revision,afterHandle,limit},'reads'),
     nativeReportQualityPage:(revision,id,scope,offset=0,limit=50)=>tracked(
       'native_report_quality_page',{revision,id,scope,offset,limit},'reads'),
-    nativeDeleteReport:(revision,id)=>tracked(
+    /** @param {number} revision @param {string} id */
+    nativeDeleteReport:(revision,id)=>checkedCall(
       'native_delete_report',{revision,id},'saves'),
     nativeSettingsEdit:(revision,action)=>tracked(
       'native_settings_edit',{revision,action},'saves'),
-    /** @param {IpcReadCommands['native_analysis_index_page']['args']['after']} after */
-    nativeAnalysisIndexPage:(revision,reportType,after=null,limit=20)=>checkedRead(
+    /** @param {IpcCommands['native_analysis_index_page']['args']['after']} after */
+    nativeAnalysisIndexPage:(revision,reportType,after=null,limit=20)=>checkedCall(
       'native_analysis_index_page',{revision,reportType,after,limit}),
     nativeAnalysisNameOptions:(revision,search='',limit=50)=>tracked(
       'native_analysis_name_options',{revision,search,limit},'reads'),
@@ -337,19 +371,25 @@
       if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
       return nativePicker('open',{multiple:false,directory:false,title:'Выберите XLSX для нативного импорта',filters:[{name:'Excel XLSX',extensions:['xlsx']}]});
     },
-    nativeFolderImportSession:enabled=>enabled?tracked('native_folder_import_session',{enabled},'saves'):invoke('native_folder_import_session',{enabled}),
-    nativeFolderImportPreview:request=>tracked('native_folder_import_preview',{request},'reads'),
-    nativeFolderImportApply:(request,reviewToken)=>tracked('native_folder_import_apply',{request,reviewToken},'saves'),
-    nativeWideImportPreview:(source,options)=>tracked('native_wide_import_preview',{source,options},'reads'),
+    /** @param {boolean} enabled */
+    nativeFolderImportSession:enabled=>checkedCall('native_folder_import_session',{enabled},enabled?'saves':null),
+    /** @param {FolderImportRequest} request */
+    nativeFolderImportPreview:request=>checkedCall('native_folder_import_preview',{request}),
+    /** @param {FolderImportRequest} request @param {string} reviewToken */
+    nativeFolderImportApply:(request,reviewToken)=>checkedCall('native_folder_import_apply',{request,reviewToken},'saves'),
+    /** @param {string} source @param {WideOptions} options */
+    nativeWideImportPreview:(source,options)=>checkedCall('native_wide_import_preview',{source,options}),
+    /** @param {string} source @param {WideOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] */
     nativeWideImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
       'native_wide_import_apply',{source,options,reviewToken,confirmation},onProgress),
     nativeLegacyImportSheets:source=>tracked(
       'native_legacy_import_sheets',{source},'reads'),
     nativeImportFolderContext:source=>tracked('native_import_folder_context',{source},'reads'),
-    /** @param {IpcReadCommands['native_import_sheets']['args']['rule']} rule */
-    nativeImportSheets:(source,rule=null)=>checkedRead('native_import_sheets',{source,...(rule?{rule}:{})}),
-    nativeLegacyImportPreview:(source,options)=>tracked(
-      'native_legacy_import_preview',{source,options},'reads'),
+    /** @param {IpcCommands['native_import_sheets']['args']['rule']} rule */
+    nativeImportSheets:(source,rule=null)=>checkedCall('native_import_sheets',{source,...(rule?{rule}:{})}),
+    /** @param {string} source @param {LegacyOptions} options */
+    nativeLegacyImportPreview:(source,options)=>checkedCall('native_legacy_import_preview',{source,options}),
+    /** @param {string} source @param {LegacyOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] */
     nativeLegacyImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
       'native_legacy_import_apply',{source,options,reviewToken,confirmation},onProgress),
     chooseSqliteBackupPath:async defaultPath=>{
@@ -357,10 +397,11 @@
       if(typeof tauri.dialog.save!=='function')throw Error('Диалог резервного копирования недоступен.');
       return nativePicker('save',{title:'Сохранить резервную копию SQLite',defaultPath,filters:[{name:'База SQLite',extensions:['sqlite3']}]});
     },
-    nativeBackupSqlite:destination=>tracked('native_backup_sqlite',{destination},'saves'),
+    /** @param {string} destination */
+    nativeBackupSqlite:destination=>checkedCall('native_backup_sqlite',{destination},'saves'),
     nativeScheduledBackup:enabled=>tracked('native_scheduled_backup',{enabled},'saves'),
     nativeOpenBackupFolder:destination=>tracked('native_open_backup_folder',{destination},'reads'),
-    nativeRestorePending:()=>tracked('native_restore_pending',{},'reads'),
+    nativeRestorePending:()=>checkedCall('native_restore_pending',{}),
     chooseRestoreBackupPath:async()=>{
       if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
       return nativePicker('open',{multiple:false,directory:false,title:'Проверить резервную копию SQLite',filters:[{name:'База SQLite',extensions:['sqlite3']}]});
@@ -369,13 +410,16 @@
       if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
       return nativePicker('save',{title:'Создать отдельную восстановленную копию',defaultPath,filters:[{name:'База SQLite',extensions:['sqlite3']}]});
     },
-    nativeRestorePreview:source=>tracked('native_restore_preview',{source},'reads'),
-    nativeRestoreCopy:(source,verification,destination)=>tracked(
+    /** @param {string} source */
+    nativeRestorePreview:source=>checkedCall('native_restore_preview',{source}),
+    /** @param {string} source @param {string} verification @param {string} destination */
+    nativeRestoreCopy:(source,verification,destination)=>checkedCall(
       'native_restore_copy',{source,verification,destination},'saves'),
-    nativeRestoreSchedule:(source,verification,revision)=>tracked(
+    /** @param {string} source @param {string} verification @param {number | null} [revision] */
+    nativeRestoreSchedule:(source,verification,revision)=>checkedCall(
       'native_restore_schedule',revision===undefined?{source,verification}:{source,verification,revision},'saves'),
     nativeRestoreLaunchInfo:()=>tracked('native_restore_launch_info',{},'reads'),
-    nativeRestoreCancel:()=>tracked('native_restore_cancel',{},'saves'),
+    nativeRestoreCancel:()=>checkedCall('native_restore_cancel',{},'saves'),
     nativeMetricKinds:()=>tracked('native_metric_kinds',{},'reads'),
     chooseMetricJson:async()=>{
       if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
@@ -397,7 +441,6 @@
       'native_report_calendar',{revision,year},'reads'),
     nativeReportPage:(revision,filter,after=null,limit=100)=>tracked(
       'native_report_page',{revision,filter,after,limit},'reads'),
-    save:data=>tracked('save_data',{data},'saves'),
     info:()=>invoke('get_info'),
     chooseSharedFolder:()=>nativePicker('sharedFolder'),
     chooseFolder:async()=>{
@@ -405,11 +448,8 @@
       return folder?tracked('set_folder',{folder},'saves'):null;
     },
     list:()=>invoke('list_excel'),
-    setRule:(name,rule)=>tracked('set_rule',{name,rule},'saves'),
     nativeSetRuleChecked:(name,rule,revision,folder,signature)=>tracked(
       'native_set_rule_checked',{name,rule,revision,folder,signature},'saves'),
-    readExcel:name=>tracked('read_excel',{name},'reads'),
-    checkExcel:(name,signature)=>invoke('check_excel',{name,signature}),
     openDataFolder:()=>invoke('open_data_folder'),
     // The webview checks the folder while the program is open. It rescans at startup.
     onFilesChanged:handler=>{
@@ -419,6 +459,9 @@
         busy=true;
         try{
           const result=await invoke('list_excel',{background:true});
+          if(!result||typeof result!=='object'||!('folder' in result)||!('files' in result)||!Array.isArray(result.files)){
+            throw Error('Некорректный снимок папки Excel.');
+          }
           const fingerprint=JSON.stringify([
             result.folder,
             result.files.map(file=>[file.name,file.signature,file.nativeSignature])

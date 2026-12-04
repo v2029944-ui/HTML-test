@@ -211,10 +211,8 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
  justify-self:start;align-self:center;white-space:normal;overflow-wrap:anywhere;
 }
 
-/* Selected management and report sections stay identifiable in every theme. */
-#refRoot #toolsPage .tool-tabs button[aria-pressed="true"],
-#refNative #unifiedUploadNav button[aria-pressed="true"],
-#refNative .upload-sources button[aria-pressed="true"] {
+/* Selected management tabs. Import navigation and sources set their own state below. */
+#refRoot #toolsPage .tool-tabs button[aria-pressed="true"] {
  color:var(--on-accent);background:var(--accent-fill);border-color:var(--accent-fill);
  font-weight:700;box-shadow:inset 0 -3px 0 currentColor;
 }
@@ -273,7 +271,10 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
 .upload-layout-diagram {display:grid;font-size:.85em;font-weight:400}
 .upload-layout-diagram > span {display:flex}
 .upload-layout-diagram > span > span {flex:1;padding:2px;border:1px solid var(--border);text-align:center}
-#refNative .upload-sources button[aria-pressed="true"] {background:var(--surface);color:var(--text);border-color:var(--border)}
+#refNative .upload-sources button[aria-pressed="true"] {
+ background:var(--surface);color:var(--text);border-color:var(--border);
+ font-weight:700;box-shadow:inset 0 -3px 0 currentColor;
+}
 #refNative #uploadEntryCard:has(#uploadSelectedBook:not([hidden])) .import-file-button {background:var(--surface);color:var(--text);border-color:var(--field-border)}
 #refNative #uploadEntryCard:has(#uploadSelectedBook:not([hidden])) .import-file-wrap:hover .import-file-button {background:var(--hover)}
 #refNative #uploadEntryCard:has(#uploadSelectedBook[hidden]) #sourceFolderChoose:enabled {background:var(--accent-fill);color:var(--on-accent)}
@@ -363,7 +364,7 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
  border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--text);
 }
 #refNative #unifiedUploadNav button[aria-pressed="true"] {
- color:var(--text);background:transparent;border-color:var(--accent-fill);box-shadow:none;
+ color:var(--text);background:transparent;border-color:var(--accent-fill);box-shadow:none;font-weight:700;
 }
 #refNative #unifiedUploadNav button:hover {background:var(--hover);color:var(--text);text-decoration:underline;text-underline-offset:3px}
 #refNative :is(.actions,.catalog-actions,.desktop-file-actions) button:disabled {
