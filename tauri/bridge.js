@@ -1,6 +1,6 @@
 (function(){
   'use strict';
-  /** @import { IpcCommands, FolderImportRequest, UnifiedReportDeletion } from './ipc-contract' */
+  /** @import { IpcCommands, FolderImportRequest, UnifiedReportDeletion, WideOptions, LegacyOptions, NativeWideConfirmation, ImportProgress, ReferenceChangesRequest } from './ipc-contract' */
   const host=window.__TAURI__;
   if(!host?.core?.invoke || !host?.dialog?.open) {
     throw Error('Tauri API не инициализирован. Откройте приложение через Tauri, а не как файл HTML.');
@@ -207,17 +207,25 @@
     return cancellableRead('native_analysis_work_timelines',
       {revision,reportType,from,to,organizations,keys,grouping,selectedNames},signal);
   }
+  /**
+   * @template {'native_wide_import_apply' | 'native_legacy_import_apply'} Command
+   * @param {Command} command
+   * @param {IpcCommands[NoInfer<Command>]['args']} args
+   * @param {(progress: ImportProgress)=>void} [onProgress]
+   */
   function applyImport(command,args,onProgress){
     if(operations.updating||typeof onProgress!=='function'||typeof tauri.core.Channel!=='function')
-      return tracked(command,args,'saves');
+      return checkedCall(command,args,'saves');
     const progress=new tauri.core.Channel(onProgress);
-    return tracked(command,{...args,progress},'saves').finally(()=>{progress.onmessage=()=>{};});
+    return checkedCall(command,{...args,progress},'saves').finally(()=>{progress.onmessage=()=>{};});
   }
   window.desktopAPI=Object.freeze({
     referenceChangesPrint,
     referenceChanges:(request,signal)=>cancellableRead('reference_changes',{request},signal),
-    referenceChangesCsv:(request,destination)=>tracked('reference_changes_csv',{request,destination},'saves'),
-    referenceSummaryCsv:(request,destination)=>tracked('reference_summary_csv',{request,destination},'saves'),
+    /** @param {ReferenceChangesRequest} request @param {string} destination */
+    referenceChangesCsv:(request,destination)=>checkedCall('reference_changes_csv',{request,destination},'saves'),
+    /** @param {ReferenceChangesRequest} request @param {string} destination */
+    referenceSummaryCsv:(request,destination)=>checkedCall('reference_summary_csv',{request,destination},'saves'),
     unifiedQualityCsv:(revision,filter,destination)=>tracked('unified_quality_csv',{revision,filter,destination},'saves'),
     unifiedGroupAuditCsv:(request,mode,search,destination)=>tracked('unified_group_audit_csv',{request,mode,search,destination},'saves'),
     nativePreviewQualityPage:(query,offset)=>tracked('native_preview_quality_page',{query,offset},'reads'),
@@ -363,7 +371,9 @@
     nativeFolderImportPreview:request=>checkedCall('native_folder_import_preview',{request}),
     /** @param {FolderImportRequest} request @param {string} reviewToken */
     nativeFolderImportApply:(request,reviewToken)=>checkedCall('native_folder_import_apply',{request,reviewToken},'saves'),
-    nativeWideImportPreview:(source,options)=>tracked('native_wide_import_preview',{source,options},'reads'),
+    /** @param {string} source @param {WideOptions} options */
+    nativeWideImportPreview:(source,options)=>checkedCall('native_wide_import_preview',{source,options}),
+    /** @param {string} source @param {WideOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] */
     nativeWideImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
       'native_wide_import_apply',{source,options,reviewToken,confirmation},onProgress),
     nativeLegacyImportSheets:source=>tracked(
@@ -371,8 +381,9 @@
     nativeImportFolderContext:source=>tracked('native_import_folder_context',{source},'reads'),
     /** @param {IpcCommands['native_import_sheets']['args']['rule']} rule */
     nativeImportSheets:(source,rule=null)=>checkedCall('native_import_sheets',{source,...(rule?{rule}:{})}),
-    nativeLegacyImportPreview:(source,options)=>tracked(
-      'native_legacy_import_preview',{source,options},'reads'),
+    /** @param {string} source @param {LegacyOptions} options */
+    nativeLegacyImportPreview:(source,options)=>checkedCall('native_legacy_import_preview',{source,options}),
+    /** @param {string} source @param {LegacyOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] */
     nativeLegacyImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
       'native_legacy_import_apply',{source,options,reviewToken,confirmation},onProgress),
     chooseSqliteBackupPath:async defaultPath=>{

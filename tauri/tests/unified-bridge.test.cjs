@@ -23,13 +23,17 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
   declaration,
   'src-tauri/src/commands/unified_commands.rs',
   'src-tauri/src/commands/native_management.rs',
+  'src-tauri/src/commands/native_reference_changes.rs',
   'src-tauri/src/analytics/presentation/unified_analytics.rs',
+  'src-tauri/src/analytics/presentation/reference_changes.rs',
   'src-tauri/src/storage.rs',
   'src-tauri/src/management/management.rs',
   'src-tauri/src/database/recovery.rs',
   'src-tauri/src/database/activation.rs',
   'src-tauri/src/import/import_apply.rs',
   'import-core/src/prepared.rs',
+  'import-core/src/wide.rs',
+  'import-core/src/legacy_layout.rs',
   main,
   deletion,
   worksheets,
@@ -85,13 +89,17 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
    "'unified_clear_reports',{revision:null},'saves')")
   .replace("'unified_report_deletion_count',{revision,scope})",
    "'unified_report_deletion_count',{revision,scope:{kind:'unknown'}})")
+  .replace("'native_legacy_import_apply',{source,options,reviewToken,confirmation},onProgress)",
+   "'native_legacy_import_apply',{source,options,reviewToken,confrimation:confirmation},onProgress)")
+  .replace("'reference_summary_csv',{request,destination},'saves')",
+   "'reference_summary_csv',{request,destinatoin:destination},'saves')")
   .replace("'native_folder_import_apply',{request,reviewToken},'saves')",
    "'native_folder_import_apply',{request,reviewTokne:reviewToken},'saves').then(receipt=>receipt.reportCount)");
  assert.notEqual(withTypos,contents);
  fs.writeFileSync(bridge,withTypos);
  const invalid=spawnSync(process.execPath,[require.resolve('typescript/bin/tsc'),'--project','tsconfig.ipc.json'],{cwd,encoding:'utf8'});
  assert.equal(invalid.status,2,invalid.stderr);
- for(const typo of ['soruce','dailyWdie','reportTpye','procesed','reviewTokne','reportCount']){
+ for(const typo of ['soruce','dailyWdie','reportTpye','procesed','reviewTokne','reportCount','confrimation','destinatoin']){
   assert.match(invalid.stdout,new RegExp(`Property '${typo}'|'${typo}' does not exist`));
  }
  assert.match(invalid.stdout,/Type 'null' is not assignable to type 'number'/);

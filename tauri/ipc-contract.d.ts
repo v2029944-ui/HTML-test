@@ -100,6 +100,48 @@ export interface NativeRestoreCancelArgs {
   workspaceToken?: string | null;
 }
 
+export interface NativeWideImportPreviewArgs {
+  source: string;
+  options: WideOptions;
+  workspaceToken?: string | null;
+}
+
+export interface NativeWideImportApplyArgs {
+  source: string;
+  options: WideOptions;
+  reviewToken: string;
+  confirmation: NativeWideConfirmation;
+  workspaceToken?: string | null;
+  progress?: TauriIpcChannel<ImportProgress> | null;
+}
+
+export interface NativeLegacyImportPreviewArgs {
+  source: string;
+  options: LegacyOptions;
+  workspaceToken?: string | null;
+}
+
+export interface NativeLegacyImportApplyArgs {
+  source: string;
+  options: LegacyOptions;
+  reviewToken: string;
+  confirmation: NativeWideConfirmation;
+  workspaceToken?: string | null;
+  progress?: TauriIpcChannel<ImportProgress> | null;
+}
+
+export interface ReferenceChangesCsvArgs {
+  request: ReferenceChangesRequest;
+  destination: string;
+  workspaceToken?: string | null;
+}
+
+export interface ReferenceSummaryCsvArgs {
+  request: ReferenceChangesRequest;
+  destination: string;
+  workspaceToken?: string | null;
+}
+
 export interface UnifiedNameOption {
   key: string;
   name: string;
@@ -255,6 +297,77 @@ export interface NativeWideReview {
   sampleSourceIssues: unknown;
 }
 
+export interface WideMapping {
+  work_col: number;
+  header_row: number;
+  first_day_col: number;
+  total_count_col?: number | null;
+  total_amount_col?: number | null;
+}
+
+export interface WideSequentialPeriod {
+  year: number;
+  quarter?: number | null;
+}
+
+export interface WideOptions {
+  kind?: string;
+  start?: string | null;
+  year?: number | null;
+  sheets?: Array<string>;
+  mappings?: Record<string, WideMapping>;
+  sequential_periods?: Record<string, WideSequentialPeriod>;
+  organizations?: [string, string, string, string];
+}
+
+export interface TripleMapping {
+  header_row: number;
+  work_col: number;
+  count_col: number;
+  amount_col: number;
+}
+
+export interface LegacyOptions {
+  sheet: string;
+  kind: string;
+  start: string;
+  organizations: [string, string, string, string];
+  mappings?: Array<TripleMapping> | null;
+  periodDates?: Array<string> | null;
+}
+
+export interface NativeWideConfirmation {
+  replaceExact: boolean;
+  acceptCrossType: boolean;
+  acceptQuality: boolean;
+  backupDestination?: string | null;
+}
+
+export interface ImportProgress {
+  phase: string;
+  bytes: number;
+  reports: number;
+  elapsed_millis: number;
+}
+
+export interface ReferenceChangesRequest {
+  revision: number;
+  reportType: string;
+  from: string;
+  to: string;
+  baseFrom: string;
+  baseTo: string;
+  organizations: Array<string>;
+  metric: string;
+  percent: number;
+  minCount: number;
+  minAmount: number;
+  kind: string;
+  search: string;
+  sort: string;
+  page: number;
+}
+
 export type UnifiedReportDeletion =
   | { kind: 'selected'; ids: Array<string> }
   | { kind: 'period'; from: string; to: string };
@@ -276,4 +389,10 @@ export interface IpcCommands {
   native_restore_copy: { args: NativeRestoreCopyArgs; result: RestorePreview };
   native_restore_schedule: { args: NativeRestoreScheduleArgs; result: ScheduledRestore };
   native_restore_cancel: { args: NativeRestoreCancelArgs; result: boolean };
+  native_wide_import_preview: { args: NativeWideImportPreviewArgs; result: NativeWideReview };
+  native_wide_import_apply: { args: NativeWideImportApplyArgs; result: ImportReceipt };
+  native_legacy_import_preview: { args: NativeLegacyImportPreviewArgs; result: NativeWideReview };
+  native_legacy_import_apply: { args: NativeLegacyImportApplyArgs; result: ImportReceipt };
+  reference_changes_csv: { args: ReferenceChangesCsvArgs; result: null };
+  reference_summary_csv: { args: ReferenceSummaryCsvArgs; result: null };
 }

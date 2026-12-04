@@ -11,6 +11,9 @@ const importCommands = 'commands/native_import.rs';
 const analysisCommands = 'commands/native_analysis_queries.rs';
 const importApply = 'import/import_apply.rs';
 const preparedImport = '../../import-core/src/prepared.rs';
+const wideImport = '../../import-core/src/wide.rs';
+const legacyImport = '../../import-core/src/legacy_layout.rs';
+const referenceCommands = 'commands/native_reference_changes.rs';
 
 const structures = [
   ['UnifiedNameOption', unifiedResponses],
@@ -31,7 +34,15 @@ const structures = [
   ['SourceDiagnostics', preparedImport],
   ['NativePeriodRange', importCommands],
   ['NativeReportSample', importCommands],
-  ['NativeWideReview', importCommands]
+  ['NativeWideReview', importCommands],
+  ['WideMapping', wideImport, 'Deserialize'],
+  ['WideSequentialPeriod', wideImport, 'Deserialize'],
+  ['WideOptions', wideImport, 'Deserialize'],
+  ['TripleMapping', legacyImport, 'Deserialize'],
+  ['LegacyOptions', legacyImport, 'Deserialize'],
+  ['NativeWideConfirmation', importCommands, 'Deserialize'],
+  ['ImportProgress', importApply],
+  ['ReferenceChangesRequest', 'analytics/presentation/reference_changes.rs', 'Deserialize']
 ];
 const deletionScope = 'UnifiedReportDeletion';
 const commands = [
@@ -50,17 +61,28 @@ const commands = [
   ['native_restore_preview', 'main.rs', 'NativeRestorePreviewArgs', 'storage::RestorePreview'],
   ['native_restore_copy', 'main.rs', 'NativeRestoreCopyArgs', 'storage::RestorePreview'],
   ['native_restore_schedule', 'main.rs', 'NativeRestoreScheduleArgs', 'storage::ScheduledRestore'],
-  ['native_restore_cancel', 'main.rs', 'NativeRestoreCancelArgs', 'bool']
+  ['native_restore_cancel', 'main.rs', 'NativeRestoreCancelArgs', 'bool'],
+  ['native_wide_import_preview', importCommands, 'NativeWideImportPreviewArgs', 'NativeWideReview'],
+  ['native_wide_import_apply', importCommands, 'NativeWideImportApplyArgs', 'ImportReceipt'],
+  ['native_legacy_import_preview', importCommands, 'NativeLegacyImportPreviewArgs', 'NativeWideReview'],
+  ['native_legacy_import_apply', importCommands, 'NativeLegacyImportApplyArgs', 'ImportReceipt'],
+  ['reference_changes_csv', referenceCommands, 'ReferenceChangesCsvArgs', '()'],
+  ['reference_summary_csv', referenceCommands, 'ReferenceSummaryCsvArgs', '()']
 ];
 const primitives = {
   String: 'string',
   "&'static str": 'string',
   bool: 'boolean',
+  f64: 'number',
   i64: 'number',
+  i32: 'number',
   u64: 'number',
   u16: 'number',
   u32: 'number',
-  usize: 'number'
+  usize: 'number',
+  u128: 'number',
+  '[String; 4]': '[string, string, string, string]',
+  '()': 'null'
 };
 const structureNames = new Set([...structures.map(([name]) => name), deletionScope]);
 const qualifiedTypes = {
@@ -69,6 +91,7 @@ const qualifiedTypes = {
   'crate::storage::UnifiedReportDeletion': deletionScope,
   'storage::RestorePreview': 'RestorePreview',
   'storage::ScheduledRestore': 'ScheduledRestore',
+  JavaScriptChannelId: 'TauriIpcChannel<ImportProgress>',
   'serde_json::Value': 'unknown'
 };
 const readRust = file => fs.readFileSync(path.join(rust, file), 'utf8').replace(/\r\n/g, '\n');
@@ -83,7 +106,7 @@ function fieldType(rustType) {
   if (option) return `${fieldType(option[1])} | null`;
   const list = /^Vec<(.+)>$/.exec(rustType);
   if (list) return `Array<${fieldType(list[1])}>`;
-  const map = /^(?:HashMap|std::collections::BTreeMap)<String,\s*(.+)>$/.exec(rustType);
+  const map = /^(?:HashMap|(?:std::collections::)?BTreeMap)<String,\s*(.+)>$/.exec(rustType);
   if (map) return `Record<string, ${fieldType(map[1])}>`;
   throw new Error(`Unsupported IPC field type: ${rustType}`);
 }
@@ -112,9 +135,11 @@ function structDeclaration(name, file, direction = 'Serialize') {
   }
   const serdeAttributes = attributes.filter(attribute => !attribute.startsWith('#[derive('));
   if (serdeAttributes.length > 1 || serdeAttributes.some(attribute =>
-    !/^#\[serde\(rename_all="camelCase"(?:,deny_unknown_fields)?\)\]$/.test(compactAttribute(attribute)))) {
+    !/^#\[serde\((?:rename_all="camelCase"(?:,deny_unknown_fields)?|deny_unknown_fields|default)\)\]$/.test(compactAttribute(attribute)))) {
     throw new Error(`Unsupported serde declaration for ${name}: ${serdeAttributes.join(' ')}`);
   }
+  const camel = serdeAttributes.some(attribute => attribute.includes('rename_all'));
+  const defaultInput = direction === 'Deserialize' && serdeAttributes.includes('#[serde(default)]');
   const fields = [];
   let rename;
   let optional = false;
@@ -139,9 +164,9 @@ function structDeclaration(name, file, direction = 'Serialize') {
     }
     const field = /^(?:pub )?(\w+): (.+),$/.exec(line);
     if (!field) throw new Error(`Unsupported serde declaration for ${name}: ${line}`);
-    const key = rename || (serdeAttributes.length ? camelCase(field[1]) : field[1]);
+    const key = rename || (camel ? camelCase(field[1]) : field[1]);
     const optionalInput = direction === 'Deserialize' && field[2].startsWith('Option<');
-    fields.push(property(key, field[2], {optional: optional || optionalInput, omitNull}));
+    fields.push(property(key, field[2], {optional: optional || optionalInput || defaultInput, omitNull}));
     rename = undefined;
     optional = false;
     omitNull = false;
@@ -181,7 +206,7 @@ function commandDeclaration(command, file, args, result) {
   for (const line of signature[1].trim().split(/,\s*(?=\w+:)|\n/).map(line => line.trim()).filter(Boolean)) {
     const field = /^(\w+): (.+?)(?:,)?$/.exec(line);
     if (!field) throw new Error(`Unsupported ${command} argument: ${line}`);
-    if (/^(?:tauri::)?(?:AppHandle|WebviewWindow)$/.test(field[2])) continue;
+    if (/^(?:tauri::)?(?:AppHandle|Webview|WebviewWindow)$/.test(field[2])) continue;
     fields.push(property(camelCase(field[1]), field[2], {optional: field[2].startsWith('Option<')}));
   }
   return interfaceDeclaration(args, fields);
