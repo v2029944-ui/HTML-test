@@ -3,8 +3,6 @@
 'use strict';
 const O=window.unifiedOriginal;
 if(!O||!window.desktopAPI)throw Error('Откройте приложение через Tauri.');
-const {load:_load,save:_save,...native}=window.desktopAPI;
-window.desktopAPI=Object.freeze(native);
 const api=window.desktopAPI,$=O.$,state=O.state;
 Object.defineProperty(state,'reports',{value:Object.freeze([]),writable:false,configurable:false});
 let revision=null,snapshot=null,scope=null,generation=0,refreshing=null,cancelled=false;

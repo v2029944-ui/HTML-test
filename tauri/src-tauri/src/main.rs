@@ -207,42 +207,6 @@ async fn native_metric_summary(
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-async fn load_data(
-    app: tauri::AppHandle,
-    workspace_token: Option<String>,
-) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            storage::shared_runtime::Access::Read,
-            |store| store.load(),
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn save_data(
-    app: tauri::AppHandle,
-    data: serde_json::Value,
-    workspace_token: Option<String>,
-) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            storage::shared_runtime::Access::Write,
-            |store| store.save(data),
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct NativeReportCursor {
     start: String,
@@ -977,8 +941,6 @@ fn main() {
             unified_catalog_preview,
             unified_catalog_apply,
             updater_configured,
-            load_data,
-            save_data,
             native_read_revision,
             native_report_page,
             native_report_calendar,

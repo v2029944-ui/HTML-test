@@ -6,13 +6,13 @@ function bridge(){
  return {api:window.desktopAPI,ops:window.tauriOperations,pending};
 }
 test('native saves are counted until completion, including parallel failures',async()=>{
- const f=bridge(),one=f.api.save({}),two=f.api.setRule('a.xlsx',{});assert.equal(f.ops.saves,2);
+ const f=bridge(),one=f.api.nativeGroupRename(7,'1','А'),two=f.api.setRule('a.xlsx',{});assert.equal(f.ops.saves,2);
  f.pending[0].resolve({});await one;assert.equal(f.ops.saves,1);
  f.pending[1].reject(Error('disk'));await assert.rejects(two,/disk/);assert.equal(f.ops.saves,0);
 });
 test('native Excel reads block updates until their promise settles',async()=>{
  const f=bridge(),read=f.api.readExcel('a.xlsx');assert.equal(f.ops.reads,1);f.pending[0].resolve({bytes:[]});await read;assert.equal(f.ops.reads,0);
- f.ops.updating=true;await assert.rejects(f.api.readExcel('b.xlsx'),/обновления/);await assert.rejects(f.api.save({}),/обновления/);assert.equal(f.pending.length,1);
+ f.ops.updating=true;await assert.rejects(f.api.readExcel('b.xlsx'),/обновления/);await assert.rejects(f.api.nativeGroupRename(7,'1','А'),/обновления/);assert.equal(f.pending.length,1);
 });
 test('shared Excel lifetime guard restores counters on error and refuses import during update',async()=>{
  const html=fs.readFileSync(path.join(__dirname,'../../index.html'),'utf8'),start=html.indexOf('async function withExcelImport('),end=html.indexOf('\n}',start)+2;

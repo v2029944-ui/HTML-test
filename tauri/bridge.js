@@ -197,7 +197,6 @@
     return tracked(command,{...args,progress},'saves').finally(()=>{progress.onmessage=()=>{};});
   }
   window.desktopAPI=Object.freeze({
-    load:()=>invoke('load_data'),
     referenceChangesPrint,
     referenceChanges:(request,signal)=>cancellableRead('reference_changes',{request},signal),
     referenceChangesCsv:(request,destination)=>tracked('reference_changes_csv',{request,destination},'saves'),
@@ -397,7 +396,6 @@
       'native_report_calendar',{revision,year},'reads'),
     nativeReportPage:(revision,filter,after=null,limit=100)=>tracked(
       'native_report_page',{revision,filter,after,limit},'reads'),
-    save:data=>tracked('save_data',{data},'saves'),
     info:()=>invoke('get_info'),
     chooseSharedFolder:()=>nativePicker('sharedFolder'),
     chooseFolder:async()=>{

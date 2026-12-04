@@ -44,7 +44,7 @@ test('bridge activity remains visible until concurrent reads and writes settle, 
  const ui=setup();ui.loadBridge();ui.loadStatus();ui.version.resolve('1.6.2');
  assert.equal(ui.ids.appActivity.hidden,true);
  const read=ui.window.desktopAPI.nativeReportPage(1,{});
- const save=ui.window.desktopAPI.save({});
+ const save=ui.window.desktopAPI.nativeSetRuleChecked('Отчёт.xlsx',{type:'day',start:'2025-01-01'},7,'C:/Reports','test-signature');
  assert.equal(ui.ids.appActivity.hidden,false);
  assert.equal(ui.main.attributes['aria-busy'],'true');
  assert.match(ui.ids.appActivityText.textContent,/Сохран|Загруз/i);
