@@ -2,7 +2,11 @@
 import csv
 import io
 import json
+import subprocess
+import tempfile
 import zipfile
+from mimetypes import guess_type
+from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 import unittest
 from pathlib import Path
@@ -159,26 +163,46 @@ class ImportControls(unittest.TestCase):
         self.assertEqual(self.page.evaluate('state.reports[0].desktopSignature'),'two')
 
     def test_tauri_update_controls_wait_for_confirmation(self):
-        self.page.evaluate("""()=>{
+        build=tempfile.TemporaryDirectory()
+        self.addCleanup(build.cleanup)
+        output=Path(build.name)
+        subprocess.run(['node','-e','require("./tauri/prepare.cjs").prepare({output:process.argv[1]})',str(output)],cwd=ROOT,check=True)
+        def serve(route):
+            path=(output/(urlsplit(route.request.url).path.lstrip('/') or 'index.html')).resolve()
+            if output not in path.parents or not path.is_file():
+                route.abort()
+                return
+            route.fulfill(path=path,content_type=guess_type(path)[0] or 'application/octet-stream')
+        self.page.route('https://desktop.local.test/**',serve)
+        self.page.add_init_script("""{
           window.updateDownloads=0;window.confirm=async()=>false;
-          window.__TAURI__={core:{invoke:async()=>true},updater:{check:async()=>({
+          window.__TAURI__={core:{Channel:class{},invoke:async cmd=>{
+            if(cmd==='updater_configured')return true;
+            if(cmd==='shared_workspace_status')return {mode:'personal',pending:false,available:true,workspace_token:'test'};
+            if(cmd==='native_read_revision')return 1;
+            if(cmd==='native_settings_bootstrap')return {revision:1,org_names:['А','Б','В','Г'],reports:0,groups:0};
+            if(cmd==='native_analysis_index_page')return {processed:0,done:true,next:null};
+            if(cmd==='unified_period_options')return {rows:[],min:null,max:null,next:null};
+            return null;
+          }},dialog:{open:async()=>null,save:async()=>null},app:{getVersion:async()=>'0.1.0'},updater:{check:async()=>({
             version:'0.2.0',currentVersion:'0.1.0',close:async()=>{},
             downloadAndInstall:async callback=>{updateDownloads++;callback({event:'Finished'});}
           })}};
         }""")
-        self.page.add_script_tag(content=(ROOT/'tauri/updates.js').read_text())
-        open_view(self.page,'storage')
-        self.page.wait_for_function("document.querySelector('#appUpdateStatus').textContent.includes('0.2.0')")
+        self.page.goto('https://desktop.local.test/')
+        self.assertTrue(self.page.evaluate('window.appReady'),self.page.locator('#flash').text_content())
+        self.page.evaluate("referenceDesktop.openPanel('storage')")
+        self.page.locator('#appUpdateStatus').filter(has_text='0.2.0').wait_for()
         for width in [390,1280]:
             self.page.set_viewport_size({'width':width,'height':900})
             self.assertTrue(self.page.evaluate('document.documentElement.scrollWidth<=innerWidth'))
         self.page.locator('#installAppUpdate').click()
-        self.page.wait_for_timeout(100)
+        self.page.wait_for_function('!state.appUpdating')
         self.assertEqual(self.page.evaluate('updateDownloads'),0)
         self.page.evaluate('window.confirm=async()=>true')
         self.page.locator('#installAppUpdate').click()
         self.page.wait_for_function('updateDownloads===1&&!state.appUpdating')
-        self.assertFalse(self.page.locator('main').evaluate('node=>node.inert'))
+        self.assertFalse(self.page.locator('#refRoot').evaluate('node=>node.inert'))
 
     def test_local_csp_preserves_inline_app_and_xlsx_import(self):
         import hashlib,base64,re
