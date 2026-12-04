@@ -16,7 +16,7 @@ const cancel=el('button','Остановить','button secondary');cancel.type=
 const retry=el('button','Обновить данные','button secondary');retry.type='button';retry.hidden=true;
 status.append(label,cancel,retry);document.querySelector('.dashboard-filter-panel').append(status);
 cancel.addEventListener('click',()=>{cancelled=true;cancel.disabled=true;label.textContent='Остановка после текущей порции…';});
-retry.addEventListener('click',()=>{void refresh().catch(error=>O.notice(error.message,true));});
+retry.addEventListener('click',()=>{void refresh().catch(error=>O.notice(error?.message||String(error),true));});
 function setPeriodInput(id,kind,date){
  const input=$(id);if(!input)return;
  const previous=input.value,oldType=input.dataset.periodType;
@@ -113,14 +113,27 @@ function addTablePrint(host,title,caption,headers,rows,isCurrent){
  });
  (host.lastElementChild??host).append(button);
 }
-async function notify(value){for(const listener of snapshots)await listener(value);}
+async function notify(value){
+ const failures=[];
+ for(const listener of snapshots){
+  try{await listener(value);}
+  catch(error){
+   if(value!==null)throw error;
+   // Every section must get the invalidation, even if an earlier section fails.
+   failures.push(error);
+  }
+ }
+ if(failures.length)throw failures[0];
+}
 async function refresh(){
  if(refreshing)return refreshing;
  const mine=++generation;cancelled=false;revision=null;snapshot=null;scope=null;
  cancel.hidden=false;cancel.disabled=false;retry.hidden=true;label.textContent='Открытие SQLite…';
  refreshing=(async()=>{
-  await notify(null);
+  let initialResetComplete=false;
   try{
+   await notify(null);
+   initialResetComplete=true;
    const performance=window.performance;
    const firstPreparation=performance&&!performance.getEntriesByName('analiz-startup-indexing','measure').length;
    const bootstrapStarted=firstPreparation?performance.now():null;
@@ -153,7 +166,14 @@ async function refresh(){
    await notify(next);
    return next;
   }catch(error){
-   revision=null;snapshot=null;scope=null;await notify(null);label.textContent=(window.sharedWorkspace?.state?.mode==='shared'?'Общая база недоступна. ':'Данные недоступны. ')+(error.message||String(error));cancel.hidden=true;retry.hidden=false;throw error;
+   revision=null;snapshot=null;scope=null;
+   label.textContent=(window.sharedWorkspace?.state?.mode==='shared'?'Общая база недоступна. ':'Данные недоступны. ')+(error?.message||String(error));
+   cancel.hidden=true;retry.hidden=false;
+   if(initialResetComplete){
+    try{await notify(null);}
+    catch{console.warn('Не удалось сбросить состояние всех разделов после ошибки обновления данных.');}
+   }
+   throw error;
   }finally{refreshing=null;}
  })();
  return refreshing;
