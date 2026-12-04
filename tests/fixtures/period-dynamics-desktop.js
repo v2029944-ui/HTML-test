@@ -12,7 +12,36 @@
  const date=iso=>new Date(iso+'T00:00:00Z');
  const iso=d=>d.toISOString().slice(0,10);
  const works=selection=>Array.isArray(selection)&&selection.length?names.filter(row=>selection.includes(row.name)):names;
+ // A-58: the group has an unpriced row, a confirmed zero and a report gap.
+ function printPeriods(from,to,organizations,selected){
+  const points=[];
+  for(let day=date(from);day<=date(to);day.setUTCDate(day.getUTCDate()+1)){
+   const start=iso(day),n=day.getUTCDate();
+   const group=[
+    [orgs[0],10,n===4?24000:20000],[orgs[0],4,null],
+    ...(n===3?[]:[[orgs[1],5,n===1?15000:0]])
+   ];
+   const work=[[orgs[2],2,800+(n-1)*400],[orgs[3],4,2000+(n-1)*400]];
+   const rows=selected.flatMap(entry=>entry.kind==='group'?group:work)
+    .filter(([org])=>organizations.includes(org));
+   const priced=rows.filter(([, ,amount])=>amount!==null);
+   const count=rows.reduce((sum,[,qty])=>sum+qty,0);
+   const paired=priced.reduce((sum,[,qty])=>sum+qty,0);
+   const amount=priced.reduce((sum,[, ,value])=>sum+value,0);
+   const missing=Number(n===3&&organizations.includes(orgs[1]));
+   const partial=priced.length!==rows.length;
+   const available=missing<organizations.length;
+   const actual=values(available?amount:null,available?count:null);
+   actual.average=paired>0?amount/paired:null;
+   if(partial)actual.partial_average_quantity=paired;
+   points.push({start,first_start:start,last_start:start,periods:1,missing,report_rows:rows.length,priced_rows:priced.length,
+    total:missing?values(null,null):values(partial?null:amount,count),
+    available_total:actual});
+  }
+  return points;
+ }
  function periods(from,to,grouping,organizations,selected){
+  if(window.fixture?.printScenario)return printPeriods(from,to,organizations,selected);
   const buckets=new Map();
   for(let day=date(from);day<=date(to);day.setUTCDate(day.getUTCDate()+1)){
    const current=iso(day);
@@ -40,9 +69,15 @@
   const amount=points.reduce((sum,p)=>sum+(p.available_total.amount||0),0);
   const available_reports=points.length*organizations.length-missing;
   const total=available_reports?values(amount,count):values(null,null);
+  const partial=window.fixture?.printScenario&&points.some(p=>p.available_total.partial_average_quantity!=null);
+  if(partial&&available_reports){
+   const paired=points.reduce((sum,p)=>sum+(p.available_total.partial_average_quantity??p.available_total.count??0),0);
+   total.average=paired>0?amount/paired:null;
+   total.partial_average_quantity=paired;
+  }
   return {complete:!missing,missing,periods:points.length,organizations:organizations.length,available_reports,
    report_rows:available_reports*selected.length,priced_rows:available_reports*selected.length,
-   total:missing?values(null,null):total,available_total:total};
+   total:missing?values(null,null):partial?values(null,count):total,available_total:total};
  }
  function comparison(ranges,organizations,selected){
   const before=coverage(ranges.beforeFrom,ranges.beforeTo,organizations,selected);
@@ -89,6 +124,9 @@
      const ranges={...request.query,beforeFrom:before.from,beforeTo:before.to};
      return list(works(request.selectedNames).map(work=>{
       const totals=comparison(ranges,request.organizations,[work]);
+      if(fixture.printScenario&&work.kind==='group'){
+       totals.average.delta=totals.average.percent=null;
+      }
       return {...work,...totals,observed_before:totals.before.available_total,observed_after:totals.after.available_total};
      }));
     }
