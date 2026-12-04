@@ -52,6 +52,50 @@ export interface UnifiedDeleteReportsArgs {
   workspaceToken?: string | null;
 }
 
+export interface UnifiedGroupSaveArgs {
+  revision: number;
+  handle?: string | null;
+  id: string;
+  name: string;
+  works: Array<string>;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedGroupTreeEditArgs {
+  revision: number;
+  action: GroupTreeAction;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedGroupsDeleteArgs {
+  revision: number;
+  handles?: Array<string> | null;
+  confirmedCount: number;
+  backup?: string | null;
+  confirmed: boolean;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedWorkAssignArgs {
+  revision: number;
+  work: string;
+  group?: string | null;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedWorksAssignArgs {
+  revision: number;
+  works: Array<string>;
+  group?: string | null;
+  workspaceToken?: string | null;
+}
+
+export interface UnifiedGroupsExportArgs {
+  revision: number;
+  destination: string;
+  workspaceToken?: string | null;
+}
+
 export interface NativeFolderImportSessionArgs {
   enabled: boolean;
   workspaceToken?: string | null;
@@ -372,6 +416,11 @@ export type UnifiedReportDeletion =
   | { kind: 'selected'; ids: Array<string> }
   | { kind: 'period'; from: string; to: string };
 
+export type GroupTreeAction =
+  | { kind: 'create'; id: string; name: string; parent?: string | null }
+  | { kind: 'move'; group: string; parent?: string | null }
+  | { kind: 'delete'; group: string; delete_descendants: boolean; confirmed: boolean; backup?: string | null };
+
 export interface IpcCommands {
   unified_name_options: { args: UnifiedNameOptionsArgs; result: UnifiedNameOptions };
   native_import_sheets: { args: NativeImportSheetsArgs; result: Array<NativeWorksheet> };
@@ -380,6 +429,12 @@ export interface IpcCommands {
   unified_clear_reports: { args: UnifiedClearReportsArgs; result: ManagementReceipt };
   unified_report_deletion_count: { args: UnifiedReportDeletionCountArgs; result: number };
   unified_delete_reports: { args: UnifiedDeleteReportsArgs; result: ManagementReceipt };
+  unified_group_save: { args: UnifiedGroupSaveArgs; result: ManagementReceipt };
+  unified_group_tree_edit: { args: UnifiedGroupTreeEditArgs; result: ManagementReceipt };
+  unified_groups_delete: { args: UnifiedGroupsDeleteArgs; result: ManagementReceipt };
+  unified_work_assign: { args: UnifiedWorkAssignArgs; result: ManagementReceipt };
+  unified_works_assign: { args: UnifiedWorksAssignArgs; result: ManagementReceipt };
+  unified_groups_export: { args: UnifiedGroupsExportArgs; result: null };
   native_folder_import_session: { args: NativeFolderImportSessionArgs; result: string | null };
   native_folder_import_preview: { args: NativeFolderImportPreviewArgs; result: NativeWideReview };
   native_folder_import_apply: { args: NativeFolderImportApplyArgs; result: ImportReceipt };

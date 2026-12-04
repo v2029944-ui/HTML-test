@@ -262,16 +262,22 @@
     unifiedGroupAuditAssign:(request,mode,search,excluded,expectedCount,group)=>tracked('unified_group_audit_assign',{request,mode,search,excluded,expectedCount,group},'saves'),
     unifiedManagementPage:(revision,kind,query='',group=null,offset=0,limit=50)=>tracked('unified_management_page',{revision,kind,query,group,offset,limit},'reads'),
     unifiedGroupMemberNames:(revision,group)=>tracked('unified_group_member_names',{revision,group},'reads'),
-    unifiedGroupSave:(revision,handle,id,name,works)=>tracked('unified_group_save',{revision,handle,id,name,works},'saves'),
-    unifiedGroupTreeEdit:(revision,action)=>tracked('unified_group_tree_edit',{revision,action},'saves'),
-    unifiedWorksAssign:(revision,works,group)=>tracked('unified_works_assign',{revision,works,group},'saves'),
-    unifiedWorkAssign:(revision,work,group)=>tracked('unified_work_assign',{revision,work,group},'saves'),
+    /** @param {number} revision @param {string|null} handle @param {string} id @param {string} name @param {string[]} works */
+    unifiedGroupSave:(revision,handle,id,name,works)=>checkedCall('unified_group_save',{revision,handle,id,name,works},'saves'),
+    /** @param {number} revision @param {import('./ipc-contract').GroupTreeAction} action */
+    unifiedGroupTreeEdit:(revision,action)=>checkedCall('unified_group_tree_edit',{revision,action},'saves'),
+    /** @param {number} revision @param {string[]} works @param {string|null} group */
+    unifiedWorksAssign:(revision,works,group)=>checkedCall('unified_works_assign',{revision,works,group},'saves'),
+    /** @param {number} revision @param {string} work @param {string|null} group */
+    unifiedWorkAssign:(revision,work,group)=>checkedCall('unified_work_assign',{revision,work,group},'saves'),
     unifiedGroupsPreview:(revision,source)=>tracked('unified_groups_preview',{revision,source},'reads'),
     unifiedGroupsImport:(revision,source,hash,confirmed,createRecovery)=>tracked('unified_groups_import',{
       revision,source,hash,confirmed,...(createRecovery===false?{createRecovery}:{}),
     },'saves'),
-    unifiedGroupsDelete:(revision,handles,confirmedCount,backup)=>tracked('unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:true},'saves'),
-    unifiedGroupsExport:(revision,destination)=>tracked('unified_groups_export',{revision,destination},'saves'),
+    /** @param {number} revision @param {string[]|null} handles @param {number} confirmedCount @param {string|null} backup */
+    unifiedGroupsDelete:(revision,handles,confirmedCount,backup)=>checkedCall('unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:true},'saves'),
+    /** @param {number} revision @param {string} destination */
+    unifiedGroupsExport:(revision,destination)=>checkedCall('unified_groups_export',{revision,destination},'saves'),
     unifiedCatalogPreview:(revision,source)=>tracked('unified_catalog_preview',{revision,source},'reads'),
     unifiedCatalogApply:(revision,source,hash,confirmed)=>tracked('unified_catalog_apply',{revision,source,hash,confirmed},'saves'),
     unifiedRenameOrganizations:(revision,names,destination)=>tracked('unified_rename_organizations',{revision,names,destination},'saves'),
