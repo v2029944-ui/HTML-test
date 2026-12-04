@@ -27,8 +27,7 @@ impl Stage<'_> {
             Ok(None)
         }
     }
-    pub(super) fn header_rows(&self, sheet: &str, header: u32, col: u32) -> Result<rusqlite::Statement<'_>> {
-        let _ = (sheet, header, col);
+    pub(super) fn header_rows(&self) -> Result<rusqlite::Statement<'_>> {
         Ok(self.db.prepare("SELECT row_num FROM cells WHERE sheet=?1 AND col_num=?3 AND row_num<=?2 UNION SELECT min(end_row,?2) FROM merges WHERE sheet=?1 AND c<=?3 AND end_col>=?3 AND r<=?2 ORDER BY 1 DESC")?)
     }
     pub(super) fn info(
@@ -321,7 +320,7 @@ impl Stage<'_> {
         cancel: &AtomicBool,
     ) -> Result<Option<ColumnDate>> {
         let mut month = None;
-        let mut st = self.header_rows(sheet, info.header, col)?;
+        let mut st = self.header_rows()?;
         let mut rows = st.query(params![sheet, info.header, col])?;
         while let Some(r) = rows.next()? {
             check_cancel(cancel)?;
@@ -337,7 +336,7 @@ impl Stage<'_> {
                 }
             }
         }
-        let mut st = self.header_rows(sheet, info.header.saturating_sub(1), col)?;
+        let mut st = self.header_rows()?;
         let mut rows = st.query(params![sheet, info.header.saturating_sub(1), col])?;
         while let Some(r) = rows.next()? {
             check_cancel(cancel)?;
@@ -349,7 +348,7 @@ impl Stage<'_> {
             if day.len() > 2 || day.is_empty() || !day.bytes().all(|b| b.is_ascii_digit()) {
                 continue;
             }
-            let mut higher = self.header_rows(sheet, row.saturating_sub(1), col)?;
+            let mut higher = self.header_rows()?;
             let mut hr = higher.query(params![sheet, row.saturating_sub(1), col])?;
             while let Some(h) = hr.next()? {
                 check_cancel(cancel)?;

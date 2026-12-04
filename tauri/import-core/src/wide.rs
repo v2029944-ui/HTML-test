@@ -413,7 +413,7 @@ impl Stage<'_> {
                 for pair in &info.pairs {
                     check_cancel(&cancel)?;
                     let (mut is_total, mut metric_total) = (false, false);
-                    let mut st = self.header_rows(path, info.header, pair.q)?;
+                    let mut st = self.header_rows()?;
                     let mut rs = st.query(params![path, info.header, pair.q])?;
                     while let Some(r) = rs.next()? {
                         check_cancel(&cancel)?;

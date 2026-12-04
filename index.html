@@ -4858,24 +4858,6 @@ function ruPlural(number,one,few,many){
   if(last>=2&&last<=4)return few;
   return many;
 }
-function reportNoticeCount(report){
-  return new Set([...(report.warnings||[]),...(report.issues||[]).map(issue=>issue.reason)].filter(Boolean)).size;
-}
-function calendarReportStatus(reports,period,organizations){
-  const matching=reports.filter(r=>r.start===period.start&&r.end===period.end);
-  const overlapping=reports.filter(r=>r.start<=period.end&&r.end>=period.start);
-  if(!matching.length)return {kind:overlapping.length?'overlap':'missing',matching:overlapping,
-    label:overlapping.length?'Пересечение':'Нет отчёта'};
-  if(matching.length>1)return {kind:'overlap',matching,label:'Повторный период'};
-  const report=matching[0];
-  const present=new Set(report.organizations||report.rows?.map(x=>x.organization)||[]);
-  const missing=organizations.filter(org=>!present.has(org));
-  const notices=reportNoticeCount(report);
-  const suffix=notices?' · '+notices+' '+ruPlural(notices,'замечание','замечания','замечаний'):'';
-  if(missing.length)return {kind:'partial',matching,label:'Неполный'+suffix,missing};
-  if(notices)return {kind:'warn',matching,label:notices+' '+ruPlural(notices,'замечание','замечания','замечаний')};
-  return {kind:'complete',matching,label:'Загружен'};
-}
 // Monthly calendar: display helpers only; analytics and stored report shapes are unchanged.
 let calendarYear=null,calendarSelectedMonth=null;
 function calendarOrganizations(report){

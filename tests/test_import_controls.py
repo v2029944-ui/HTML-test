@@ -674,22 +674,51 @@ class ImportControls(unittest.TestCase):
         legend=self.page.locator('#chartsContainer .chart-legend').first.locator('span').evaluate_all('''nodes=>Object.fromEntries(nodes.map(node=>[node.textContent,node.style.getPropertyValue('--series')]))''')
         self.assertEqual(legend,result['expected'])
 
-    def test_partial_calendar_direction_colors_and_average_explanation(self):
+    def test_partial_chart_direction_colors_and_average_explanation(self):
         self.load_analytics_fixture()
         result=self.page.evaluate('''()=>{
           const root=document.querySelector('#chartsContainer');
-          const calendar=calendarReportStatus(state.reports,state.reports[1],DEFAULT_ORGS.slice(0,2));
-          return {text:root.textContent,marks:root.querySelectorAll('[data-chart-tooltip]').length,calendar:calendar.label,
+          return {text:root.textContent,marks:root.querySelectorAll('[data-chart-tooltip]').length,
             up:overviewTrendClass(2,1),down:overviewTrendClass(1,2),high:usualStatusClass('high'),low:usualStatusClass('low'),
             average:document.querySelector('.overview-footnote').textContent};
         }''')
         self.assertIn('Неполные данные: 1 из 2 подразделений',result['text'])
         self.assertNotIn('Нет отчёта',result['text'])
         self.assertEqual(result['marks'],8)
-        self.assertEqual(result['calendar'],'Неполный · 1 замечание')
         for key in ['up','high']:self.assertEqual(result[key],'numeric-rise')
         for key in ['down','low']:self.assertEqual(result[key],'numeric-fall')
         self.assertIn('сопоставимых единицах',result['average'])
+
+    def test_calendar_days_show_complete_partial_missing_overlap_and_warning(self):
+        self.page.evaluate('''async()=>{
+          const organizations=state.settings.orgNames;
+          const report=(day,orgs,id=day,warnings=[])=>({id,type:'day',start:day,end:day,organizations:orgs,
+            sourceCoverage:{start:'2024-02-01',end:'2024-02-05'},totals:[],warnings,
+            rows:orgs.map(organization=>({organization,work:'Дневная работа',count:1,amount:20}))});
+          await storeReports([
+            report('2024-02-01',organizations),report('2024-02-02',organizations.slice(0,1)),
+            report('2024-02-04',organizations,'first'),report('2024-02-04',organizations.slice(0,1),'second'),
+            report('2024-02-05',organizations,'warning',['Замечание импорта'])
+          ]);
+          renderAll();
+        }''')
+        open_view(self.page,'upload')
+        self.select_calendar_year(2024)
+        month=self.page.locator('#reportCalendar [data-month="2024-02"]')
+        self.assertIn('Пропусков: 1',month.inner_text())
+        month.click()
+        details=self.page.locator('.calendar-day-details')
+        for day,status,message in [
+            ('01','Есть данные','Количество по доступным источникам'),
+            ('02','Ошибка / неполнота','Нет данных подразделений'),
+            ('03','Нет отчёта','Дневной отчёт отсутствует. Это не нулевые показатели.'),
+            ('04','Конфликт','Спорные отчёты исключены из дневных итогов'),
+            ('05','Замечания','Замечание импорта')
+        ]:
+            button=self.page.locator(f'#calendarDetails [data-date="2024-02-{day}"]')
+            self.assertIn(status,button.get_attribute('aria-label'))
+            button.click()
+            self.assertIn(message,details.inner_text())
 
     def test_series_pages_are_accessible_and_fit_mobile_and_desktop(self):
         self.load_analytics_fixture()
