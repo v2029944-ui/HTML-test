@@ -294,7 +294,7 @@ impl Checkout {
         };
         let digest = remote.as_ref().map(|(_, digest, _)| *digest);
         let previous = cache::SavedCheckout::read(&parent, &folder);
-        if let Some(checkout) = previous.as_ref().and_then(|record| record.reopen(&folder, generation, digest)) {
+        if let Some(checkout) = previous.as_ref().and_then(|record| record.reopen(&folder, generation, digest).ok().flatten()) {
             return Ok(checkout);
         }
         let local = cache::LocalDirectory::new(&parent)?;

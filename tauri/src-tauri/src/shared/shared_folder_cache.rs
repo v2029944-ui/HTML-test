@@ -111,17 +111,21 @@ impl SavedCheckout {
         folder: &Path,
         generation: u64,
         digest: Option<[u8; 32]>,
-    ) -> Option<Checkout> {
+    ) -> Result<Option<Checkout>, String> {
         if self.record.generation != generation || self.record.digest != digest {
-            return None;
+            return Ok(None);
         }
-        let expected_content = self.record.content_digest?;
-        let storage = Storage::new(self.dir.clone()).ok()?;
-        let mut file = open_regular(&storage.db_path()).ok()?;
+        let Some(expected_content) = self.record.content_digest else {
+            return Ok(None);
+        };
+        let storage = Storage::new(self.dir.clone())?;
+        let mut file = open_regular(&storage.db_path()).map_err(|error| {
+            format!("Не удалось открыть сохранённую SQLite: {error}")
+        })?;
         let mut header = [0; 16];
-        file.read_exact(&mut header).ok()?;
+        file.read_exact(&mut header).map_err(err)?;
         if &header != b"SQLite format 3\0" {
-            return None;
+            return Err("Некорректный заголовок сохранённой SQLite.".into());
         }
         drop(file);
         for sidecar in [
@@ -133,29 +137,29 @@ impl SavedCheckout {
             match fs::symlink_metadata(&path) {
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
                 Ok(_) => {
-                    open_regular(&path).ok()?;
+                    open_regular(&path).map_err(|error| format!("{sidecar}: {error}"))?;
                 }
-                Err(_) => return None,
+                Err(error) => return Err(format!("{sidecar}: {error}")),
             }
         }
         // A readable revision and SQLite header don't establish that the
         // report tables survived a crash. A damaged copy must fall back to
         // Checkout::open's verified wire path.
-        let mut connection = storage.connect().ok()?;
-        let tx = connection.transaction().ok()?;
+        let mut connection = storage.connect()?;
+        let tx = connection.transaction().map_err(err)?;
         let integrity: String = tx
             .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-            .ok()?;
+            .map_err(err)?;
         if integrity != "ok" {
-            return None;
+            return Err("Сохранённая SQLite не прошла проверку целостности.".into());
         }
-        crate::storage::read_model::revision(&tx).ok()?;
-        if content_digest(&tx).ok()? != expected_content {
-            return None;
+        crate::storage::read_model::revision(&tx)?;
+        if content_digest(&tx)? != expected_content {
+            return Err("Изменилось содержимое сохранённой копии общей базы.".into());
         }
-        tx.commit().ok()?;
+        tx.commit().map_err(err)?;
         drop(connection);
-        Some(Checkout {
+        Ok(Some(Checkout {
             storage,
             snapshot: LocalSnapshot {
                 folder: folder.to_owned(),
@@ -167,7 +171,7 @@ impl SavedCheckout {
                 digest,
                 reset_missing: false,
             },
-        })
+        }))
     }
 }
 
@@ -265,20 +269,23 @@ mod tests {
         let digest = record.record.digest;
         let expected = record.record.content_digest.unwrap();
         checkout.storage.set_folder(excel.path().to_str().unwrap().into()).unwrap();
-        let reopened = record.reopen(&folder, generation, digest).unwrap();
+        let verified_path = checkout.storage.db_path();
+        drop(checkout);
+        let reopened = record.reopen(&folder, generation, digest).unwrap().expect("the retained generation still matches");
         assert_eq!(reopened.storage.load().unwrap(), reports("verified"));
-        assert_eq!(reopened.storage.db_path(), checkout.storage.db_path());
-        drop(reopened);
+        assert_eq!(reopened.storage.db_path(), verified_path);
 
         let separate_copy = tempfile::tempdir().unwrap();
-        let other = checkout.snapshot.fork(&checkout.storage, separate_copy.path()).unwrap();
+        let other = reopened.snapshot.fork(&reopened.storage, separate_copy.path()).unwrap();
         other.storage.save(reports("different")).unwrap();
         let changed = content_digest(&other.storage.connect().unwrap()).unwrap();
         assert_ne!(changed, expected);
+        drop(reopened);
         record.record.content_digest = Some(changed);
-        assert!(record.reopen(&folder, generation, digest).is_none());
+        let mismatch = record.reopen(&folder, generation, digest);
+        assert!(matches!(mismatch,Err(message) if message.contains("Изменилось содержимое")));
         record.record.content_digest = None;
-        assert!(record.reopen(&folder, generation, digest).is_none());
+        assert!(record.reopen(&folder, generation, digest).unwrap().is_none());
         assert!(record.open_wire().is_ok());
     }
 }
