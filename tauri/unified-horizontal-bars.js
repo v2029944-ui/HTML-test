@@ -97,13 +97,14 @@ function periodCursor(svg,{left,step,top,bottom,periodCount,labelAt,noticeAt,row
   wrap.addEventListener('keydown',event=>{
    if(event.key==='Escape'){pointer=null;keyboardPoint=null;hide();return;}
    if(!marker)return;
-   const notice=notices.indexOf(event.target);
+   const visibleNotices=notices.filter(notice=>notice.isConnected);
+   const notice=visibleNotices.indexOf(event.target);
    if(event.target!==wrap&&event.target!==marker&&notice<0)return;
-   const next=nextChartPoint(event.key,event.target===marker?selected:notice,notices.length+points.length);
+   const next=nextChartPoint(event.key,event.target===marker?selected:notice,visibleNotices.length+points.length);
    if(next===null)return;
    event.preventDefault();
-   if(next<notices.length){notices[next].focus();return;}
-   selected=next;keyboardPoint=points[next-notices.length];pointer=null;
+   if(next<visibleNotices.length){visibleNotices[next].focus();return;}
+   selected=next;keyboardPoint=points[next-visibleNotices.length];pointer=null;
    if(bars)placeBarMarker(marker,keyboardPoint);
    else{
     marker.setAttribute('cx',keyboardPoint.x);marker.setAttribute('cy',keyboardPoint.y);
@@ -201,37 +202,43 @@ function chartPlot(root,svg,className='chart-plot-scroll',left=0,top=0,maxHeight
  wrap.setAttribute('aria-label',marks.length||compactCursor?'Область графика. Для выбора точки используйте стрелки, Home и End.':'Область графика');
  for(const mark of marks)mark.setAttribute('tabindex','-1');
  if(!compactCursor&&marks.length)wrap.addEventListener('keydown',event=>{
-  const index=marks.indexOf(event.target);
+  const visibleMarks=marks.filter(mark=>mark.isConnected);
+  const index=visibleMarks.indexOf(event.target);
   if(event.target!==wrap&&index<0)return;
-  const next=nextChartPoint(event.key,index,marks.length);
+  const next=nextChartPoint(event.key,index,visibleMarks.length);
   if(next===null)return;
   event.preventDefault();
-  marks[next].focus();
+  visibleMarks[next]?.focus();
  });
+ wrap.append(svg);root.append(wrap);
  const viewBox=svg.getAttribute?.('viewBox');
  if(left&&viewBox){
   const [,,width,height]=viewBox.split(' ').map(Number);
-  const fill='var(--plot-axis-background, var(--surface))';
+  wrap.classList.add('chart-fixed-axes');
   const leftAxis=moveAxis('left',left,height);
   const topAxis=top?moveAxis('top',width,top):null;
   function moveAxis(side,width,height){
    const labels=svg.querySelectorAll('[data-fixed-axis="'+side+'"]');
-   const axis=make('g',{'pointer-events':'none','data-plot-axis':side});
-   axis.append(make('rect',{width,height,fill}),...labels);
-   svg.append(axis);
+   const axis=make('svg',{viewBox:`0 0 ${width} ${height}`,width,height,'aria-hidden':'true','data-plot-axis':side});
+   axis.append(make('rect',{width,height,fill:'var(--plot-axis-background, var(--surface))'}),...labels);
+   wrap.append(axis);
    return axis;
   }
-  wrap.style.scrollPaddingLeft=left+'px';
-  if(top)wrap.style.scrollPaddingTop=top+'px';
-  wrap.addEventListener('scroll',()=>{
-   const clientWidth=svg.clientWidth,clientHeight=topAxis?svg.clientHeight:0;
-   const x=clientWidth?wrap.scrollLeft*width/clientWidth:0;
-   const y=clientHeight?wrap.scrollTop*height/clientHeight:0;
-   if(clientWidth)leftAxis.setAttribute('transform','translate('+x+' 0)');
-   if(clientHeight)topAxis.setAttribute('transform','translate(0 '+y+')');
-  },{passive:true});
+  const align=()=>{
+   const scale=Math.min(svg.clientWidth/width,svg.clientHeight/height);
+   if(!scale)return;
+   const xInset=(svg.clientWidth-width*scale)/2,yInset=(svg.clientHeight-height*scale)/2;
+   leftAxis.style.width=left*scale+'px';leftAxis.style.height=height*scale+'px';
+   leftAxis.style.marginBlockStart=yInset+'px';wrap.style.scrollPaddingLeft=left*scale+'px';
+   if(topAxis){
+    topAxis.style.width=width*scale+'px';topAxis.style.height=top*scale+'px';
+    topAxis.style.marginInlineStart=xInset+'px';wrap.style.scrollPaddingTop=top*scale+'px';
+   }
+  };
+  align();
+  const size=new ResizeObserver(()=>{if(svg.isConnected)align();else size.disconnect();});
+  size.observe(svg);
  }
- wrap.append(svg);root.append(wrap);
  cursor?.mount(root,wrap,marks);
 }
 function chartLegend(root,legend){
@@ -265,9 +272,9 @@ function printableLine(plot,source,index){
  const definitions=make('svg',{width:0,height:0,'aria-hidden':'true'}),defs=make('defs');
  const content=make('g',{id:plotId}),copy=source.cloneNode(true);
  copy.querySelectorAll('.chart-line-cursor,.chart-period-guide').forEach(node=>node.remove());
- const axis=copy.querySelector('[data-plot-axis="left"]');
- axis.id=axisId;axis.removeAttribute('transform');
- axis.remove();
+ const axis=make('g',{id:axisId});
+ const fixedAxis=source.parentElement.querySelector('[data-plot-axis="left"]');
+ axis.append(...[...fixedAxis.children].map(node=>node.cloneNode(true)));
  content.append(...copy.children);
  defs.append(content,axis);definitions.append(defs);section.append(definitions);
  const paperPlotWidth=720,periodsPerPlot=Math.max(1,Math.floor((paperPlotWidth-left)/step));
@@ -313,7 +320,8 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
  const values=data.flatMap(point=>point?shown.map(name=>point.get(name)?.[metric]).filter(Number.isFinite):[]);
  const scale=presentation.chartNiceScale(values),{min,max}=scale;
  const left=160,right=30,top=54,bottom=57,width=Math.max(740,root.clientWidth||740);
- const rowHeight=28.5,plotWidth=width-left-right,groupHeight=shown.length*rowHeight+52.5;
+ const barHeight=options.barWidth?.()??13,rowHeight=Math.max(28.5,barHeight+12);
+ const plotWidth=width-left-right,groupHeight=shown.length*rowHeight+52.5;
  const height=top+visible.length*groupHeight+bottom;
  const px=v=>left+(v-min)/(max-min)*plotWidth;
  const svg=make('svg',{viewBox:'0 0 '+width+' '+height,role:'img','aria-label':'Горизонтальные столбцы по отчётным периодам'});
@@ -354,7 +362,7 @@ function horizontalBars(periods,shown,data,metric,root,options,color,redraw,seri
     numbered.add(name);
    }
    const x=px(v);
-   const rect={x:Math.min(x,zero),y:ybar,width:Math.max(1,Math.abs(x-zero)),height:13};
+   const rect={x:Math.min(x,zero),y:ybar,width:Math.max(1,Math.abs(x-zero)),height:barHeight};
    if(points){points.push({...rect,index,series:j,name,caption,value:v,paint:paints[j]});return;}
    const mark=make('rect',{...rect,rx:2,...paints[j],tabindex:0});
    const accessible=describe({name,caption,value:v});

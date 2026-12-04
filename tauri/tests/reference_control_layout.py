@@ -74,11 +74,11 @@ def check_control_layout(page):
         for (const group of parameterGrid.children) {
           const field = [...group.querySelectorAll('select,.ref-calendar-field')].find(visible);
           if (!field) continue;
-          for (const {groupTop,fieldTop} of rowFields) {
-            if (close(groupTop,rect(group).top) && !close(fieldTop,rect(field).top))
-              errors.push([field.id,'import fields with adjacent captions start at different heights']);
+          for (const {groupTop,fieldTop,fieldBottom} of rowFields) {
+            if (close(groupTop,rect(group).top) && (!close(fieldTop,rect(field).top) || !close(fieldBottom,rect(field).bottom)))
+              errors.push([field.id,'import fields with adjacent captions are not aligned']);
           }
-          rowFields.push({groupTop:rect(group).top,fieldTop:rect(field).top});
+          rowFields.push({groupTop:rect(group).top,fieldTop:rect(field).top,fieldBottom:rect(field).bottom});
           if (field.tagName === 'SELECT' && CSS.supports('appearance','base-select')) {
             const style = getComputedStyle(field);
             if (!style.display.includes('flex') || style.alignItems !== 'center')
@@ -211,13 +211,12 @@ def check_control_layout(page):
             errors.push([group.parentElement.id, other.parentElement.id, 'chart button groups are not aligned']);
         }
       }
-      for (const id of ['replaceExisting','unifiedAcceptOverlap','unifiedAcceptQuality']) {
-        const box = document.getElementById(id);
-        if (!visible(box)) continue;
-        const r = rect(box), text = titleBox(box.parentElement);
+      const replacement = document.getElementById('replaceExisting');
+      if (visible(replacement)) {
+        const r = rect(replacement), text = titleBox(replacement.parentElement);
         if (!text || text.left-r.right < 0 || text.left-r.right > 16 || r.width > 28 ||
             Math.abs((r.top+r.bottom-text.top-text.bottom)/2)>3)
-          errors.push([id,'checkbox separated from its caption']);
+          errors.push([replacement.id,'checkbox separated from its caption']);
       }
       return errors;
     }"""

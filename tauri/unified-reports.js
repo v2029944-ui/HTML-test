@@ -547,7 +547,11 @@ function init(showConfirmation){
     header.append(th);
    }
    head.append(header);table.append(head,body);
-   if(rows.length)root.append(table);
+   if(rows.length){
+    const viewport=el('div',undefined,'table-scroll');
+    viewport.tabIndex=0;viewport.setAttribute('role','region');viewport.setAttribute('aria-label','Таблица загруженных отчётов');
+    viewport.append(table);root.append(viewport);
+   }
    for(const [position,r] of rows.entries()){body.append(...reportCard(r,rev,{position,pageChecks,listKind}));if(kinds[r.report_type]&&validDate(r.start))savedQualityPeriods.add(r.report_type+':'+r.start);}
    updatePageSelection?.();
    if($('qualitySource').value!=='pending')syncQualityPeriods();
@@ -967,17 +971,9 @@ function init(showConfirmation){
  for(const id of ['qualitySource','qualityPeriod','qualityOrg','qualityType','qualityReportSource','qualitySearch'])$(id).addEventListener(id==='qualitySearch'||id==='qualityReportSource'?'input':'change',()=>{if(['qualitySource','qualityReportSource','qualityPeriod'].includes(id))qualityReportId=null;qualityOffset=0;if(id==='qualitySource')syncQualityPeriods();if(id==='qualityPeriod')setQualityDates();void loadQuality();});
  // The canonical file input is intercepted before the browser opens a File:
  // Rust needs the real path and owns parsing, review tokens and atomic writes.
- const acknowledgements=el('div',undefined,'import-date-grid');acknowledgements.id='unifiedImportAcknowledgements';acknowledgements.hidden=true;
- for(const id of ['unifiedAcceptOverlap','unifiedAcceptQuality']){const label=el('label',undefined,'checkline'),input=el('input');label.hidden=true;input.type='checkbox';input.id=id;label.append(input,el('span'));acknowledgements.append(label);}
- $('importPreview').before(acknowledgements);
- function syncAcknowledgements(result){
-  const c=result?.conflicts||{},q=result?.quality||{},overlap=$('unifiedAcceptOverlap'),quality=$('unifiedAcceptQuality');
-  const reasons=[['замечаний в отчётах',q.issues],['отчётов с расхождениями',q.mismatch_reports],['значимых замечаний источника',q.relevant_source_issues]].filter(([,count])=>count>0);
-  const replace=$('replaceExisting');replace.checked=false;replace.parentElement.hidden=!(c.replacements>0);
-  overlap.checked=quality.checked=false;overlap.parentElement.hidden=!(c.cross_type_overlaps>0);quality.parentElement.hidden=!reasons.length;
-  overlap.parentElement.children[1].textContent='Подтверждаю пересечения типов отчётов: '+show(c.cross_type_overlaps)+'. Периоды пересекаются с отчётами другого типа. Проверьте даты и типы перед сохранением.';
-  quality.parentElement.children[1].textContent='Подтверждаю найденные замечания качества: '+reasons.map(([name,count])=>name+' — '+show(count)).join('; ')+'. Просмотрите замечания в предварительном просмотре перед сохранением.';
-  acknowledgements.hidden=overlap.parentElement.hidden&&quality.parentElement.hidden;
+ function syncReplacement(result){
+  const replace=$('replaceExisting');
+  replace.checked=false;replace.parentElement.hidden=!(result?.conflicts?.replacements>0);
  }
  const importStatus=el('p',undefined,'muted small');importStatus.id='unifiedImportStatus';importStatus.setAttribute('aria-live','polite');$('importPreview').before(importStatus);
  const stepLabel=el('ol',undefined,'upload-step');
@@ -1051,8 +1047,8 @@ function init(showConfirmation){
    card.setAttribute('aria-pressed',String(card.dataset.layout===layout));
   }
  }
- function importLock(){for(const id of ['excelFile','importType','importWeek','importMonth','sheetSelect','dailyYear','importMappingMode','replaceExisting','unifiedAcceptOverlap','unifiedAcceptQuality'])$(id).disabled=importBusy||(id==='sheetSelect'&&!sourcePath);$('inspectFile').disabled=importBusy||!sourcePath||!$('importFormat').value;$('addImportMapping').disabled=importBusy;$('saveDailyFolderRule').disabled=importBusy||!review;for(const root of [$('importColumnMappings'),$('importPeriodDates'),$('dailySheetChoices')])for(const control of root.querySelectorAll('input,select,textarea,button'))control.disabled=importBusy;updateImportStep();}
- function resetReview(message){outcome.hidden=true;review=null;options=null;$('importPreview').replaceChildren();if(uploadMode==='quality'&&$('qualitySource').value==='pending'){qualityOffset=0;syncQualityPeriods();void loadQuality();}$('saveDailyFolderRule').hidden=true;$('saveImport').disabled=true;syncAcknowledgements();updateImportStep();if(message!==undefined)status('unifiedImportStatus',message);}
+ function importLock(){for(const id of ['excelFile','importType','importWeek','importMonth','sheetSelect','dailyYear','importMappingMode','replaceExisting'])$(id).disabled=importBusy||(id==='sheetSelect'&&!sourcePath);$('inspectFile').disabled=importBusy||!sourcePath||!$('importFormat').value;$('addImportMapping').disabled=importBusy;$('saveDailyFolderRule').disabled=importBusy||!review;for(const root of [$('importColumnMappings'),$('importPeriodDates'),$('dailySheetChoices')])for(const control of root.querySelectorAll('input,select,textarea,button'))control.disabled=importBusy;updateImportStep();}
+ function resetReview(message){outcome.hidden=true;review=null;options=null;$('importPreview').replaceChildren();if(uploadMode==='quality'&&$('qualitySource').value==='pending'){qualityOffset=0;syncQualityPeriods();void loadQuality();}$('saveDailyFolderRule').hidden=true;$('saveImport').disabled=true;syncReplacement();updateImportStep();if(message!==undefined)status('unifiedImportStatus',message);}
  function changed(){++parameterTicket;resetReview(sourceWasChecked?'Настройки изменены. Проверьте Excel заново.':'');}
  function periodLayoutChanged(){
   $('importPeriodDates').replaceChildren(el('p','Даты наборов будут показаны после проверки Excel.','muted small'));
@@ -1268,7 +1264,7 @@ function init(showConfirmation){
   return result;
  }
  function renderReview(result){
-  syncAcknowledgements(result);
+  syncReplacement(result);
   const destination=$('uploadConfirmationNote');
   if(destination)destination.textContent=(workspaceState()?.mode==='shared'?'Общая база':'Личная база')+' · '+result.reportCount+' '+reportNoun(result.reportCount)+' · '+result.rowCount+' '+rowNoun(result.rowCount)+'. Перед сохранением Excel будет проверен повторно.';
   const c=result.conflicts||{},q=result.quality||{},root=$('importPreview');root.replaceChildren();const summary=el('div',undefined,'kpi-grid');
@@ -1279,6 +1275,7 @@ function init(showConfirmation){
    ['Новых отчётов',c.new_reports], ['Замен',c.replacements], ['Пересечений',c.cross_type_overlaps],
    ['Ошибок',q.issues], ['Замечаний источника',q.relevant_source_issues]
   ];
+  if(q.mismatch_reports>0)metrics.push(['Отчётов с расхождениями',q.mismatch_reports]);
   for(const [title,value] of metrics){
    const box=el('div',undefined,'kpi');
    box.append(el('strong',show(value)),el('span',title));
@@ -1333,8 +1330,10 @@ function init(showConfirmation){
  });
  $('saveImport').addEventListener('click',async()=>{
   if(importBusy||!review||!sourcePath||!options||!workspaceReady())return;
-  const c=review.conflicts||{},q=review.quality||{},replace=$('replaceExisting').checked,overlap=$('unifiedAcceptOverlap').checked,quality=$('unifiedAcceptQuality').checked;
-  if((c.replacements>0&&!replace)||(c.cross_type_overlaps>0&&!overlap)||((q.issues>0||q.mismatch_reports>0||q.relevant_source_issues>0)&&!quality)){status('unifiedImportStatus','Подтвердите найденные замены, пересечения и замечания.');return;}
+  const replace=$('replaceExisting').checked;
+  if(review.conflicts?.replacements>0&&!replace){
+   status('unifiedImportStatus','Подтвердите найденные замены отчётов.');return;
+  }
   const checked={workspace:workspaceState()?.workspace_token,revision:UI.revision,generation,sourceTicket,parameterTicket,source:sourcePath,options,review,wide:$('importFormat').value==='daily-wide'};
   const current=()=>workspaceReady()&&workspaceState()?.workspace_token===checked.workspace&&Number.isSafeInteger(checked.revision)&&UI.revision===checked.revision&&generation===checked.generation&&sourceTicket===checked.sourceTicket&&parameterTicket===checked.parameterTicket&&sourcePath===checked.source&&options===checked.options&&review===checked.review;
   let cancelled=false;
@@ -1344,7 +1343,10 @@ function init(showConfirmation){
     showOutcome('cancel','Сохранение отменено','Отчёты не записаны. Можно вернуться к результатам проверки.',
      [button('К результатам проверки',()=>{outcome.hidden=true;goToControl($('saveImport'));}),selectAnother()],false);return;}
    if(!current())throw Error('Данные, файл или параметры изменились. Проверьте Excel заново.');
-   const flags={replaceExact:replace,acceptCrossType:overlap,acceptQuality:quality};
+   // The final confirmation applies only to issues in this exact preview.
+   const {conflicts,quality}=checked.review;
+   const flags={replaceExact:replace,acceptCrossType:conflicts?.cross_type_overlaps>0,
+    acceptQuality:quality?.issues>0||quality?.mismatch_reports>0||quality?.relevant_source_issues>0};
    status('unifiedImportStatus','Повторная проверка файла Excel перед сохранением…');
    const showProgress=update=>{
     if(!importBusy||!current())return;
@@ -1400,7 +1402,7 @@ function init(showConfirmation){
   const sourceHeading=el('h3','Выберите книгу Excel');
   source.append(sourceHeading,el('p','После выбора укажите период, структуру и лист.','upload-source-intro'));
   parameters.append(el('h3','Настройте чтение Excel'));
-  result.append(el('h3','Excel проверен'));
+  const reviewHeading=el('h3','Excel проверен');reviewHeading.tabIndex=-1;result.append(reviewHeading);
   const fileField=$('excelFile').closest('.import-file-field'),fileGrid=fileField.parentElement;
   const folder=$('desktopSource'),hint=el('p',undefined,'muted small');
   const filePicker=el('div',undefined,'import-grid upload-file-picker');filePicker.id='uploadFilePicker';filePicker.append(fileField);
@@ -1448,7 +1450,9 @@ function init(showConfirmation){
   toConfirmation.className='button secondary';
   const back=button('К структуре и листу',()=>goToControl($('importType')));
   const reviewButtons=el('div',undefined,'upload-review-actions');reviewButtons.append(back,toConfirmation);
-  confirmArea.append(confirmHeading,note,$('replaceExisting').parentElement,acknowledgements,save);
+  const confirmActions=el('div',undefined,'upload-review-actions');
+  confirmActions.append(button('К результатам проверки',()=>goToControl(reviewHeading)),save);
+  confirmArea.append(confirmHeading,note,$('replaceExisting').parentElement,confirmActions);
   result.append($('importPreview'),reviewButtons,confirmArea);
   actions.remove();layout.append(stepLabel,outcome,source,examples,parameters,result);
   intro.after(layout);intro.hidden=true;updateImportStep();

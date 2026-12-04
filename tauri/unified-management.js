@@ -734,7 +734,9 @@ function init(showConfirmation){
   }
   const table=el('table',null,'catalog-table'),head=el('thead'),titles=el('tr'),body=el('tbody');
   for(const title of ['Услуга','Подразделение','Действия']){const th=el('th',title);th.setAttribute('scope','col');titles.append(th);}
-  head.append(titles);table.append(head,body);catalogRoot.append(table);
+  const viewport=el('div',null,'table-scroll');
+  viewport.tabIndex=0;viewport.setAttribute('role','region');viewport.setAttribute('aria-label','Таблица справочника');
+  head.append(titles);table.append(head,body);viewport.append(table);catalogRoot.append(viewport);
   for(const row of result.rows){
    const node=el('tr',null,'catalog-row'),scope=el('td',null,'catalog-organization'),cell=el('td');
    node.append(el('td',displayWork(row.name),'catalog-name'),scope,cell);body.append(node);
@@ -964,7 +966,9 @@ function init(showConfirmation){
   for(const text of (unused?['Группа','Работ','Выполнения','Действия']:['Работа','Группа','Выполнения','Действия'])){
    const th=el('th',text);th.setAttribute('scope','col');titles.append(th);
   }
-  head.append(titles);table.append(head,body);audit.root.append(table);
+  const viewport=el('div',null,'table-scroll');
+  viewport.tabIndex=0;viewport.setAttribute('role','region');viewport.setAttribute('aria-label','Таблица проверки групп');
+  head.append(titles);table.append(head,body);viewport.append(table);audit.root.append(viewport);
   for(const row of result.rows){
    const line=el('tr'),name=el('td'),group=el('td',unused?String(row.members):(row.group_name||'Без группы'));
    if(!unused&&row.group&&row.group_name){

@@ -21,6 +21,14 @@
 #refNative .metric-plot {overflow:visible}
 #refNative .chart-plot-scroll {max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
 #refNative .horizontal-bar-scroll {max-block-size:min(65vh,40rem);overflow:auto}
+#refNative .chart-fixed-axes {display:grid;grid-template-columns:max-content;justify-content:start}
+#refNative .metric-plot .chart-fixed-axes > svg {grid-area:1/1;align-self:start;justify-self:start}
+#refNative .metric-plot .chart-fixed-axes > svg[data-plot-axis] {
+ position:sticky;pointer-events:none;min-height:0;max-height:none;overflow:hidden;z-index:1;
+}
+#refNative .chart-fixed-axes > [data-plot-axis=left] {left:0}
+#refNative .chart-fixed-axes > [data-plot-axis=top] {top:0;z-index:2}
+#refNative .chart-fixed-axes > [data-plot-axis] > rect {rx:0}
 #refNative .metric-plot {--plot-axis-background:var(--field-bg)}
 #refNative #qualityTable td:nth-child(4) small {display:block}
 #refNative[data-panel] .view.active {display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
@@ -239,7 +247,7 @@
 #refNative .saved-reports-table {width:100%;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums}
 #refNative .saved-reports-table caption {caption-side:bottom;text-align:start;color:var(--muted);padding-block:.5rem}
 #refNative .saved-reports-table :is(th,td) {padding:.5rem;text-align:start;vertical-align:top;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
-#refNative .saved-reports-table th {position:sticky;top:var(--app-header-viewport-height,0px);z-index:1;background:var(--surface)}
+#refNative .saved-reports-table th {background:var(--surface)}
 #refNative .saved-reports-table summary {cursor:pointer}
 #refNative .saved-reports-table input {accent-color:var(--accent)}
 #refNative .report-warning-link {font:inherit;color:var(--text);background:transparent;border:0;text-decoration:underline;text-underline-offset:.2em;cursor:pointer}
