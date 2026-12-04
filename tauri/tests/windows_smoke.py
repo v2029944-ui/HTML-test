@@ -1477,7 +1477,13 @@ def check_period_dynamics(page):
     expect(view.locator('[data-period-role="before"].chart-series').first).to_have_attribute('stroke-dasharray','6 4')
     view.get_by_role('button',name='Таблица точек').click()
     expect(view.get_by_role('row').filter(has_text='День 1').filter(has_text='Альфа').first).to_contain_text('01.02.2024')
-    comparison.get_by_role('group',name='Линии',exact=True).get_by_role('button',name='Подразделения').click()
+    retain = comparison.get_by_role('group',name='Линии',exact=True).get_by_role('button',name='Подразделения').evaluate('''button => {
+      const output=document.querySelector('.period-dynamics-totals').parentElement;
+      const before=output.querySelector('table');
+      button.click();
+      return !output.hidden&&output.inert&&output.querySelector('table')===before;
+    }''')
+    assert retain,'The current comparison disappeared before its replacement was ready'
     comparison.get_by_label('Состав показателя').select_option('selected')
     view.get_by_role('button',name='Линии',exact=True).click()
     expect(legend).to_have_count(2*len(previous['organizations']),timeout=90_000)

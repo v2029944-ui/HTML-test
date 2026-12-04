@@ -38,7 +38,7 @@ function pager(name,result,index){
  if(previous)previous.disabled=index===0;if(next)next.disabled=index+1>=pages;if(label)label.textContent='Показано '+count+' из '+total+' позиций';
 }
 function loading(name,ids,paging=false){
- const panel={usual:'usualPanel',regularity:'regularityPanel',structure:'structurePanel',comparison:'comparison',changes:'changes'}[name];
+ const panel={usual:'usualPanel',regularity:'regularityPanel',structure:'structurePanel',changes:'changes'}[name];
  if(panel)window.referenceDetail?.resetEmpty?.(panel);
  const s=slot(name),ticket=++s.ticket,revision=UI.revision,retain=s.renderedRevision===revision;
  s.control?.abort();
@@ -295,7 +295,7 @@ function addBoundedPager(root,state,rows,run,total){
  const bar=UI.el('div',null,'change-pagination'),previous=UI.el('button','← Предыдущая','button secondary'),next=UI.el('button','Следующая →','button secondary');previous.type=next.type='button';previous.disabled=index===0;next.disabled=index+1>=pages;previous.addEventListener('click',()=>go(index-1));next.addEventListener('click',()=>go(index+1));bar.append(previous,UI.el('span','Показано '+rows.length+' из '+total,'muted small'),next);root.append(bar);
 }
 const contributionFields=['contributionResults','contributionCheck'];
-async function comparison(index=0,paging=false){
+async function comparison(index=0,paging=false,keepSummary=false){
  if(window.referenceDetail?.active&&!referencePanel('comparison'))return;
  comparisonLayout();
  if(window.periodDynamics?.active()){
@@ -311,6 +311,7 @@ async function comparison(index=0,paging=false){
   state.renderedMode=mode;state.renderedRevision=null;
   slot('contribution').renderedRevision=null;
  }
+ window.referenceDetail?.resetEmpty?.('comparison',mode==='periods'&&state.renderedRevision===UI.revision&&(paging||keepSummary));
  const task=loading('comparison',['comparisonTable','comparisonCoverage','comparisonCharts','comparisonDynamicsPlots','kpis'],paging);$('analyticsDetails').hidden=true;
  const contributionTask=loading('contribution',contributionFields);
  window.sqlRowScroll?.reset($('contributionResults'));
@@ -348,6 +349,7 @@ async function comparison(index=0,paging=false){
   }
   contributionInput={before,after};
   if(!beforeObserved&&!afterObserved){
+   window.referenceDetail?.resetEmpty?.('comparison');
    const advice='Проверьте наличие отчётов или выберите другие периоды. Пропуск не означает ноль.';
    if(window.referenceDetail?.setEmpty?.('comparison','range','Оба интервала неполны. '+advice))return;
    clear('comparisonTable','Нет доступных значений для сравнения: оба интервала неполны. '+advice);
@@ -403,7 +405,10 @@ async function comparison(index=0,paging=false){
     headers,rows,{csvRows:raw,csvContext:fullExport(task,req,'comparison',metric,{before:{from:before.from,to:before.to}})});
   }
   task.s.index=index;addBoundedPager($('comparisonTable'),task.s,page,i=>comparison(i,true),windowPage.total_rows);
- }catch(error){contributionInput=null;task.error(error);contributionTask.error(error);}
+ }catch(error){
+  if(task.valid())window.referenceDetail?.resetEmpty?.('comparison');
+  contributionInput=null;task.error(error);contributionTask.error(error);
+ }
  finally{
   task.done();contributionTask.done();
   if(task.valid()&&contributionInput){
@@ -737,7 +742,7 @@ function resetScope(next){if(!next){scope=null;clearExtended();return;}scope=cop
  changeOrganizations=new Set([...changeOrganizations].filter(org=>orgNames.includes(org)));
  checkboxList('changesOrganizations',orgNames.map(o=>[o,o]),changeOrganizations,()=>changes());
  const oldBase=value('comparisonBaseOrg');$('comparisonBaseOrg').replaceChildren(...scope.organizations.map(org=>{const option=UI.el('option',org);option.value=org;return option;}));if(scope.organizations.includes(oldBase))$('comparisonBaseOrg').value=oldBase;
- if(!customComparisonMetrics)comparisonMetrics=new Set(metrics());checkboxList('comparisonMetrics',Object.entries(titles),comparisonMetrics,()=>{customComparisonMetrics=true;comparison();});
+ if(!customComparisonMetrics)comparisonMetrics=new Set(metrics());checkboxList('comparisonMetrics',Object.entries(titles),comparisonMetrics,()=>{customComparisonMetrics=true;comparison(0,false,true);});
  updatePeriodOverrides();
  if(activeView==='changes')changes();
  if($('advancedAnalytics').open){
