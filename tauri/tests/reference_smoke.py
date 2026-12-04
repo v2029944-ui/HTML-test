@@ -21,6 +21,122 @@ from shared_period_controls import common_filters, common_period
 TIMEOUT = 90_000
 
 
+def restore_viewport(page, viewport, native_size):
+    # Restore the native window dimensions before clearing responsive emulation.
+    page.set_viewport_size(viewport or native_size)
+    if viewport is None:
+        session = page.context.new_cdp_session(page)
+        try:
+            session.send('Emulation.clearDeviceMetricsOverride')
+        finally:
+            session.detach()
+
+
+def check_group_audit_scroll(page, output, prefix):
+    """Measure the real audit table in the installed renderer, without writing SQLite."""
+    table = page.locator('#groupAuditResults .audit-table')
+    expect(table).to_be_visible(timeout=TIMEOUT)
+    expect(table.locator('tbody tr').first).to_be_visible(timeout=TIMEOUT)
+    theme = page.locator('#appearanceTheme')
+    size = page.locator('#appearanceSize')
+    original_theme, original_size = theme.input_value(), size.input_value()
+    original_viewport = page.viewport_size
+    native_size = page.evaluate('({width:innerWidth,height:innerHeight})')
+    original = table.evaluate('''table => ({
+        width:table.style.minInlineSize, pageY:scrollY,
+        x:table.parentElement.scrollLeft, y:table.parentElement.scrollTop
+    })''')
+    results = []
+    try:
+        page.set_viewport_size({'width': 720, 'height': 530})
+        # The installed workbook has only four distinct work names. Extend the
+        # rendered fixture so table and scrollbar really overflow on every scale.
+        table.evaluate('''table => {
+            table.style.minInlineSize = '1000px';
+            const body = table.tBodies[0], columns = table.tHead.rows[0].cells.length;
+            for (let n = body.rows.length; n < 50; n++) {
+                const row = body.insertRow();
+                row.dataset.auditScrollFixture = '';
+                for (let i = 0; i < columns; i++)
+                    row.insertCell().textContent = i === 0 ? 'Синтетическая работа ' + (n + 1) : 'Тест';
+            }
+        }''')
+        root = page.locator('#refRoot')
+        for appearance in ('light', 'dark'):
+            theme.select_option(appearance, force=True)
+            expect(root).to_have_attribute('data-theme', appearance)
+            for scale in ('80', '90', 'standard'):
+                size.select_option(scale, force=True)
+                expect(root).to_have_attribute('data-ui-size', scale)
+                measured = table.evaluate('''async table => {
+                    const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+                    const viewport = table.parentElement, track = viewport.previousElementSibling;
+                    const app = document.querySelector('#sharedHeader'), head = table.tHead;
+                    const rect = node => node.getBoundingClientRect();
+                    const position = () => {
+                        const rail = rect(track), header = rect(head), view = rect(viewport);
+                        return {pageY:scrollY, tableY:viewport.scrollTop, appBottom:rect(app).bottom,
+                            viewportTop:view.top, railTop:rail.top, railBottom:rail.bottom, headTop:header.top,
+                            visibleRows:Math.min(view.bottom,innerHeight)-header.bottom,
+                            railHit:track.contains(document.elementFromPoint(
+                                rail.left + rail.width / 2, rail.top + rail.height / 2))};
+                    };
+                    const moveTable = offset => scrollBy({
+                        top:rect(viewport).top-rect(app).bottom-offset, behavior:'instant'
+                    });
+                    viewport.scrollTo({left:0,top:0,behavior:'instant'});
+                    await frame();
+                    const overflow = {x:viewport.scrollWidth-viewport.clientWidth,
+                        y:viewport.scrollHeight-viewport.clientHeight};
+                    if (!track.matches('.table-horizontal-scroll:not([hidden])') || overflow.x < 100 || overflow.y < 180)
+                        throw Error('Audit scroll fixture did not overflow: '+JSON.stringify(overflow));
+                    moveTable(64);
+                    await frame();
+                    const before = position();
+                    moveTable(-42);
+                    await frame();
+                    const pageScroll = position();
+                    viewport.scrollTo({top:160,behavior:'instant'});
+                    await frame();
+                    const tableScroll = position();
+                    track.scrollTo({left:40,behavior:'instant'});
+                    await frame();
+                    const fromTrack = viewport.scrollLeft;
+                    viewport.scrollTo({left:80,behavior:'instant'});
+                    await frame();
+                    return {width:innerWidth, height:innerHeight, rows:table.tBodies[0].rows.length, overflow,
+                        before,pageScroll,tableScroll,fromTrack,fromTable:track.scrollLeft};
+                }''')
+                result = {'theme': appearance, 'scale': scale, **measured}
+                assert (result['width'], result['height'], result['rows']) == (720, 530, 50), result
+                before, outer, inner = result['before'], result['pageScroll'], result['tableScroll']
+                assert before['viewportTop'] > before['appBottom'] + 40, result
+                assert outer['pageY'] > before['pageY'] + 90 and outer['viewportTop'] < outer['appBottom'] - 38, result
+                assert outer['pageY'] == inner['pageY'] and outer['tableY'] == 0 and inner['tableY'] == 160, result
+                assert abs(inner['headTop'] - outer['headTop']) <= 1, result
+                for position in (before, outer, inner):
+                    assert position['railHit'] and position['visibleRows'] > 60, result
+                    assert position['railTop'] >= position['appBottom'] - 1, result
+                    assert position['railBottom'] <= position['headTop'] + 1, result
+                assert abs(result['fromTrack'] - 40) <= 1 and abs(result['fromTable'] - 80) <= 1, result
+                results.append(result)
+                page.screenshot(path=str(output / f'{prefix}-04-group-audit-scroll-{appearance}-{scale}.png'))
+    finally:
+        table.evaluate('''(table, width) => {
+            table.style.minInlineSize = width;
+            for (const row of table.querySelectorAll('[data-audit-scroll-fixture]')) row.remove();
+        }''', original['width'])
+        size.select_option(original_size, force=True)
+        theme.select_option(original_theme, force=True)
+        restore_viewport(page, original_viewport, native_size)
+        table.evaluate('''(table, original) => new Promise(done => requestAnimationFrame(() => {
+            table.parentElement.scrollTo({left:original.x,top:original.y,behavior:'instant'});
+            scrollTo({top:original.pageY,behavior:'instant'});
+            requestAnimationFrame(done);
+        }))''', original)
+    return results
+
+
 def check_dynamics_scroll(page):
     results = page.evaluate('''async () => {
         const o=window.unifiedOriginal, chart=o.$('chartPanel'), tableRoot=o.$('dataTable');
@@ -767,6 +883,8 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                         'Выберите корректный период в аналитике.', timeout=TIMEOUT)
                     export_available('#groupAuditExportCsv', False, '04-group-audit-csv-availability')
                 record('04-group-audit', page.locator('#groups'))
+                if has_reports and screenshot_scope == '720px':
+                    inventory.append({'step': '04-group-audit-scroll', 'cases': check_group_audit_scroll(page, output, prefix)})
                 if not page.locator('#groupCatalog').evaluate('(node) => node.open'):
                     page.locator('#groupCatalog > summary').click()
                 record('04-group-catalog', page.locator('#groups'))
@@ -1312,13 +1430,4 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
     finally:
         # A failing assertion must not leave zoom/viewport settings for later native tests.
         page.locator('html').evaluate('(node, zoom) => node.style.zoom = zoom', initial_zoom)
-        if initial_viewport is not None:
-            page.set_viewport_size(initial_viewport)
-        else:
-            # Restore the actual window size before clearing responsive emulation.
-            page.set_viewport_size(initial_window_size)
-            session = page.context.new_cdp_session(page)
-            try:
-                session.send('Emulation.clearDeviceMetricsOverride')
-            finally:
-                session.detach()
+        restore_viewport(page, initial_viewport, initial_window_size)
