@@ -276,7 +276,7 @@ async function refreshSelectedSummary(s,ticket){
  }
  caption.textContent=excluded?'Все работы, кроме исключённых групп ('+excluded+')':
   names.length===1?names[0]:'Выбрано позиций: '+names.length;
- status.textContent='Загрузка итогов по выборке…';
+ root.setAttribute('aria-busy','true');
  const request=new AbortController();selectedSummaryAbort=request;
  const current=()=>ticket===generation&&scope===s;
  try{
@@ -302,7 +302,7 @@ async function refreshSelectedSummary(s,ticket){
   status.textContent=[coverage,window.analysisSummary.averageNote(after)].filter(Boolean).join(' ');
  }catch(error){
   if(current())status.textContent='Не удалось рассчитать итоги по выборке. '+textError(error);
- }finally{if(selectedSummaryAbort===request){selectedSummaryAbort=null;updatePrintButtons('#s1');}}
+ }finally{if(selectedSummaryAbort===request){selectedSummaryAbort=null;root.setAttribute('aria-busy','false');updatePrintButtons('#s1');}}
 }
 function summaryRequest(s){
  return {revision:s.revision,reportType:s.type,from:s.from,to:s.to,baseFrom:s.baseFrom,baseTo:s.baseTo,organizations:s.organizations.slice(),metric:s.metric,percent:0,minCount:0,minAmount:0,kind:'all',search:'',sort:'name',page:0};
@@ -346,8 +346,10 @@ function clearChanges(s,message,{retry=false}={}){
  $('#s2 .match-note').hidden=true;$('#s2 .quality-notice').hidden=true;
  window.sqlRowScroll?.reset($('#s2 .table-viewport'));
  writeTable($('#s2 .changes-table'),['Работа','Подразделение','Было','Стало','Изменение','Изменение, %'],[]);
- $('#s2 .table-empty').hidden=false;
- $('#referenceChangesMessage').replaceChildren(el('p',message));
+ $('#s2 .table-empty').hidden=!message&&!retry;
+ const status=$('#referenceChangesMessage');
+ status.replaceChildren();
+ if(message)status.append(el('p',message));
  $('#referenceChangesRetry').hidden=!retry;
  $('#s2 .pager-footer').replaceChildren();$('#s2 [data-export-changes]').disabled=true;
  setChangesSearchError(false);announceChanges(message);
@@ -380,8 +382,8 @@ async function refreshChanges({debounceSearch=false,retrying=false}={}){
  const s=scope,ticket=++changesTicket,mine=generation;changeData=null;changeRequest=null;setBusy('#s2',true);
  const current=()=>scope===s&&mine===generation&&ticket===changesTicket;
  if(!usable(s)){clearChanges(null,'Выберите периоды и подразделения.');setBusy('#s2',false);return;}
- if(shownChangesRevision!==s.revision)clearChanges(s,'Загрузка изменений…',{retry:retrying});
- else announceChanges('Загрузка изменений…');
+ if(shownChangesRevision!==s.revision)clearChanges(s,'',{retry:retrying});
+ announceChanges('Загрузка изменений…');
  const captured=request(s),control=new AbortController();changesAbort=control;
  if(debounceSearch){
   searchTimer=setTimeout(()=>loadChanges(s,captured,current,focusAnchor,control),150);
@@ -570,6 +572,7 @@ function invalidateScope(value){
  printAbort?.abort();changesAbort?.abort();
  selectedSummaryAbort?.abort();selectedSummaryAbort=null;selectedSummaryRows=null;
  $('#selectedWorkSummary').hidden=true;
+ $('#selectedWorkSummary').setAttribute('aria-busy','false');
  $('#selectedWorkSummaryScope').textContent=$('#selectedWorkSummaryStatus').textContent='';
  $('#selectedWorkSummaryMetrics').replaceChildren();
  if(modalHeading?.isConnected&&document.getElementById('sheet')?.open)document.getElementById('sheet').close();
@@ -585,7 +588,7 @@ function clearSummary(s,loading){
 function beginScopeChange(revision){
  invalidateScope(null);scopeBlocked=true;
  if(shownSummaryRevision===null||shownSummaryRevision!==revision)clearSummary(null,true);
- if(shownChangesRevision===null||shownChangesRevision!==revision){captions(null,['#s2']);clearChanges(null,'Загрузка изменений…');}
+ if(shownChangesRevision===null||shownChangesRevision!==revision){captions(null,['#s2']);clearChanges(null,'');}
  setBusy('#s1',true);setBusy('#s2',true);
 }
 function failScopeChange(message){
@@ -599,7 +602,7 @@ function refresh(value){
  const available=usable(scope);
  if(!available||shownSummaryRevision!==scope.revision)clearSummary(available?scope:null,available);
  if(!available||shownChangesRevision!==scope.revision){
-  captions(available?scope:null,['#s2']);clearChanges(available?scope:null,available?'Загрузка изменений…':'Выберите периоды и подразделения.');
+  captions(available?scope:null,['#s2']);clearChanges(available?scope:null,available?'':'Выберите периоды и подразделения.');
  }
  const empty=$('#summaryEmpty'),snapshot=window.unifiedUI?.snapshot;
  const emptyDatabase=Boolean(snapshot&&snapshot.reports===0&&(!scope||snapshot.revision===scope.revision));

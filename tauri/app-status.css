@@ -25,43 +25,18 @@
 }
 .desktop-notices > #appActivity {border:1px solid var(--selected-border)}
 .desktop-notices > #appActivity.app-activity-read:not(:focus-within) {
-  position:fixed;
-  inset:0 0 auto;
-  height:2px;
-  max-width:none;
-  padding:0;
-  border:0;
-  border-radius:0;
-  background:transparent;
-  overflow:hidden;
-  animation:desktop-read-fade .3s ease-in both;
-}
-.desktop-notices > #appActivity.app-activity-read:not(:focus-within) #appActivityText {
   position:absolute;
   width:1px;
+  max-width:none;
   height:1px;
+  padding:0;
+  border:0;
   overflow:hidden;
   clip-path:inset(50%);
   white-space:nowrap;
 }
-.desktop-notices > #appActivity.app-activity-read:not(:focus-within) .status-dismiss {display:none}
-.desktop-notices > #appActivity.app-activity-read:not(:focus-within) .app-activity-spinner {
-  flex-basis:25%;
-  height:100%;
-  border:0;
-  border-radius:0;
-  background:var(--accent);
-  animation:desktop-read-progress 1.5s ease-in-out infinite alternate;
-}
-@keyframes desktop-read-fade {from {opacity:0}}
-@keyframes desktop-read-progress {to {transform:translateX(300%)}}
-@media(prefers-reduced-motion:reduce) {
-  .desktop-notices > #appActivity.app-activity-read:not(:focus-within) {animation:none}
-  .desktop-notices > #appActivity.app-activity-read:not(:focus-within) .app-activity-spinner {
-    flex-basis:100%;
-    animation:none;
-  }
-}
+.desktop-notices > #appActivity.app-activity-read:not(:focus-within)
+  :is(.status-dismiss,.app-activity-spinner) {display:none}
 .desktop-notices .status-dismiss {pointer-events:auto}
 #flash:not([hidden]) {
   display:flex;

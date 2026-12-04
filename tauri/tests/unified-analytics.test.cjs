@@ -36,7 +36,7 @@ function matrixPage(revision,kind,from,to,organizations,missing=()=>true){
 }
 function fixture(overrides={}){
  const nodes=new Map();for(const m of original.matchAll(/<([a-z][\w-]*)\b[^>]*\bid="([^"]+)"[^>]*>/gi)){const n=new Element(m[1]);n.id=m[2];nodes.set(n.id,n);}
- for(const id of ['unifiedSource','hideEmptyPeriods','chartOrientation','analysisBasePeriod','workViewMode',
+ for(const id of ['unifiedSource','hideEmptyPeriods','chartOrientation','chartOrientationLabel','analysisBasePeriod','workViewMode',
   'chartPeriodGrouping','chartPeriodSpacing','chartPeriodSpacingLabel','chartPeriodSpacingValue','chartPeriodSpacingTitle',
   'chartTablePeriods','chartTablePeriodPager',
   'chartHeight','chartHeightLabel','chartHeightValue','chartWorkMetric',
@@ -169,6 +169,19 @@ test('the works table switches columns locally and keeps its period pager during
  assert.equal(toolbar.hidden,false);assert.equal(toolbar.inert,false);
  assert.equal(periodNav.index,2);
  assert.equal(f.tables.at(-1).metric,'count');
+
+ const height=f.nodes.get('chartHeightLabel'),orientation=f.nodes.get('chartOrientationLabel');
+ pending=deferred();
+ f.buttons.find(button=>button.dataset.chart==='bar').dispatch('click');
+ assert.equal(toolbar.hidden,false);assert.equal(toolbar.inert,true);
+ assert.equal(height.hidden,true);assert.equal(orientation.hidden,true);
+ assert.equal(f.nodes.get('dataTable').hidden,false);
+ pending.resolve(await timeline());await settle();
+ assert.equal(toolbar.hidden,true);assert.equal(toolbar.inert,false);
+ assert.equal(height.hidden,false);assert.equal(orientation.hidden,false);
+ assert.equal(f.nodes.get('dataTable').hidden,true);
+ f.buttons.find(button=>button.dataset.chart==='table').dispatch('click');await settle();
+ assert.equal(toolbar.hidden,false);assert.equal(height.hidden,true);
 
  pending=deferred();metric.value='amount';metric.dispatch('change');
  assert.equal(toolbar.hidden,false);assert.equal(toolbar.inert,true);

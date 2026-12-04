@@ -100,7 +100,6 @@
     const displayMode = single && chartMode === 'line' ? 'bar' : chartMode;
     state.chart = displayMode;
     const orientation = $('chartOrientationLabel');
-    orientation.hidden = displayMode !== 'bar';
     const ranking = single && ($('chartBreakdown').value !== 'organizations' || $('chartSeriesLayout').value !== 'combined' || state.chartMetrics.size < 2);
     orientation.disabled = $('chartOrientation').disabled = ranking;
     $('chartOrientationHint').hidden = !ranking;
@@ -430,9 +429,9 @@
     box.replaceChildren(node('h3',reason==='selection'&&key!=='chartPanel'&&key!=='structurePanel'?'Работы не выбраны':reason==='filtered'?'Нет результатов по выбранным условиям':title),node('p',description||body),actions);
     return true;
   }
-  function resetEmpty(key) {
+  function resetEmpty(key, keepComparisonSummary = false) {
     if (!emptyCopy[key]) return false;
-    if(key==='comparison')for(const id of ['referenceComparisonTotals','referenceContributionPreview'])if($(id))$(id).hidden=true;
+    if(key==='comparison'&&!keepComparisonSummary)for(const id of ['referenceComparisonTotals','referenceContributionPreview'])if($(id))$(id).hidden=true;
     return setEmpty(key,window.unifiedUI.snapshot?.reports===0?'database':null);
   }
 
