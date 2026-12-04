@@ -70,6 +70,8 @@
     z-index:4;max-width:100%;overflow-x:scroll;overflow-y:hidden;
     overscroll-behavior-x:contain;background:var(--field-bg);
   }
+  /* Keep the audit track and table together when the page scrolls. */
+  #groupAuditResults .table-horizontal-scroll {position:static}
   .table-horizontal-scroll > span {display:block;height:1px}
   .table-horizontal-scroll::-webkit-scrollbar {height:10px}
   .table-horizontal-scroll::-webkit-scrollbar-thumb {background:var(--scroll-thumb);border-radius:var(--radius-control)}

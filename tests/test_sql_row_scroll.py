@@ -26,6 +26,45 @@ class DesktopTablePager(unittest.TestCase):
         self.page.add_style_tag(path=str(TAURI/'sql-row-scroll.css'))
         self.page.add_script_tag(path=str(TAURI/'sql-row-scroll.js'))
 
+    def test_group_audit_scrollbar_stays_above_the_header_during_page_scroll(self):
+        page = self.page
+        page.set_viewport_size({'width': 720, 'height': 530})
+        page.set_content("""
+            <style>
+                body {--app-header-height: 89px}
+                #groupAuditResults {margin-block: 360px; width: 580px}
+                table {width: 760px}
+                td {height: 30px}
+            </style>
+            <div id="groupAuditResults">
+                <div class="table-scroll">
+                    <table class="audit-table">
+                        <thead><tr><th>Работа</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+        """)
+        self.assets()
+        page.evaluate("""() => {
+            const root = document.querySelector('#groupAuditResults');
+            const body = root.querySelector('tbody');
+            for (let i = 1; i <= 50; i++) body.insertRow().insertCell().textContent = 'Работа ' + i;
+            sqlRowScroll.observeTables(root);
+        }""")
+        track = page.locator('#groupAuditResults .table-horizontal-scroll')
+        expect(track).to_be_visible()
+        viewport = page.locator('#groupAuditResults .table-scroll')
+        header = viewport.locator('thead')
+        viewport.evaluate("node => { node.scrollTop = 240; }")
+        for top in (150, 280):
+            page.evaluate("top => window.scrollTo(0, top)", top)
+            self.assertEqual(page.evaluate("window.scrollY"), top)
+            head = header.bounding_box()
+            bar = track.bounding_box()
+            self.assertAlmostEqual(head['y'], viewport.bounding_box()['y'], delta=1)
+            self.assertLessEqual(bar['y'] + bar['height'], head['y'] + 1)
+
     def test_changes_number_picker_seeks_directly_and_preserves_position_on_short_page(self):
         p=self.page
         self.reference_shell()
