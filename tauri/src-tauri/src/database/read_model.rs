@@ -113,7 +113,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
         END;",
     )
     .map_err(err)?;
-    // These original lookup indexes are optional for correctness. Never build a
+    // These lookup indexes are optional for correctness. Never build a
     // missing index over oversized legacy keys during a supposedly bounded read.
     // Keep existing indexes and original definitions unchanged, and avoid adding
     // newer SQL functions to persisted schema needed by older external writers.
@@ -122,7 +122,8 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
     if !metadata_is_oversized(conn)? {
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS reports_by_period ON reports(report_type, period_start);
-            CREATE INDEX IF NOT EXISTS reports_by_source ON reports(source_name);",
+            CREATE INDEX IF NOT EXISTS reports_by_source ON reports(source_name);
+            CREATE INDEX IF NOT EXISTS reports_by_list_date ON reports(period_start DESC, id);",
         ).map_err(err)?;
     }
     Ok(())
