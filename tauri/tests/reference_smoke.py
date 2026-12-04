@@ -291,7 +291,7 @@ def measure_compact_lines(page):
           const index=periods.findIndex(period=>!visible.has(o.displayPeriod(period)));
           if(index>=0){
             const matrix=dense.getScreenCTM();
-            const left=Number(dense.querySelector('[data-plot-axis="left"] rect').getAttribute('width'));
+            const left=Number(dense.parentElement.querySelector('[data-plot-axis="left"] rect').getAttribute('width'));
             const at=new DOMPoint(left+24*(index+.5),50).matrixTransform(matrix);
             dense.dispatchEvent(new PointerEvent('pointermove',{clientX:at.x,clientY:at.y,bubbles:true}));
             await frame();

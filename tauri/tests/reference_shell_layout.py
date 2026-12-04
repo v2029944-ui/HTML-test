@@ -101,6 +101,10 @@ def check_filter_placement(page, record):
         page.evaluate(settle)
 
     try:
+        page.set_viewport_size({'width':1920,'height':1080})
+        appearance(mode='top', scale='standard')
+        report = page.locator('#s1 main').bounding_box()
+        assert report['width'] >= 1856, report
         page.set_viewport_size({'width':1440,'height':650})
         appearance(mode='top')
         # Leave the initially expanded controls in the document and scroll
