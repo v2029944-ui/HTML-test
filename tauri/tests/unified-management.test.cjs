@@ -41,7 +41,8 @@ function mount({groupPanel=false}={}){
   for(const [id,run] of searchTimers){searchTimers.delete(id);run();}
   await tick();
  }
- vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../unified-management.js'),'utf8'),{window,document:{body},setTimeout,clearTimeout});window.unifiedManagement.init();window.unifiedManagement.init();
+ vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../unified-confirmation.js'),'utf8'),{window});
+ vm.runInNewContext(fs.readFileSync(path.resolve(__dirname,'../unified-management.js'),'utf8'),{window,document:{body},setTimeout,clearTimeout});window.unifiedManagement.init(window.showDesktopConfirmation);window.unifiedManagement.init(window.showDesktopConfirmation);
  return {nodes,body,backupPanel,UI,sharedWorkspace,api,reads,writes,messages,questions,pickers,snapshot,views,scopes,finishSearch,setConfirm:v=>confirm=v,setPrompt:v=>prompt=v,setBackup:v=>backup=v,setSource:v=>source=v,setHandler:fn=>handler=fn};
 }
 test('no snapshot causes no reads or writes, and search/pagination stay on server',async()=>{const m=mount();await m.nodes.saveGroup.fire();assert.equal(m.writes.length,0);assert.equal(m.reads.length,0);m.snapshot(7);m.views.groups();await tick();m.nodes.workSearch.value='вся база';await m.nodes.workSearch.fire('input');assert.deepEqual(m.reads.at(-1),[7,'works','вся база',null,0,50]);await m.nodes.worksList.scrollWindow.go(1);assert.deepEqual(m.reads.at(-1),[7,'works','вся база',null,50,50]);});
@@ -548,7 +549,7 @@ test('work group tree requests nested pages and offers explicit choices for desc
  assert.ok(m.reads.some(args=>args[1]==='group_tree'&&args[3]==='root'));
  let pending=actionByText(parent,'Удалить').fire();
  const dialog=m.body.querySelectorAll('dialog').find(d=>d.id==='groupTreeDeletion');
- await actionByText(dialog,'Отмена').fire();await pending;
+ await dialog.fire('cancel');await pending;
  assert.equal(m.writes.length,0);
  pending=actionByText(parent,'Удалить').fire();
  const next=m.body.querySelectorAll('dialog').find(d=>d.id==='groupTreeDeletion');

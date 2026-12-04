@@ -2,7 +2,7 @@
 (function(){
 'use strict';
 let started=false;
-function init(){
+function init(showConfirmation){
  if(started)return;started=true;
  const UI=window.unifiedUI,{api,$,el}=UI;
  const {workLabel}=window.analysisSummary;
@@ -224,19 +224,13 @@ function init(){
   dialog.append(heading,description,el('p',summary,'report-deletion-summary'));
   if(detail)dialog.append(el('p',detail,'report-deletion-detail'));
   const actions=el('div',undefined,'actions report-deletion-actions');
-  const accept=button(action,()=>dialog.close('accept'));
+  const accept=el('button',action);accept.type='button';
   accept.className=confirm?'button danger-button':'button primary';
-  const cancel=button('Отмена',()=>dialog.close());
+  const cancel=el('button','Отмена','button secondary');cancel.type='button';
   if(confirm)actions.append(cancel);
   actions.append(accept);dialog.append(actions);
-  return new Promise((resolve,reject)=>{
-   dialog.addEventListener('close',()=>{
-    dialog.remove();
-    resolve(dialog.returnValue==='accept');
-   },{once:true});
-   $('refNative').append(dialog);
-   try{dialog.showModal();(confirm?cancel:accept).focus();}catch(error){dialog.remove();reject(error);}
-  });
+  return showConfirmation({dialog,host:$('refNative'),initialFocus:confirm?cancel:accept,
+   choices:confirm?[[cancel,false],[accept,true]]:[[accept,true]],dismissed:false});
  }
  async function deleteReports(scope,opener,{rev,current}=deletionContext()){
   if(deleteReportsBusy||!Number.isSafeInteger(rev)||!current())return;
