@@ -4,11 +4,9 @@ const {buildUnified,referenceStyles,desktopScripts}=require('./unified-build.cjs
 const styles=['sql-row-scroll','unified','app-status',...referenceStyles];
 function prepareHtml(source){return buildUnified(source).html;}
 function prepare(options={}){
- const base=options.base||path.resolve(__dirname,'..'),output=options.output||path.join(__dirname,'web');
+ const distribution=path.join(__dirname,'web');
+ const base=options.base||path.resolve(__dirname,'..'),output=options.output||distribution;
  const source=fs.readFileSync(path.join(base,'index.html'),'utf8'),unified=buildUnified(source);
- // This is a generated distribution directory. Remove retired application routes
- // and controllers so a previous build cannot leave a second interface reachable.
- fs.mkdirSync(output,{recursive:true});
  const assets=new Map([['index.html',unified.html],['tauri-unified-original.js',unified.script],...unified.fonts]);
  for(const name of desktopScripts){
   if(name!=='unified-original')assets.set('tauri-'+name+'.js',fs.readFileSync(path.join(__dirname,name+'.js')));
@@ -21,18 +19,23 @@ function prepare(options={}){
  }
  // These are loaded after the native folder controls have been created.
  for(const name of ['native-folder-auto-import','native-folder-status'])assets.set(name+'.js',fs.readFileSync(path.join(__dirname,name+'.js')));
- const retired=/^(?:startup\.html|native-workspace\.html|tauri-(?:native-[\w-]+|startup(?:-preference)?|folder-importer|appearance)\.js|tauri-(?:classic|native-skin)\.css)$/;
- for(const entry of fs.readdirSync(output,{withFileTypes:true}))if(entry.isFile()&&retired.test(entry.name)&&!assets.has(entry.name))fs.unlinkSync(path.join(output,entry.name));
+ const designAssets=path.join(__dirname,'assets','figma');
+ for(const asset of fs.readdirSync(designAssets,{withFileTypes:true})){
+  if(asset.isFile())assets.set('assets/figma/'+asset.name,fs.readFileSync(path.join(designAssets,asset.name)));
+ }
+ // Tauri packages the whole distribution directory. Rebuild that managed
+ // directory from the current assets after all inputs have been read.
+ const isDistribution=path.resolve(output)===distribution;
+ if(isDistribution)fs.rmSync(output,{recursive:true,force:true});
+ fs.mkdirSync(output,{recursive:true});
+ if(!isDistribution){
+  const retired=/^(?:startup\.html|native-workspace\.html|tauri-(?:native-[\w-]+|startup(?:-preference)?|folder-importer|appearance)\.js|tauri-(?:classic|native-skin)\.css)$/;
+  for(const entry of fs.readdirSync(output,{withFileTypes:true}))if(entry.isFile()&&retired.test(entry.name)&&!assets.has(entry.name))fs.unlinkSync(path.join(output,entry.name));
+ }
  for(const [name,contents]of assets){
   const destination=path.join(output,name);
   fs.mkdirSync(path.dirname(destination),{recursive:true});
   fs.writeFileSync(destination,contents);
- }
- const designAssets=path.join(__dirname,'assets','figma');
- const designOutput=path.join(output,'assets','figma');
- fs.mkdirSync(designOutput,{recursive:true});
- for(const asset of fs.readdirSync(designAssets,{withFileTypes:true})){
-  if(asset.isFile())fs.copyFileSync(path.join(designAssets,asset.name),path.join(designOutput,asset.name));
  }
  return {sourceBytes:Buffer.byteLength(source,'utf8'),target:output};
 }
