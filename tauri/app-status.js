@@ -81,6 +81,7 @@
     ['native_settings_bootstrap','Открываем SQLite…'],
     ['unified_name_options','Загружаем работы и группы…']
   ];
+  const readNoticeDelay=1000;
   const isBusy=id=>$(id)?.getAttribute?.('aria-busy')==='true';
   const activePanel=()=>$('refNative')?.dataset?.panel;
   function reportActivity(){
@@ -104,7 +105,7 @@
     wasBusy=busy;
     if(!busy){if(showTimer!==null)clearTimeout(showTimer);showTimer=null;readVisible=false;}
     if(activity&&busy&&!saves&&!readVisible&&!activityDismissed&&showTimer===null){
-      showTimer=setTimeout(()=>{showTimer=null;readVisible=true;if(wasBusy&&!activityDismissed)activity.hidden=false;},200);
+      showTimer=setTimeout(()=>{showTimer=null;readVisible=true;if(wasBusy&&!activityDismissed)activity.hidden=false;},readNoticeDelay);
     }
     if(activity)activity.hidden=!busy||activityDismissed||(!saves&&!readVisible);
     if(main)main.setAttribute('aria-busy',String(busy));
