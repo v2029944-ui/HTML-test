@@ -463,7 +463,7 @@ impl Analytics<'_> {
         }
         let kind = grouping.unwrap_or(report_type);
         let start=match kind {
-            "week" if report_type=="day"=>"date(r.period_start,'-'||((cast(strftime('%w',r.period_start) as integer)+6)%7)||' days')",
+            "week" if report_type=="day"=>sql_week_start!("r.period_start"),
             "month"=>"substr(r.period_start,1,7)||'-01'",
             "year"=>"substr(r.period_start,1,4)||'-01-01'",
             _=>"r.period_start"

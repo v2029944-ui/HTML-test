@@ -76,7 +76,7 @@ impl Calendar {
         let (last, bucket) = match grouping {
             Some("week") => (
                 stop - Duration::days(6),
-                "date(start,'-'||((cast(strftime('%w',start) as integer)+6)%7)||' days')",
+                sql_week_start!("start"),
             ),
             Some("month") => (
                 stop.with_day(1).ok_or("Invalid month")?,

@@ -6,6 +6,25 @@ use super::analysis_connection::AnalysisConnection;
 use chrono::{Datelike, Duration, Months};
 use rusqlite::OptionalExtension;
 use std::io::Write;
+
+// SQLite counts Sunday as zero. Subtract the offset from Monday while
+// preserving NULL. Compose with fixed column names at compile time so the
+// report queries keep their ordinary SQLite date expressions.
+macro_rules! sql_week_start {
+    ($column:literal) => {
+        concat!("date(", $column, ", '-' || ((CAST(strftime('%w',", $column,
+                ") AS INTEGER)+6)%7) || ' days')")
+    };
+}
+
+macro_rules! sql_timeline_bucket {
+    ($column:literal) => {
+        concat!("CASE ?1 WHEN 1 THEN substr(", $column, ",1,7) WHEN 2 THEN ",
+                sql_week_start!($column), " WHEN 3 THEN substr(", $column,
+                ",1,4)||'-01-01' ELSE ", $column, " END")
+    };
+}
+
 #[path = "presentation/advanced_analysis.rs"]
 mod advanced_analysis;
 pub use advanced_analysis::*;
