@@ -1,5 +1,6 @@
 """Exercise the prepared desktop renderer against bounded synthetic IPC responses."""
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 from mimetypes import guess_type
 from pathlib import Path
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -155,6 +157,81 @@ class PeriodDynamics(unittest.TestCase):
         expect(organizations).to_have_attribute('aria-pressed', 'true')
         expect(steps.get_by_role('button', name='Месяц')).to_have_attribute('aria-pressed', 'true')
         expect(self.panel.get_by_label('Состав показателя')).to_have_value('selected')
+
+    def print_pdf(self, button, filename):
+        self.dynamic.get_by_role('button', name=button, exact=True).click()
+        destination = Path(os.environ.get('PERIOD_DYNAMICS_PDFS', self.output))
+        destination.mkdir(parents=True, exist_ok=True)
+        path = destination / filename
+        self.page.pdf(path=str(path), prefer_css_page_size=True)
+        layout = subprocess.check_output(['pdftotext', '-layout', str(path), '-'], text=True, encoding='utf-8')
+        bounds = subprocess.check_output(['pdftotext', '-bbox', str(path), '-'], text=True, encoding='utf-8')
+        pages = ElementTree.fromstring(bounds).findall('.//{*}page')
+        self.assertTrue(pages)
+        for page in pages:
+            width, height = float(page.get('width')), float(page.get('height'))
+            self.assertAlmostEqual(width, 595, delta=1)
+            self.assertAlmostEqual(height, 842, delta=1)
+            for word in page.findall('{*}word'):
+                self.assertGreaterEqual(float(word.get('xMin')), 0, word.text)
+                self.assertLessEqual(float(word.get('xMax')), width, word.text)
+                self.assertGreaterEqual(float(word.get('yMin')), 0, word.text)
+                self.assertLessEqual(float(word.get('yMax')), height, word.text)
+        return layout, len(pages)
+
+    @unittest.skipUnless(shutil.which('pdftotext'), 'PDF text verification needs pdftotext')
+    def test_period_comparison_a4_keeps_dates_and_values_whole(self):
+        self.page.evaluate("""async () => {
+            fixture.printScenario = true;
+            const [work, group] = fixture.names;
+            work.name = 'Контрольная работа по обслуживанию внутриквартальных объектов';
+            group.name = 'G';
+            await referenceFilters.setOrganizations(['Север','Юг','Запад','Восток']);
+            await referenceFilters.setWorks(false,[[group.key,group],[work.key,work]]);
+        }""")
+        common_period(self.page, 'День', '2024-01-03', '2024-01-04', base='2024-01-01')
+        self.view.click()
+        self.panel.get_by_role('group', name='Показатель динамики').get_by_role(
+            'button', name='Сумма / количество', exact=True).click()
+        expect(self.dynamic.locator('.period-dynamics-totals')).to_contain_text('1 833,33')
+        self.dynamic.get_by_role('button', name='Таблица точек', exact=True).click()
+
+        with self.subTest('totals'):
+            layout, _ = self.print_pdf('Печать итогов', 'work-totals.pdf')
+            self.assertRegex(layout, r'1[ \u00a0]+833,33')
+            self.assertRegex(layout, r'1[ \u00a0]+760,00')
+            self.assertIn('обслуживанию', layout)
+        with self.subTest('points'):
+            layout, _ = self.print_pdf('Печать страницы', 'work-points.pdf')
+            for day in range(1, 5):
+                # The page caption also contains dates. Require intact dates in the data cells.
+                self.assertGreater(layout.count(f'0{day}.01.2024'), 2, layout)
+            self.assertRegex(layout, r'2[ \u00a0]+333,33')
+            self.assertRegex(layout, r'1[ \u00a0]+333,33')
+
+        self.panel.get_by_role('group', name='Линии', exact=True).get_by_role(
+            'button', name='Подразделения', exact=True).click()
+        self.panel.get_by_label('Состав показателя').select_option('selected')
+        expect(self.dynamic.get_by_role('row').filter(has_text='День 1').filter(has_text='Юг')).to_contain_text('Нет отчёта')
+        with self.subTest('department points'):
+            layout, _ = self.print_pdf('Печать страницы', 'department-points.pdf')
+            missing = re.search(r'^День 1\s+Юг\b[^\f]*?(?=^День|\f|\Z)', layout, re.M)
+            self.assertIsNotNone(missing, layout)
+            self.assertIn('—', missing[0])
+            self.assertIn('Нет', missing[0])
+            self.assertIn('отчёта', missing[0])
+            zero = re.search(r'^День 2\s+Юг\b[^\n]*', layout, re.M)
+            self.assertIsNotNone(zero, layout)
+            self.assertEqual(len(re.findall(r'\b0,00\b', zero[0])), 2, zero[0])
+        self.panel.get_by_role('group', name='Линии', exact=True).get_by_role(
+            'button', name='Работы и группы', exact=True).click()
+        common_period(self.page, 'День', '2024-01-15', '2024-01-28', base='2024-01-01')
+        expect(self.dynamic.get_by_role('row').filter(has_text='День 14').filter(has_text='G (группа)')).to_contain_text('28.01.2024')
+        with self.subTest('multiple printed pages'):
+            layout, pages = self.print_pdf('Печать страницы', 'multipage-points.pdf')
+            self.assertGreater(pages, 1)
+            self.assertGreater(layout.count('28.01.2024'), 2, layout)
+            self.assertEqual(pages, len(re.findall(r'^.*\bШаг\b.*\bОбъект\b.*$', layout, re.M)))
 
     def test_equal_values_keep_each_period_line_visible(self):
         self.page.evaluate("""async () => {

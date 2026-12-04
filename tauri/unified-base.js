@@ -92,11 +92,11 @@ tableCsvButton=function(root,title,metric,caption,headers,rows,context,unit){
  originalCsv(root,allRows?title:title+' — текущая страница',metric,caption,headers,rows,
   allRows?context.metadata:Array.isArray(context)?context:null,unit);
 };
-function addTablePrint(host,title,caption,headers,rows,isCurrent,{label,full=false}={}){
+function addTablePrint(host,title,caption,headers,rows,isCurrent,{label,full=false,tableClass}={}){
  const button=el('button',label||'Печать текущей страницы','button secondary');button.hidden=!label;button.type='button';
  button.addEventListener('click',()=>{
   if(!isCurrent())return;
-  const report=$('printReport'),table=el('table'),head=el('thead'),header=el('tr'),body=el('tbody');
+  const report=$('printReport'),table=el('table',null,tableClass),head=el('thead'),header=el('tr'),body=el('tbody');
   for(const label of headers){const cell=el('th',label);cell.scope='col';header.append(cell);}
   head.append(header);
   for(const values of rows){

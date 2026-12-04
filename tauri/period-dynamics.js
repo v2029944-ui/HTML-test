@@ -362,14 +362,18 @@ function render(model,current){
   const rows=raw.slice(index*pageSize,(index+1)*pageSize).map(formatPoint);
   pointRows.replaceChildren();
   UI.table(pointRows,metric,caption,pointHeaders,rows,{title:'Точки динамики периодов',totalRow:false});
-  UI.addTablePrint(pointRows,'Точки динамики периодов',caption,pointHeaders,rows,current,{label:'Печать страницы'});
+  UI.addTablePrint(pointRows,'Точки динамики периодов',caption,pointHeaders,rows,current,{
+   label:'Печать страницы',tableClass:'period-dynamics-print period-dynamics-print-points'
+  });
   if(raw.length>pageSize)window.sqlRowScroll.attach(pointRows,{index,size:pageSize,total:raw.length,count:rows.length,
    label:'Точки динамики периодов',direct:true,go:renderPage});
   return true;
  };
  renderPage(0);
  UI.table(result,metric,caption,totalHeaders,totalRows,{title:'Итоги двух интервалов',totalRow:false});
- UI.addTablePrint(result,'Итоги двух интервалов',caption,totalHeaders,totalRows,current,{label:'Печать итогов',full:true});
+ UI.addTablePrint(result,'Итоги двух интервалов',caption,totalHeaders,totalRows,current,{
+  label:'Печать итогов',full:true,tableClass:'period-dynamics-print period-dynamics-print-totals'
+ });
  const download=UI.el('div',null,'period-dynamics-actions');
  O.tableCsvButton(download,'Динамика периодов',metric,caption,totalHeaders,
   [...exportTotals,[],pointHeaders,...raw],[['Источник',snapshot.source==='daily'?'Дневные отчёты':'Импортированные отчёты'],
