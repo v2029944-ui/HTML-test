@@ -2,24 +2,34 @@ use super::*;
 use tempfile::tempdir;
 
 #[test]
-fn cancelled_pattern_read_leaves_the_next_page_usable() {
-    let (_dir, store, revision, _) = fixture();
+fn cancellable_pattern_reads_keep_the_warm_range_snapshot_and_can_retry() {
+    let (_dir, store, revision, scope) = fixture();
     let q = query();
+    let range = RangeQuery { from: q.from.clone(), to: q.to.clone() };
+    let first = store.analysis_range_page(revision, &scope, &range, None, None, 1).unwrap();
+    let snapshot = json!(store.analysis_cache_diagnostics())["snapshot"].clone();
+    assert!(snapshot["retainedTempBytes"].as_u64().unwrap() > 0);
     let options = UnifiedPatternOptions {
         range_window: false, baseline: None, search: String::new(), status: "all".into(),
     };
     let cancelled = AnalysisReadControl::default();
     cancelled.cancel();
-    let read = |control: &AnalysisReadControl| {
+    let read = |control: &AnalysisReadControl, mode: &str| {
         store.with_analysis_work_selection(revision, "day", &["A".into()], &[], &[], |analysis, scope| {
             analysis.with_read_control(Some(control))
-                .unified_pattern_page_at_page(revision, scope, &q, None, "regularity", 4, &options, 1)
+                .unified_pattern_page_at_page(revision, scope, &q, None, mode, 4, &options, 1)
         })
     };
-    assert!(matches!(read(&cancelled), Err(message) if message == AnalysisReadError::Cancelled.to_string()));
-    let page = read(&AnalysisReadControl::default()).unwrap();
-    assert_eq!(page.total_rows, 75);
-    assert_eq!(page.rows.len(), 25);
+    for (mode, total) in [("usual", 76), ("regularity", 75)] {
+        assert!(matches!(read(&cancelled, mode), Err(message) if message == AnalysisReadError::Cancelled.to_string()));
+        let page = read(&AnalysisReadControl::default(), mode).unwrap();
+        assert_eq!(page.total_rows, total);
+        assert_eq!(page.rows.len() as i64, total - 50);
+    }
+    let repeated = store.analysis_range_page(revision, &scope, &range, None, None, 1).unwrap();
+    assert_eq!(json!(repeated), json!(first));
+    let hits = json!(store.analysis_cache_diagnostics())["snapshot"]["hits"].as_u64().unwrap();
+    assert_eq!(hits, snapshot["hits"].as_u64().unwrap() + 1);
 }
 fn fixture() -> (tempfile::TempDir, Storage, i64, AnalysisScope) {
     fixture_with_works(75)

@@ -440,7 +440,7 @@ impl Storage {
     }
 
     fn management_read_connection(&self) -> Result<super::analysis_connection::AnalysisConnection<'_>, String> {
-        let connection = self.connect_analysis_with(|| self.management_connect())?;
+        let connection = self.connect_analysis_with(None, || self.management_connect())?;
         if self.has_management_migration(&connection)? {
             return Ok(connection);
         }

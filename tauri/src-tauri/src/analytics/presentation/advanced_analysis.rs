@@ -452,11 +452,9 @@ impl Analytics<'_> {
             key_bound(key)?;
         }
         let calendar = Calendar::new(s, q, grouping)?;
-        let mut conn = if self.control.is_some() {
-            self.database.connect_snapshot(self.control).map_err(err)?
-        } else {
-            self.database.connect()?
-        };
+        // Pattern queries prepare their own TEMP tables. Keep them on the
+        // ordinary connection so retained range snapshots are left intact.
+        let mut conn = self.database.connect_with_control(self.control)?;
         let tx = conn.transaction().map_err(err)?;
         workspace(&tx, revision, s)?;
         let fingerprint=if let Some(options)=options {

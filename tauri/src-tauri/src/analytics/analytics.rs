@@ -117,13 +117,17 @@ pub(crate) struct Analytics<'a> {
 }
 
 trait AnalysisDatabase {
-    fn connect(&self) -> Result<AnalysisConnection<'_>, String>;
+    fn connect(&self) -> Result<AnalysisConnection<'_>, String> {
+        self.connect_with_control(None)
+    }
+
+    fn connect_with_control(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, String>;
     fn connect_snapshot(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, AnalysisReadError>;
 }
 
 impl AnalysisDatabase for Storage {
-    fn connect(&self) -> Result<AnalysisConnection<'_>, String> {
-        self.connect_analysis()
+    fn connect_with_control(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, String> {
+        self.connect_analysis_with(control, || self.connect())
     }
 
     fn connect_snapshot(&self, control: Option<&AnalysisReadControl>) -> Result<AnalysisConnection<'_>, AnalysisReadError> {
