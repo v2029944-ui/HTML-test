@@ -1,5 +1,6 @@
 """Shared and detailed calendars in the desktop report shell."""
 import re
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -11,7 +12,7 @@ class CalendarFocus(unittest.TestCase):
     def test_pending_week_keeps_toolbar_focus_and_displays_both_years(self):
         calendar = Path(__file__).resolve().parents[1] / 'tauri' / 'reference-calendar.js'
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
+            browser = playwright.chromium.launch(executable_path=shutil.which("chromium"))
             page = browser.new_page()
             page.set_content('<button id="period">Период</button>')
             page.add_script_tag(path=str(calendar))
@@ -38,7 +39,7 @@ class CalendarFocus(unittest.TestCase):
             "process.stdout.write(buildUnified(require('node:fs').readFileSync('index.html','utf8')).html)"
         ], cwd=repo).decode('utf-8')
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
+            browser = playwright.chromium.launch(executable_path=shutil.which("chromium"))
             page = browser.new_page()
             page.set_content(re.sub(r'<script\b[^>]*>.*?</script>', '', html, flags=re.S))
             for name in ('reference-calendar', 'reference-detail'):
@@ -54,6 +55,7 @@ class CalendarFocus(unittest.TestCase):
                 window.unifiedOriginal={periodEnd:key=>referenceCalendar.day(key,6)};
                 window.unifiedExtended={openComparison(){},leaveDetail(){}};
                 document.body.append(document.querySelector('#refNative'));
+                document.querySelector('#refRoot').hidden=false;
                 const comparison=document.querySelector('#comparison');
                 document.body.append(comparison);comparison.hidden=false;comparison.open=true;
                 document.querySelector('#comparisonMode').value='periods';

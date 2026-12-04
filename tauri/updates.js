@@ -18,7 +18,7 @@
   const bannerStatus=elem('p',null,'muted small');bannerStatus.id='appUpdateNoticeStatus';bannerStatus.hidden=true;
   bannerStatus.setAttribute('role','status');bannerStatus.setAttribute('aria-live','polite');
   bannerActions.append(bannerNotes,later,bannerInstall);banner.append(title,bannerStatus,bannerActions);main.prepend(banner);
-  const management=document.getElementById('managementToggle'),badge=elem('span','●','update-badge');badge.id='appUpdateBadge';badge.hidden=true;
+  const management=document.getElementById('refSettings'),badge=elem('span','●','update-badge');badge.id='appUpdateBadge';badge.hidden=true;badge.setAttribute('aria-hidden','true');
   const originalLabel=management?.getAttribute('aria-label')||'Управление';management?.append(badge);
   const dialog=elem('dialog',null,'update-notes');dialog.id='appUpdateNotes';dialog.setAttribute('aria-labelledby','appUpdateNotesHeading');
   const notesHeading=elem('h2');notesHeading.id='appUpdateNotesHeading';const notesBody=elem('div',null,'update-notes-body'),closeNotes=button('closeUpdateNotes','Закрыть');
@@ -35,7 +35,7 @@
   function showAvailable(manual){
     install.hidden=notes.hidden=badge.hidden=!update;
     if(management)management.setAttribute('aria-label',update?originalLabel+', доступно обновление '+update.version:originalLabel);
-    badge.title=update?'Доступна версия '+update.version:'';badge.setAttribute('aria-label',badge.title);
+    badge.title=update?'Доступна версия '+update.version:'';
     let deferred='';try{deferred=localStorage.getItem(deferredKey)||'';}catch{/* Without preferences, show the notification on each launch. */}
     banner.hidden=!update||(!manual&&deferred===update.version);
     if(update)title.textContent='Доступна новая версия '+update.version;

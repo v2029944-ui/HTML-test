@@ -9,7 +9,7 @@ async function fixture({configured=true,available=true,deferred='',storageFailur
     set id(value){ids[value]=this;} setAttribute(k,v){this[k]=v;} getAttribute(k){return this[k];} append(...nodes){this.children.push(...nodes);} prepend(...nodes){this.children.unshift(...nodes);} showModal(){this.open=true;} close(){this.open=false;}
     addEventListener(name,fn){this.listeners[name]=fn;}
   }
-  ids.onlineUpdates=new Node('section');ids.managementToggle=new Node('summary');const main=new Node('main');main.inert=false;const saved=new Map(deferred?[['work-reports-update-deferred-v1',deferred]]:[]);
+  ids.onlineUpdates=new Node('section');ids.refSettings=new Node('button');const main=new Node('main');main.inert=false;const saved=new Map(deferred?[['work-reports-update-deferred-v1',deferred]]:[]);
   let downloads=0,checks=0,closed=0,error=null,approved=false;
   const update={version,body:'Изменения <script>bad()</script>',currentVersion:'0.1.0',close:async()=>closed++,downloadAndInstall:async onEvent=>{
     downloads++;if(error)throw error;
@@ -91,6 +91,8 @@ test('notification can be deferred per version; badge remains and a manual check
  f.ids.deferAppUpdate.listeners.click();assert.equal(f.ids.appUpdateNotice.hidden,true);
  assert.equal(f.saved.get('work-reports-update-deferred-v1'),'0.2.0');
  const reopened=await fixture({deferred:'0.2.0'});assert.equal(reopened.ids.appUpdateNotice.hidden,true);assert.equal(reopened.ids.appUpdateBadge.hidden,false);
+ assert.ok(reopened.ids.refSettings.children.includes(reopened.ids.appUpdateBadge));
+ assert.match(reopened.ids.refSettings['aria-label'],/доступно обновление 0\.2\.0/);
  await reopened.ids.checkAppUpdate.listeners.click();assert.equal(reopened.ids.appUpdateNotice.hidden,false);
  const next=await fixture({deferred:'0.2.0',version:'0.3.0'});assert.equal(next.ids.appUpdateNotice.hidden,false);
 });
