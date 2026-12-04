@@ -445,7 +445,7 @@ fn oversized_headers_fail_before_filters_sorting_or_key_lookups_without_data_cha
             1
         );
         assert_eq!(store.revision().unwrap(), rev);
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('reports_by_source','reports_by_period')",[],|r|r.get::<_,i64>(0)).unwrap(),0,"first open must not build missing indexes over oversized keys");
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('reports_by_source','reports_by_period','reports_by_list_date')",[],|r|r.get::<_,i64>(0)).unwrap(),0,"first open must not build missing indexes over oversized keys");
         if matches!(column, "id" | "source_name") {
             let legacy = json!({"reports":[raw.clone()],"settings":default_settings()});
             store.save(legacy.clone()).unwrap();

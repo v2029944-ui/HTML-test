@@ -361,7 +361,7 @@ fn validate_data(data: &Value) -> Result<(), String> {
 
 // Increment when persisted schema definitions change. Connection-local settings
 // belong outside initialization: ready WAL readers must never acquire a writer.
-const STORAGE_SCHEMA_VERSION: i64 = 3;
+const STORAGE_SCHEMA_VERSION: i64 = 4;
 fn new_connection(path: &Path) -> Result<Connection, String> {
     let mut conn = Connection::open(path).map_err(err)?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).map_err(err)?;

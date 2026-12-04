@@ -440,7 +440,10 @@ fn work_tree_migration_installs_schema_and_invalidates_old_settings_index() {
     drop(c);
 
     let c = store.connect().unwrap();
-    assert_eq!(c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+    assert_eq!(
+        c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(),
+        super::STORAGE_SCHEMA_VERSION
+    );
     assert_eq!(store.revision().unwrap(), revision);
     assert_eq!(store.load().unwrap(), canonical);
     assert!(store.unified_name_options_at_page(revision, "", 0, 50)
