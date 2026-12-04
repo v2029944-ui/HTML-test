@@ -26,6 +26,91 @@ class DesktopTablePager(unittest.TestCase):
         self.page.add_style_tag(path=str(TAURI/'sql-row-scroll.css'))
         self.page.add_script_tag(path=str(TAURI/'sql-row-scroll.js'))
 
+    def test_group_audit_scrollbar_remains_usable_during_page_scroll(self):
+        page = self.page
+        page.set_viewport_size({'width': 720, 'height': 530})
+        page.set_content("""
+            <style>
+                body {margin: 0; --app-header-height: 89px}
+                #sharedHeader {position: sticky; top: 0; height: 89px; z-index: 10; background: Canvas}
+                #groupAuditResults {margin: 270px 20px 0; width: 580px}
+                table {width: 760px}
+                td {height: 30px}
+                footer {height: 530px}
+            </style>
+            <div id="refRoot">
+                <header id="sharedHeader">Анализ работ</header>
+                <div class="tools-layout">
+                    <div id="groupAuditResults">
+                        <div class="table-scroll" tabindex="0">
+                            <table class="audit-table">
+                                <thead><tr><th>Работа</th></tr></thead>
+                                <tbody></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+                <footer></footer>
+            </div>
+        """)
+        self.assets()
+        page.add_style_tag(path=str(TAURI/'reference-shell-controls.css'))
+        page.evaluate("""() => {
+            const root = document.querySelector('#groupAuditResults');
+            const body = root.querySelector('tbody');
+            for (let i = 1; i <= 50; i++) body.insertRow().insertCell().textContent = 'Работа ' + i;
+            sqlRowScroll.observeTables(root);
+        }""")
+        track = page.locator('#groupAuditResults .table-horizontal-scroll')
+        expect(track).to_be_visible()
+        viewport = page.locator('#groupAuditResults .table-scroll')
+        header = viewport.locator('thead')
+        app_header = page.locator('#sharedHeader')
+        for theme in ('light', 'dark'):
+            for size in ('80', '90', 'standard'):
+                with self.subTest(theme=theme, size=size):
+                    page.evaluate("""([theme, size]) => {
+                        for (const node of [document.documentElement, document.querySelector('#refRoot')]) {
+                            node.dataset.theme = theme;
+                            node.dataset.uiSize = size;
+                        }
+                        window.scrollTo(0, 0);
+                    }""", [theme, size])
+                    viewport.evaluate("node => { node.scrollTop = 0; }")
+                    frame_top = app_header.bounding_box()['height']
+                    document_top = viewport.bounding_box()['y']
+                    for top in (document_top - frame_top - 40, document_top - frame_top + 40):
+                        page.evaluate("""top => {
+                            window.scrollTo(0, top);
+                            return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                        }""", top)
+                        head = header.bounding_box()
+                        bar = track.bounding_box()
+                        self.assertGreaterEqual(bar['y'], frame_top - 1, 'Scrollbar is behind the app header')
+                        self.assertLessEqual(bar['y'] + bar['height'], head['y'] + 1, 'Scrollbar overlaps table header')
+                        self.assertTrue(track.evaluate("""node => {
+                            const box = node.getBoundingClientRect();
+                            return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+                        }"""))
+                        viewport.evaluate("node => { node.scrollTop = 240; }")
+                        self.assertAlmostEqual(header.bounding_box()['y'], head['y'], delta=1)
+                        viewport.evaluate("node => { node.scrollTop = 0; }")
+        track.press('ArrowRight')
+        page.wait_for_function("""() => {
+            const view = document.querySelector('#groupAuditResults .table-scroll');
+            return view.scrollLeft > 0 && Math.abs(view.scrollLeft - view.previousElementSibling.scrollLeft) <= 1;
+        }""")
+        viewport.evaluate("node => { node.scrollLeft = 0; }")
+        page.wait_for_function("() => document.querySelector('.table-horizontal-scroll').scrollLeft === 0")
+        viewport.evaluate("""node => {
+            window.scrollBy(0, node.getBoundingClientRect().bottom);
+            return new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        }""")
+        bar = track.bounding_box()
+        self.assertLessEqual(bar['y'] + bar['height'], 1, 'Scrollbar must leave with the table')
+        viewport.locator('table').evaluate("node => { node.style.width = '100%'; }")
+        expect(track).to_be_hidden()
+
     def test_changes_number_picker_seeks_directly_and_preserves_position_on_short_page(self):
         p=self.page
         self.reference_shell()

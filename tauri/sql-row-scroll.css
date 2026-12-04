@@ -83,6 +83,9 @@
     z-index:3;
     background:var(--subtle);
   }
+  #groupAuditResults .audit-table > thead {
+    inset-block-start:var(--audit-heading-inset,0px);
+  }
   .table-scroll > .table > thead th {
     position:static;
     inset-block-start:auto;

@@ -186,17 +186,30 @@ function observeTables(root){
   track.append(extent);viewport.before(track);viewport.classList.add('table-scroll-with-track');
   const sync=(from,to)=>{if(Math.abs(to.scrollLeft-from.scrollLeft)>=1)to.scrollLeft=from.scrollLeft;};
   const fromTable=()=>sync(viewport,track),fromTrack=()=>sync(track,viewport);
+  const alignAuditHeading=table.matches('#groupAuditResults .audit-table')?()=>{
+   if(track.hidden){table.style.removeProperty('--audit-heading-inset');return;}
+   // The track sticks to the page, while the heading sticks inside the viewport.
+   const overlap=track.getBoundingClientRect().bottom-viewport.getBoundingClientRect().top;
+   const inset=Math.max(0,overlap/(viewport.currentCSSZoom||1)-viewport.clientTop);
+   table.style.setProperty('--audit-heading-inset',inset+'px');
+  }:null;
   const refresh=()=>{
    const overflow=viewport.scrollWidth-viewport.clientWidth;
    track.hidden=overflow<1||!viewport.clientWidth;
+   alignAuditHeading?.();
    if(track.hidden)return;
    extent.style.width=track.clientWidth+overflow+'px';fromTable();
   };
   viewport.addEventListener('scroll',fromTable,{passive:true});
   track.addEventListener('scroll',fromTrack,{passive:true});
+  if(alignAuditHeading)window.addEventListener('scroll',alignAuditHeading,{passive:true});
   const size=new ResizeObserver(refresh);size.observe(viewport);size.observe(table);
   tables.set(table,()=>{
    size.disconnect();viewport.removeEventListener('scroll',fromTable);
+   if(alignAuditHeading){
+    window.removeEventListener('scroll',alignAuditHeading);
+    table.style.removeProperty('--audit-heading-inset');
+   }
    viewport.classList.remove('table-scroll-with-track');track.remove();
   });
   refresh();
