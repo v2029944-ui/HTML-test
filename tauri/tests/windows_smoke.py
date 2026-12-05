@@ -1960,6 +1960,21 @@ def check_scheduled_backup(page):
     assert path.is_file()
 
 
+def save_legacy_folder_rule(page, source, kind, start):
+    listing=api(page,'list')
+    file=next(item for item in listing['files'] if item['name']==source.name)
+    assert file['nativeSignature']
+    return api(page,'nativeSetRuleChecked',file['name'],{'type':kind,'start':start,'sheet':'','format':'legacy'},
+               listing['revision'],listing['folder'],file['nativeSignature'])
+
+
+def enable_folder_autoimport(toggle, confirmations):
+    toggle.click()
+    prompt='Разрешить в этом сеансе автоматически добавлять новые отчёты из настроенной папки?'
+    dialog,owner=confirmations.find_dialog(prompt)
+    confirmations.answer(dialog,owner,prompt,1)
+
+
 def check_folder_rule_and_revocation(page, workbook, confirmations):
     navigate(page,'upload')
     page.locator('#uploadSourceFolder').click()
@@ -1983,17 +1998,10 @@ def check_folder_rule_and_revocation(page, workbook, confirmations):
     assert rule['format']=='daily-wide' and rule['year']==2024
     assert api(page,'nativeSettingsBootstrap')['reports']==366
 
-    def save_rule(source, kind, start):
-        listing=api(page,'list')
-        file=next(item for item in listing['files'] if item['name']==source.name)
-        assert file['nativeSignature']
-        return api(page,'nativeSetRuleChecked',file['name'],{'type':kind,'start':start,'sheet':'','format':'legacy'},
-                   listing['revision'],listing['folder'],file['nativeSignature'])
-
     fixture=daily_workbook_bytes()
     auto_probe=workbook.with_name('auto-probe.xlsx')
     auto_probe.write_bytes(fixture)
-    save_rule(auto_probe,'day','2025-01-01')
+    save_legacy_folder_rule(page,auto_probe,'day','2025-01-01')
     current=api(page,'list')
     source=next(item for item in current['files'] if item['name']==auto_probe.name)
     session=api(page,'nativeFolderImportSession',True)
@@ -2013,10 +2021,7 @@ def check_folder_rule_and_revocation(page, workbook, confirmations):
     probe_row=file_rows.filter(has_text=auto_probe.name)
     # A writable handle is incompatible with the native importer's read-only share mode.
     with auto_probe.open('r+b'):
-        toggle.click()
-        prompt='Разрешить в этом сеансе автоматически добавлять новые отчёты из настроенной папки?'
-        dialog,owner=confirmations.find_dialog(prompt)
-        confirmations.answer(dialog,owner,prompt,1)
+        enable_folder_autoimport(toggle,confirmations)
         expect(probe_row).to_contain_text('Файл занят, ожидается повторная проверка',timeout=90_000)
         assert api(page,'nativeSettingsBootstrap')['reports']==366
     expect(probe_row).to_contain_text('Отчёты добавлены автоимпортом',timeout=90_000)
@@ -2033,9 +2038,9 @@ def check_folder_rule_and_revocation(page, workbook, confirmations):
     duplicate=workbook.with_name('auto-duplicate.xlsx')
     overlap=workbook.with_name('auto-overlap.xlsx')
     duplicate.write_bytes(fixture)
-    save_rule(duplicate,'day','2025-01-01')
+    save_legacy_folder_rule(page,duplicate,'day','2025-01-01')
     overlap.write_bytes(fixture)
-    after_rules=save_rule(overlap,'week','2025-01-01')
+    after_rules=save_legacy_folder_rule(page,overlap,'week','2025-01-01')
     page.evaluate('window.unifiedReports.refreshFolder()')
     for source in (duplicate,overlap):
         expect(file_rows.filter(has_text=source.name)).to_contain_text('Требует ручной проверки',timeout=90_000)
@@ -2063,6 +2068,108 @@ def check_folder_rule_and_revocation(page, workbook, confirmations):
     for source in (auto_probe,duplicate,overlap):
         assert source.read_bytes()==fixture
         source.unlink()
+
+
+def check_folder_autoimport_write_failure(page, pid, data_root, folder, output):
+    """Exercise the real folder queue and a SQLite write failure in a disposable personal database."""
+    database=Path(api(page,'info')['dataFile']).resolve(strict=True)
+    assert database.is_file() and database.is_relative_to(data_root.resolve(strict=True)), database
+    assert folder.resolve(strict=True).parent==data_root.parent.resolve(strict=True),folder
+    assert page.evaluate("window.sharedWorkspace.state.mode")=='personal'
+    confirmations=NativeConfirmations(pid,database)
+    navigate(page,'upload')
+    wait_for_app_state(page,'typeof window.nativeFolderReady!=="undefined"','Native folder controller startup')
+    page.evaluate('window.nativeFolderReady')
+
+    fixture=daily_workbook_bytes()
+    seed=folder/'already-imported.xlsx'
+    seed.write_bytes(fixture)
+    set_folder(page,folder,[seed.name])
+    toggle=page.locator('#sourceAutoImport')
+    sync_status=page.locator('#sourceFolderLastSync')
+    rows=page.locator('#sourceFolderRows tr')
+    expect(toggle).not_to_be_checked()
+    save_legacy_folder_rule(page,seed,'day','2025-01-01')
+    enable_folder_autoimport(toggle,confirmations)
+    expect(rows.filter(has_text=seed.name)).to_contain_text('Отчёты добавлены автоимпортом',timeout=90_000)
+    expect(sync_status).to_contain_text('Последний успешный автоимпорт из папки:')
+    sync_time=sync_status.inner_text()
+    toggle.click()
+    wait_for_text(page,'#sourceAutoStatus','Автоматический импорт выключен.')
+
+    incoming=folder/'write-failure.xlsx'
+    incoming.write_bytes(fixture)
+    page.locator('#sourceFolderRefresh').click()
+    incoming_row=rows.filter(has_text=incoming.name)
+    expect(incoming_row).to_be_visible(timeout=90_000)
+    revision=save_legacy_folder_rule(page,incoming,'day','2025-02-01')
+    listing=api(page,'list')
+    source=next(file for file in listing['files'] if file['name']==incoming.name)
+    request={'folder':listing['folder'],'revision':revision,'name':source['name'],
+             'signature':source['nativeSignature']}
+    assert listing['revision']==revision and request['signature']
+    last_successful='folder => window.nativeFolderAutoImport.lastSuccessfulImport(folder)'
+    successful_stamp=page.evaluate(last_successful,request['folder'])
+    assert isinstance(successful_stamp,int) and successful_stamp>0
+
+    def persisted():
+        with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) as check:
+            check.execute('BEGIN')
+            assert check.execute('PRAGMA quick_check').fetchone()==('ok',)
+            return {
+                'revision':check.execute('SELECT revision FROM storage_revision WHERE singleton=1').fetchone()[0],
+                'reports':check.execute('SELECT id,period_start,json FROM reports ORDER BY period_start,id').fetchall(),
+                'rows':check.execute('SELECT * FROM report_rows ORDER BY report_id,row_index').fetchall(),
+                'receipts':check.execute('SELECT * FROM import_receipts ORDER BY operation_id').fetchall(),
+            }
+
+    before=persisted()
+    assert before['revision']==revision and before['rows'] and len(before['receipts'])==1
+    assert [row[1] for row in before['reports']]==[f'2025-01-{day:02}' for day in range(1,7)]
+    marker='A18 fixture report_rows write refused'
+    with closing(sqlite3.connect(database.as_uri()+'?mode=rw',uri=True)) as fault:
+        fault.executescript(f"""CREATE TRIGGER a18_fixture_fail_write BEFORE INSERT ON report_rows
+            BEGIN SELECT RAISE(ABORT,'{marker}'); END;""")
+        try:
+            probe=page.evaluate_handle("""() => {
+                const controller=new AbortController(), probe={controller, attempts:0};
+                window.addEventListener('tauri-operation-change', ({detail}) => {
+                    if (detail.command==='native_folder_import_apply' &&
+                        detail.activeCommands.includes(detail.command)) probe.attempts++;
+                }, {signal:controller.signal});
+                return probe;
+            }""")
+            try:
+                enable_folder_autoimport(toggle,confirmations)
+                expect(incoming_row).to_contain_text('Требует ручной проверки',timeout=90_000)
+                wait_for_text(page,'#sourceAutoStatus','Автоимпорт: добавлено отчётов 0.',90_000)
+                assert probe.evaluate('probe => probe.attempts')==1,'Autoimport did not attempt a native save exactly once'
+                assert persisted()==before,'Failed autoimport changed the revision, reports, rows or receipts'
+                expect(sync_status).to_have_text(sync_time)
+                assert page.evaluate(last_successful,request['folder'])==successful_stamp
+                page.screenshot(path=str(output/'reference-folder-auto-write-failure.png'))
+                toggle.click()
+                wait_for_text(page,'#sourceAutoStatus','Автоматический импорт выключен.')
+            finally:
+                probe.evaluate('probe => probe.controller.abort()')
+                probe.dispose()
+
+            # The queue shows a manual-review status for all refusals. Check the
+            # actual error of the same native write under the still-active fault.
+            request['session']=api(page,'nativeFolderImportSession',True)
+            try:
+                review=api(page,'nativeFolderImportPreview',request)
+                assert review['reportCount']==6 and review['conflicts']['new_reports']==6,review
+                assert_rejected(lambda:api(page,'nativeFolderImportApply',request,review['reviewToken']),
+                                'The test SQLite trigger did not abort the folder write',marker.lower())
+            finally:
+                api(page,'nativeFolderImportSession',False)
+            assert persisted()==before,'The native rejection changed SQLite'
+        finally:
+            fault.execute('DROP TRIGGER a18_fixture_fail_write')
+            fault.commit()
+    assert persisted()==before and seed.read_bytes()==incoming.read_bytes()==fixture
+
 
 @contextmanager
 def windows_test_workspace(parent=None):
@@ -2404,6 +2511,14 @@ def run():
                 ready(page,0)
                 check_period_comparison_print(page, period_fixture, output, pid, api, quality_evidence_xlsx, navigate)
                 report['checks'].append('Both period comparison buttons opened native print preview with matching table and CSV values and closed via Cancel')
+            fault_fixture=tmp/'folder-auto-write-failure'
+            fault_folder=fault_fixture/'excel'
+            fault_folder.mkdir(parents=True)
+            fault_data=fault_fixture/'data'
+            with independent('Folder autoimport SQLite write failure'), installed_page(data_root=fault_data) as (page,_,pid):
+                ready(page,0)
+                check_folder_autoimport_write_failure(page,pid,fault_data,fault_folder,output)
+                report['checks'].append('Folder autoimport attempted a native save, reported a refused file and preserved the previous reports, rows, revision, receipts and successful import time')
             with installed_page() as (page,_,pid):
                 wait_for_app_state(page,'Boolean(window.unifiedUI?.snapshot)','Department name test')
                 confirmations=NativeConfirmations(pid,Path(api(page,'info')['dataFile']))
