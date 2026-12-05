@@ -75,7 +75,14 @@ pub struct WorkspaceResetPreview {
 pub struct PartsActivationPreview {
     pub folder: String,
     pub generation: u64,
+    pub revision: i64,
     pub digest: String,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartsActivationReceipt {
+    pub status: WorkspaceStatus,
+    pub backup_path: String,
 }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -360,7 +367,7 @@ impl Runtime {
         if let Some(config) = &state.selection.config {
             checkout.storage.install_local_config(config)?;
         }
-        *self.sessions.lock().map_err(err)? = checkout.storage.folder_import_cancellation();
+        self.update_import_workspace(&checkout.storage)?;
         drop(state.checkout.take());
         checkout.retain(None);
         state.checkout = Some(checkout);
@@ -478,7 +485,7 @@ impl Runtime {
         state.grants.remove(grant);
         state.selection = selection;
         state.retention_warning = None;
-        *self.sessions.lock().map_err(err)? = checkout.storage.folder_import_cancellation();
+        self.update_import_workspace(&checkout.storage)?;
         drop(state.checkout.take());
         checkout.retain(None);
         state.checkout = Some(checkout);
@@ -642,6 +649,7 @@ impl Runtime {
         Ok(PartsActivationPreview {
             folder: state.selection.folder.as_ref().ok_or("Общая папка не выбрана.")?.to_string_lossy().into_owned(),
             generation,
+            revision: checkout.storage.revision()?,
             digest: checkout.snapshot.verified_digest().ok_or("Для активации нужно исходное поколение общей базы.")?,
         })
     }
@@ -652,10 +660,12 @@ impl Runtime {
     }
 
     /// Explicit activation for the reviewed folder and legacy snapshot.
-    /// No supported operation invokes this from the GUI or on startup.
     pub fn activate_parts(
-        &self, expected_token: &str, expected: &PartsActivationPreview,
-    ) -> Result<WorkspaceStatus, String> {
+        &self, expected_token: &str, expected: &PartsActivationPreview, clients_confirmed: bool,
+    ) -> Result<PartsActivationReceipt, String> {
+        if !clients_confirmed {
+            return Err("Подтвердите обновление всех компьютеров, которые используют эту папку.".into());
+        }
         let _action = WorkspaceAction::enter(self)?;
         let mut state = self.state.write().map_err(err)?;
         if Self::describe_parts_activation(&state, expected_token)? != *expected {
@@ -666,17 +676,18 @@ impl Runtime {
         let mut candidate = checkout.snapshot.fork(&checkout.storage, &self.cache_dir(&state)?)?;
         report_parts::migrate_v4(&mut candidate.storage.connect()?)?;
         candidate.storage.parts_checkout = true;
+        checkout.storage.folder_import_cancellation().stop()?;
         state.pending = Some(Pending {
             candidate: Some(candidate),
             publication: None,
-            reserve: Some(PendingReserve::Activation(backup)),
+            reserve: Some(PendingReserve::Activation(backup.clone())),
         });
         if let Err(error) = self.finish_pending(&mut state) {
             Self::unavailable(&mut state, error.clone());
             return Err(format!("Активация F-32 не подтверждена: {error} Проверьте состояние публикации."));
         }
         state.token = token();
-        Ok(Self::snapshot(&state))
+        Ok(PartsActivationReceipt { status: Self::snapshot(&state), backup_path: backup.to_string_lossy().into_owned() })
     }
     pub fn set_snapshot_retention(&self, expected_token: &str, enabled: bool) -> Result<WorkspaceStatus, String> {
         let mut state = self.state.write().map_err(err)?;
@@ -823,7 +834,7 @@ impl Runtime {
         if let Some(mut candidate) = pending.candidate.take() {
             let publication = pending.publication.as_ref().unwrap();
             candidate.snapshot.confirm_publication(generation, publication)?;
-            *self.sessions.lock().map_err(err)? = candidate.storage.folder_import_cancellation();
+            self.update_import_workspace(&candidate.storage)?;
             drop(state.checkout.take());
             candidate.retain(Some(publication));
             state.checkout = Some(candidate);
@@ -1094,6 +1105,15 @@ impl Runtime {
                 &personal, source_revision, target_revision, &selected_ids, &backup_dir, direction
             )
         })
+    }
+
+    fn update_import_workspace(&self, storage: &Storage) -> Result<(), String> {
+        let mut sessions = self.sessions.lock().map_err(err)?;
+        if storage.parts_checkout {
+            sessions.stop()?;
+        }
+        *sessions = storage.folder_import_cancellation();
+        Ok(())
     }
 
     pub fn close_window(&self, owner: &str) {

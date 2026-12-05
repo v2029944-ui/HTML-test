@@ -3,7 +3,7 @@
   'use strict';
   const raw = (name, args = {}) => window.__TAURI__.core.invoke(name, args);
   let state = null, bootstrap = null, ready = false, timer = null, busy = false;
-  let automaticCheck = null, statusRefresh = null;
+  let automaticCheck = null, statusRefresh = null, activationBackup = null;
   let transfer = null, renderedTransferPage = null;
   const transferBatchLimit = 25;
   const selectedTransferIds = new Set();
@@ -51,6 +51,9 @@
   }
 
   const node = id => document.getElementById(id);
+  const canActivateParts = selected => selected?.mode === 'shared' && selected.available &&
+    !selected.pending && !selected.report_parts && Number.isSafeInteger(selected.generation) && selected.generation > 0;
+  const saveInProgress = () => Boolean(window.tauriOperations?.updating || window.tauriOperations?.saves);
   let partsSettingsKey = null;
   async function renderPartsSettings() {
     const panel = node('reportPartsSettings');
@@ -148,6 +151,17 @@
       reset.hidden = !shared || state.pending;
       reset.disabled = busy || Boolean(window.tauriOperations?.updating || window.tauriOperations?.saves);
     }
+    const activate = node('sharedWorkspaceActivateParts');
+    if (activate) {
+      activate.hidden = !shared || Boolean(state.report_parts);
+      activate.disabled = busy || !canActivateParts(state) || saveInProgress();
+    }
+    const backup = node('sharedPartsActivationBackup');
+    if (backup) {
+      const text = activationBackup && 'Проверенная резервная копия до включения источников: ' + activationBackup;
+      if (backup.textContent !== (text || '')) backup.textContent = text || '';
+      backup.hidden = !text;
+    }
     const retention = node('sharedSnapshotRetention'), retentionStatus = node('sharedSnapshotRetentionStatus');
     if (retention && retentionStatus) {
       retention.hidden = !shared || !Number.isSafeInteger(state?.retention_limit);
@@ -173,11 +187,14 @@
   async function apply(result, force = false) {
     const previous = state;
     state = accepted(result);
+    if (previous?.folder !== state.folder) activationBackup = null;
     void renderPartsSettings();
     if (previous?.workspace_token !== state.workspace_token) { transfer = null; selectedTransferIds.clear(); }
     if (previous && (previous.workspace_token !== state.workspace_token || (previous.available && !state.available))) {
-      window.nativeFolderAutoImport?.forgetWorkspaceSession();
+      const sameSharedFolder = previous.mode === 'shared' && state.mode === 'shared' && previous.folder === state.folder;
+      window.nativeFolderAutoImport?.forgetWorkspaceSession(sameSharedFolder && (state.report_parts || state.pending));
     }
+    window.nativeFolderAutoImport?.setPartsMode?.(Boolean(state.report_parts));
     if (force || !previous || state.workspace_token !== previous.workspace_token ||
         state.available !== previous.available || state.pending !== previous.pending) {
       render();
@@ -293,6 +310,40 @@
       error = receipt ? 'Общая база сброшена. Не удалось обновить экран: ' + statusMessage(failure) : statusMessage(failure);
       if (!receipt) try { await apply(await raw('shared_workspace_status')); } catch { /* Keep the original failure visible. */ }
     } finally { busy = false; render(error); schedule(); }
+  }
+
+  async function activateParts() {
+    if (busy || !canActivateParts(state) || saveInProgress()) return;
+    const selection = state, workspaceToken = selection.workspace_token;
+    busy = true;
+    render();
+    let message = '', receipt = null;
+    try {
+      const preview = await raw('shared_workspace_parts_activation_preview', {workspaceToken});
+      if (state !== selection) return;
+      if (preview?.folder !== selection.folder || preview.generation !== selection.generation ||
+          !Number.isSafeInteger(preview.revision) || preview.revision < 0 || !/^[0-9a-f]{64}$/.test(preview.digest)) {
+        throw Error('Не удалось подтвердить версию общей базы. Синхронизируйте её и повторите попытку.');
+      }
+      const confirmed = await window.confirm(
+        'Включить источники отчётов для общей базы?\n\n' + preview.folder +
+        '\nПоколение ' + preview.generation + ', ревизия SQLite ' + preview.revision +
+        '\nSHA-256: ' + preview.digest + '\n\n' +
+        'Перед изменением программа создаст и проверит резервную копию на этом компьютере. ' +
+        'Сохранённые отчёты останутся в базе. После изменения старые версии приложения не смогут работать с этой папкой. ' +
+        'Автоимпорт из папки Excel остановится, сохранённые правила останутся.\n\n' +
+        'Продолжая, вы подтверждаете, что проверили обновление всех компьютеров, которые работают с этой папкой, ' +
+        'до версии с поддержкой источников отчётов.'
+      );
+      if (confirmed !== true || state !== selection || saveInProgress()) return;
+      receipt = await raw('shared_workspace_parts_activation_apply', {workspaceToken, preview, clientsConfirmed: true});
+      activationBackup = receipt.backupPath;
+      await apply(receipt.status, true);
+      message = 'Источники отчётов включены.';
+    } catch (failure) {
+      message = receipt ? 'Источники отчётов включены. Не удалось обновить экран: ' + statusMessage(failure) : statusMessage(failure);
+      if (!receipt) try { await apply(await raw('shared_workspace_status')); } catch { /* Keep the original failure visible. */ }
+    } finally { busy = false; render(message); schedule(); }
   }
 
   async function changeSnapshotRetention() {
@@ -507,6 +558,7 @@
     bindDatabaseFolder('sharedDatabasePath', true);
     node('sharedWorkspaceDiscard').addEventListener('click', discard);
     node('sharedWorkspaceReset')?.addEventListener('click', resetShared);
+    node('sharedWorkspaceActivateParts')?.addEventListener('click', activateParts);
     node('sharedSnapshotRetention')?.addEventListener('click', changeSnapshotRetention);
     node('sharedWorkspaceRetry').addEventListener('click', () => check(true));
     node('personalTransferPreview')?.addEventListener('click',()=>previewTransfer(0,true));
@@ -520,7 +572,12 @@
     node('personalTransferApply')?.addEventListener('click',applyTransfer);
     window.addEventListener('pagehide', () => { ready = false; clearTimeout(timer); }, {once:true});
     window.unifiedUI?.onView?.('storage', renderPartsSettings);
-    try { await initial(); render(); void renderPartsSettings(); }
+    try {
+      await initial();
+      window.nativeFolderAutoImport?.setPartsMode?.(Boolean(state.report_parts));
+      render();
+      void renderPartsSettings();
+    }
     catch (failure) { render(statusMessage(failure)); }
     schedule();
   }
