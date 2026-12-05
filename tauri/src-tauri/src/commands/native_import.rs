@@ -830,3 +830,44 @@ mod reviewed_quality_tests {
         assert!(!output.exists());assert_eq!(store.revision().unwrap(),reviewed.revision);
     }
 }
+
+// F-32 uses a separate confirmation contract. Existing manual and automatic
+// imports keep their existing requests and results.
+use crate::storage::shared_runtime::{PartsImportConfirmation, PartsImportReview, PartsSource, PartsWorkbook, Runtime};
+
+#[tauri::command]
+pub async fn native_parts_import_sources(
+    app: tauri::AppHandle,
+    workspace_token: String,
+) -> Result<Vec<PartsSource>, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Runtime>().parts_import_sources(&workspace_token))
+        .await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn native_parts_import_preview(
+    app: tauri::AppHandle,
+    source: String,
+    options: PartsWorkbook,
+    source_id: String,
+    workspace_token: String,
+) -> Result<PartsImportReview, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Runtime>().preview_parts_import(
+        &workspace_token, &source, &options, &source_id,
+    )).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn native_parts_import_apply(
+    app: tauri::AppHandle,
+    source: String,
+    options: PartsWorkbook,
+    source_id: String,
+    review_token: String,
+    confirmation: PartsImportConfirmation,
+    workspace_token: String,
+) -> Result<PartsImportReview, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Runtime>().apply_parts_import(
+        &workspace_token, &source, &options, &source_id, &review_token, &confirmation,
+    )).await.map_err(|error| error.to_string())?
+}

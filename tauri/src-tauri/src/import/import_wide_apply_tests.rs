@@ -18,7 +18,7 @@ fn fixture(path: &Path, days: usize, zero: bool, blank_last: bool, bad_source: b
         "Работа",
     )
 }
-fn fixture_at(
+pub(super) fn fixture_at(
     path: &Path,
     days: usize,
     zero: bool,

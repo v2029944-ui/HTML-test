@@ -104,7 +104,7 @@ pub(super) fn rename_source(conn: &mut Connection, revision: i64, source_id: &st
     tx.commit().map_err(err)
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 pub struct PartRow<'a> {
     pub organization: &'a str,
     pub work: &'a str,
@@ -130,6 +130,15 @@ pub enum PartChange {
 pub(super) fn apply_day_part(
     conn: &mut Connection, revision: i64, part: &DayPart<'_>, confirm_other_source: bool,
 ) -> Result<PartChange, String> {
+    apply_day_part_with_rows(conn, revision, part, confirm_other_source, |visit| {
+        part.rows.iter().copied().try_for_each(visit)
+    })
+}
+
+pub(super) fn apply_day_part_with_rows(
+    conn: &mut Connection, revision: i64, part: &DayPart<'_>, confirm_other_source: bool,
+    visit_rows: impl Fn(&mut dyn FnMut(PartRow<'_>) -> Result<(), String>) -> Result<(), String>,
+) -> Result<PartChange, String> {
     if !valid_date(part.day) || part.day.starts_with("0000-") {
         return Err("Укажите точную дату дневного отчёта.".into());
     }
@@ -137,16 +146,25 @@ pub(super) fn apply_day_part(
     if organizations.is_empty() || organizations.len() != part.organizations.len() {
         return Err("Некорректное покрытие подразделений в части отчёта.".into());
     }
-    for row in part.rows {
+    // Match the existing fingerprint of (organizations, rows) while streaming
+    // the rows of a prepared Excel report from disk.
+    let mut digest = Sha256::new();
+    digest.update(b"[");
+    serde_json::to_writer(&mut digest, &organizations).map_err(err)?;
+    digest.update(b",[");
+    let mut first = true;
+    visit_rows(&mut |row| {
         management_tree::label(row.work)?;
         if row.work.trim().is_empty() || !organizations.contains(row.organization)
             || !row.count.is_finite() || row.amount.is_some_and(|amount| !amount.is_finite())
         {
             return Err("Некорректная исходная строка части отчёта.".into());
         }
-    }
-    let mut digest = Sha256::new();
-    serde_json::to_writer(&mut digest, &(&organizations, part.rows)).map_err(err)?;
+        if !first { digest.update(b","); }
+        first = false;
+        serde_json::to_writer(&mut digest, &row).map_err(err)
+    })?;
+    digest.update(b"]]");
     let content_sha256: [u8; 32] = digest.finalize().into();
 
     let tx = begin_write(conn, revision)?;
@@ -215,10 +233,13 @@ pub(super) fn apply_day_part(
     {
         let mut insert = tx.prepare("INSERT INTO daily_report_part_rows VALUES(?1,?2,?3,?4,?5,?6,?7)")
             .map_err(err)?;
-        for (row_no, row) in part.rows.iter().enumerate() {
+        let mut row_no = 0;
+        visit_rows(&mut |row| {
             insert.execute(params![part.day, part.source_id, row_no, row.organization, row.work,
                                    row.count, row.amount]).map_err(err)?;
-        }
+            row_no += 1;
+            Ok(())
+        })?;
     }
     rebuild_daily_report(&tx, part.day, &report_id)?;
     tx.commit().map_err(err)?;

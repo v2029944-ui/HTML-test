@@ -49,6 +49,7 @@ use native_report_quality::native_report_quality_page;
 use native_management::{native_catalog_page, native_delete_report, native_member_page, native_settings_edit};
 
 use native_import::{
+    native_parts_import_sources, native_parts_import_preview, native_parts_import_apply,
     native_wide_import_preview, native_wide_import_apply, native_preview_quality_page, native_preview_quality_csv,
     native_folder_import_session, native_folder_import_preview, native_folder_import_apply,
     native_import_sheets, native_legacy_import_sheets, native_legacy_import_preview, native_legacy_import_apply,
@@ -927,6 +928,9 @@ fn main() {
             native_folder_import_session,
             native_folder_import_preview,
             native_folder_import_apply,
+            native_parts_import_sources,
+            native_parts_import_preview,
+            native_parts_import_apply,
             native_wide_import_preview,
             native_wide_import_apply,
             native_preview_quality_page,

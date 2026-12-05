@@ -1,0 +1,255 @@
+//! Manual workbook review and publication for an activated shared F-32 folder.
+use super::*;
+use analiz_import_core::{LegacyOptions, Limits, PreparedImport, QualityCounts, StageArea, WideOptions};
+use rusqlite::Connection;
+use std::sync::{atomic::AtomicBool, Arc};
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PartsWorkbook {
+    Legacy { options: LegacyOptions },
+    Wide { options: WideOptions },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartsSource {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PartsImportConfirmation {
+    pub replace_part: bool,
+    pub accept_other_source: bool,
+    pub accept_quality: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartsDayReview {
+    pub day: String,
+    pub replaces: bool,
+    pub previous_amount: Option<f64>,
+    pub source_amount: Option<f64>,
+    pub combined_amount: Option<f64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartsImportReview {
+    pub review_token: String,
+    pub revision: i64,
+    pub source: PartsSource,
+    pub source_name: String,
+    pub report_count: u64,
+    pub changed_count: u64,
+    pub replacement_count: u64,
+    pub other_source_count: u64,
+    pub quality: QualityCounts,
+    pub sample_days: Vec<PartsDayReview>,
+}
+
+fn with_workbook<T>(
+    area: &StageArea, source: &str, options: &PartsWorkbook,
+    action: impl FnOnce(&PreparedImport<'_>, &[u8], &AtomicBool) -> Result<T, String>,
+) -> Result<T, String> {
+    let path = Path::new(source);
+    if source.len() > 32767 || !path.is_absolute()
+        || !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))
+    {
+        return Err("Выберите файл .xlsx с абсолютным путём.".into());
+    }
+    let kind = match options {
+        PartsWorkbook::Legacy { options } => &options.kind,
+        PartsWorkbook::Wide { options } => &options.kind,
+    };
+    if kind != "day" {
+        return Err("Для источника F-32 можно выбрать только дневные отчёты.".into());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut stage = area.ingest(path, Limits::default(), &cancel, |_| {}).map_err(err)?;
+    let options_key = match options {
+        PartsWorkbook::Legacy { options } => {
+            stage.convert_legacy(options, &cancel, |_| {}).map_err(err)?;
+            serde_json::to_vec(&("legacy", options)).map_err(err)?
+        }
+        PartsWorkbook::Wide { options } => {
+            stage.convert_wide(options, cancel.clone(), |_| {}).map_err(err)?;
+            serde_json::to_vec(&("wide", options)).map_err(err)?
+        }
+    };
+    let prepared = stage.prepare(&cancel, |_| {}).map_err(err)?;
+    action(&prepared, &options_key, &cancel)
+}
+
+fn part_amount(conn: &Connection, day: &str, source_id: &str) -> Result<Option<f64>, String> {
+    conn.query_row(
+        "SELECT CASE WHEN count(*)=count(amount) THEN total(amount) END
+         FROM daily_report_part_rows WHERE day=?1 AND source_id=?2",
+        [day, source_id], |row| row.get(0),
+    ).map_err(err)
+}
+
+struct WorkbookReview<'a> {
+    checkout: &'a Checkout,
+    workspace: &'a str,
+    source: &'a str,
+    selected_id: &'a str,
+}
+
+impl WorkbookReview<'_> {
+    fn inspect(
+        &self, conn: &mut Connection, prepared: &PreparedImport<'_>, options_key: &[u8],
+        expected: Option<(&str, &PartsImportConfirmation)>, cancel: &AtomicBool,
+    ) -> Result<PartsImportReview, String> {
+        let revision = super::super::read_model::revision(conn)?;
+        let source = conn.query_row("SELECT id,name FROM report_data_sources WHERE id=?1", [self.selected_id],
+            |row| Ok(PartsSource { id: row.get(0)?, name: row.get(1)? })).map_err(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => "Выбранный источник F-32 отсутствует.".into(),
+                _ => err(error),
+            })?;
+        let mut hash = Sha256::new();
+        hash.update(b"f32-manual-workbook-review-v1\0");
+        serde_json::to_writer(&mut hash, &(
+            self.workspace, self.checkout.snapshot.generation(), self.checkout.snapshot.verified_digest(),
+            revision, &source.id, self.source, prepared.source_hash(), options_key,
+        )).map_err(err)?;
+        let base_token = format!("{:x}", hash.finalize());
+        if expected.is_some_and(|(token, _)| !token.starts_with(&base_token)) {
+            return Err("Файл, параметры, источник или ревизия изменились. Повторите предпросмотр.".into());
+        }
+        let mut review = PartsImportReview {
+            review_token: String::new(), revision, source, source_name: prepared.source_name().to_owned(),
+            report_count: prepared.report_count(), changed_count: 0, replacement_count: 0, other_source_count: 0,
+            quality: prepared.quality().clone(), sample_days: Vec::new(),
+        };
+        if review.report_count == 0 { return Err("В файле нет дневных отчётов.".into()); }
+        let mut file_hash = [0; 32];
+        let sha = prepared.source_hash();
+        if sha.len() != 64 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("Некорректная контрольная сумма Excel.".into());
+        }
+        for (index, byte) in file_hash.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&sha[2 * index..2 * index + 2], 16).map_err(err)?;
+        }
+        let mut after = 0;
+        let mut contents = Sha256::new();
+        serde_json::to_writer(&mut contents, &(prepared.quality(), prepared.source_diagnostics())).map_err(err)?;
+        while let Some(report) = prepared.next_report(after).map_err(err)? {
+            after = report.ordinal;
+            if report.kind != "day" || report.start != report.end {
+                return Err("F-32 принимает только отчёты за отдельные дни.".into());
+            }
+            let day = report.start.as_str();
+            let (replaces, other): (bool, bool) = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM daily_report_parts WHERE day=?1 AND source_id=?2),
+                        EXISTS(SELECT 1 FROM daily_report_parts WHERE day=?1 AND source_id<>?2 AND file_sha256=?3)",
+                rusqlite::params![day, self.selected_id, &file_hash], |row| Ok((row.get(0)?, row.get(1)?)),
+            ).map_err(err)?;
+            let sampled = review.sample_days.len() < 12;
+            let previous_amount = if sampled && replaces { part_amount(conn, day, self.selected_id)? } else { None };
+            let organizations = prepared.organizations(&report).map_err(err)?;
+            let names: Vec<_> = organizations.iter().map(|row| row.organization.as_str()).collect();
+            let part = DayPart { day, source_id: self.selected_id, file_sha256: file_hash, organizations: &names, rows: &[] };
+            let current_revision = super::super::read_model::revision(conn)?;
+            let change = report_parts::apply_day_part_with_rows(conn, current_revision, &part, true, |visit| {
+                let mut after = 0;
+                loop {
+                    let rows = prepared.rows(&report, after).map_err(err)?;
+                    if rows.is_empty() { return Ok(()); }
+                    for row in rows {
+                        after = row.row_index;
+                        visit(PartRow { organization: &row.organization, work: &row.work, count: row.count, amount: row.amount })?;
+                    }
+                }
+            }).map_err(|error| format!("{day}: {error}"))?;
+            if change == PartChange::Published {
+                review.changed_count += 1;
+                review.replacement_count += u64::from(replaces);
+                review.other_source_count += u64::from(other);
+            }
+            let payload: Vec<u8> = conn.query_row(
+                "SELECT content_sha256 FROM daily_report_parts WHERE day=?1 AND source_id=?2",
+                [day, self.selected_id], |row| row.get(0),
+            ).map_err(err)?;
+            serde_json::to_writer(&mut contents, &(day, payload)).map_err(err)?;
+            if sampled {
+                let combined_amount = conn.query_row(
+                    "SELECT json_extract(CAST(r.json AS TEXT),'$.amount') FROM composed_report_days c
+                     JOIN reports r ON r.id=c.report_id WHERE c.day=?1", [day], |row| row.get(0),
+                ).map_err(err)?;
+                review.sample_days.push(PartsDayReview { day: day.to_owned(), replaces, previous_amount,
+                    source_amount: part_amount(conn, day, self.selected_id)?, combined_amount });
+            }
+        }
+        review.review_token = format!("{base_token}{:x}", contents.finalize());
+        if let Some((token, confirmation)) = expected {
+            if token != review.review_token {
+                return Err("Содержимое предпросмотра изменилось. Повторите предпросмотр.".into());
+            }
+            if review.replacement_count != 0 && !confirmation.replace_part {
+                return Err("Подтвердите замену части выбранного источника.".into());
+            }
+            if review.other_source_count != 0 && !confirmation.accept_other_source {
+                return Err("Подтвердите использование того же файла для другого источника.".into());
+            }
+            if review.quality.requires_acknowledgment() && !confirmation.accept_quality {
+                return Err("Подтвердите замечания к данным Excel.".into());
+            }
+        }
+        prepared.validate(cancel).map_err(err)?;
+        Ok(review)
+    }
+}
+
+impl Runtime {
+    fn active_parts_checkout(state: &State) -> Result<&Checkout, String> {
+        state.checkout.as_ref().filter(|checkout| state.available && checkout.storage.parts_checkout)
+            .ok_or_else(|| "Для импорта по источнику требуется уже активированная общая база F-32.".into())
+    }
+
+    pub fn parts_import_sources(&self, workspace: &str) -> Result<Vec<PartsSource>, String> {
+        self.execute(Some(workspace), Access::Read, |store| {
+            if !store.parts_checkout {
+                return Err("Для импорта по источнику требуется уже активированная общая база F-32.".into());
+            }
+            let conn = store.connect()?;
+            let mut query = conn.prepare("SELECT id,name FROM report_data_sources ORDER BY slot").map_err(err)?;
+            let sources = query.query_map([], |row| Ok(PartsSource { id: row.get(0)?, name: row.get(1)? })).map_err(err)?;
+            sources.collect::<Result<Vec<_>, _>>().map_err(err)
+        })
+    }
+
+    pub fn preview_parts_import(&self, workspace: &str, source: &str, options: &PartsWorkbook,
+        selected_id: &str) -> Result<PartsImportReview, String> {
+        self.review_parts_import(workspace, source, options, selected_id, None)
+    }
+
+    pub fn apply_parts_import(&self, workspace: &str, source: &str, options: &PartsWorkbook,
+        selected_id: &str, review_token: &str, confirmation: &PartsImportConfirmation) -> Result<PartsImportReview, String> {
+        self.review_parts_import(workspace, source, options, selected_id, Some((review_token, confirmation)))
+    }
+
+    fn review_parts_import(&self, workspace: &str, source: &str, options: &PartsWorkbook,
+        selected_id: &str, expected: Option<(&str, &PartsImportConfirmation)>) -> Result<PartsImportReview, String> {
+        let _action = WorkspaceAction::enter(self)?;
+        let mut state = self.state.write().map_err(err)?;
+        Self::checked_workspace(&state, Some(workspace))?;
+        self.latest(&mut state)?;
+        let checkout = Self::active_parts_checkout(&state)?;
+        let cache = self.cache_dir(&state)?;
+        let area = StageArea::open(cache.join("parts-manual-import")).map_err(err)?;
+        let candidate = checkout.snapshot.fork(&checkout.storage, &cache)?;
+        let review = with_workbook(&area, source, options, |prepared, options_key, cancel| {
+            WorkbookReview { checkout, workspace, source, selected_id }.inspect(
+                &mut candidate.storage.connect()?, prepared, options_key, expected, cancel,
+            )
+        })?;
+        if expected.is_some() && review.changed_count != 0 {
+            self.publish_candidate(&mut state, candidate)?;
+        }
+        Ok(review)
+    }
+}
