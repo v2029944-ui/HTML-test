@@ -129,9 +129,15 @@ pub async fn unified_group_tree_edit(
                 )
             }).await.map_err(|error| error.to_string())?;
         }
-        GroupTreeAction::Move { group, parent } => (GroupTreeEdit::Move {
-            group: required(group)?, parent: group_handle(parent)?,
-        }, None),
+        GroupTreeAction::Move { group, parent } => {
+            let group = required(group)?;
+            let parent = group_handle(parent)?;
+            return tauri::async_runtime::spawn_blocking(move || {
+                app.state::<Runtime>().edit_report_independent_settings(
+                    workspace_token.as_deref(), revision, ReportIndependentEdit::MoveGroup { group, parent },
+                )
+            }).await.map_err(|error| error.to_string())?;
+        }
         GroupTreeAction::Delete { group, delete_descendants, confirmed, backup } => (GroupTreeEdit::Delete {
             group: required(group)?, delete_descendants, confirmed,
         }, backup),
