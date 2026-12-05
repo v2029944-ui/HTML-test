@@ -12,6 +12,7 @@ sys.path.insert(0,str(ROOT/'tauri'/'examples'))
 from make_metric_xlsx import create_example
 from shared_period_controls import common_filters, common_period
 from reference_control_layout import check_control_layout
+from reference_analytics_refresh import check_analytics_refresh_frames
 from reference_smoke import check_compact_print, check_group_action_spacing, check_reference, compact_line_values
 from reference_catalog import check_reference_catalog
 from reference_import_flow import check_reference_import_flow
@@ -2357,6 +2358,8 @@ def run():
                 ready(page,0)
                 check_reference(page,output,False)
                 report['checks'].append('Reference interface walkthrough and close/cancel/focus checks on an empty database')
+                check_analytics_refresh_frames(page,output,'database',navigate)
+                report['checks'].append('Frame trace of chart and adjacent-period controls on a genuinely empty SQLite database')
             with installed_page() as (page,engine,pid):
                 ready(page,0)
                 confirmations=NativeConfirmations(pid,Path(api(page,'info')['dataFile']))
@@ -2391,6 +2394,14 @@ def run():
             with independent('Reference analytics on populated SQLite'), installed_page() as (page,_,_):
                 ready(page,366)
                 check_reference_data(page,output)
+            with independent('Analytics refresh on populated SQLite'), installed_page() as (page,_,_):
+                ready(page,366)
+                common_period(page,'День','2024-02-01','2024-02-04',base='2024-01-01')
+                check_analytics_refresh_frames(page,output,'populated',navigate)
+                navigate(page,'dashboard')
+                common_period(page,'День','2023-12-27','2023-12-30',base='2023-12-23')
+                check_analytics_refresh_frames(page,output,'range',navigate)
+                report['checks'].append('Frame traces of populated and empty periods, including delayed, overlapping and failed analytics reads')
             with independent('File dialogs on populated SQLite'), installed_page() as (page,_,pid):
                 ready(page,366)
                 confirmations=NativeConfirmations(pid,Path(api(page,'info')['dataFile']))

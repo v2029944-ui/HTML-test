@@ -494,11 +494,13 @@ async function renderCharts(index=seriesIndex,paging=false){
  if(detail&&s.source==='daily')s.displayType=dailyChartGrouping;
  const chartMetric=detail&&value('chartWorkMetric');
  const signal=(chartRequest=new AbortController()).signal;
- const isCurrent=()=>chartTicket===mine&&UI.revision===revision;
+ const sameRequest=()=>chartTicket===mine&&UI.revision===revision;
+ const isCurrent=()=>sameRequest()&&(!detail||window.referenceDetail.active==='chartPanel');
  const requestedScope=scope;
  if(displayedChart?.scope.revision!==revision)for(const id of chartResults)clear(id,detail?'':'Загрузка…',!paging);
  chartBusy(true);
- window.referenceDetail?.resetEmpty?.('chartPanel');
+ // A mode change does not invalidate the last result for the same shared scope.
+ if(displayedChart?.scope!==requestedScope)window.referenceDetail?.resetEmpty?.('chartPanel');
  const commitView=(granularity,metrics=[],hasTablePager=false)=>{
   if(!hasTablePager)resetTablePeriods();
   const grouping=granularity&&bucketLabel(granularity,s);
@@ -509,8 +511,15 @@ async function renderCharts(index=seriesIndex,paging=false){
   if(granularity&&state.chart==='line')window.unifiedChartPrint?.($('chartsContainer'));
   window.referenceDetail?.refreshChartCaption?.();
  };
+ const commitEmpty=reason=>{
+  if(!window.referenceDetail?.setEmpty?.('chartPanel',reason))return false;
+  for(const id of chartResults)clear(id);
+  clear('chartHelp');
+  commitView();
+  return true;
+ };
  try{if(value('chartBreakdown')==='organizations'){const granularity=await departmentCharts(s,isCurrent);if(isCurrent())commitView(granularity,[...state.chartMetrics]);return;}
-  if(!allNames&&!selectedRows.size){if(window.referenceDetail?.setEmpty?.('chartPanel','selection')){commitView();return;}throw Error('Выберите хотя бы одну работу или группу.');}
+  if(!allNames&&!selectedRows.size){if(commitEmpty('selection'))return;throw Error('Выберите хотя бы одну работу или группу.');}
   const continuous=state.chart!=='table'&&detail;
   const ranked=continuous&&allNames;
   const chartRanks=new Map(),metrics=chartMetric?[chartMetric]:chosenMetrics();
@@ -527,7 +536,7 @@ async function renderCharts(index=seriesIndex,paging=false){
    if(!isCurrent())return;rows=page.rows;seriesTotal=page.total_rows;
   }
   else {const roots=topLevelWorkRows([...selectedRows.values()]),offset=index*pageSize;seriesTotal=roots.length;rows=roots.slice(offset,offset+pageSize);}
-  if(!rows.length){commitView();if(window.referenceDetail?.setEmpty?.('chartPanel','range'))return;clear('chartsContainer','Нет работ для графика.');clear('dataTable','Нет работ для таблицы.');clear('chartOrgTotals');return;}
+  if(!rows.length){if(commitEmpty('range'))return;commitView();clear('chartsContainer','Нет работ для графика.');clear('dataTable','Нет работ для таблицы.');clear('chartOrgTotals');return;}
   const [totals,series]=await Promise.all([
    api.nativeAnalysisTimeline(revision,s.type,s.from,s.to,s.organizations,null,s.source==='daily'?s.displayType:null,workSelection(s)),
    readWorkSeries(s,rows,isCurrent,signal)
@@ -536,7 +545,8 @@ async function renderCharts(index=seriesIndex,paging=false){
   validateWorkSeries(series,totals);
   const nonzeroWorkBuckets=new Set(totals.zero_buckets_with_nonzero_works);
   const buckets=reportBuckets(totals),hide=$('hideEmptyPeriods').checked;
-  if((!totals.points.length||totals.points.every(p=>withoutReports(p,buckets)))&&window.referenceDetail?.setEmpty?.('chartPanel','range')){commitView();return;}
+  if((!totals.points.length||totals.points.every(p=>withoutReports(p,buckets)))&&commitEmpty('range'))return;
+  window.referenceDetail?.resetEmpty?.('chartPanel');
   const hiddenZero=p=>confirmedZero(p)&&!nonzeroWorkBuckets.has(p.start);
   const points=hide?totals.points.filter(p=>!hiddenZero(p)&&!withoutReports(p,buckets)):totals.points;
   const periods=descriptors(points,totals.granularity,s);
@@ -610,8 +620,8 @@ async function renderCharts(index=seriesIndex,paging=false){
   commitView(totals.granularity,metrics,hasTablePager);seriesIndex=index;
   if(ranked)root.prepend(UI.el('p','До 10 работ и групп по каждому показателю. Полный список доступен в таблице.','muted small'));
   else if(!continuous)pager(root,index,i=>{seriesIndex=i;return renderCharts(i,true);},{size:pageSize,total:seriesTotal,count:rows.length,label:state.chart==='table'?'Страницы таблицы':'Работы на графике',current:isCurrent});
- }catch(error){if(isCurrent()){for(const id of ['chartsContainer','dataTable'])clear(id,'Не удалось построить аналитику. '+errorText(error));clear('chartOrgTotals');clear('chartHelp');commitView();}}
- finally{if(isCurrent())chartBusy(false);}
+ }catch(error){if(isCurrent()){window.referenceDetail?.resetEmpty?.('chartPanel');for(const id of ['chartsContainer','dataTable'])clear(id,'Не удалось построить аналитику. '+errorText(error));clear('chartOrgTotals');clear('chartHelp');commitView();}}
+ finally{if(sameRequest())chartBusy(false);}
 }
 function chartStatus(s,granularity,shown,total,partial,selection){
  const host=$('chartHelp'),grouping=bucketLabel(granularity,s);
@@ -642,7 +652,8 @@ async function departmentCharts(base,isCurrent){
  }
  for(const id of ['chartsContainer','dataTable','chartOrgTotals'])clear(id);
  const rawSeries=trends.series||[],first=rawSeries[0]?.points||[],hide=$('hideEmptyPeriods').checked;
- if((!first.length||first.every(p=>withoutReports(p,buckets)))&&window.referenceDetail?.setEmpty?.('chartPanel','range'))return trends.granularity;
+ if((!first.length||first.every(p=>withoutReports(p,buckets)))&&window.referenceDetail?.setEmpty?.('chartPanel','range')){clear('chartHelp');return trends.granularity;}
+ window.referenceDetail?.resetEmpty?.('chartPanel');
  const zeros=first.map((_,i)=>hide&&rawSeries.every(series=>confirmedZero(series.points[i])));
  const keep=first.map((p,i)=>!hide||(!zeros[i]&&!withoutReports(p,buckets)));
  const points=first.filter((_,i)=>keep[i]),periods=descriptors(points,trends.granularity,s);
