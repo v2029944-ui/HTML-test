@@ -1708,6 +1708,83 @@ fn daily_changes_use_source_for_both_ranges_and_all_ranked_candidates() {
 }
 
 #[test]
+fn daily_summary_csv_uses_display_order_and_distinguishes_missing_from_zero() {
+    use crate::storage::{AnalysisReadControl, AnalysisReadError, DailyChangesRequest};
+
+    let (root, folder, runtime, workspace) = daily_analysis_fixture();
+    let exports = directory_at(root.path(), "summary-exports");
+    runtime.execute_cached_read(Some(&workspace.workspace_token), None, |store| {
+        let head = read_head(&folder)?;
+        let revision = store.revision()?;
+        let conn = store.connect()?;
+        let source = |slot| conn.query_row("SELECT id FROM report_data_sources WHERE slot=?1",
+            [slot], |row| row.get::<_, String>(0)).unwrap();
+        let mut request: DailyChangesRequest = serde_json::from_value(json!({
+            "scope":{"revision":revision,"data":{},"organizations":["Юг","Север"],
+                "base":{"from":"2023-12-31","to":"2023-12-31"},
+                "current":{"from":DAY,"to":DAY}},
+            "metric":"amount","percent":0,"min_count":0,"min_amount":0,
+            "kind":"all","search":"","sort":"delta","page":0
+        })).unwrap();
+
+        for (name, id, amount) in [
+            ("Общий итог", None, 190),
+            ("Подрядчик", Some(source(1)), 130),
+            ("Бригада", Some(source(2)), 60),
+        ] {
+            request.scope.data.source_id = id;
+            let path = exports.join(format!("{amount}.csv"));
+            store.analysis_daily_summary_csv(&request, &path, None)?;
+            let csv = fs::read_to_string(&path).unwrap();
+            assert!(csv.contains(&format!(r#""Данные";"{name}""#)));
+            assert!(csv.contains(&format!(r#""Ревизия";"{revision}""#)));
+            assert!(csv.contains(&format!(r#""Сводка доступных данных";"{DAY}";"{DAY}""#)));
+            assert!(csv.contains(r#""База сравнения";"2023-12-31";"2023-12-31""#));
+            assert!(csv.contains(&format!(r#""Итого";"{amount}";"#)));
+            let south = csv.lines().position(|line| line.starts_with(r#""Юг";"#)).unwrap();
+            let north = csv.lines().position(|line| line.starts_with(r#""Север";"#)).unwrap();
+            assert!(south < north);
+            assert!(!csv.contains("9000"));
+        }
+
+        request.scope.current = serde_json::from_value(json!({
+            "from":"2024-01-22","to":"2024-01-22"
+        })).unwrap();
+        request.scope.data.source_id = Some(source(1));
+        let target = exports.join("zero.csv");
+        store.analysis_daily_summary_csv(&request, &target, None)?;
+        let csv = fs::read_to_string(&target).unwrap();
+        assert!(csv.contains(r#""Юг";"0";"1";"0";"0";"полные периоды""#));
+        assert!(csv.contains(r#""Север";"20";"5";"100";"10";"частичные данные, есть строки без суммы""#));
+
+        request.scope.data.source_id = Some(source(2));
+        let missing = exports.join("missing.csv");
+        store.analysis_daily_summary_csv(&request, &missing, None)?;
+        let csv = fs::read_to_string(&missing).unwrap();
+        assert!(csv.contains(r#""Юг";"";"";"";"";"нет данных""#));
+
+        let original = fs::read(&target).unwrap();
+        let control = AnalysisReadControl::default();
+        control.cancel();
+        let stopped = exports.join("cancelled.csv");
+        assert_eq!(store.analysis_daily_summary_csv(&request, &stopped, Some(&control)).unwrap_err(),
+            AnalysisReadError::Cancelled);
+        assert_eq!(store.analysis_daily_summary_csv(&request, &target, Some(&control)).unwrap_err(),
+            AnalysisReadError::Cancelled);
+        assert_eq!(fs::read(&target).unwrap(), original);
+        assert!(!stopped.exists());
+        request.scope.revision -= 1;
+        let stale = exports.join("stale.csv");
+        assert_eq!(store.analysis_daily_summary_csv(&request, &stale, None).unwrap_err(),
+            AnalysisReadError::StaleRevision);
+        assert!(!stale.exists());
+        assert_eq!(fs::read_dir(&exports).unwrap().count(), 5);
+        assert_eq!(read_head(&folder)?, head);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn daily_changes_csv_matches_the_source_sort_and_filters_and_checks_publication() {
     use crate::storage::{
         csv_export::{csv_record, Cell},

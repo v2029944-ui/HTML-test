@@ -1,0 +1,302 @@
+"""Installed F-32 acceptance with ordinary XLSX and a disposable UNC workspace."""
+import csv
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from playwright.sync_api import expect
+
+from reference_data_smoke import apply_filter_edits, choose_calendar_date
+from reference_print_periods import _check_button, _csv_rows, _number
+from shared_period_controls import common_filters, common_period
+from windows_smoke import (api, assert_rejected, navigate, quality_evidence_xlsx,
+                           save_legacy_folder_rule, set_calendar_field, set_folder,
+                           wait_for_app_state, wait_for_text)
+
+FIRST_DAY = '2024-01-06'
+SECOND_DAY = '2024-01-07'
+THIRD_DAY = '2024-01-08'
+SOURCE_A = 'Приёмка — собственные работы'
+SOURCE_B = 'Приёмка — подрядчик'
+
+
+def workbook(path, organization, amounts):
+    rows = [
+        ['Работа', 'Количество', 'Сумма'] * len(amounts),
+        [cell for amount in amounts for cell in (organization, 1, amount)],
+        [cell for amount in amounts for cell in ('Монтаж, м', 1, amount)],
+    ]
+    path.write_bytes(quality_evidence_xlsx(rows))
+    return path
+
+
+def choose_data(page, name):
+    data = common_filters(page).locator('#referenceData')
+    data.focus()
+    data.press('Enter')
+    option = page.locator('#sheet').get_by_role('button', name=name, exact=True)
+    option.focus()
+    option.press('Enter')
+    apply_filter_edits(page)
+    expect(data).to_have_text(name)
+    page.wait_for_function('name => referenceFilters.scope?.dataLabel === name', arg=name)
+
+
+def expect_amount(page, value):
+    expect(page.locator('#s1 .metric-value').first).to_have_text(value, timeout=90_000)
+
+
+def confirm(client, button, prompt, *, accept=True):
+    button.click()
+    hwnd, owner = client.confirmations.find_dialog(prompt)
+    client.confirmations.answer(hwnd, owner, prompt, 1 if accept else 2)
+
+
+def import_book(client, path, native_select, *, kind, start, source=None, combined=None,
+                replace=False, changed=None, cancel=False):
+    page = client.page
+    navigate(page, 'upload')
+    page.locator('#unifiedUploadImport').click()
+    page.locator('#uploadSourceFile').click()
+    page.locator('#excelFile').click()
+    native_select(client, path, 'xlsx', path.stem)
+    wait_for_text(page, '#excelFileStatus', path.name)
+    page.locator('#importType').select_option(kind)
+    page.locator('#importLayoutChoices [data-layout="legacy"]').click()
+    set_calendar_field(page, 'importWeek', start)
+    if source:
+        page.locator('#f32ImportSource').select_option(label=source)
+    before = client.state()
+    page.locator('#inspectFile').click()
+    wait_for_text(page, '#unifiedImportStatus', 'Проверка завершена', 90_000)
+    assert client.state() == before, 'Preview changed the checkout'
+    preview = page.locator('#importPreview')
+    if source:
+        expect(preview).to_contain_text('Источник: ' + source)
+        row = preview.get_by_role('row').filter(has=page.get_by_text(start, exact=True))
+        assert _number(row.get_by_role('cell').last.inner_text()) == combined
+        if replace:
+            page.locator('#replaceExisting').check()
+    save = page.locator('#saveImport')
+    prompt = 'Повторно проверить Excel и атомарно сохранить'
+    if cancel:
+        confirm(client, save, prompt, accept=False)
+        wait_for_text(page, '#unifiedImportStatus', 'Сохранение отменено')
+        assert client.state() == before, 'Cancelled Excel save changed the checkout'
+    confirm(client, save, prompt)
+    text = 'Сохранено отчётов: 1' if source is None else f'Источник «{source}». Изменено дней: {changed}.'
+    wait_for_text(page, '#unifiedImportStatus', text, 90_000)
+    assert 'Не удалось обновить отображение' not in page.locator('#unifiedImportStatus').inner_text()
+    finished = client.state()
+    assert finished['generation'] == before['generation'] + (changed != 0), (before, finished)
+    return finished
+
+
+def verify_output(client, directory, organization, note):
+    page = client.page
+    common_period(page, 'День', FIRST_DAY)
+    choose_data(page, SOURCE_B)
+    expect_amount(page, '60,00')
+    target = directory / 'summary-f32.csv'
+    sentinel = directory / f'svodka-{FIRST_DAY}-{FIRST_DAY}.csv'
+    sentinel.write_bytes(b'F32-keep')
+    before_cancel = {path.name for path in directory.glob('*.csv')}
+    csv_button = page.locator('#s1 .data-card button').filter(has_text='CSV')
+    csv_button.click()
+    title = 'Сохранить результаты анализа'
+    hwnd, owner = client.dialogs.find(title)
+    client.dialogs.dismiss(hwnd, owner, title, 'cancel', client.output / 'shared-smb-f32-csv-cancel.png')
+    expect(csv_button).to_be_enabled()
+    assert sentinel.read_bytes() == b'F32-keep'
+    assert {path.name for path in directory.glob('*.csv')} == before_cancel
+
+    # The dialog cancellation and actual Rust file publication are independent.
+    # Use the live scope and native bridge for the verified destination.
+    request = page.evaluate('''() => ({
+      scope:analysisSummary.dailyPair(referenceFilters.scope),
+      metric:'amount',percent:0,min_count:0,min_amount:0,kind:'all',
+      search:'',sort:'name',page:0
+    })''')
+    api(page, 'nativeDailySummaryCsv', request, str(target))
+    with target.open(encoding='utf-8-sig', newline='') as exported:
+        rows = list(csv.reader(exported, delimiter=';'))
+    assert ['Данные', SOURCE_B] in rows and ['Ревизия', str(request['scope']['revision'])] in rows
+    for label, key in [('Сводка доступных данных', 'current'), ('База сравнения', 'base')]:
+        dates = request['scope'][key]
+        assert [label, dates['from'], dates['to']] in rows
+    assert _number(next(row[1] for row in rows if row and row[0] == 'Итого')) == 60
+    note('f32-summary-csv-native-write-and-picker-cancel', scope=request['scope'], csv=rows)
+
+    page.evaluate('organization => referenceFilters.setOrganizations([organization])', organization)
+    common_period(page, 'День', SECOND_DAY, THIRD_DAY, base=FIRST_DAY)
+    navigate(page, 'comparison')
+    comparison = page.locator('#comparison')
+    comparison.locator('#refComparisonDates [data-edit-base]').click()
+    choose_calendar_date(page, comparison.locator('[data-compare-date="1"]'), FIRST_DAY)
+    comparison.get_by_role('button', name='Динамика периодов', exact=True).click()
+    comparison.get_by_role('group', name='Линии', exact=True).get_by_role(
+        'button', name='Подразделения', exact=True).click()
+    comparison.get_by_role('group', name='Показатель динамики').get_by_role(
+        'button', name='Сумма', exact=True).click()
+    dynamics = comparison.locator('.period-dynamics')
+    dynamics.get_by_role('button', name='Таблица точек', exact=True).click()
+    totals = dynamics.locator('.period-dynamics-totals table')
+    points = dynamics.get_by_role('table').filter(
+        has=page.get_by_role('columnheader', name='Значение базы', exact=True))
+    expect(points.locator('tbody tr')).to_have_count(2, timeout=90_000)
+    exported = _csv_rows(dynamics.get_by_role('button', name='Скачать таблицу CSV: Динамика периодов'))
+    assert ['Данные', SOURCE_B] in exported, exported
+    caption = (SOURCE_B, f'Ревизия {request["scope"]["revision"]}', '06.01.2024',
+               '07.01.2024', '08.01.2024')
+    for is_points, table in [(False, totals), (True, points)]:
+        checked = _check_button(page, dynamics, table, client.output, client.process.pid,
+                                points=is_points, exported=exported, caption_parts=caption,
+                                artifact_stem='shared-smb-f32-print')
+        if is_points:
+            assert _number(checked[0][5]) == 60 and _number(checked[0][10]) == 0, checked
+            assert checked[1][10] == '—' and 'Нет отчёта' in checked[1][11], checked
+    note('f32-both-print-buttons-match-csv-and-cancel')
+
+
+def check_f32_share(client, folder, connect_shared, native_select, generations, note):
+    page, directory = client.page, client.root
+    organizations = api(page, 'nativeSettingsBootstrap')['org_names']
+    first, second = organizations[:2]
+    expect(page.locator('#referenceData')).to_be_disabled()
+    connect_shared(client, folder)
+    expect(page.locator('#sharedWorkspaceActivateParts')).to_be_visible()
+    navigate(page, 'dashboard')
+    expect(common_filters(page).locator('#referenceData')).to_have_text('Общий итог')
+    expect(page.locator('#referenceData')).to_be_disabled()
+
+    legacy = workbook(directory / 'f32-legacy-week.xlsx', first, [9000])
+    import_book(client, legacy, native_select, kind='week', start='2024-01-01')
+    page.locator('.upload-outcome[data-kind="saved"]').get_by_role(
+        'button', name='Открыть список отчётов', exact=True).click()
+    expect(page.locator('#reports')).to_contain_text('9\u00a0000,00', timeout=90_000)
+    navigate(page, 'dashboard')
+    expect_amount(page, '—')
+    expect(page.locator('#summaryWeeklyReports')).to_contain_text('Дневных отчётов пока нет')
+    page.locator('#summaryWeeklyReports button').click()
+    expect(page.locator('#reports')).to_contain_text('9 000,00', timeout=90_000)
+
+    auto_dir = directory / 'f32-auto'
+    auto_dir.mkdir()
+    auto_book = workbook(auto_dir / 'new-with-rule.xlsx', first, [16])
+    navigate(page, 'upload')
+    page.locator('#unifiedUploadImport').click()
+    set_folder(page, auto_dir, [auto_book.name])
+    save_legacy_folder_rule(page, auto_book, 'day', '2024-02-01')
+    saved_rule = api(page, 'list')['rules'][auto_book.name]
+
+    navigate(page, 'databases')
+    before = client.state()
+    retained = generations(folder)
+    activate = page.locator('#sharedWorkspaceActivateParts')
+    prompt = 'Включить источники отчётов для общей базы?'
+    confirm(client, activate, prompt, accept=False)
+    expect(activate).to_be_enabled()
+    assert client.state() == before and generations(folder) == retained
+    confirm(client, activate, prompt)
+    wait_for_text(page, '#sharedWorkspaceMessage', 'Источники отчётов включены.', 90_000)
+    backup_label = page.locator('#sharedPartsActivationBackup')
+    expect(backup_label).to_be_visible()
+    backup = Path(backup_label.inner_text().split(': ', 1)[1])
+    assert backup.resolve().is_relative_to(client.data.resolve()) and backup.is_file(), backup
+    with closing(sqlite3.connect(backup.as_uri() + '?mode=ro', uri=True)) as database:
+        assert database.execute('PRAGMA integrity_check').fetchone() == ('ok',)
+        assert database.execute('SELECT report_type,period_start FROM reports').fetchall() == [
+            ('week', '2024-01-01')]
+    assert client.state()['generation'] == before['generation'] + 1
+    assert all(generations(folder).get(key) == value for key, value in retained.items())
+    note('f32-activation-by-button-with-verified-legacy-backup', state=client.state(),
+         backup=backup.name)
+
+    navigate(page, 'storage')
+    names = page.locator('#reportPartsNames')
+    expect(names.locator('input')).to_have_count(2)
+    source_rows = api(page, 'nativePartsImportSources', page.evaluate('sharedWorkspace.state.workspace_token'))
+    path_a = workbook(directory / 'f32-a.xlsx', first, [100, 0, None])
+    path_b = workbook(directory / 'f32-b.xlsx', second, [60, 0])
+    name_a, name_b = (source['name'] for source in source_rows)
+    import_book(client, path_a, native_select, kind='day', start=FIRST_DAY,
+                source=name_a, combined=100, changed=3, cancel=True)
+    navigate(page, 'dashboard')
+    common_period(page, 'День', FIRST_DAY)
+    expect_amount(page, '100,00')
+
+    for index, new_name in enumerate([SOURCE_A, SOURCE_B]):
+        navigate(page, 'storage')
+        names.locator('input').nth(index).fill(new_name)
+        names.locator('button').nth(index).click()
+        expect(page.locator('#reportPartsSettingsStatus')).to_have_text('Название источника сохранено.')
+    renamed = api(page, 'nativePartsImportSources', page.evaluate('sharedWorkspace.state.workspace_token'))
+    assert [(r['id'], r['name']) for r in renamed] == list(
+        zip([source['id'] for source in source_rows], [SOURCE_A, SOURCE_B], strict=True))
+
+    import_book(client, path_b, native_select, kind='day', start=FIRST_DAY,
+                source=SOURCE_B, combined=160, changed=2)
+    navigate(page, 'dashboard')
+    expect_amount(page, '160,00')
+    workbook(path_a, first, [130, 0, None])
+    # Each day belongs to the replaced workbook fingerprint, even when its rows match.
+    for changed in [3, 0]:
+        import_book(client, path_a, native_select, kind='day', start=FIRST_DAY,
+                    source=SOURCE_A, combined=190, replace=bool(changed), changed=changed)
+        navigate(page, 'dashboard')
+        expect_amount(page, '190,00')
+
+    before_restart = client.state()
+    preserved = generations(folder)
+    client.restart(4, 9242)
+    page = client.page
+    assert client.state()['generation'] == before_restart['generation']
+    assert generations(folder) == preserved
+    assert api(page, 'nativePartsImportSources', page.evaluate('sharedWorkspace.state.workspace_token')) == renamed
+    common_period(page, 'Неделя', '2024-01-01')
+    expect_amount(page, '190,00')
+    choose_data(page, SOURCE_A)
+    expect_amount(page, '130,00')
+    choose_data(page, SOURCE_B)
+    expect_amount(page, '60,00')
+    expect(page.locator('#summaryWeeklyReports')).to_contain_text('В выбранном диапазоне есть недельные отчёты')
+    page.locator('#summaryWeeklyReports button').click()
+    expect(page.locator('#reports')).to_contain_text('9\u00a0000,00', timeout=90_000)
+    navigate(page, 'dashboard')
+    common_period(page, 'День', SECOND_DAY)
+    expect_amount(page, '0,00')
+    common_period(page, 'День', THIRD_DAY)
+    expect_amount(page, '—')
+    expect(page.locator('#s1 .quality-notice')).to_contain_text('нет дневных отчётов от выбранного источника')
+    choose_data(page, SOURCE_A)
+    expect_amount(page, '—')
+    expect(page.locator('#s1 .metrics-grid .metric-value').nth(1)).to_have_text('1')
+    navigate(page, 'upload')
+    page.locator('#unifiedUploadImport').click()
+    page.locator('#uploadSourceFolder').click()
+    expect(page.locator('#sourceAutoImport')).to_be_disabled()
+    expect(page.locator('#sourceAutoImport')).not_to_be_checked()
+    expect(page.locator('#sourceAutoStatus')).to_contain_text('Автоимпорт недоступен')
+    workbook(auto_book, first, [17])
+    page.locator('#sourceFolderRefresh').click()
+    expect(page.locator('#sourceFolderRefresh')).to_be_enabled()
+    expect(page.locator('#sourceFolderRows')).to_contain_text(auto_book.name)
+    before_auto = client.state()
+    assert_rejected(lambda: api(page, 'nativeFolderImportSession', True),
+                    'F-32 granted an unsupported autoimport lease', 'автоимпорт недоступен')
+    assert api(page, 'list')['rules'][auto_book.name] == saved_rule
+    assert client.state() == before_auto and generations(folder) == preserved
+    note('f32-ordinary-import-restart-and-scoped-summary', amounts=[100, 160, 190, 190],
+         filters=[190, 130, 60], sources=renamed, generation=before_restart['generation'])
+    navigate(page, 'dashboard')
+    verify_output(client, directory, second, note)
+
+    navigate(page, 'databases')
+    confirm(client, page.locator('#sharedWorkspaceDisconnect'), 'Перейти в личную базу на этом компьютере?')
+    wait_for_app_state(page, "sharedWorkspace.state?.mode==='personal' && !sharedWorkspace.busy "
+                       "&& unifiedUI.snapshot?.reports===0", 'F-32 switch to the private personal database')
+    assert Path(api(page, 'info')['dataFile']).resolve() == client.personal_file.resolve()
+    expect(page.locator('#referenceData')).to_have_text('Общий итог')
+    expect(page.locator('#referenceData')).to_be_disabled()
+    assert generations(folder) == preserved
+    note('f32-switch-to-personal-preserves-shared-generations')

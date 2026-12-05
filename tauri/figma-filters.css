@@ -56,6 +56,16 @@
     gap:clamp(12px,2vw,28px);
     max-width:none;
   }
+  #refRoot #reportShell #referenceData {
+    height:auto;
+    white-space:normal;
+    overflow-wrap:anywhere;
+    text-overflow:clip;
+    padding-block:7px;
+  }
+  #refRoot .report-data-options {display:grid;gap:var(--figma-gap-sm)}
+  #refRoot .report-data-options > button {white-space:normal;overflow-wrap:anywhere;text-align:start}
+  #refRoot .report-data-options > button[aria-pressed=true] {font-weight:700}
   #refRoot #reportShell .report-date-card {
     display:flex;
     flex-direction:column;

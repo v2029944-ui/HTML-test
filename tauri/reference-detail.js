@@ -9,6 +9,20 @@
   let previousChart = null;
 
   let attached = false;
+  function updateDataAvailability(scope) {
+    const native = $('refNative');
+    const restricted = Boolean(scope?.data?.source_id) && ['structurePanel','usualPanel','regularityPanel'].includes(active);
+    native.toggleAttribute('data-daily-source-unavailable', restricted);
+    let notice = $('nativeDailyDetailNotice');
+    if (!notice && restricted) {
+      notice = node('p','Эта вкладка пока не поддерживает отдельные источники. Результаты выбранного источника доступны в основной сводке.','card');
+      notice.id = 'nativeDailyDetailNotice';
+      notice.setAttribute('role','status');
+      native.prepend(notice);
+    }
+    if (notice) notice.hidden = !restricted;
+    return restricted;
+  }
 
   function closeNested(event) {
     if (event.key !== 'Escape' || event.defaultPrevented || event.target.closest('#sheet, .group-editor-dialog')) return;
@@ -54,7 +68,8 @@
     const end = raw => scope.source === 'daily' ? raw : window.unifiedOriginal.periodEnd(raw, scope.displayType);
     if(key==='comparison')panel.querySelector('.detail-settings .section-filter-row')?.after(line);
     const [period, base] = line.children;
-    period.textContent = scope ? (separatePeriod ? 'Период раздела ' : 'Общий период ') + interval(scope.from, end(scope.to)) : 'Нет выбранного периода';
+    period.textContent = scope ? (separatePeriod ? 'Период раздела ' : 'Общий период ') + interval(scope.from, end(scope.to)) +
+      (scope.dataLabel ? ' · Данные: '+scope.dataLabel : '') : 'Нет выбранного периода';
     base.hidden = !(scope?.baseFrom && scope.baseTo && ['structurePanel','comparison','regularityPanel','overviewPanel'].includes(key));
     const before = key === 'comparison' && $('comparisonMode').value === 'periods' ? comparisonBase(scope) : null;
     if (key === 'comparison' && !before) base.hidden = true;
@@ -552,9 +567,12 @@
     const native = $('refNative');
     native.dataset.panel = key;
     init();
-    scopeLine(key);
-    resetEmpty(key);
-    if(key==='comparison'){selectButtons('comparisonMode','refComparisonModes',false);compareDates();}
+    const restricted=updateDataAvailability({data:window.referenceFilters?.activeData});
+    if(!restricted){
+      scopeLine(key);
+      resetEmpty(key);
+      if(key==='comparison'){selectButtons('comparisonMode','refComparisonModes',false);compareDates();}
+    }
     const analytic = analyticPanels.includes(key);
     const advanced = $('advancedAnalytics');
     advanced.open = analytic;
@@ -563,6 +581,7 @@
     if (analytic) {
       const mode = $('workViewMode');
       mode.value = key === 'structurePanel' ? 'composition' : 'trend';
+      if(restricted)return;
       mode.dispatchEvent(new Event('change'));
       if (key === 'comparison') window.unifiedExtended.openComparison();
       if (key === 'usualPanel') window.unifiedExtended.openPatterns('usual');
@@ -574,6 +593,7 @@
     closeExample?.();
     window.unifiedExtended.leaveDetail();
     active = null;
+    updateDataAvailability(null);
     if (previousChart !== null) {
       window.unifiedUI.state.chart = previousChart;
       previousChart = null;
@@ -588,7 +608,7 @@
     $('structurePanel').hidden = true;
   }
 
-  window.referenceDetail = Object.freeze({init, show, hide, currentComparison, setEmpty, resetEmpty, periodTotals, contributionPreview, selectButtons,
+  window.referenceDetail = Object.freeze({init, show, hide, updateDataAvailability, currentComparison, setEmpty, resetEmpty, periodTotals, contributionPreview, selectButtons,
     setChartPeriodCount(count) {
       if (active !== 'chartPanel') return;
       singlePeriodChart = count <= 1;

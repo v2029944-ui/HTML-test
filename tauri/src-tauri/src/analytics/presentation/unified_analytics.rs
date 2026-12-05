@@ -692,6 +692,13 @@ impl Analytics<'_> {
                         None => "Общий итог".into(),
                     };
                     csv_record(w, &[Text("Данные"), Text(&name)])?;
+                    csv_record(w, &[Text("Ревизия"), Text(&revision.to_string())])?;
+                    csv_record(w, &[Text("Интервал отбора"), Text(&q.from), Text(&q.to)])?;
+                    csv_record(w, &[Text("Правило соседних периодов"), Text(&q.method), Text(grouping.unwrap_or("day"))])?;
+                    let mut orgs = tx.prepare("SELECT item FROM analysis_filter_items WHERE id=?1 ORDER BY ordinal")?;
+                    let names = orgs.query_map([&s.organizations], |row| row.get::<_, String>(0))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    csv_record(w, &[Text("Выбранные подразделения"), Text(&names.join(", "))])?;
                 }
                 if missing_pairs > 0 || partial_pairs > 0 {
                     let coverage = format!(

@@ -164,6 +164,7 @@ const commands = [
   ['reference_changes_print', referenceCommands, 'ReferenceChangesPrintArgs', 'Vec<String>'],
   ['native_daily_changes', referenceCommands, 'NativeDailyChangesArgs', 'ReferenceChangesPage', 'AnalysisReadError'],
   ['native_daily_changes_csv', referenceCommands, 'NativeDailyChangesCsvArgs', '()', 'AnalysisReadError'],
+  ['native_daily_summary_csv', referenceCommands, 'NativeDailySummaryCsvArgs', '()', 'AnalysisReadError'],
   ['reference_changes_csv', referenceCommands, 'ReferenceChangesCsvArgs', '()'],
   ['reference_summary_csv', referenceCommands, 'ReferenceSummaryCsvArgs', '()']
 ];

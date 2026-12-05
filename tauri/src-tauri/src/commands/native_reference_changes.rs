@@ -148,6 +148,20 @@ pub async fn native_daily_changes_csv(
 }
 
 #[tauri::command]
+pub async fn native_daily_summary_csv(
+    app: AppHandle,
+    webview: Webview,
+    request: DailyChangesRequest,
+    destination: String,
+    workspace_token: Option<String>,
+    control: Option<JavaScriptChannelId>,
+) -> Result<(), AnalysisReadError> {
+    cancellable_operation(app, webview, control, workspace_token, false, move |storage, control| {
+        storage.analysis_daily_summary_csv(&request, std::path::Path::new(&destination), control)
+    }).await
+}
+
+#[tauri::command]
 pub async fn reference_summary_csv(
     app: AppHandle,
     request: ReferenceChangesRequest,
@@ -160,7 +174,7 @@ pub async fn reference_summary_csv(
             workspace_token.as_deref(),
             crate::storage::shared_runtime::Access::Read,
             |storage| storage.with_reference_analysis(&request, |analysis, scope| {
-                analysis.reference_summary_csv(&request, scope, std::path::Path::new(&destination))
+                analysis.reference_summary_csv(&request, scope, std::path::Path::new(&destination)).map_err(String::from)
             }),
         )
     })

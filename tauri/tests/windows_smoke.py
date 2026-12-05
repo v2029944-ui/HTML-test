@@ -462,9 +462,11 @@ def check_runtime(page):
     expect(analytics).to_be_focused()
     navigate(page,'dashboard')
     fold=common_filters(page)
-    select=fold.locator('#referenceSource')
-    select.focus();select.press('Enter');select.press('Escape')
-    assert select.evaluate('el => document.activeElement===el')
+    expect(fold.locator('#referenceData')).to_have_text('Общий итог')
+    expect(fold.locator('#referenceData')).to_be_disabled()
+    period=fold.locator('[data-period-selection]')
+    period.focus();period.press('Enter');period.press('Escape')
+    expect(period).to_be_focused()
     fold.locator(':scope > summary').click()
     dropdown=page.locator('#categoryFilter > summary')
     dropdown.focus();dropdown.press('Enter')
@@ -1555,15 +1557,16 @@ def check_extended(page):
     common_period(page,'Месяц','2024-02-01',base='prevMonth')
     wait_for_app_state(page,'window.unifiedUI.scope?.baseFrom==="2024-01-01"','January shared baseline')
     wait_for_text(page,'#comparisonCoverage','Первый интервал: Полные данные',90_000)
-    # Imported months are queried by their first day while visible end dates are inclusive.
-    common_period(page,'Месяц','2024-02-01',base='prevMonth',source='imported')
+    # Calendar grouping is monthly, while the query keeps inclusive daily bounds.
     expect(page.locator('#comparison .detail-date-scope')).to_contain_text('29.02.2024')
+    assert page.evaluate('''() => {const s=unifiedUI.scope;
+      return s.source==='daily' && s.type==='day' && s.displayType==='month';}''')
     editor.click()
     choose_calendar_date(page,date(1),'2024-02-01')
-    expect(date(1)).to_have_text('29.02.2024')
-    expect(page.locator('#refComparisonDates [data-lengths]')).to_contain_text('Дней в базе: 60 · в анализируемом периоде: 29')
+    expect(date(1)).to_have_text('01.02.2024')
+    expect(page.locator('#refComparisonDates [data-lengths]')).to_contain_text('Дней в базе: 32 · в анализируемом периоде: 29')
     assert page.evaluate('window.referenceDetail.currentComparison()') == {
-        'before':{'from':'2024-01-01','to':'2024-02-01'},'after':{'from':'2024-02-01','to':'2024-02-01'}}
+        'before':{'from':'2024-01-01','to':'2024-02-01'},'after':{'from':'2024-02-01','to':'2024-02-29'}}
     reset.click()
     common_period(page,'День','2024-02-29',base='year')
     expect(page.locator('#comparison .detail-date-scope')).to_contain_text('28.02.2023')
@@ -2381,7 +2384,7 @@ def run():
                 assert page.evaluate('window.unifiedUI.refresh()')['reports']==0
                 report['checks'].append('Changing the connected folder replaces metadata without importing; ordinary XLSX preview streams through Rust')
                 check_reference_import_flow(page,tmp,confirmations,output)
-                report['checks'].append('101st folder file, saved second-sheet parity, cancellation and exact weekly post-import scope')
+                report['checks'].append('101st folder file, saved second-sheet parity, cancellation and exact weekly report list after import')
                 check_dated_quarters_preview(page,tmp)
                 import_year(page,workbook,confirmations)
                 assert workbook.read_bytes()==original_xlsx
