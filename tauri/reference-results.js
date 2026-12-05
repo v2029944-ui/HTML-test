@@ -64,7 +64,7 @@ function captions(s,roots=['#s1','#s2']){
    const compact=$('#s1 .compact-report-range');
    const selection=$('#reportShell [data-pick="orgs"]')?.textContent?.trim();
    const organizations=selection?.startsWith('Все (')?'Все подразделения':selection;
-   if(compact)compact.textContent=s?compactRange(s)+(organizations?' · '+organizations:''):'';
+   if(compact)compact.textContent=s?compactRange(s)+(organizations?' · '+organizations:'')+(s.dataLabel?' · '+s.dataLabel:''):'';
   }else if(s){
    const [from,to,baseFrom,baseTo]=[s.displayFrom||s.from,s.displayTo||s.to,s.displayBaseFrom||s.baseFrom,s.displayBaseTo||s.baseTo];
    const sameYear=[from,baseFrom,baseTo].every(value=>value?.slice(0,4)===to?.slice(0,4));
@@ -254,6 +254,19 @@ function drawDivisions(data,restoreFocus=false){
   th.replaceChildren(sort);if(active&&restoreFocus)sort.focus({preventScroll:true});
  });
 }
+async function suggestWeeklyReports(s,period,current){
+ const note=$('#summaryWeeklyReports');
+ if(!note||s.hasDailyReports!==false&&(s.displayType!=='week'||period.complete))return;
+ const noDaily=s.hasDailyReports===false,from=noDaily?null:s.from,to=noDaily?null:s.to;
+ try{
+  const page=await api.managementReportWindow(s.revision,{report_type:'week',organization:null,from,to},0,1);
+  if(!current()||!page.total_rows)return;
+  const message=noDaily?(s.data?.source_id?'Для выбранного источника нет дневных отчётов. ':'Дневных отчётов пока нет. ')+
+   'Загруженные недельные отчёты доступны в списке.':'В выбранном диапазоне есть недельные отчёты. Анализ рассчитан по дневным отчётам.';
+  note.replaceChildren(message+' ',button('Открыть список отчётов',e=>window.unifiedReports.openList(e.currentTarget),'btn'));
+  note.hidden=false;
+ }catch{/* The stored-report list is supplementary to the daily summary. */}
+}
 async function refreshSummary(s,ticket){
  const current=()=>ticket===generation&&scope===s;
  try{
@@ -263,9 +276,17 @@ async function refreshSummary(s,ticket){
   const comparable=result.divisions.filter(r=>s.organizations.includes(r.organization)&&Number.isFinite(r.before?.count)&&Number.isFinite(r.after?.count)).map(r=>r.organization);
   const rows=organizations.map(org=>({...org,observed:observed(org)}));
   const after=result.summary.after,available=observed(after);
-  captions(s,['#s1']);shownSummaryRevision=s.revision;summaryData={scope:s,result,organizations:rows,observed:available,comparable};$('#s1 .data-card button').disabled=false;
+  captions(s,['#s1']);shownSummaryRevision=s.revision;summaryData={scope:s,result,organizations:rows,observed:available,comparable};
+  const csv=$('#s1 .data-card button');
+  csv.disabled=Boolean(s.data?.source_id);
+  csv.title=csv.disabled?'Экспорт для отдельного источника пока недоступен.':'';
   summaryCards(available,result,comparable.length,s.organizations.length);notice('#s1',s,comparable,result.summary);if(screen==='s2'&&changeData)notice('#s2',s,changeData.comparable,result.summary);summaryLeaders(result,s.metric);
+  if(s.data?.source_id&&after.available_reports===0){
+   $('#s1 .quality-notice').hidden=false;
+   $('#s1 .quality-notice span').prepend(el('p','За анализируемый период нет дневных отчётов от выбранного источника.'));
+  }
   drawDivisions(summaryData);
+  void suggestWeeklyReports(s,after,current);
  }catch(error){if(current()){captions(s,['#s1']);shownSummaryRevision=null;summaryData=null;writeTable($('#s1 table'),divisionHeaders(s?.metric||'amount'),[]);summaryLeaders(null,s.metric);summaryCards(null,{summary:{}},0,0);$('#s1 .quality-notice').hidden=false;$('#s1 .quality-notice span').textContent='Не удалось рассчитать сводку: '+textError(error);}}
  finally{if(current())setBusy('#s1',false);}
 }
@@ -285,7 +306,7 @@ async function refreshSelectedSummary(s,ticket){
  const request=new AbortController();selectedSummaryAbort=request;
  const current=()=>ticket===generation&&scope===s;
  try{
-  const {summary}=await api.nativeAnalysisCompare(s.revision,s.type,s.baseFrom,s.baseTo,s.from,s.to,s.organizations,null,selection,false,request.signal);
+  const {summary}=await window.analysisSummary.compare(api,s,selection,false,request.signal);
   if(!current())return;
   if(!summary?.before||!summary?.after)throw Error('Некорректный результат SQL-сводки.');
   const {before,after}=summary;
@@ -387,6 +408,10 @@ async function refreshChanges({debounceSearch=false,retrying=false}={}){
  const s=scope,ticket=++changesTicket,mine=generation;changeData=null;changeRequest=null;setBusy('#s2',true);
  const current=()=>scope===s&&mine===generation&&ticket===changesTicket;
  if(!usable(s)){clearChanges(null,'Выберите периоды и подразделения.');setBusy('#s2',false);return;}
+ if(s.data?.source_id){
+  captions(s,['#s2']);clearChanges(s,'Анализ изменений по отдельному источнику пока недоступен.');
+  setBusy('#s2',false);return;
+ }
  if(shownChangesRevision!==s.revision)clearChanges(s,'',{retry:retrying});
  announceChanges('Загрузка изменений…');
  const captured=request(s),control=new AbortController();changesAbort=control;
@@ -449,7 +474,23 @@ function openSample(anchor){const data=summaryData,s=scope;if(!data||data.scope!
   root.append(table);
  }
  root.append(el('p','Наличие отчётов не подтверждает полноту источника. Замечания импорта не означают автоматического исключения.','mut'));if(data.comparable.length&&data.comparable.length<s.organizations.length)root.append(button('Сравнить только подразделения с полными отчётами',()=>{document.getElementById('sheet')?.close();window.referenceFilters.setOrganizations(data.comparable.slice());}));root.append(button('Проверить отчёты',()=>openQuality(anchor)));}
-function openQuality(anchor){const s=scope,mine=generation,modal=++modalTicket;if(!usable(s))return;const root=resultDialog('Качество отчётов',anchor),nav=el('div',null,'seg'),content=el('div');root.append(button('← К составу сравнения',()=>openSample(anchor)),nav,content);const current=()=>scope===s&&mine===generation&&modal===modalTicket&&document.getElementById('sheet')?.open!==false;for(const [label,from,to]of [['Отчётный период',s.from,s.to],['База сравнения',s.baseFrom,s.baseTo]])nav.append(button(label,()=>draw(from,to)));function draw(from,to){if(!current())return;content.replaceChildren(el('p','Наличие отчёта не подтверждает полноту источника. Замечание импорта само по себе не исключает отчёт.','mut'));if(window.unifiedCoverage?.render)void window.unifiedCoverage.render(content,{...s,from,to},current);else content.append(el('p','Матрица качества данных недоступна.'));}draw(s.from,s.to);}
+function openQuality(anchor){
+ const s=scope,mine=generation,modal=++modalTicket;
+ if(!usable(s))return;
+ const root=resultDialog('Качество отчётов',anchor);
+ if(s.data?.source_id){root.append(el('p','Проверка отчётов по отдельному источнику пока недоступна.'));return;}
+ const nav=el('div',null,'seg'),content=el('div');
+ root.append(button('← К составу сравнения',()=>openSample(anchor)),nav,content);
+ const current=()=>scope===s&&mine===generation&&modal===modalTicket&&document.getElementById('sheet')?.open!==false;
+ for(const [label,from,to]of [['Отчётный период',s.from,s.to],['База сравнения',s.baseFrom,s.baseTo]])nav.append(button(label,()=>draw(from,to)));
+ function draw(from,to){
+  if(!current())return;
+  content.replaceChildren(el('p','Наличие отчёта не подтверждает полноту источника. Замечание импорта само по себе не исключает отчёт.','mut'));
+  if(window.unifiedCoverage?.render)void window.unifiedCoverage.render(content,{...s,from,to},current);
+  else content.append(el('p','Матрица качества данных недоступна.'));
+ }
+ draw(s.from,s.to);
+}
 function sensitivity(anchor){
  const root=resultDialog('Чувствительность анализа',anchor),slider=el('input'),output=el('output',percent+'%');
  const label=el('label','Порог изменения ');slider.type='range';slider.min='0';slider.max='200';slider.step='1';slider.value=String(percent);
@@ -471,7 +512,7 @@ function sensitivityCaption(){const n=$('#s2 .filter-threshold');if(n)n.textCont
  const minima=$('#s2 .filter-sensitivity span');
  if(minima)minima.textContent='· Минимум: сумма '+thresholdsFormat.format(minAmount)+', количество '+thresholdsFormat.format(minCount);}
 async function exportChanges(anchor){const captured=changeRequest,s=scope,mine=generation;if(!captured||!changeData?.total)return;anchor.disabled=true;try{const destination=await api.chooseCsvPath('izmeneniya-'+s.from+'-'+s.to+'.csv');if(!destination)return;if(scope!==s||mine!==generation||captured!==changeRequest)throw Error('Параметры изменились. Рассчитайте изменения заново.');await api.referenceChangesCsv(captured,destination);}catch(error){notify(textError(error));}finally{anchor.disabled=!changeData?.total;}}
-async function exportSummary(){const data=summaryData,s=scope,mine=generation,anchor=$('#s1 .data-card button');if(!data||data.scope!==s)return;anchor.disabled=true;try{const destination=await api.chooseCsvPath('svodka-'+s.from+'-'+s.to+'.csv');if(!destination)return;if(scope!==s||mine!==generation||summaryData!==data)throw Error('Параметры изменились. Рассчитайте сводку заново.');await api.referenceSummaryCsv(summaryRequest(s),destination);}catch(error){notify(textError(error));}finally{anchor.disabled=!summaryData;}}
+async function exportSummary(){const data=summaryData,s=scope,mine=generation,anchor=$('#s1 .data-card button');if(!data||data.scope!==s||s.data?.source_id)return;anchor.disabled=true;try{const destination=await api.chooseCsvPath('svodka-'+s.from+'-'+s.to+'.csv');if(!destination)return;if(scope!==s||mine!==generation||summaryData!==data)throw Error('Параметры изменились. Рассчитайте сводку заново.');await api.referenceSummaryCsv(summaryRequest(s),destination);}catch(error){notify(textError(error));}finally{anchor.disabled=!summaryData||Boolean(scope?.data?.source_id);}}
 function changeTitle(value=kind){return value==='significant'?'Значимые изменения':value==='all'?'Все изменения':categories[value]||'Изменения';}
 function changeLabels(s){
  const heading=$('#s2 .changes-heading h2'),metric=$('#s2 [data-current-change-metric]');
@@ -481,6 +522,7 @@ function changeLabels(s){
 function printTable(root,headers,rows,cls){const table=el('table',null,cls);writeTable(table,headers,rows);root.append(table);}
 function printContext(root,s,comparable,overview){
  const summary=overview?.summary;
+ if(s.dataLabel)root.append(el('p','Данные: '+s.dataLabel));
  root.append(el('p','Анализируемый период: '+visibleRange(s)),el('p','Базовый период: '+baseRange(s)),el('p','Область работ: Все работы'),el('p','Выбраны подразделения: '+s.organizations.join(', ')),el('p','Подразделения с полными отчётами: '+comparable.length+' из '+s.organizations.length+(comparable.length?' · '+comparable.join(', '):'')));
  if(comparable.length<s.organizations.length)root.append(el('p',comparisonStatus(comparable.length,s.organizations.length,summary)));
  const excluded=s.organizations.filter(org=>!comparable.includes(org));
@@ -575,6 +617,7 @@ function init(){if(initialized)return;initialized=true;
 }
 function invalidateScope(value){
  printAbort?.abort();changesAbort?.abort();
+ const weekNote=$('#summaryWeeklyReports');if(weekNote){weekNote.hidden=true;weekNote.replaceChildren();}
  selectedSummaryAbort?.abort();selectedSummaryAbort=null;selectedSummaryRows=null;
  $('#selectedWorkSummary').hidden=true;
  $('#selectedWorkSummary').setAttribute('aria-busy','false');
@@ -590,10 +633,10 @@ function clearSummary(s,loading){
  shownSummaryRevision=null;captions(s,['#s1']);summaryCards(null,loading?null:{summary:{}},0,0);
  $('#s1 .quality-notice').hidden=true;writeTable($('#s1 table'),divisionHeaders(s?.metric||'amount'),[]);summaryLeaders(null,s?.metric||'amount');
 }
-function beginScopeChange(revision){
+function beginScopeChange(revision,forceClear=false){
  invalidateScope(null);scopeBlocked=true;
- if(shownSummaryRevision===null||shownSummaryRevision!==revision)clearSummary(null,true);
- if(shownChangesRevision===null||shownChangesRevision!==revision){captions(null,['#s2']);clearChanges(null,'');}
+ if(forceClear||shownSummaryRevision===null||shownSummaryRevision!==revision)clearSummary(null,true);
+ if(forceClear||shownChangesRevision===null||shownChangesRevision!==revision){captions(null,['#s2']);clearChanges(null,'');}
  setBusy('#s1',true);setBusy('#s2',true);
 }
 function failScopeChange(message){

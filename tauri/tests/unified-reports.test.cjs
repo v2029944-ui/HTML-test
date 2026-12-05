@@ -34,7 +34,7 @@ function mount(overrides={}){
  let snapshotHook;const viewHooks=new Map();const UI={api,$:id=>nodes[id],el:(tag,text,cls)=>{const e=new E(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;},tableHelp:(section,_table,headers,help)=>{section.headerHints=headers.filter((_,i)=>help[i]);},revision:1,snapshot:{org_names:['A','B','C','D']},fmt:v=>v??'—',onSnapshot:fn=>snapshotHook=fn,onView:(name,fn)=>viewHooks.set(name,fn),refresh:async()=>{UI.revision++;snapshotHook(UI.snapshot);}};
  const window={sqlRowScroll:require('./scroll-window-fixture.cjs'),unifiedUI:UI,confirm:()=>true};const document={createElement:t=>new E(t),getElementById:id=>nodes[id],head:new E('head')};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window});
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../unified-confirmation.js'),'utf8'),{window});
- vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../unified-reports.js'),'utf8'),{window,document,console});window.unifiedReports.init(window.showDesktopConfirmation);return {nodes,UI,window,document,startFolder:async()=>{
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../unified-reports.js'),'utf8'),{window,document,console,AbortController});window.unifiedReports.init(window.showDesktopConfirmation);return {nodes,UI,window,document,startFolder:async()=>{
   window.desktopAPI=api;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../native-folder-status.js'),'utf8'),{window,document});
   await window.nativeFolderReady;
@@ -783,9 +783,25 @@ test('changing parameters clears displayed old numbers immediately, including wh
 test('daily rule action exists only for a checked file in connected folder',async()=>{
  for(const path of ['/outside/day.xlsx','/excel/day.xlsx']){const ui=mount({chooseWideXlsx:async()=>path,nativeImportFolderContext:async source=>source=== '/excel/day.xlsx'?{folder:'/excel',name:'day.xlsx',revision:1,nativeSignature:'sig',rule:null}:null,nativeSetRuleChecked:async()=>{},nativeWideImportPreview:async()=>({reviewToken:'a'.repeat(64),reportCount:1,quality:{},conflicts:{}})});await ui.nodes.excelFile.click();ui.nodes.importFormat.value='daily-wide';await ui.nodes.importFormat.fire('change');await ui.nodes.inspectFile.click();assert.equal(ui.nodes.saveDailyFolderRule.hidden,path.startsWith('/outside'));assert.equal(ui.nodes.sheetSelect.parentElement.hidden,true);assert.equal(ui.nodes.unifiedYearDetails,undefined);assert.equal(ui.nodes.dailyWideOptions.hidden,false);}
 });
-test('saved weekly import opens its exact native range through the shared filter seam',async()=>{
- const range={kind:'week',from:'2024-02-05',to:'2024-03-03'},opened=[],ui=mount({chooseWideXlsx:async()=>'/tmp/week.xlsx',nativeLegacyImportPreview:async()=>({reviewToken:'a'.repeat(64),reportCount:4,rowCount:4,quality:{},conflicts:{},periodRange:range})});ui.window.referenceFilters={openImportedPeriod:r=>opened.push(r)};ui.window.referenceDesktop={navigate:id=>opened.push(id)};await ui.nodes.excelFile.click();await ui.nodes.inspectFile.click();assert.match(text(ui.nodes.importPreview),/2024-02-05 — 2024-03-03/);await ui.nodes.saveImport.click();const action=ui.nodes.importPreview.querySelectorAll('button').find(b=>b.textContent==='Открыть загруженный период');assert.ok(action);await action.click();assert.deepEqual(opened,[range,'s1']);
+test('saved weekly and monthly imports open the report list and daily imports open analytics',async()=>{
+ for(const kind of ['day','week','month']){
+  const range={kind,from:'2024-02-05',to:'2024-03-03'},opened=[];
+  const ui=mount({chooseWideXlsx:async()=>'/tmp/report.xlsx',
+   nativeLegacyImportPreview:async()=>({reviewToken:'a'.repeat(64),reportCount:4,rowCount:4,quality:{},conflicts:{},periodRange:range})});
+  ui.window.referenceFilters={openImportedPeriod:r=>opened.push(r)};
+  ui.window.referenceDesktop={navigate:id=>opened.push(id)};
+  await ui.nodes.excelFile.click();await ui.nodes.inspectFile.click();
+  assert.match(text(ui.nodes.importPreview),/2024-02-05 — 2024-03-03/);
+  await ui.nodes.saveImport.click();
+  const buttons=ui.nodes.importPreview.querySelectorAll('button');
+  const action=buttons.find(b=>b.textContent===(kind==='day'?'Открыть загруженный период':'Открыть список отчётов'));
+  assert.ok(action,kind);
+  await action.click();
+  assert.deepEqual(opened,kind==='day'?[range,'s1']:[]);
+  if(kind!=='day')assert.equal(ui.nodes.upload.querySelectorAll('button').find(b=>b.id==='unifiedUploadList').attrs['aria-pressed'],'true');
+ }
 });
+
 test('saved report count wording remains grammatical for 1,2,5,11,21',async()=>{
  for(const reports of [1,2,5,11,21]){const ui=mount({chooseWideXlsx:async()=>'/tmp/count.xlsx',nativeLegacyImportApply:async()=>({reports,rows:reports,revision:2})});await ui.nodes.excelFile.click();await ui.nodes.inspectFile.click();await ui.nodes.saveImport.click();assert.match(ui.nodes.unifiedImportStatus.textContent,new RegExp('Сохранено отчётов: '+reports+' ·'));}
 });

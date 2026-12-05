@@ -10,6 +10,7 @@ function init(showConfirmation){
  let generation=0,reportTicket=0,calendarTicket=0,qualityTicket=0,detailTicket=0;
  let reportIndex=0,qualityOffset=0;
  let year=null,calendarData=null,monthPoints=[],dayPoints=new Map(),selectedMonth=null,calendarLoading=false;
+ let calendarScope=null,calendarAbort=null;
  let sourcePath=null,sheets=[],review=null,options=null,importBusy=false,sourceTicket=0,parameterTicket=0;
  const button=(text,fn)=>{const b=el('button',text,'button secondary');b.type='button';b.addEventListener('click',fn);return b;};
  const workspaceState=()=>window.sharedWorkspace?.state;
@@ -49,6 +50,10 @@ function init(showConfirmation){
   if(title&&$('refNative')?.dataset.panel==='upload')title.textContent=reportViews.find(([key])=>key===mode)[2];
   if(workspacePanel)workspacePanel.hidden=mode!=='import';
   return refreshUpload();
+ }
+ function openList(opener){
+  window.referenceDesktop.openPanel('upload',opener);
+  return openUploadView('list');
  }
  function closeReportRows(restoreFocus=true){
   if(!rowsView)return false;
@@ -595,9 +600,18 @@ function init(showConfirmation){
    control.setAttribute('aria-disabled',String(control.disabled||loading));
   }
  }
- async function readRollups(rev,from,to,granularity){
+ async function readRollups(rev,from,to,granularity,scope,current,signal){
   const points=[];let after=null;
-  do{const result=await api.nativeDailyRollup(rev,from,to,granularity,UI.snapshot.org_names,after,50);if(UI.revision!==rev)return [];if(!Array.isArray(result.points)||result.points.length>50)throw Error('Некорректная сводка календаря');points.push(...result.points);after=result.next_cursor;if(points.length>366)throw Error('Превышен размер календаря');}while(after);
+  do{
+   const result=scope?.data
+    ?await api.nativeDailySourceRollup({scope:{revision:rev,data:scope.data,organizations:scope.organizations,
+     range:{from,to}},grouping:granularity,after,limit:50},signal)
+    :await api.nativeDailyRollup(rev,from,to,granularity,UI.snapshot.org_names,after,50);
+   if(!current())return [];
+   if(!Array.isArray(result.points)||result.points.length>50)throw Error('Некорректная сводка календаря');
+   points.push(...result.points);after=result.next_cursor;
+   if(points.length>366)throw Error('Превышен размер календаря');
+  }while(after);
   return points;
  }
  function calendarDayError(header,point){
@@ -605,12 +619,28 @@ function init(showConfirmation){
  }
  async function loadCalendar(){
   const rev=UI.revision,ticket=++calendarTicket;clearDetails();$('reportCalendar').replaceChildren();calendarData=null;dayPoints=new Map();monthPoints=[];
+  calendarAbort?.abort();
   if(!Number.isSafeInteger(rev)){setCalendarLoading(false);return;}
   if(year===null)year=new Date().getUTCFullYear();calendarStatus('Загрузка…');setCalendarLoading(true);
+  const workspace=workspaceState(), scoped=workspace?.daily_source_filters===true;
+  const selection=calendarScope;
+  if(scoped&&(!selection?.data||selection.revision!==rev||selection.workspaceToken!==workspace.workspace_token)){
+   calendarStatus('Подготовка выбранных данных…');return;
+  }
+  if(scoped&&!selection.organizations.length){calendarStatus('Выберите подразделения в фильтрах.');setCalendarLoading(false);return;}
+  const control=new AbortController();calendarAbort=control;
+  const current=()=>live(rev,ticket,calendarTicket)&&workspaceState()?.workspace_token===workspace?.workspace_token&&(!scoped||calendarScope===selection);
   const from=String(year).padStart(4,'0')+'-01-01',to=String(year).padStart(4,'0')+'-12-31';
-  try{const [headers,monthly,daily,annual]=await Promise.all([api.unifiedCalendar(rev,year),readRollups(rev,from,to,'month'),readRollups(rev,from,to,'day'),readRollups(rev,from,to,'year')]);
-   if(!live(rev,ticket,calendarTicket))return;calendarData=headers;monthPoints=monthly;dayPoints=new Map(daily.map(p=>[p.start,p]));
-   const y=annual[0];calendarStatus(y?(y.complete?'Дневные итоги: ':'Дневные, доступная часть: ')+UI.fmt((y.complete?y.total:y.available_total)?.amount,'amount'):'');
+  try{
+   const rollups=grouping=>readRollups(rev,from,to,grouping,scoped?selection:null,current,control.signal);
+   const [stored,monthly,daily,annual]=await Promise.all([scoped?null:api.unifiedCalendar(rev,year),rollups('month'),rollups('day'),rollups('year')]);
+   if(!current())return;
+   const headers=stored??{days:daily.filter(p=>p.available_reports>0).map(p=>({date:p.start,day_reports:p.available_reports,warnings:0}))};
+   calendarData=headers;monthPoints=monthly;dayPoints=new Map(daily.map(p=>[p.start,p]));
+   const y=annual[0],exists=y?.available_reports>0;
+   const total=exists?(y.complete?'Дневные итоги: ':'Дневные, доступная часть: ')+UI.fmt((y.complete?y.total:y.available_total)?.amount,'amount'):
+    scoped?'Нет дневных отчётов за выбранный год.':'';
+   calendarStatus(scoped?'Данные: '+selection.dataLabel+' · '+total:total);
    for(let n=0;n<12;n++){
     const [start,end]=monthBounds(n),p=monthly.find(x=>x.start===start),days=headers.days.filter(x=>x.date>=start&&x.date<=end),warnings=days.reduce((s,d)=>s+d.warnings,0),loaded=days.filter(d=>d.day_reports>0).length;
     const complete=p?.complete===true,hasSources=days.length>0;
@@ -623,12 +653,13 @@ function init(showConfirmation){
     b.append(el('strong',monthName(n)));
     if(hasSources){
      const reports=days.reduce((sum,d)=>sum+(d.day_reports??0)+(d.week_reports??0)+(d.month_reports??0),0);
-     const count=reports+' '+reportNoun(reports);
+     const count=scoped?'Дней с отчётами: '+loaded:reports+' '+reportNoun(reports);
      const issue=warnings?warnings+' '+issueNoun(warnings):
       hasWarnings?'Есть замечания по источникам':'';
      b.append(el('small',issue?count+' · '+issue:count));
      const sources=['day','week','month'].filter(t=>days.some(d=>d[t+'_reports']>0)).map(t=>kinds[t]);
-     details.push('Дней: '+loaded+' · Пропусков: '+show(p?.missing),'Источники: '+(sources.join(', ')||'нет'));
+     details.push('Дней: '+loaded+' · Пропусков: '+show(p?.missing));
+     if(!scoped)details.push('Источники: '+(sources.join(', ')||'нет'));
      if(p?.available_reports){
       const totals=complete?p.total:p.available_total;
       details.push((complete?'Дневные итоги: ':'Дневные, доступная часть: ')+UI.fmt(totals?.count,'count')+' · '+UI.fmt(totals?.amount,'amount'));
@@ -638,8 +669,8 @@ function init(showConfirmation){
     if(hasSources){const action=el('span','Открыть месяц →','calendar-month-action');action.setAttribute('aria-hidden','true');b.append(action);}
     $('reportCalendar').append(b);
    }
-  }catch(error){if(live(rev,ticket,calendarTicket)){calendarStatus('Не удалось прочитать календарь: '+String(error.message||error));$('reportCalendar').replaceChildren();clearDetails();}}
-  finally{if(live(rev,ticket,calendarTicket))setCalendarLoading(false);}
+  }catch(error){if(current()){calendarStatus('Не удалось прочитать календарь: '+String(error.message||error));$('reportCalendar').replaceChildren();clearDetails();}}
+  finally{if(current())setCalendarLoading(false);}
  }
  async function sourceList(root,filter,rev,{index=0,showOrganizations=false}={}){
   const token=detailTicket,current=()=>live(rev,token,detailTicket)&&root.isConnected;
@@ -669,6 +700,7 @@ function init(showConfirmation){
  }
  async function openMonth(n,trigger,label,details){
   clearDetails();selectedMonth=n;const rev=UI.revision,[from,to]=monthBounds(n),root=$('calendarDetails'),p=monthPoints.find(p=>p.start===from);
+  const scoped=workspaceState()?.daily_source_filters===true;
   trigger.setAttribute('aria-expanded','true');root.append(el('h3',monthName(n)+' '+year+' · '+label),button('Закрыть подробности месяца',()=>clearDetails(trigger)),el('p','Дневные отчёты · пропусков: '+show(p?.missing)+'. Недельные и месячные суммы по дням не распределяются.'));
   if(details.length)root.append(el('p',details.join(' · '),'muted small'));
   const legend=el('ul',undefined,'calendar-day-legend muted small');
@@ -676,7 +708,8 @@ function init(showConfirmation){
   for(const [kind,label] of [['missing','Нет дневного отчёта'],['error','Ошибка в дневных данных'],['warn','Неполнота или замечания'],['complete','Есть данные, включая нулевые итоги']])
    legend.append(el('li',label,'calendar-'+kind));
   const monthReports=el('details',undefined,'calendar-month-list'),table=el('div');
-  monthReports.append(el('summary','Отчёты за месяц'),table);root.append(monthReports);
+  monthReports.append(el('summary','Отчёты за месяц'),table);
+  if(!scoped)root.append(monthReports);
   let loaded=false;
   monthReports.addEventListener('toggle',()=>{
    if(monthReports.open&&!loaded){loaded=true;void monthReportList(table,rev,from,to);}
@@ -706,9 +739,11 @@ function init(showConfirmation){
     const message=kind==='error'&&!exists?'Дневной отчёт сохранён. Пригодных данных нет.':zero?'Нулевые итоги. '+label+'.':label+'.';
     detail.replaceChildren(heading,el('p',message,'calendar-day-status calendar-'+kind));
     if(exists)detail.append(el('p','Количество: '+UI.fmt(totals?.count,'count')+' · Сумма: '+UI.fmt(totals?.amount,'amount')));
-    const list=el('div');detail.append(el('h5','Источники'),list);
     title.focus({preventScroll:true});title.scrollIntoView({block:'start'});
-    void sourceList(list,{from:date,to:date},rev,{showOrganizations:true});
+    if(!scoped){
+     const list=el('div');detail.append(el('h5','Источники'),list);
+     void sourceList(list,{from:date,to:date},rev,{showOrganizations:true});
+    }
    });
    b.className='calendar-day calendar-'+kind;
    b.setAttribute('aria-expanded','false');
@@ -718,6 +753,10 @@ function init(showConfirmation){
    if(exists)b.append(el('small','Кол.: '+UI.fmt(totals?.count,'count')),el('small','Сум.: '+UI.fmt(totals?.amount,'amount')));grid.append(b);
   }
   root.append(grid,detail);
+  if(scoped){
+   root.append(button('Открыть список сохранённых отчётов',e=>openList(e.currentTarget)));
+   return;
+  }
   for(const [type,title] of [['week','Недельные источники'],['month','Месячные источники']]){const group=el('details'),list=el('div');group.append(el('summary',title+' — отдельно от дневных итогов'),list);let loaded=false;group.addEventListener('toggle',()=>{if(group.open&&!loaded){loaded=true;const start=new Date(from+'T12:00:00Z');if(type==='week')start.setUTCDate(start.getUTCDate()-6);void sourceList(list,{from:start.toISOString().slice(0,10),to,report_type:type},rev);}});root.append(group);}
  }
  $('calendarPrev').addEventListener('click',()=>{if(!calendarLoading&&year>1){year--;void loadCalendar();}});$('calendarNext').addEventListener('click',()=>{if(!calendarLoading&&year<9998){year++;void loadCalendar();}});
@@ -1423,7 +1462,13 @@ function init(showConfirmation){
     if(workspaceState()?.workspace_token===checked.workspace){
      showOutcome('saved','Отчёты сохранены',saved,[button('Открыть список отчётов',()=>openUploadView('list')),selectAnother()]);
     }
-    const range=checked.review.periodRange;if(range&&validDate(range.from)&&validDate(range.to))$('importPreview').append(button('Открыть загруженный период',()=>{window.referenceFilters.openImportedPeriod(range);window.referenceDesktop.navigate('s1');}));
+    const range=checked.review.periodRange;
+    if(range&&validDate(range.from)&&validDate(range.to)){
+     if(range.kind==='day')$('importPreview').append(button('Открыть загруженный период',()=>{
+      window.referenceFilters.openImportedPeriod(range);window.referenceDesktop.navigate('s1');
+     }));
+     else $('importPreview').append(button('Открыть список отчётов',()=>openUploadView('list')));
+    }
   }catch(error){resetReview();status('unifiedImportStatus','Не сохранено: '+String(error.message||error)+'. Проверьте Excel заново.');}
   finally{
    importBusy=false;importLock();
@@ -1560,7 +1605,11 @@ function init(showConfirmation){
  UI.onView('upload',()=>openUploadView('import'));
  if(databaseDeleteScope)UI.onView('databases',updateDatabaseDeleteScope);
  importLock();formatChanged();folderControls();buildUploadLayout();status('unifiedImportStatus','');void openUploadView('import');
- window.unifiedReports.refresh=refreshUpload;window.unifiedReports.openView=openUploadView;
+ window.unifiedReports.refresh=refreshUpload;window.unifiedReports.openView=openUploadView;window.unifiedReports.openList=openList;
+ window.unifiedReports.refreshCalendarScope=scope=>{
+  calendarScope=scope;
+  if(uploadMode==='calendar')void loadCalendar();
+ };
  window.unifiedReports.closeReportRows=closeReportRows;
 }
 window.unifiedReports={init};

@@ -3,10 +3,18 @@
   'use strict';
   const titles = Object.freeze({amount:'Сумма', count:'Количество', average:'Сумма / количество'});
   let current = null;
+  function compare(api,scope,selectedNames,includeWorkLeaders,signal){
+    const {revision,type,data,from,to,baseFrom,baseTo,organizations}=scope;
+    if(data)return api.nativeDailyAnalysisCompare({
+      request:{revision,data,organizations,base:{from:baseFrom,to:baseTo},current:{from,to}},
+      selectedNames,includeWorkLeaders
+    },signal);
+    return api.nativeAnalysisCompare(revision,type,baseFrom,baseTo,from,to,organizations,null,selectedNames,includeWorkLeaders,signal);
+  }
   function read(api, scope, includeWorkLeaders=false) {
     const {revision,type,source,displayType,from,to,baseFrom,baseTo,organizations} = scope;
     // Both summaries query all works, so group changes can reuse an in-flight read.
-    const key = JSON.stringify([window.sharedWorkspace?.state?.workspace_token, revision, source, type, displayType,
+    const key = JSON.stringify([scope.workspaceToken??window.sharedWorkspace?.state?.workspace_token, revision, scope.data, source, type, displayType,
       from, to, baseFrom, baseTo, organizations]);
     if (current?.key === key && (!includeWorkLeaders || current.includeWorkLeaders)) return current.result;
     if (current?.key !== key) {
@@ -15,8 +23,10 @@
     }
     const read = current, signal = read.control.signal;
     read.pending++;
-    const result = Promise.all([api.nativeAnalysisCompare(revision,type,baseFrom,baseTo,from,to,organizations,null,null,includeWorkLeaders,signal),
-      api.nativeAnalysisOrganizations(revision,type,from,to,organizations,null,null,signal)])
+    const comparison=compare(api,scope,null,includeWorkLeaders,signal);
+    const result = (scope.data
+      ? comparison.then(result=>[result,result.organization_ranges?.after])
+      : Promise.all([comparison,api.nativeAnalysisOrganizations(revision,type,from,to,organizations,null,null,signal)]))
       .finally(() => { if (--read.pending === 0 && current === read) current = null; });
     read.result = result;
     read.includeWorkLeaders = includeWorkLeaders;
@@ -77,5 +87,5 @@
     }
     return '';
   }
-  window.analysisSummary = Object.freeze({titles,read,timelinePeriods,displayedChange,workLabel,itemLabel,topLevelWorkRows,workSelectionText,workSelection,observed,incomplete,averageNote});
+  window.analysisSummary = Object.freeze({titles,read,compare,timelinePeriods,displayedChange,workLabel,itemLabel,topLevelWorkRows,workSelectionText,workSelection,observed,incomplete,averageNote});
 })();

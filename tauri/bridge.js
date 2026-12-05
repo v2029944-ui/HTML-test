@@ -365,6 +365,11 @@
      */
     nativeDailyAnalysisSummary:(request,selectedNames=null,signal)=>
       checkedCancellableCall('native_daily_analysis_summary',{request,selectedNames},signal),
+    /** @param {IpcCommands['native_daily_filter_context']['args']['request']} request @param {AbortSignal} [signal] */
+    nativeDailyFilterContext:(request,signal)=>checkedCancellableCall('native_daily_filter_context',{request},signal),
+    /** @param {IpcCommands['native_daily_source_rollup']['args']['request']} request @param {AbortSignal} [signal] */
+    nativeDailySourceRollup:(request,signal)=>
+      checkedCancellableCall('native_daily_source_rollup',{request,selectedNames:null},signal),
     /** @param {IpcCommands['native_daily_analysis_compare']['args']} args @param {AbortSignal} [signal] */
     nativeDailyAnalysisCompare:(args,signal)=>checkedCancellableCall('native_daily_analysis_compare',args,signal),
     /** @param {IpcCommands['native_daily_analysis_compare_window']['args']} args @param {AbortSignal} [signal] */

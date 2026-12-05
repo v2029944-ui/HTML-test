@@ -119,7 +119,7 @@ function chosenBaseRange(current){
 }
 function layout(){const single=value('overviewMode')==='single';$('overviewSingle').hidden=!single;$('overviewRange').hidden=single;if(single){$('rangeStart').value=value('overviewPeriod');$('rangeEnd').value=value('overviewPeriod');}
  const departments=value('chartBreakdown')==='organizations',chosen=departments?[...state.chartMetrics]:chosenMetrics();
- const daily=(scope?.source||value('unifiedSource'))==='daily';
+ const daily=(scope?.source||'daily')==='daily';
  const displayed=displayedChartMode();
  if(window.referenceDetail?.active==='chartPanel')$('chartOrientationLabel').hidden=displayed!=='bar';
  $('chartPeriodGrouping').disabled=!daily;
@@ -226,34 +226,6 @@ function sourceRangeLabel(s){return rangeLabel(s.from,s.source==='daily'?s.to:O.
 async function renderMissingMatrix(root,s){
  await window.unifiedCoverage.render(root,s,()=>UI.revision===s.revision&&printCapture?.scope===s);
 }
-async function suggestWeeklyReports(s){
- if(s.source!=='daily'||s.displayType!=='week')return;
- try{
-  const options=await api.unifiedPeriodOptions(s.revision,'week',null,null,500);
-  if(UI.revision!==s.revision||printCapture?.scope!==s||!options.rows?.some(p=>p.start>=s.from&&p.start<=s.to))return;
-  const message=UI.el('p','В выбранном диапазоне есть недельные отчёты. Сейчас выбраны дневные, поэтому полнота проверяется по каждому дню.','muted small');
-  const button=UI.el('button','Переключить на недельные отчёты','button secondary');
-  button.type='button';button.addEventListener('click',()=>{if(UI.revision!==s.revision)return;
-   if(window.referenceFilters)return window.referenceFilters.openImportedPeriod({kind:'week',from:s.from,to:s.to});
-   $('unifiedSource').value='imported';$('periodType').value='week';void configure(UI.snapshot);});
-  message.append(button);$('overviewAlerts').append(message);
- }catch{/* Подсказка о другом источнике не влияет на расчёты. */}
-}
-async function suggestWeeklyWhenDailyEmpty(revision,mine){
- try{
-  const weekly=await api.unifiedPeriodOptions(revision,'week',null,null,1);
-  if(!valid(mine,revision)||!weekly.total_rows)return;
-  const message=UI.el('p','Дневных отчётов пока нет, но в базе загружены недельные. Для их просмотра выберите недельный источник.','warn small');
-  const button=UI.el('button','Открыть недельные отчёты','button secondary');button.type='button';
-  button.addEventListener('click',()=>{if(UI.revision!==revision)return;
-   if(window.referenceFilters&&weekly.max)return window.referenceFilters.openImportedPeriod({kind:'week',from:weekly.max,to:O.periodEnd(weekly.max,'week')});
-   $('unifiedSource').value='imported';$('periodType').value='week';
-   if(weekly.max){for(const id of ['overviewPeriod','rangeStart','rangeEnd'])UI.setPeriodInput(id,'week',weekly.max);}
-   void configure(UI.snapshot);
-  });
-  message.append(button);$('overviewAlerts').append(message);
- }catch{/* Подсказка не заменяет обязательную проверку источников. */}
-}
 function coverageDetails(label,s){
  const details=UI.el('details',null,'coverage-details'),matrix=UI.el('div');
  details.append(UI.el('summary',label),matrix);let loaded=false;
@@ -314,7 +286,7 @@ async function calculate(shared=null){
  try{
   if(!Number.isSafeInteger(revision))throw Error('Дождитесь подготовки данных.');
   layout();
-  const displayType=value('periodType'),source=value('unifiedSource');
+  const displayType=value('periodType'),source=shared?.source||'daily';
   const range=shared?{displayType,source,type:shared.type,from:shared.from,to:shared.to}:UI.range(displayType,value('rangeStart'),value('rangeEnd'),source);
   if(!range||!orgs().length)throw Error('Выберите корректный период и подразделения.');
   const {exceedsAnalysisDuration}=window.nativePeriodSelection;
@@ -333,7 +305,6 @@ async function calculate(shared=null){
   }
   const [overview,organizations]=await window.analysisSummary.read(api,shared||s);
   if(!valid(mine,revision))return;drawOverview(overview,organizations,s,before);
-   if(!overview.summary.after.complete)void suggestWeeklyReports(s);
   if(!selectionReady){
    const ranked=await top(true);if(!valid(mine,revision))return;
    if(ranked===false){
@@ -694,11 +665,11 @@ async function configure(snapshot){
  workTotal=null;++workCountTicket;invalidateScope();
  if(lastRevision!==null&&(lastRevision!==revision||lastWorkspaceToken!==workspaceToken)){selectionReady=false;allNames=false;excludedGroupKeys=[];selectedRows.clear();}
  lastRevision=revision;lastWorkspaceToken=workspaceToken;
- filters();const kind=value('periodType')||'week',source=value('unifiedSource')||'daily';
- if(kind==='year'&&source!=='daily'){$('unifiedSource').value='daily';UI.notice('Для календарного года используются дневные отчёты.');}
- try{const actualSource=value('unifiedSource'),reportType=actualSource==='daily'?'day':kind,options=await api.unifiedPeriodOptions(revision,reportType,actualSource==='daily'?kind:null,null,1);if(!valid(mine,revision))return;
+ if(window.referenceFilters?.activeData?.source_id)return;
+ filters();const kind=value('periodType')||'week';
+ try{const options=await api.unifiedPeriodOptions(revision,'day',kind,null,1);if(!valid(mine,revision))return;
   for(const id of ['overviewPeriod','rangeStart','rangeEnd']){const old=$(id).dataset.periodType,reset=old!==kind||!$(id).value;UI.setPeriodInput(id,kind,reset?(options.max||new Date().toISOString().slice(0,10)):undefined);}
-  if(!options.total_rows){scope=null;for(const id of ['overviewKpis','overviewInsights','overviewOrganizations'])clear(id);clear('overviewAlerts','Для выбранного источника нет отчётов. Загрузите данные или выберите другой источник.');$('printSummary').disabled=true;void names();if(actualSource==='daily'&&kind==='week')void suggestWeeklyWhenDailyEmpty(revision,mine);return;}
+  if(!options.total_rows){scope=null;for(const id of ['overviewKpis','overviewInsights','overviewOrganizations'])clear(id);clear('overviewAlerts','Дневных отчётов пока нет.');$('printSummary').disabled=true;void names();return;}
   nameIndex=0;seriesIndex=0;await calculate();
  }catch(error){if(valid(mine,revision)){scope=null;clear('overviewAlerts','Не удалось открыть периоды. '+errorText(error));}}
 }
@@ -716,7 +687,7 @@ function print(){const captured=printCapture;if(!captured||captured.revision!==U
  root.append(UI.el('p','Единицы суммы и количества необходимо сверять с исходными Excel. Дробное количество может означать объём, а не число работ.'),UI.el('p','Сводка сформирована локально. Группы учитываются без двойного подсчёта. Отсутствие отчёта не считается нулём. Рост показателя сам по себе не означает улучшение эффективности.'));window.print();
 }
 function init(){if(initialized)return;initialized=true;state.selectedMetrics=state.selectedMetrics||new Set(['amount','count']);state.chartMetrics=state.chartMetrics||new Set(['amount','count']);state.chart='bar';
- for(const id of ['periodType','unifiedSource'])$(id).addEventListener('change',()=>{invalidateScope();void configure(UI.snapshot);});
+ $('periodType').addEventListener('change',()=>{invalidateScope();void configure(UI.snapshot);});
  for(const id of ['overviewMode','overviewPeriod','rangeStart','rangeEnd'])$(id).addEventListener('change',()=>{seriesIndex=0;void calculate();});
  $('analysisBasePeriod').addEventListener('change',()=>{$('analysisBasePeriod').dataset.userSelected='true';seriesIndex=0;void calculate();});
  for(const id of ['chartBreakdown','chartOrgScope','chartSeriesLayout','chartOrientation','chartWorkMetric'])$(id).addEventListener('change',()=>{seriesIndex=0;void renderCharts();});
@@ -767,7 +738,7 @@ function init(){if(initialized)return;initialized=true;state.selectedMetrics=sta
 function applyReferenceScope(shared){
  if(!shared||shared.revision!==UI.revision){lastReferenceMetric=null;++ticket;invalidateScope();return;}
  const kind=shared.displayType;
- $('periodType').value=kind;$('unifiedSource').value=shared.source;$('overviewMode').value=shared.overviewMode;
+ $('periodType').value=kind;$('overviewMode').value=shared.overviewMode;
  for(const [id,date] of [['rangeStart',shared.from],['rangeEnd',shared.to],['overviewPeriod',shared.from],['analysisBasePeriod',shared.baseFrom]])UI.setPeriodInput(id,kind,date);
  $('analysisBasePeriod').dataset.userSelected='true';
  state.selectedOrganizations=new Set(shared.organizations);
