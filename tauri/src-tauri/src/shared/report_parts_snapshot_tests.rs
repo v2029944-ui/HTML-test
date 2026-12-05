@@ -591,3 +591,146 @@ fn runtime_parts_writer_blocks_legacy_and_detects_a_corrupt_pending_before_publi
     assert_eq!(recovered.generation, Some(3));
     assert_composed(&runtime, &recovered, 1, 130.);
 }
+
+#[test]
+fn runtime_activation_resumes_on_both_sides_of_the_first_snapshot_publication() {
+    let (root, folder, first) = fixture();
+    let profile = root.path().join("activation-runtime");
+    let activator = Runtime::new(profile.clone()).unwrap();
+    let before = connect_runtime(&activator, &folder);
+    let preview = activator.preview_parts_activation(&before.workspace_token).unwrap();
+    assert_eq!(preview.generation, first.number);
+    assert_eq!(preview.digest, super::super::hex_digest(first.digest));
+    assert!(!folder.join(super::super::FORMAT_FLOOR).exists());
+
+    let peer = Runtime::new(root.path().join("activation-peer")).unwrap();
+    let old = connect_runtime(&peer, &folder);
+    assert_eq!(old.generation, Some(1));
+    assert!(peer.set_snapshot_retention(&old.workspace_token, true).unwrap().retention_enabled);
+    let lock = lock_publication(&folder).unwrap();
+    assert!(activator.activate_parts(&before.workspace_token, &preview).unwrap_err().contains("не подтверждена"));
+    let journal = runtime_pending(&profile);
+    let v4_copy = Connection::open(journal.join("legacy.sqlite3")).unwrap();
+    assert_eq!(legacy_amount(&v4_copy), 50);
+    assert_eq!(v4_copy.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 4);
+    drop(v4_copy);
+    assert!(journal.join("working.sqlite3").exists());
+    assert_eq!(head(&folder).unwrap(), 1);
+    assert!(super::super::scan_generations(&folder, false, |_| {}).is_ok());
+    drop(lock);
+    drop(activator);
+
+    let publication = Publication::resume(&folder, &journal).unwrap();
+    assert_eq!(publication.publish_with(|| Err("interrupted after marker".into())).unwrap_err(),
+        "interrupted after marker");
+    let floor = super::super::read_format_floor(&folder).unwrap().unwrap();
+    assert_eq!(floor.number().unwrap(), 2);
+    assert!(!path(&folder, 2).exists());
+    assert!(super::super::scan_generations(&folder, false, |_| {}).is_err());
+    assert!(retention::maintain(&folder, 1, Some(&preview.digest)).is_err());
+    assert!(!peer.sync().unwrap().available);
+    let cold = Runtime::new(root.path().join("activation-cold")).unwrap();
+    cold.grant(folder.clone()).unwrap();
+    assert!(cold.connect(&folder).unwrap_err().contains("не завершена"));
+    let activator = Runtime::new(profile.clone()).unwrap();
+    let pending = activator.status().unwrap();
+    assert!(pending.pending);
+    assert!(activator.discard_pending(Some(&pending.workspace_token)).is_err());
+    drop(activator);
+
+    // The second file reaches the share but its acknowledgement is lost.
+    assert_eq!(publication.publish().unwrap(), 2);
+    assert_eq!(publication.publish().unwrap(), 2);
+    assert_eq!(read_head(&folder).unwrap().unwrap().digest, floor.digest);
+    let activator = Runtime::new(profile.clone()).unwrap();
+    let active = activator.sync().unwrap();
+    assert!(active.available && !active.pending);
+    assert_eq!(active.generation, Some(2));
+    assert!(!journal.exists());
+    assert!(profile.join("private-workspace/f32-activation-backups").read_dir().unwrap()
+        .any(|entry| entry.unwrap().path().join("legacy.sqlite3").is_file()));
+    assert_eq!(peer.sync().unwrap().generation, Some(2));
+    assert_eq!(connect_runtime(&cold, &folder).generation, Some(2));
+    assert_eq!(runtime_part(&activator, &active, 1).unwrap(), PartChange::Published);
+    let after = activator.status().unwrap();
+    assert_composed(&activator, &after, 1, 130.);
+    assert!(activator.preview_reset(&after.workspace_token).is_err());
+    assert!(activator.set_snapshot_retention(&after.workspace_token, true).is_err());
+
+    // An incomplete restoration of the share cannot enable legacy access.
+    let saved_genesis = root.path().join("preserved-activation.snapshot");
+    fs::rename(path(&folder, 2), &saved_genesis).unwrap();
+    let clean = Runtime::new(root.path().join("activation-restore-client")).unwrap();
+    clean.grant(folder.clone()).unwrap();
+    assert!(clean.connect(&folder).is_err());
+    assert!(super::super::scan_generations(&folder, false, |_| {}).is_err());
+    assert!(!activator.sync().unwrap().available);
+    fs::rename(saved_genesis, path(&folder, 2)).unwrap();
+    let restored = activator.sync().unwrap();
+    assert_composed(&activator, &restored, 1, 130.);
+
+    let marker = folder.join(super::super::FORMAT_FLOOR);
+    let saved_marker = root.path().join("preserved-format.snapshot");
+    fs::rename(&marker, &saved_marker).unwrap();
+    assert!(!activator.sync().unwrap().available);
+    assert!(clean.connect(&folder).unwrap_err().contains("маркер"));
+    let mut old_head = open_regular(&path(&folder, 3)).unwrap();
+    assert!(snapshot_header(&mut old_head, 3).is_err());
+    drop(old_head);
+    fs::rename(saved_marker, marker).unwrap();
+    assert_eq!(activator.sync().unwrap().generation, Some(3));
+}
+
+#[test]
+fn runtime_activation_requires_review_and_a_v4_reserve_before_changing_the_share() {
+    let (root, folder, first) = fixture();
+    let profile = root.path().join("activation-reserve-error");
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let status = connect_runtime(&runtime, &folder);
+    let preview = runtime.preview_parts_activation(&status.workspace_token).unwrap();
+    let mut stale_preview = preview.clone();
+    stale_preview.generation += 1;
+    assert!(runtime.activate_parts(&status.workspace_token, &stale_preview).is_err());
+    let reserve = profile.join("private-workspace/f32-activation-backups");
+    fs::write(&reserve, b"reserved location unavailable").unwrap();
+    assert!(runtime.activate_parts(&status.workspace_token, &preview).is_err());
+    assert!(!runtime.status().unwrap().pending);
+    assert_eq!(fs::read(&reserve).unwrap(), b"reserved location unavailable");
+    assert!(!folder.join(super::super::FORMAT_FLOOR).exists());
+    assert_eq!(read_head(&folder).unwrap(), Some(first));
+    assert!(super::super::scan_generations(&folder, false, |_| {}).is_ok());
+}
+
+#[test]
+fn runtime_legacy_publication_can_win_before_the_marker_and_requires_reconfirmation() {
+    let (root, folder, _) = fixture();
+    let profile = root.path().join("activation-race");
+    let activator = Runtime::new(profile.clone()).unwrap();
+    let before = connect_runtime(&activator, &folder);
+    let preview = activator.preview_parts_activation(&before.workspace_token).unwrap();
+    let peer = Runtime::new(root.path().join("activation-legacy-writer")).unwrap();
+    let legacy = connect_runtime(&peer, &folder);
+    let lock = lock_publication(&folder).unwrap();
+    assert!(activator.activate_parts(&before.workspace_token, &preview).is_err());
+    let pend = runtime_pending(&profile);
+    assert!(pend.join("pending.snapshot").exists());
+    drop(lock);
+    peer.execute(Some(&legacy.workspace_token), Access::Write, |store| {
+        store.save(json!({"settings":{"orgNames":["Север","Юг","Запад","Восток"],"groups":[],"catalog":[]},
+            "reports":[{"id":"legacy-won","type":"day","start":"2024-01-07","end":"2024-01-07","rows":[]}]}))
+    }).unwrap();
+    let conflict = activator.sync().unwrap();
+    assert!(conflict.pending && !conflict.available);
+    assert!(pend.join("legacy.sqlite3").exists());
+    assert!(pend.join("working.sqlite3").exists());
+    assert!(!folder.join(super::super::FORMAT_FLOOR).exists());
+    assert_eq!(read_head(&folder).unwrap().unwrap().format, Format::Legacy);
+    let available = activator.discard_pending(Some(&conflict.workspace_token)).unwrap();
+    assert!(activator.activate_parts(&available.workspace_token, &preview).is_err());
+    let reviewed = activator.preview_parts_activation(&available.workspace_token).unwrap();
+    assert_eq!(reviewed.generation, 2);
+    let active = activator.activate_parts(&available.workspace_token, &reviewed).unwrap();
+    assert_eq!(active.generation, Some(3));
+    let data = activator.execute(Some(&active.workspace_token), Access::Read, |store| store.load()).unwrap();
+    assert_eq!(data["reports"][0]["id"], "legacy-won");
+}

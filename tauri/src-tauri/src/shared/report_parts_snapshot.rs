@@ -60,13 +60,16 @@ impl PartsHeader {
             .ok_or_else(|| "Некорректное базовое поколение снимка F-32.".into())
     }
 
+    pub(super) fn base_digest(self) -> [u8; 32] {
+        self.base_digest
+    }
+
     #[cfg(test)]
     fn generation(self) -> Result<Generation, String> {
         Ok(Generation { number: self.number()?, digest: self.digest, format: Format::Parts })
     }
 
-    #[cfg(test)]
-    fn read(input: &mut File) -> Result<Self, String> {
+    pub(super) fn read(input: &mut File) -> Result<Self, String> {
         let mut magic = [0; 8];
         input.read_exact(&mut magic).map_err(err)?;
         if &magic != MAGIC {
@@ -346,8 +349,12 @@ impl PendingParts {
         header.write(staged.as_file_mut())?;
         header.verify_payload(&mut input, staged.as_file_mut())?;
         staged.as_file().sync_all().map_err(err)?;
-        if !read_head(&self.folder)?.is_some_and(|head| head.number == header.base && head.digest == header.base_digest) {
+        let Some(base) = read_head(&self.folder)? else { return Err(RETRY.into()); };
+        if base.number != header.base || base.digest != header.base_digest {
             return Err(RETRY.into());
+        }
+        if base.format == Format::Legacy {
+            super::publish_format_floor(&self.folder, header)?;
         }
         staged.into_temp_path().persist_noclobber(&target).map_err(err)?;
         #[cfg(unix)]
