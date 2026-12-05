@@ -16,6 +16,13 @@ test('generated frontend keeps canonical markup, retires inline bootstrap and re
  assert.throws(()=>prepareHtml(out),/уже присутствуют/);
 });
 
+test('prepared composition scope uses the short label without changing option values',()=>{
+ const source=fs.readFileSync(path.resolve(__dirname,'../../index.html'),'utf8');
+ const fields=[...prepareHtml(source).matchAll(/<select id="structureScope">([\s\S]*?)<\/select>/g)];
+ assert.equal(fields.length,1);
+ assert.equal(fields[0][1],'<option value="selected">Только отмеченные работы</option><option value="all">Все работы</option>');
+});
+
 test('bridge forwards configured Excel directory operations to native commands',async()=>{
   const calls=[],window={__TAURI__:{
     core:{invoke:async(name,args)=>{calls.push([name,args]);return name==='list_excel'?{folder:'C:/Reports',files:[]}:name==='get_info'?{dataFile:'C:/Db/reports.sqlite3'}:{ok:true};}},
