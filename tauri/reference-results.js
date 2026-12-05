@@ -452,7 +452,7 @@ function openSample(anchor){const data=summaryData,s=scope;if(!data||data.scope!
 function openQuality(anchor){const s=scope,mine=generation,modal=++modalTicket;if(!usable(s))return;const root=resultDialog('Качество отчётов',anchor),nav=el('div',null,'seg'),content=el('div');root.append(button('← К составу сравнения',()=>openSample(anchor)),nav,content);const current=()=>scope===s&&mine===generation&&modal===modalTicket&&document.getElementById('sheet')?.open!==false;for(const [label,from,to]of [['Отчётный период',s.from,s.to],['База сравнения',s.baseFrom,s.baseTo]])nav.append(button(label,()=>draw(from,to)));function draw(from,to){if(!current())return;content.replaceChildren(el('p','Наличие отчёта не подтверждает полноту источника. Замечание импорта само по себе не исключает отчёт.','mut'));if(window.unifiedCoverage?.render)void window.unifiedCoverage.render(content,{...s,from,to},current);else content.append(el('p','Матрица качества данных недоступна.'));}draw(s.from,s.to);}
 function sensitivity(anchor){
  const root=resultDialog('Чувствительность анализа',anchor),slider=el('input'),output=el('output',percent+'%');
- const label=el('label','Порог изменения ');slider.type='range';slider.min='0';slider.max='200';slider.step='1';slider.value=String(percent);
+ const label=el('label','Порог изменения ','change-threshold-range');slider.type='range';slider.min='0';slider.max='200';slider.step='1';slider.value=String(percent);
  label.append(slider,output);root.append(label);slider.addEventListener('input',()=>{output.textContent=slider.value+'%';});
  const fields=[];
  for(const [text,n]of [['Минимум количества',minCount],['Минимум суммы',minAmount]]){

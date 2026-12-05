@@ -1,15 +1,18 @@
-/* Shared controls for the Dynamics toolbar and management pages. */
-#refRoot #toolsPage {
+/* Shared segmented controls for Dynamics, change directions and management. */
+#refRoot :is(#toolsPage,#s2 .change-directions) {
   --tool-button-height:max(32px,calc(var(--control-height) - 8px));
   --tool-button-radius:calc(var(--radius-control) * 1.5);
   --tool-button-font-size:12px;
   --tool-control-height:calc(var(--tool-button-height) + 2 * var(--figma-rule) + 2px);
 }
 @media (max-width:740px) {
-  #refRoot #toolsPage {--tool-button-font-size:14px}
+  #refRoot :is(#toolsPage,#s2 .change-directions) {--tool-button-font-size:14px}
 }
-#refRoot #toolsPage #refNative :is(#chartPanel,#upload,#storage,#databases) :is(
-  .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons,#transferDirectionButtons
+#refRoot :is(
+  #toolsPage #refNative :is(#chartPanel,#upload,#storage,#databases) :is(
+    .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons,#transferDirectionButtons
+  ),
+  #s2 .change-directions
 ) {
   display:flex;align-items:stretch;flex-wrap:wrap;max-width:100%;min-width:0;
   min-height:var(--tool-control-height);margin:0;padding:var(--figma-rule);gap:var(--figma-rule);
@@ -21,8 +24,11 @@
 #refRoot #toolsPage #refNative :is(#upload,#storage) :is(#unifiedUploadNav,.upload-sources,.appearance-choice-buttons) {width:fit-content}
 #refRoot #toolsPage #refNative #qualitySourceButtons {width:100%}
 #refRoot #toolsPage #refNative #storage .appearance-choice-buttons > label {flex:1 1 auto;min-width:0}
-#refRoot #toolsPage #refNative :is(#chartPanel,#upload,#storage,#databases) :is(
-  .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons,#transferDirectionButtons
+#refRoot :is(
+  #toolsPage #refNative :is(#chartPanel,#upload,#storage,#databases) :is(
+    .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons,#transferDirectionButtons
+  ),
+  #s2 .change-directions
 ) :is(button,label > span) {
   display:inline-flex;flex:1 1 auto;align-items:center;justify-content:center;
   min-width:0;max-width:100%;height:auto;min-height:var(--tool-button-height);
@@ -36,16 +42,22 @@
   flex-basis:min-content;padding-inline:var(--figma-rule);
 }
 #refRoot #toolsPage #refNative #chartPanel #chartWorkMetricLabel button[value=""] {flex-grow:2}
-#refRoot #toolsPage #refNative :is(#chartPanel,#upload,#storage,#databases) :is(
-  .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons,#transferDirectionButtons
+#refRoot :is(
+  #toolsPage #refNative :is(#chartPanel,#upload,#storage,#databases) :is(
+    .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons,#transferDirectionButtons
+  ),
+  #s2 .change-directions
 ) :is(button[aria-pressed=true],input:checked + span) {color:var(--accent);background:var(--selected)}
 #refRoot #toolsPage #refNative #chartPanel #chartPeriodGroupingLabel:not(:disabled) button[value=""],
 #refRoot #toolsPage #refNative #chartPanel #chartPeriodGroupingLabel:disabled button:not([value=""]) {display:none}
 #refRoot #toolsPage #refNative #chartPanel #chartPeriodGroupingLabel:disabled button[aria-pressed=true] {
   opacity:1;color:var(--muted);background:transparent;
 }
-#refRoot #toolsPage #refNative :is(#chartPanel,#upload,#storage,#databases) :is(
-  .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons,#transferDirectionButtons
+#refRoot :is(
+  #toolsPage #refNative :is(#chartPanel,#upload,#storage,#databases) :is(
+    .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons,#transferDirectionButtons
+  ),
+  #s2 .change-directions
 ) :is(button:not([aria-pressed=true]):enabled:hover,label:hover input:not(:checked) + span) {color:var(--text);background:var(--hover)}
 #refRoot #toolsPage #refNative :is(#upload,#groups,#databases,#storage) :is(
   .button:not(:where(.text-button,#sharedWorkspaceShortcut,:is(#unifiedUploadNav,.upload-sources) > button)),#groupExchange > summary,.import-file-button
