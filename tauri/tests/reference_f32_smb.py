@@ -158,6 +158,32 @@ def verify_output(client, directory, organization, note):
     note('f32-both-print-buttons-match-csv-and-cancel')
 
 
+def check_saved_source_details(page):
+    details = page.locator('#unifiedReportRows')
+    records = page.locator('#reports .report-record')
+    for day, expected_amount, first_text, second_text in [
+        (FIRST_DAY, '190,00', 'Сумма: 130,00', 'Сумма: 60,00'),
+        (SECOND_DAY, '0,00', 'Сумма: 0,00', 'Сумма: 0,00'),
+        (THIRD_DAY, '—', 'Сумма неизвестна', 'Часть отсутствует'),
+    ]:
+        record = page.locator(f'#reports .report-record[data-start="{day}"][data-end="{day}"]')
+        expect(record).to_have_count(1)
+        expect(record.locator('td.report-number').nth(1)).to_have_text(expected_amount)
+        record.get_by_role('button', name='Открыть', exact=True).click()
+        expect(details.get_by_role('heading', name='Источники отчёта')).to_be_visible()
+        first = details.get_by_role('listitem').filter(has_text=SOURCE_A)
+        second = details.get_by_role('listitem').filter(has_text=SOURCE_B)
+        expect(first).to_contain_text(first_text)
+        expect(second).to_contain_text(second_text)
+        if day == THIRD_DAY:
+            expect(second).to_have_text(SOURCE_B + ' — Часть отсутствует')
+        page.locator('#backBtn').click()
+    records.filter(has_text='9\u00a0000,00').get_by_role('button', name='Открыть', exact=True).click()
+    expect(details.locator('tbody tr')).not_to_have_count(0)
+    expect(details.get_by_role('heading', name='Источники отчёта')).to_have_count(0)
+    page.locator('#backBtn').click()
+
+
 def check_f32_share(client, folder, connect_shared, native_select, generations, note):
     page, directory = client.page, client.root
     organizations = api(page, 'nativeSettingsBootstrap')['org_names']
@@ -262,6 +288,11 @@ def check_f32_share(client, folder, connect_shared, native_select, generations, 
     expect(page.locator('#summaryWeeklyReports')).to_contain_text('В выбранном диапазоне есть недельные отчёты')
     page.locator('#summaryWeeklyReports button').click()
     expect(page.locator('#reports')).to_contain_text('9\u00a0000,00', timeout=90_000)
+    page.locator('#unifiedUploadList').click()
+    expect(page.locator('#unifiedSavedReports')).to_be_visible()
+    check_saved_source_details(page)
+    assert generations(folder) == preserved
+    note('f32-saved-source-details-after-restart', amounts=[190, 130, 60], sources=renamed)
     navigate(page, 'dashboard')
     common_period(page, 'День', SECOND_DAY)
     expect_amount(page, '0,00')

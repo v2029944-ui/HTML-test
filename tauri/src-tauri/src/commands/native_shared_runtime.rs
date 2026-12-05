@@ -125,11 +125,23 @@ pub async fn shared_workspace_reset_apply(
         .map_err(|e| e.to_string())?
 }
 
+fn require_parts_activation_smoke() -> Result<(), String> {
+    #[cfg(feature = "ci-webview2")]
+    if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && crate::smoke_configuration()?.is_some()
+    {
+        return Ok(());
+    }
+
+    Err("Включение источников отчётов пока доступно только в изолированной проверке Windows.".into())
+}
+
 #[tauri::command]
 pub async fn shared_workspace_parts_activation_preview(
     app: tauri::AppHandle,
     workspace_token: String,
 ) -> Result<PartsActivationPreview, String> {
+    require_parts_activation_smoke()?;
     tauri::async_runtime::spawn_blocking(move || app.state::<Runtime>().preview_parts_activation(&workspace_token))
         .await
         .map_err(|e| e.to_string())?
@@ -142,6 +154,7 @@ pub async fn shared_workspace_parts_activation_apply(
     preview: PartsActivationPreview,
     clients_confirmed: bool,
 ) -> Result<PartsActivationReceipt, String> {
+    require_parts_activation_smoke()?;
     tauri::async_runtime::spawn_blocking(move || app.state::<Runtime>().activate_parts(&workspace_token, &preview, clients_confirmed))
         .await
         .map_err(|e| e.to_string())?

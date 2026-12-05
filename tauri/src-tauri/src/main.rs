@@ -346,26 +346,11 @@ async fn native_group_rename(
     workspace_token: Option<String>,
 ) -> Result<i64, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |routed_storage| {
-                if name.trim().is_empty() || name.len() > 1024 {
-                    return Err("Group name must contain 1..1024 UTF-8 bytes".to_string());
-                }
-                let handle = handle
-                    .parse::<i64>()
-                    .map_err(|_| "Invalid group handle".to_string())?;
-                let store = routed_storage;
-                let job = Arc::new(ManagementJob::new());
-                let mut editor =
-                    store.management_begin_settings(revision, 256 * 1024 * 1024, job)?;
-                editor.apply(crate::storage::SettingsEdit::RenameGroup { handle, name })?;
-                // Settings-only transactional publication. No report write or full load.
-                Ok(store.management_commit_settings(editor)?.revision)
-            },
-        )
+        use crate::storage::shared_runtime::{ReportIndependentEdit, Runtime};
+        let handle = handle.parse::<i64>().map_err(|_| "Invalid group handle".to_string())?;
+        app.state::<Runtime>().edit_report_independent_settings(
+            workspace_token.as_deref(), revision, ReportIndependentEdit::RenameGroup { handle, name },
+        ).map(|receipt| receipt.revision)
     })
     .await
     .map_err(|error| error.to_string())?
