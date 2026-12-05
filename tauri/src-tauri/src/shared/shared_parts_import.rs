@@ -11,11 +11,19 @@ pub enum PartsWorkbook {
     Wide { options: WideOptions },
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PartsSource {
     pub id: String,
     pub name: String,
+}
+
+impl PartsSource {
+    pub(in crate::storage) fn list(conn: &Connection) -> rusqlite::Result<Vec<Self>> {
+        let mut query = conn.prepare("SELECT id,name FROM main.report_data_sources ORDER BY slot")?;
+        let rows = query.query_map([], |row| Ok(Self { id: row.get(0)?, name: row.get(1)? }))?;
+        rows.collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -216,9 +224,7 @@ impl Runtime {
                 return Err("Для импорта по источнику требуется уже активированная общая база F-32.".into());
             }
             let conn = store.connect()?;
-            let mut query = conn.prepare("SELECT id,name FROM report_data_sources ORDER BY slot").map_err(err)?;
-            let sources = query.query_map([], |row| Ok(PartsSource { id: row.get(0)?, name: row.get(1)? })).map_err(err)?;
-            sources.collect::<Result<Vec<_>, _>>().map_err(err)
+            PartsSource::list(&conn).map_err(err)
         })
     }
 

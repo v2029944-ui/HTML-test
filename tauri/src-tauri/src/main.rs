@@ -916,6 +916,8 @@ fn main() {
             analysis_cache_diagnostics,
             native_analysis_compare,
             native_daily_rollup,
+            native_daily_filter_context,
+            native_daily_source_rollup,
             native_changes_page,
             native_changes_csv,
             native_pattern_page,

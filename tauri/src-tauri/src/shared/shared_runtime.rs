@@ -46,6 +46,9 @@ pub struct WorkspaceStatus {
     pub error: Option<String>,
     pub pending: bool,
     pub report_parts: bool,
+    /// Use the F-32 filter reads only for a verified and available parts checkout.
+    /// In either legacy mode, keep using the existing daily reads.
+    pub daily_source_filters: bool,
     pub workspace_token: String,
     pub retention_enabled: bool,
     pub retention_limit: Option<usize>,
@@ -391,6 +394,8 @@ impl Runtime {
             error: state.error.clone(),
             pending: state.pending.is_some(),
             report_parts: parts,
+            daily_source_filters: state.available && state.pending.is_none() && state.selection.folder.is_some()
+                && state.checkout.as_ref().is_some_and(|checkout| checkout.storage.parts_checkout),
             workspace_token: state.token.clone(),
             retention_enabled: retention.as_ref().is_ok_and(|value| *value == Some(true)),
             retention_limit: (!parts).then_some(shared_folder::retention::SNAPSHOTS),

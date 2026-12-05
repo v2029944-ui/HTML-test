@@ -390,7 +390,7 @@ impl Analytics<'_> {
         granularity: &str,
         after: Option<&str>,
         page_size: usize,
-    ) -> Result<DailyRollupPage, String> {
+    ) -> Result<DailyRollupPage, AnalysisReadError> {
         if s.report_type != "day" {
             return Err("Daily rollup requires indexed day reports".into());
         }
@@ -425,72 +425,71 @@ impl Analytics<'_> {
             _ => "substr(start,1,4)||'-01-01'",
         };
         let bucket_valid = bucket.replace("start", "v.start");
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        fill_range(&tx, s, q, 1)?;
-        let sql = format!(
-            "WITH buckets AS (
-                SELECT {bucket} AS label, COUNT(*) AS days
-                FROM temp.an_periods WHERE slot=1 GROUP BY label
-            ), missing AS (
-                SELECT {bucket} AS label, COUNT(*) AS absent
-                FROM temp.an_missing WHERE slot=1 GROUP BY label
-            ), observed AS (
-                SELECT {bucket_valid} AS label, COUNT(*) AS reports
-                FROM temp.an_valid v JOIN temp.an_periods p ON p.slot=1 AND p.start=v.start
-                GROUP BY label
-            ), sums AS (
-                SELECT {bucket_valid} AS label,
-                       COALESCE(SUM(x.count),0) AS total_count,
-                       CASE WHEN COUNT(x.row_index)=0 THEN 0 WHEN COUNT(x.amount)=COUNT(x.row_index) THEN SUM(x.amount) END AS total_amount,
-                       SUM(x.amount) AS known_amount,
-                       CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL)
-                            THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count
-                FROM temp.an_valid v
-                JOIN temp.an_periods p ON p.slot=1 AND p.start=v.start
-                LEFT JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org
-                AND (?3 IS NULL OR COALESCE(
-                    (SELECT g.selected FROM an_scope_groups g WHERE g.work=x.work),
-                    EXISTS(SELECT 1 FROM analysis_filter_items names
-                        LEFT JOIN an_scope_groups g ON g.work=x.work
-                        WHERE names.id=?3 AND names.item=COALESCE(g.name,x.work))))
-                GROUP BY label
-            )
-            SELECT b.label,b.days,COALESCE(m.absent,0),COALESCE(o.reports,0),
-                   COALESCE(t.total_count,0),CASE WHEN t.label IS NULL THEN 0 ELSE t.total_amount END,t.known_amount,t.paired_count
-            FROM buckets b
-            LEFT JOIN missing m ON m.label=b.label
-            LEFT JOIN observed o ON o.label=b.label
-            LEFT JOIN sums t ON t.label=b.label
-            WHERE (?1 IS NULL OR b.label>?1)
-            ORDER BY b.label LIMIT ?2"
-        );
-        let mut stmt=tx.prepare(&sql).map_err(err)?;
-        let mut rows=stmt.query(params![after,(page_size+1) as i64,&s.names]).map_err(err)?;
-        let mut points=Vec::new();
-        while let Some(row)=rows.next().map_err(err)? {
-            if points.len()>page_size {return Err("Daily rollup result exceeds page limit".into());}
-            let missing:i64=row.get(2).map_err(err)?;
-            let available_reports:i64=row.get(3).map_err(err)?;
-            let amount:Option<f64>=row.get(5).map_err(err)?;
-            let count:f64=row.get(4).map_err(err)?;
-            points.push(DailyRollupPoint {
-                start:row.get(0).map_err(err)?,
-                days:row.get(1).map_err(err)?,
-                missing,
-                available_reports,
-                complete:missing==0 && available_reports>0,
-                total:totals(count,amount,missing==0 && available_reports>0)?,
-                available_total:paired_observed_totals(count,amount,row.get(6).map_err(err)?,
-                    row.get(7).map_err(err)?,available_reports>0)?,
-            });
-        }
-        let next_cursor=if points.len()>page_size {
-            points.pop();
-            points.last().map(|p|p.start.clone())
-        } else {None};
-        Ok(DailyRollupPage{granularity:granularity.into(),points,next_cursor})
+        self.with_snapshot(expected, s, |tx| {
+            fill_range(tx, s, q, 1)?;
+            let sql = format!(
+                "WITH buckets AS (
+                    SELECT {bucket} AS label, COUNT(*) AS days
+                    FROM temp.an_periods WHERE slot=1 GROUP BY label
+                ), missing AS (
+                    SELECT {bucket} AS label, COUNT(*) AS absent
+                    FROM temp.an_missing WHERE slot=1 GROUP BY label
+                ), observed AS (
+                    SELECT {bucket_valid} AS label, COUNT(*) AS reports
+                    FROM temp.an_valid v JOIN temp.an_periods p ON p.slot=1 AND p.start=v.start
+                    GROUP BY label
+                ), sums AS (
+                    SELECT {bucket_valid} AS label,
+                           COALESCE(SUM(x.count),0) AS total_count,
+                           CASE WHEN COUNT(x.row_index)=0 THEN 0 WHEN COUNT(x.amount)=COUNT(x.row_index) THEN SUM(x.amount) END AS total_amount,
+                           SUM(x.amount) AS known_amount,
+                           CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL)
+                                THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count
+                    FROM temp.an_valid v
+                    JOIN temp.an_periods p ON p.slot=1 AND p.start=v.start
+                    LEFT JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org
+                    AND (?3 IS NULL OR COALESCE(
+                        (SELECT g.selected FROM an_scope_groups g WHERE g.work=x.work),
+                        EXISTS(SELECT 1 FROM analysis_filter_items names
+                            LEFT JOIN an_scope_groups g ON g.work=x.work
+                            WHERE names.id=?3 AND names.item=COALESCE(g.name,x.work))))
+                    GROUP BY label
+                )
+                SELECT b.label,b.days,COALESCE(m.absent,0),COALESCE(o.reports,0),
+                       COALESCE(t.total_count,0),CASE WHEN t.label IS NULL THEN 0 ELSE t.total_amount END,t.known_amount,t.paired_count
+                FROM buckets b
+                LEFT JOIN missing m ON m.label=b.label
+                LEFT JOIN observed o ON o.label=b.label
+                LEFT JOIN sums t ON t.label=b.label
+                WHERE (?1 IS NULL OR b.label>?1)
+                ORDER BY b.label LIMIT ?2"
+            );
+            let mut stmt=tx.prepare(&sql)?;
+            let mut rows=stmt.query(params![after,(page_size+1) as i64,&s.names])?;
+            let mut points=Vec::new();
+            while let Some(row)=rows.next()? {
+                if points.len()>page_size {return Err("Daily rollup result exceeds page limit".into());}
+                let missing:i64=row.get(2)?;
+                let available_reports:i64=row.get(3)?;
+                let amount:Option<f64>=row.get(5)?;
+                let count:f64=row.get(4)?;
+                points.push(DailyRollupPoint {
+                    start:row.get(0)?,
+                    days:row.get(1)?,
+                    missing,
+                    available_reports,
+                    complete:missing==0 && available_reports>0,
+                    total:totals(count,amount,missing==0 && available_reports>0)?,
+                    available_total:paired_observed_totals(count,amount,row.get(6)?,
+                        row.get(7)?,available_reports>0)?,
+                });
+            }
+            let next_cursor=if points.len()>page_size {
+                points.pop();
+                points.last().map(|p|p.start.clone())
+            } else {None};
+            Ok(DailyRollupPage{granularity:granularity.into(),points,next_cursor})
+        })
     }
 
     pub(super) fn analysis_work_timeline(
@@ -761,7 +760,7 @@ impl Storage {
         after: Option<&str>,
         page_size: usize,
     ) -> Result<DailyRollupPage, String> {
-        self.analysis().analysis_daily_rollup(expected, s, q, granularity, after, page_size)
+        self.analysis().analysis_daily_rollup(expected, s, q, granularity, after, page_size).map_err(Into::into)
     }
 
     /// One selected work/group from the SQL detail view. An absent work in

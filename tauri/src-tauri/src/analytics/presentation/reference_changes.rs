@@ -316,16 +316,11 @@ fn comparison_csv_context(
     let average_pair = if daily_data.is_some() {
         // Apply the existing single-work rule to partial means. The CSV
         // total spans organizations, so require the same priced sample there.
-        let same_priced_sample: bool = c.query_row(
-            "WITH priced AS (SELECT slot,org,name FROM ref_values WHERE known_amount IS NOT NULL)
-             SELECT count(DISTINCT name)=1 AND NOT EXISTS (
-                 SELECT 1 FROM priced a LEFT JOIN priced b ON a.slot<>b.slot AND a.org=b.org AND a.name=b.name
-                 WHERE b.slot IS NULL
-             ) FROM priced",
-            [], |row| row.get(0),
+        let same_sample = same_priced_sample(
+            c, "SELECT slot,org,name FROM temp.ref_values WHERE known_amount IS NOT NULL",
         ).map_err(err)?;
-        comparable_averages(&before, &after, same_priced_sample)
-            .filter(|_| same_priced_sample || members.iter().all(|(_, before, after)| *before && *after))
+        comparable_averages(&before, &after, same_sample)
+            .filter(|_| same_sample || members.iter().all(|(_, before, after)| *before && *after))
     } else {
         before.average.zip(after.average)
     };
@@ -374,32 +369,27 @@ impl Analytics<'_> {
         scope: &AnalysisScope,
         control: &AnalysisReadControl,
         mut send: impl FnMut(Vec<ReferenceChangeRow>) -> Result<(), String>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, AnalysisReadError> {
         const BATCH_SIZE: usize = 128;
-        if control.is_cancelled() {
-            return Err("Печать отменена.".into());
-        }
-        let mut conn = self.database.connect()?;
-        control.install(&conn);
-        let tx = conn.transaction().map_err(err)?;
-        workspace(&tx, q.revision, scope)?;
-        prepare_reference(&tx, q, scope)?;
-        let mut stmt = tx.prepare(&filtered_rows_sql(q)).map_err(err)?;
-        let mut rows = stmt.query(params![q.kind, analysis_presentation::normalized(&q.search)]).map_err(err)?;
-        let mut batch = Vec::with_capacity(BATCH_SIZE);
-        while let Some(row) = rows.next().map_err(err)? {
-            if control.is_cancelled() {
-                return Err("Печать отменена.".into());
+        control.check()?;
+        self.with_read_control(Some(control)).with_snapshot(q.revision, scope, |tx| {
+            prepare_reference(tx, q, scope)?;
+            let mut stmt = tx.prepare(&filtered_rows_sql(q))?;
+            let mut rows = stmt.query(params![q.kind, analysis_presentation::normalized(&q.search)])?;
+            let mut batch = Vec::with_capacity(BATCH_SIZE);
+            while let Some(row) = rows.next()? {
+                control.check()?;
+                batch.push(change_row(row)?);
+                if batch.len() == BATCH_SIZE {
+                    send(std::mem::replace(&mut batch, Vec::with_capacity(BATCH_SIZE)))?;
+                }
             }
-            batch.push(change_row(row).map_err(err)?);
-            if batch.len() == BATCH_SIZE {
-                send(std::mem::replace(&mut batch, Vec::with_capacity(BATCH_SIZE)))?;
+            control.check()?;
+            if !batch.is_empty() {
+                send(batch)?;
             }
-        }
-        if !batch.is_empty() {
-            send(batch)?;
-        }
-        comparable_organizations(&tx, scope)
+            Ok(comparable_organizations(tx, scope)?)
+        })
     }
 
     pub(crate) fn reference_changes_csv(
@@ -535,6 +525,17 @@ impl Storage {
         })
     }
 
+    pub fn analysis_daily_changes_print(
+        &self,
+        request: &DailyChangesRequest,
+        control: &AnalysisReadControl,
+        send: impl FnMut(Vec<ReferenceChangeRow>) -> Result<(), String>,
+    ) -> Result<Vec<String>, AnalysisReadError> {
+        self.with_daily_reference_changes(request, Some(control), |analysis, scope, query| {
+            analysis.reference_changes_print(query, scope, control, send)
+        })
+    }
+
     pub(crate) fn with_reference_analysis<T, E: From<String>>(
         &self,
         q: &ReferenceChangesRequest,
@@ -581,7 +582,11 @@ impl Storage {
         control: &AnalysisReadControl,
         send: impl FnMut(Vec<ReferenceChangeRow>) -> Result<(), String>,
     ) -> Result<Vec<String>, String> {
-        self.with_persistent_reference_scope(q, |scope| self.analysis().reference_changes_print(q, scope, control, send))
+        self.with_persistent_reference_scope(q, |scope| {
+            self.analysis().reference_changes_print(q, scope, control, send).map_err(|error| {
+                if error == AnalysisReadError::Cancelled { "Печать отменена.".into() } else { error.into() }
+            })
+        })
     }
 
     pub fn reference_changes_csv(

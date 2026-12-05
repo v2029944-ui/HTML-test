@@ -61,6 +61,9 @@ mod snapshot_cache;
 mod snapshot_cache_tests;
 #[path = "temporary_filters.rs"]
 mod temporary_filters;
+#[path = "daily_filter_context.rs"]
+mod daily_filter_context;
+pub use daily_filter_context::*;
 #[path = "daily_source.rs"]
 mod daily_source;
 pub use daily_source::{DailyDataScope, DailySummary, DailySummaryRequest, DailyTrendRequest, DailyTrendResult, DailyTrendTarget};
@@ -76,7 +79,7 @@ mod comparison;
 mod csv;
 
 pub use changes::{AverageChange, AverageFlags, ChangeCursor, ChangeMeasure, ChangePair, ChangePairCursor, ChangeQuery, ChangeValue, ChangesSummary};
-pub use comparison::{ComparisonDashboard, ComparisonQuery, ComparisonSummary, ComparisonValue, DivisionPeriodChange};
+pub use comparison::{ComparisonDashboard, ComparisonQuery, ComparisonSummary, ComparisonValue, DivisionPeriodChange, OrganizationComparisonRanges};
 pub use index::{AnalysisNameOption, AnalysisNameOptions};
 pub use ranges::{AnalysisIssue, IssueCursor, MissingPeriod, OrganizationSummary, RangeSummary, RangeValue, RankingSummary};
 pub use trends::{DailyRollupPage, DailyRollupPoint, OrganizationTrendPoint, OrganizationTrendSeries, OrganizationTrends, TimelinePoint, TimelineSummary, WorkTrendSummary};
@@ -250,6 +253,18 @@ fn comparable_averages(
 ) -> Option<(f64, f64)> {
     let partial = base.partial_average_quantity.is_some() || current.partial_average_quantity.is_some();
     base.average.zip(current.average).filter(|_| !partial || same_work)
+}
+
+fn same_priced_sample(c: &Connection, rows_sql: &str) -> rusqlite::Result<bool> {
+    // Each caller supplies trusted SQL for the priced (slot,org,name) rows.
+    c.query_row(
+        &format!("WITH priced AS ({rows_sql})
+         SELECT count(DISTINCT name)=1 AND count(name)=count(*) AND NOT EXISTS (
+             SELECT 1 FROM priced a LEFT JOIN priced b ON a.slot<>b.slot AND a.org=b.org AND a.name=b.name
+             WHERE b.slot IS NULL
+         ) FROM priced"),
+        [], |row| row.get(0),
+    )
 }
 
 fn observed_average_change(before: &RangeSummary, after: &RangeSummary, threshold: f64) -> Result<AverageChange, String> {

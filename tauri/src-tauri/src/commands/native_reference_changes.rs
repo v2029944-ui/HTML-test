@@ -45,10 +45,14 @@ pub async fn native_daily_changes(
 #[tauri::command]
 pub async fn reference_changes_print(
     app: AppHandle,
-    request: ReferenceChangesRequest,
+    request: Option<ReferenceChangesRequest>,
+    daily_request: Option<DailyChangesRequest>,
     batches: tauri::ipc::Channel<PrintEvent>,
     workspace_token: Option<String>,
 ) -> Result<Vec<String>, String> {
+    if request.is_some() == daily_request.is_some() {
+        return Err("Specify exactly one print request".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         // Renderer acknowledgements and cancellation bypass the workspace data mutex.
         let control = format!("reference-print-{}", batches.id());
@@ -71,18 +75,28 @@ pub async fn reference_changes_print(
                 crate::storage::shared_runtime::Access::Read,
                 |storage| {
                     let mut offset = 0;
-                    storage.with_reference_analysis(&request, |analysis, scope| {
-                        analysis.reference_changes_print(&request, scope, &cancellation, |rows| {
-                            let end = offset + rows.len();
-                            batches.send(PrintEvent::Rows { offset, rows }).map_err(|e| e.to_string())?;
-                            let reply = replies.recv_timeout(Duration::from_secs(30))
-                                .map_err(|_| "Прервано получение строк печати.".to_string())?;
-                            if reply != Some(end) || cancellation.is_cancelled() {
-                                return Err("Печать отменена.".into());
-                            }
-                            offset = end;
-                            Ok(())
+                    let send = |rows: Vec<ReferenceChangeRow>| {
+                        let end = offset + rows.len();
+                        batches.send(PrintEvent::Rows { offset, rows }).map_err(|e| e.to_string())?;
+                        let reply = replies.recv_timeout(Duration::from_secs(30))
+                            .map_err(|_| "Прервано получение строк печати.".to_string())?;
+                        if reply != Some(end) || cancellation.is_cancelled() {
+                            return Err("Печать отменена.".into());
+                        }
+                        offset = end;
+                        Ok(())
+                    };
+                    let result = if let Some(query) = &daily_request {
+                        storage.analysis_daily_changes_print(query, &cancellation, send)
+                    } else if let Some(query) = &request {
+                        storage.with_reference_analysis(query, |analysis, scope| {
+                            analysis.reference_changes_print(query, scope, &cancellation, send)
                         })
+                    } else {
+                        return Err("Specify exactly one print request".into());
+                    };
+                    result.map_err(|error| {
+                        if error == AnalysisReadError::Cancelled { "Печать отменена.".into() } else { error.into() }
                     })
                 },
             )?;

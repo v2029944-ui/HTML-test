@@ -1,5 +1,22 @@
 // Generated from Rust by npm run generate:ipc.
 
+export interface SharedWorkspaceStatusArgs {
+
+}
+
+export interface NativeDailyFilterContextArgs {
+  request: DailyFilterContextRequest;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface NativeDailySourceRollupArgs {
+  request: DailySourceRollupRequest;
+  selectedNames?: string[] | { excludeGroups: string[] } | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
 export interface NativeDailyAnalysisCompareArgs {
   request: DailySummaryRequest;
   selectedNames?: string[] | { excludeGroups: string[] } | null;
@@ -226,6 +243,32 @@ export interface NativeLegacyImportApplyArgs {
   progress?: TauriIpcChannel<ImportProgress> | null;
 }
 
+export interface UnifiedChangesPageArgs {
+  request: AdvancedRequest;
+  dailyData?: DailyDataScope | null;
+  options: UnifiedChangeOptions;
+  after?: string | null;
+  pageIndex?: number | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface UnifiedChangesCsvArgs {
+  request: AdvancedRequest;
+  dailyData?: DailyDataScope | null;
+  options: UnifiedChangeOptions;
+  destination: string;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface ReferenceChangesPrintArgs {
+  request?: ReferenceChangesRequest | null;
+  dailyRequest?: DailyChangesRequest | null;
+  batches: TauriIpcChannel<PrintEvent>;
+  workspaceToken?: string | null;
+}
+
 export interface NativeDailyChangesArgs {
   request: DailyChangesRequest;
   workspaceToken?: string | null;
@@ -277,6 +320,97 @@ export interface DailyTrendRequest {
   range: RangeQuery;
   grouping: string;
   target: DailyTrendTarget;
+}
+
+export interface DailyFilterScope {
+  revision: number;
+  data: DailyDataScope;
+  organizations: Array<string>;
+  range: RangeQuery;
+}
+
+export interface DailyFilterContextRequest {
+  scope: DailyFilterScope;
+  search: string;
+  page_index: number;
+  limit: number;
+  selected_keys: Array<string>;
+}
+
+export interface DailyFilterDay {
+  day: string;
+  covered_organizations: number;
+  missing_organizations: number;
+}
+
+export interface DailyFilterOrganization {
+  name: string;
+  covered_days: number;
+}
+
+export interface DailyFilterName {
+  key: string;
+  name: string;
+  kind: string;
+  available: boolean;
+}
+
+export interface DailyFilterContext {
+  revision: number;
+  data: DailyDataScope;
+  sources: Array<PartsSource>;
+  first_day: string | null;
+  last_day: string | null;
+  days: Array<DailyFilterDay>;
+  organizations: Array<DailyFilterOrganization>;
+  candidates: Array<DailyFilterName>;
+  candidate_count: number;
+  selected: Array<DailyFilterName>;
+}
+
+export interface DailySourceRollupRequest {
+  scope: DailyFilterScope;
+  grouping: string;
+  after?: string | null;
+  limit: number;
+}
+
+export interface DailyRollupPage {
+  granularity: string;
+  points: Array<DailyRollupPoint>;
+  next_cursor: string | null;
+}
+
+export interface DailyRollupPoint {
+  start: string;
+  days: number;
+  missing: number;
+  available_reports: number;
+  complete: boolean;
+  total: AnalysisTotals;
+  available_total: AnalysisTotals;
+}
+
+export interface WorkspaceStatus {
+  personal_database_path: string;
+  mode: string;
+  folder: string | null;
+  generation: number | null;
+  available: boolean;
+  error: string | null;
+  pending: boolean;
+  report_parts: boolean;
+  daily_source_filters: boolean;
+  workspace_token: string;
+  retention_enabled: boolean;
+  retention_limit: number | null;
+  retention_warning: string | null;
+  startup?: SharedStartupTimings;
+}
+
+export interface SharedStartupTimings {
+  verification_ms: number;
+  checkout_ms: number;
 }
 
 export interface TimelinePoint {
@@ -331,11 +465,116 @@ export interface WorkTrendSummary {
 export interface ComparisonDashboard {
   summary: ComparisonSummary;
   divisions: Array<DivisionPeriodChange>;
+  organization_ranges?: OrganizationComparisonRanges;
   top_amount: Array<ComparisonValue>;
   top_count: Array<ComparisonValue>;
   amount_leaders: WorkLeaders;
   count_leaders: WorkLeaders;
   top_average: Array<ComparisonValue>;
+}
+
+export interface OrganizationComparisonRanges {
+  before: Array<OrganizationSummary>;
+  after: Array<OrganizationSummary>;
+}
+
+export interface OrganizationSummary {
+  org: string;
+  average_source_work?: string;
+  complete: boolean;
+  missing: number;
+  amount_missing_rows: boolean;
+  total: AnalysisTotals;
+  available_total: AnalysisTotals;
+}
+
+export interface AdvancedRequest {
+  revision: number;
+  source: string;
+  displayType: string;
+  organizations: Array<string>;
+  selectedNames: string[] | { excludeGroups: string[] };
+  query: ChangeQuery;
+}
+
+export interface UnifiedChangeOptions {
+  metrics: Array<string>;
+  mode: string;
+  search: string;
+  direction: string;
+  sort: string;
+}
+
+export interface UnifiedChangeSummary {
+  rows: number;
+  grown: number;
+  fallen: number;
+  new: number;
+  gone: number;
+  top_count: ChangeValue | null;
+  top_amount: ChangeValue | null;
+  top_average: ChangeValue | null;
+  rows_with_missing_amount: number;
+  totals: ChangesSummary;
+}
+
+export interface UnifiedChangesPage {
+  rows: Array<ChangeValue>;
+  next: string | null;
+  total_rows: number;
+  summary: UnifiedChangeSummary;
+  missing_examples: Array<ChangePair>;
+  first_base: string | null;
+  last_current: string | null;
+}
+
+export interface ChangeQuery {
+  method: string;
+  from: string;
+  to: string;
+  percent: number;
+  min_count: number;
+  min_amount: number;
+}
+
+export interface ChangeValue {
+  key: string;
+  name: string;
+  kind: string;
+  org: string;
+  baseStart: string;
+  currentStart: string;
+  status: string;
+  count: ChangeMeasure;
+  amount: ChangeMeasure | null;
+  average: AverageChange;
+  observedAmountBefore?: number;
+  observedAmountAfter?: number;
+}
+
+export interface ChangesSummary {
+  count: ChangeMeasure | null;
+  amount: ChangeMeasure | null;
+  average: AverageChange;
+  rows: number;
+  new: number;
+  gone: number;
+  existing: number;
+  missing_pairs: number;
+  partial_pairs: number;
+  import_warning_pairs: number;
+  invalid_reports: number;
+  duplicate_issues: number;
+  overlap_issues: number;
+}
+
+export interface ChangePair {
+  current_start: string;
+  base_start: string;
+  org: string;
+  missing_base: boolean;
+  missing_current: boolean;
+  import_warning: boolean;
 }
 
 export interface ComparisonSummary {
@@ -738,6 +977,11 @@ export interface ReferenceChangeCounts {
   gone: number;
 }
 
+export type PrintEvent =
+  | { kind: 'ready'; control: string }
+  | { kind: 'rows'; offset: number; rows: Array<ReferenceChangeRow> }
+  | { kind: 'done' };
+
 export type DailyTrendTarget =
   | { kind: 'total' }
   | { kind: 'organizations' }
@@ -762,6 +1006,9 @@ export type GroupTreeAction =
   | { kind: 'delete'; group: string; delete_descendants: boolean; confirmed: boolean; backup?: string | null };
 
 export interface IpcCommands {
+  shared_workspace_status: { args: SharedWorkspaceStatusArgs; result: WorkspaceStatus };
+  native_daily_filter_context: { args: NativeDailyFilterContextArgs; result: DailyFilterContext };
+  native_daily_source_rollup: { args: NativeDailySourceRollupArgs; result: DailyRollupPage };
   native_daily_analysis_compare: { args: NativeDailyAnalysisCompareArgs; result: ComparisonDashboard };
   native_daily_analysis_compare_window: { args: NativeDailyAnalysisCompareWindowArgs; result: { rows: ComparisonValue[]; total_rows: number } };
   native_daily_analysis_trends: { args: NativeDailyAnalysisTrendsArgs; result: DailyTrendResult };
@@ -795,6 +1042,9 @@ export interface IpcCommands {
   native_wide_import_apply: { args: NativeWideImportApplyArgs; result: ImportReceipt };
   native_legacy_import_preview: { args: NativeLegacyImportPreviewArgs; result: NativeWideReview };
   native_legacy_import_apply: { args: NativeLegacyImportApplyArgs; result: ImportReceipt };
+  unified_changes_page: { args: UnifiedChangesPageArgs; result: UnifiedChangesPage };
+  unified_changes_csv: { args: UnifiedChangesCsvArgs; result: null };
+  reference_changes_print: { args: ReferenceChangesPrintArgs; result: Array<string> };
   native_daily_changes: { args: NativeDailyChangesArgs; result: ReferenceChangesPage };
   native_daily_changes_csv: { args: NativeDailyChangesCsvArgs; result: null };
   reference_changes_csv: { args: ReferenceChangesCsvArgs; result: null };

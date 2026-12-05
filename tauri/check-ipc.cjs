@@ -9,6 +9,7 @@ const unifiedCommands = 'commands/unified_commands.rs';
 const unifiedResponses = 'analytics/presentation/unified_analytics.rs';
 const importCommands = 'commands/native_import.rs';
 const analysisCommands = 'commands/native_analysis_queries.rs';
+const advancedCommands = 'commands/native_advanced_analysis.rs';
 const importApply = 'import/import_apply.rs';
 const preparedImport = '../../import-core/src/prepared.rs';
 const wideImport = '../../import-core/src/wide.rs';
@@ -17,6 +18,9 @@ const referenceCommands = 'commands/native_reference_changes.rs';
 const groupCommands = 'commands/unified_management.rs';
 const referenceChanges = 'analytics/presentation/reference_changes.rs';
 const dailySource = 'analytics/daily_source.rs';
+const dailyContext = 'analytics/daily_filter_context.rs';
+const sharedRuntime = 'shared/shared_runtime.rs';
+const sharedCommands = 'commands/native_shared_runtime.rs';
 const analytics = 'analytics/analytics.rs';
 const ranges = 'analytics/ranges.rs';
 const comparison = 'analytics/comparison.rs';
@@ -30,6 +34,17 @@ const structures = [
   ['DailySummaryRequest', dailySource, 'Deserialize'],
   ['DailySummary', dailySource],
   ['DailyTrendRequest', dailySource, 'Deserialize'],
+  ['DailyFilterScope', dailyContext, 'Deserialize'],
+  ['DailyFilterContextRequest', dailyContext, 'Deserialize'],
+  ['DailyFilterDay', dailyContext],
+  ['DailyFilterOrganization', dailyContext],
+  ['DailyFilterName', dailyContext],
+  ['DailyFilterContext', dailyContext],
+  ['DailySourceRollupRequest', dailyContext, 'Deserialize'],
+  ['DailyRollupPage', trends],
+  ['DailyRollupPoint', trends],
+  ['WorkspaceStatus', sharedRuntime],
+  ['SharedStartupTimings', sharedRuntime],
   ['TimelinePoint', trends],
   ['TimelineSummary', trends],
   ['OrganizationTrendPoint', trends],
@@ -37,6 +52,16 @@ const structures = [
   ['OrganizationTrends', trends],
   ['WorkTrendSummary', trends],
   ['ComparisonDashboard', comparison],
+  ['OrganizationComparisonRanges', comparison],
+  ['OrganizationSummary', ranges],
+  ['AdvancedRequest', advancedCommands, 'Deserialize'],
+  ['UnifiedChangeOptions', unifiedResponses, 'Serialize, Deserialize'],
+  ['UnifiedChangeSummary', unifiedResponses],
+  ['UnifiedChangesPage', unifiedResponses],
+  ['ChangeQuery', changes, 'Serialize, Deserialize'],
+  ['ChangeValue', changes],
+  ['ChangesSummary', changes],
+  ['ChangePair', changes],
   ['ComparisonSummary', comparison],
   ['ComparisonValue', comparison],
   ['DivisionPeriodChange', comparison],
@@ -86,6 +111,7 @@ const structures = [
   ['ReferenceChangeCounts', referenceChanges]
 ];
 const taggedUnions = [
+  ['PrintEvent', referenceCommands, 'tag="kind",rename_all="camelCase"', 'Serialize'],
   ['DailyTrendTarget', dailySource, 'tag="kind",rename_all="snake_case",deny_unknown_fields'],
   ['DailyTrendResult', dailySource, 'tag="kind",rename_all="snake_case"', 'Serialize'],
   ['PartsWorkbook', partsImport, 'tag="kind",rename_all="snake_case",deny_unknown_fields'],
@@ -93,6 +119,9 @@ const taggedUnions = [
   ['GroupTreeAction', groupCommands, 'tag="kind",rename_all="snake_case"']
 ];
 const commands = [
+  ['shared_workspace_status', sharedCommands, 'SharedWorkspaceStatusArgs', 'WorkspaceStatus'],
+  ['native_daily_filter_context', analysisCommands, 'NativeDailyFilterContextArgs', 'storage::DailyFilterContext', 'AnalysisReadError'],
+  ['native_daily_source_rollup', analysisCommands, 'NativeDailySourceRollupArgs', 'storage::DailyRollupPage', 'AnalysisReadError'],
   ['native_daily_analysis_compare', analysisCommands, 'NativeDailyAnalysisCompareArgs', 'storage::ComparisonDashboard', 'AnalysisReadError'],
   ['native_daily_analysis_compare_window', analysisCommands, 'NativeDailyAnalysisCompareWindowArgs', 'storage::SqlPage<storage::ComparisonValue>', 'AnalysisReadError'],
   ['native_daily_analysis_trends', analysisCommands, 'NativeDailyAnalysisTrendsArgs', 'storage::DailyTrendResult', 'AnalysisReadError'],
@@ -126,6 +155,9 @@ const commands = [
   ['native_wide_import_apply', importCommands, 'NativeWideImportApplyArgs', 'ImportReceipt'],
   ['native_legacy_import_preview', importCommands, 'NativeLegacyImportPreviewArgs', 'NativeWideReview'],
   ['native_legacy_import_apply', importCommands, 'NativeLegacyImportApplyArgs', 'ImportReceipt'],
+  ['unified_changes_page', unifiedCommands, 'UnifiedChangesPageArgs', 'UnifiedChangesPage', 'AnalysisReadError'],
+  ['unified_changes_csv', unifiedCommands, 'UnifiedChangesCsvArgs', '()'],
+  ['reference_changes_print', referenceCommands, 'ReferenceChangesPrintArgs', 'Vec<String>'],
   ['native_daily_changes', referenceCommands, 'NativeDailyChangesArgs', 'ReferenceChangesPage', 'AnalysisReadError'],
   ['native_daily_changes_csv', referenceCommands, 'NativeDailyChangesCsvArgs', '()', 'AnalysisReadError'],
   ['reference_changes_csv', referenceCommands, 'ReferenceChangesCsvArgs', '()'],
@@ -154,6 +186,10 @@ const qualifiedTypes = {
   'storage::RestorePreview': 'RestorePreview',
   'storage::ScheduledRestore': 'ScheduledRestore',
   'storage::DailySummary': 'DailySummary',
+  'storage::DailyFilterContextRequest': 'DailyFilterContextRequest',
+  'storage::DailyFilterContext': 'DailyFilterContext',
+  'storage::DailySourceRollupRequest': 'DailySourceRollupRequest',
+  'storage::DailyRollupPage': 'DailyRollupPage',
   'storage::DailyTrendRequest': 'DailyTrendRequest',
   'storage::DailyTrendResult': 'DailyTrendResult',
   'storage::ComparisonDashboard': 'ComparisonDashboard',
@@ -161,6 +197,7 @@ const qualifiedTypes = {
   'storage::DailySummaryRequest': 'DailySummaryRequest',
   'native_name_selection::Selection': 'string[] | { excludeGroups: string[] }',
   JavaScriptChannelId: 'TauriIpcChannel<ImportProgress>',
+  'tauri::ipc::Channel<PrintEvent>': 'TauriIpcChannel<PrintEvent>',
   'serde_json::Value': 'unknown'
 };
 const readRust = file => fs.readFileSync(path.join(rust, file), 'utf8').replace(/\r\n/g, '\n');
@@ -265,7 +302,7 @@ function taggedUnionDeclaration(name, file, serde, direction = 'Deserialize') {
     throw new Error(`Unsupported serde declaration for ${name}`);
   }
   const variants = definition[2].trim().split('\n').map(line => {
-    const variant = /^(\w+) \{(?: (.+) )?\},$/.exec(line.trim());
+    const variant = /^(\w+)(?: \{(?: (.+) )?\})?,$/.exec(line.trim());
     if (!variant) throw new Error(`Unsupported ${name} variant: ${line}`);
     const tag = variant[1][0].toLowerCase() + variant[1].slice(1).replace(/[A-Z]/g, letter => '_' + letter.toLowerCase());
     const fields = (variant[2]?.split(', ') ?? []).map(field => {
@@ -293,7 +330,7 @@ function commandDeclaration(command, file, args, result, error = 'String') {
     const field = /^(\w+): (.+?)(?:,)?$/.exec(line);
     if (!field) throw new Error(`Unsupported ${command} argument: ${line}`);
     if (/^(?:tauri::)?(?:AppHandle|Webview|WebviewWindow)$/.test(field[2])) continue;
-    if (error === 'AnalysisReadError' && field[2] === 'Option<JavaScriptChannelId>') {
+    if (field[1] === 'control' && field[2] === 'Option<JavaScriptChannelId>') {
       fields.push('  control?: TauriIpcChannel<string> | null;');
     } else {
       fields.push(property(camelCase(field[1]), field[2], {optional: field[2].startsWith('Option<')}));
