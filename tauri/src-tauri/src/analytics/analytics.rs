@@ -63,7 +63,7 @@ mod snapshot_cache_tests;
 mod temporary_filters;
 #[path = "daily_source.rs"]
 mod daily_source;
-pub use daily_source::{DailyDataScope, DailySummary, DailySummaryRequest};
+pub use daily_source::{DailyDataScope, DailySummary, DailySummaryRequest, DailyTrendRequest, DailyTrendResult, DailyTrendTarget};
 #[path = "ranges.rs"]
 mod ranges;
 #[path = "trends.rs"]

@@ -300,7 +300,7 @@ pub async fn unified_comparison_window(
                             organization,
                             page_index,
                             limit,
-                        )
+                        ).map_err(Into::into)
                     },
                 )
             },

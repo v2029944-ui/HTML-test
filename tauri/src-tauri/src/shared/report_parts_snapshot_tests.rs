@@ -1156,9 +1156,7 @@ fn active_parts_retains_manual_week_and_month_without_allowing_legacy_day_overwr
     }).unwrap();
 }
 
-#[test]
-fn daily_source_summary_uses_one_revision_and_keeps_part_coverage_separate() {
-    use crate::storage::{AnalysisReadControl, AnalysisReadError, DailySummaryRequest};
+fn daily_analysis_fixture() -> (tempfile::TempDir, PathBuf, Runtime, WorkspaceStatus) {
 
     let root = tempfile::tempdir().unwrap();
     let folder = directory_at(root.path(), "share");
@@ -1166,12 +1164,13 @@ fn daily_source_summary_uses_one_revision_and_keeps_part_coverage_separate() {
         let initial = Checkout::open(&folder, &directory_at(root.path(), "seed")).unwrap();
         initial.storage.save(json!({
             "settings":{"orgNames":["Север","Юг","Запад","Восток"],"catalog":[],
-                        "groups":[{"id":"g","name":"Группа","works":["Работа"]}]},
+                        "groups":[{"id":"g","name":"Группа","works":["Работа","Объём"]}]},
             "reports":[
                 {"id":"legacy-day","type":"day","start":"2023-12-31","end":"2023-12-31",
                  "rows":[{"organization":"Север","work":"Работа","count":1,"amount":50}]},
                 {"id":"legacy-week","type":"week","start":"2024-01-01","end":"2024-01-07",
-                 "rows":[{"organization":"Север","work":"Работа","count":1,"amount":9000}]},
+                 "rows":[{"organization":"Север","work":"Работа","count":1,"amount":9000},
+                         {"organization":"Север","work":"Только недельная","count":0,"amount":0}]},
                 {"id":"week-without-days","type":"week","start":"2024-01-08","end":"2024-01-14",
                  "rows":[{"organization":"Север","work":"Работа","count":1,"amount":9000}]}
             ]
@@ -1204,6 +1203,16 @@ fn daily_source_summary_uses_one_revision_and_keeps_part_coverage_separate() {
                 PartRow { organization:"Юг", work:"Работа", count:1., amount:Some(0.) },
             ],
         }, false)?;
+        let revision = read_model::revision(conn)?;
+        apply_day_part(conn, revision, &DayPart {
+            day: "2024-01-23", source_id: &id, file_sha256: [4; 32],
+            organizations: &["Север"],
+            rows: &[
+                PartRow { organization:"Север", work:"Объём", count:10., amount:Some(80.) },
+                PartRow { organization:"Север", work:"Распил", count:1., amount:None },
+                PartRow { organization:"Север", work:"Работа", count:3., amount:None },
+            ],
+        }, false)?;
         Ok(())
     }).unwrap().publish().unwrap();
     let runtime = Runtime::new(root.path().join("reader")).unwrap();
@@ -1219,6 +1228,15 @@ fn daily_source_summary_uses_one_revision_and_keeps_part_coverage_separate() {
         store.analysis_index_settings(revision)
     }).unwrap();
 
+    (root, folder, runtime, workspace)
+}
+
+#[test]
+fn daily_source_summary_uses_one_revision_and_keeps_part_coverage_separate() {
+    use crate::storage::{AnalysisReadControl, AnalysisReadError, DailySummaryRequest};
+
+    let (_root, folder, runtime, workspace) = daily_analysis_fixture();
+    let token = Some(workspace.workspace_token.as_str());
     runtime.execute_cached_read(token, None, |store| {
         let before = read_head(&folder)?.unwrap();
         let revision = store.revision()?;
@@ -1327,6 +1345,152 @@ fn daily_source_summary_uses_one_revision_and_keeps_part_coverage_separate() {
         control.cancel();
         assert_eq!(store.analysis_daily_summary(&request, &[], &[], Some(&control)).unwrap_err(), AnalysisReadError::Cancelled);
         assert_eq!(read_head(&folder)?, Some(before));
+        assert_eq!(store.revision()?, revision);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn daily_source_comparison_and_trends_share_scope_and_legacy_reads_still_use_week_reports() {
+    use crate::storage::{
+        AnalysisReadControl, AnalysisReadError, DailySummaryRequest, DailyTrendRequest,
+        DailyTrendResult, DailyTrendTarget, RangeQuery,
+    };
+
+    let (_root, folder, runtime, workspace) = daily_analysis_fixture();
+    let token = Some(workspace.workspace_token.as_str());
+    let date_range = |from: &str, to: &str| RangeQuery { from: from.into(), to: to.into() };
+    runtime.execute_cached_read(token, None, |store| {
+        let head = read_head(&folder)?.unwrap();
+        let revision = store.revision()?;
+        let conn = store.connect()?;
+        let source = |slot| conn.query_row(
+            "SELECT id FROM report_data_sources WHERE slot=?1", [slot],
+            |row| row.get::<_, String>(0),
+        ).unwrap();
+        let (first, second) = (source(1), source(2));
+        let group = ["Группа".into()];
+        let selection = (group.as_slice(), [].as_slice());
+        let mut compare: DailySummaryRequest = serde_json::from_value(json!({
+            "revision": revision, "data":{"source_id":null},"organizations":["Север"],
+            "base":{"from":DAY,"to":DAY},"current":{"from":"2024-01-22","to":"2024-01-22"}
+        })).unwrap();
+
+        for (id, amount, after_amount) in [
+            (None, 190., Some(20.)),
+            (Some(first.clone()), 130., Some(20.)),
+            (Some(second.clone()), 60., None),
+            (None, 190., Some(20.)),
+        ] {
+            compare.data.source_id = id;
+            let dashboard = store.analysis_daily_comparison(&compare, selection, false, None)?;
+            assert_eq!(dashboard.summary.before.available_total.amount, Some(amount));
+            assert_eq!(dashboard.summary.after.available_total.amount, after_amount);
+            assert_eq!(dashboard.summary.after.available_reports, i64::from(after_amount.is_some()));
+            let page = store.analysis_daily_comparison_window(&compare, selection, None, 0, 50, None)?;
+            assert_eq!(page.total_rows, 1);
+            let row = &page.rows[0];
+            assert_eq!(row.key, "group:g");
+            assert_eq!(row.observed_before.as_ref().unwrap().amount, Some(amount));
+            assert_eq!(row.observed_after.as_ref().unwrap().amount, after_amount);
+            assert_eq!(row.observed_after.as_ref().unwrap().average, after_amount.map(|sum| sum / 2.));
+
+            // The selection and revision are preserved for each chunk. Buckets
+            // contain only daily rows even when a saved 9,000 week overlaps.
+            for grouping in ["week", "month"] {
+                let mut request = DailyTrendRequest {
+                    revision, data: compare.data.clone(), organizations: compare.organizations.clone(),
+                    range: date_range("2024-01-01", "2024-01-14"), grouping: grouping.into(),
+                    target: DailyTrendTarget::Total {},
+                };
+                let DailyTrendResult::Total { timeline } = store.analysis_daily_trends(&request, selection, None)? else {
+                    panic!("expected the total timeline");
+                };
+                assert_eq!(timeline.granularity, grouping);
+                assert_eq!(timeline.points[0].available_total.amount, Some(amount));
+                assert_eq!(timeline.points[0].periods, if grouping == "week" { 7 } else { 14 });
+                if grouping == "week" {
+                    assert_eq!(timeline.points.len(), 2);
+                    assert_eq!(timeline.points[1].available_total.amount, None);
+                    assert_eq!(timeline.buckets_with_reports, ["2024-01-01"]);
+                }
+                request.target = DailyTrendTarget::Works { keys: vec!["group:g".into()], organization: None };
+                let DailyTrendResult::Works { timelines } = store.analysis_daily_trends(&request, selection, None)? else {
+                    panic!("expected the group timeline");
+                };
+                assert_eq!(timelines[0].key, "group:g");
+                assert_eq!(timelines[0].points[0].available_total.amount, Some(amount));
+
+                request.target = DailyTrendTarget::Organizations {};
+                let DailyTrendResult::Organizations { timelines } = store.analysis_daily_trends(&request, selection, None)? else {
+                    panic!("expected organization timelines");
+                };
+                assert_eq!(timelines.series[0].points[0].available_total.amount, Some(amount));
+                assert_eq!(timelines.buckets_with_reports, timeline.buckets_with_reports);
+            }
+        }
+
+        compare.data.source_id = Some(first);
+        compare.current = date_range("2024-01-23", "2024-01-23");
+        let mixed = store.analysis_daily_comparison_window(&compare, selection, None, 0, 50, None)?;
+        let average = &mixed.rows[0].average;
+        assert_eq!((average.base, average.current), (Some(65.), Some(8.)));
+        assert_eq!(average.delta, None); // The priced portions refer to different works.
+
+        let mut trends = DailyTrendRequest {
+            revision, data: compare.data.clone(), organizations: vec!["Север".into(), "Юг".into()],
+            range: date_range("2024-01-22", "2024-01-22"), grouping: "day".into(),
+            target: DailyTrendTarget::Organizations {},
+        };
+        let DailyTrendResult::Organizations { timelines } = store.analysis_daily_trends(&trends, selection, None)? else {
+            panic!("expected organization timelines");
+        };
+        assert_eq!(timelines.series[0].points[0].total.amount, None);
+        assert_eq!(timelines.series[0].points[0].available_total.average, Some(10.));
+        assert_eq!(timelines.series[1].points[0].total.amount, Some(0.));
+        trends.data.source_id = Some(second);
+        let DailyTrendResult::Organizations { timelines } = store.analysis_daily_trends(&trends, selection, None)? else {
+            panic!("expected organization timelines");
+        };
+        assert!(timelines.series.iter().all(|org| org.points[0].missing == 1
+            && org.points[0].available_total.amount.is_none()));
+        assert!(timelines.buckets_with_reports.is_empty());
+
+        // A known ungrouped work remains selectable after switching to B.
+        // The day with no B report stays missing and the covered day is zero.
+        trends.organizations = vec!["Север".into()];
+        trends.range = date_range(DAY, "2024-01-22");
+        trends.target = DailyTrendTarget::Works { keys: vec!["work:Распил".into()], organization: None };
+        let DailyTrendResult::Works { timelines } = store.analysis_daily_trends(&trends, (&[], &[]), None)? else {
+            panic!("expected the known daily work");
+        };
+        assert_eq!(timelines[0].points.first().unwrap().total.amount, Some(0.));
+        assert_eq!(timelines[0].points.last().unwrap().available_total.amount, None);
+        trends.target = DailyTrendTarget::Works { keys: vec!["work:Только недельная".into()], organization: None };
+        assert!(store.analysis_daily_trends(&trends, (&[], &[]), None).unwrap_err().to_string()
+            .contains("work/group not found"));
+
+        let control = AnalysisReadControl::default();
+        control.cancel();
+        assert_eq!(store.analysis_daily_trends(&trends, selection, Some(&control)).unwrap_err(), AnalysisReadError::Cancelled);
+        assert_eq!(store.analysis_daily_comparison(&compare, selection, false, Some(&control)).unwrap_err(), AnalysisReadError::Cancelled);
+        trends.revision -= 1;
+        for target in [
+            DailyTrendTarget::Total {}, DailyTrendTarget::Organizations {},
+            DailyTrendTarget::Works { keys: vec!["group:g".into()], organization: None },
+        ] {
+            trends.target = target;
+            assert_eq!(store.analysis_daily_trends(&trends, selection, None).unwrap_err(), AnalysisReadError::StaleRevision);
+        }
+        compare.revision -= 1;
+        assert_eq!(store.analysis_daily_comparison(&compare, selection, false, None).unwrap_err(), AnalysisReadError::StaleRevision);
+        assert_eq!(store.analysis_daily_comparison_window(&compare, selection, None, 0, 50, None).unwrap_err(), AnalysisReadError::StaleRevision);
+
+        let legacy_week = date_range("2024-01-01", "2024-01-01");
+        let legacy = store.with_temporary_analysis_scope(revision, "week", &compare.organizations, &[],
+            |analysis, scope| analysis.analysis_timeline_grouped(revision, scope, &legacy_week, None))?;
+        assert_eq!(legacy.points[0].available_total.amount, Some(9000.));
+        assert_eq!(read_head(&folder)?, Some(head));
         assert_eq!(store.revision()?, revision);
         Ok(())
     }).unwrap();

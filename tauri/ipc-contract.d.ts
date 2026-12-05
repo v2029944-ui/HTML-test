@@ -1,5 +1,30 @@
 // Generated from Rust by npm run generate:ipc.
 
+export interface NativeDailyAnalysisCompareArgs {
+  request: DailySummaryRequest;
+  selectedNames?: string[] | { excludeGroups: string[] } | null;
+  includeWorkLeaders?: boolean | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface NativeDailyAnalysisCompareWindowArgs {
+  request: DailySummaryRequest;
+  selectedNames?: string[] | { excludeGroups: string[] } | null;
+  organization?: string | null;
+  pageIndex: number;
+  limit: number;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface NativeDailyAnalysisTrendsArgs {
+  request: DailyTrendRequest;
+  selectedNames?: string[] | { excludeGroups: string[] } | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
 export interface NativeDailyAnalysisSummaryArgs {
   request: DailySummaryRequest;
   selectedNames?: string[] | { excludeGroups: string[] } | null;
@@ -230,6 +255,141 @@ export interface DailySummary {
   data: DailyDataScope;
   base: RangeSummary;
   current: RangeSummary;
+}
+
+export interface DailyTrendRequest {
+  revision: number;
+  data: DailyDataScope;
+  organizations: Array<string>;
+  range: RangeQuery;
+  grouping: string;
+  target: DailyTrendTarget;
+}
+
+export interface TimelinePoint {
+  first_start: string;
+  last_start: string;
+  has_activity: boolean;
+  start: string;
+  periods: number;
+  missing: number;
+  total: AnalysisTotals;
+  available_total: AnalysisTotals;
+}
+
+export interface TimelineSummary {
+  granularity: string;
+  points: Array<TimelinePoint>;
+  zero_buckets_with_nonzero_works: Array<string>;
+  buckets_with_reports: Array<string>;
+}
+
+export interface OrganizationTrendPoint {
+  first_start: string;
+  last_start: string;
+  has_activity: boolean;
+  start: string;
+  periods: number;
+  missing: number;
+  total: AnalysisTotals;
+  available_total: AnalysisTotals;
+}
+
+export interface OrganizationTrendSeries {
+  organization: string;
+  points: Array<OrganizationTrendPoint>;
+}
+
+export interface OrganizationTrends {
+  granularity: string;
+  selected_organizations: number;
+  series: Array<OrganizationTrendSeries>;
+  buckets_with_reports: Array<string>;
+}
+
+export interface WorkTrendSummary {
+  key: string;
+  name: string;
+  kind: string;
+  granularity: string;
+  points: Array<TimelinePoint>;
+}
+
+export interface ComparisonDashboard {
+  summary: ComparisonSummary;
+  divisions: Array<DivisionPeriodChange>;
+  top_amount: Array<ComparisonValue>;
+  top_count: Array<ComparisonValue>;
+  amount_leaders: WorkLeaders;
+  count_leaders: WorkLeaders;
+  top_average: Array<ComparisonValue>;
+}
+
+export interface ComparisonSummary {
+  before: RangeSummary;
+  after: RangeSummary;
+  values: number;
+  count: ChangeMeasure | null;
+  amount: ChangeMeasure | null;
+  average: AverageChange;
+}
+
+export interface ComparisonValue {
+  key: string;
+  name: string;
+  kind: string;
+  status: string | null;
+  count: ChangeMeasure | null;
+  amount: ChangeMeasure | null;
+  average: AverageChange;
+  available?: AnalysisTotals;
+  observed_before?: AnalysisTotals;
+  observed_after?: AnalysisTotals;
+}
+
+export interface DivisionPeriodChange {
+  organization: string;
+  before: AnalysisTotals;
+  after: AnalysisTotals;
+  count: ChangeMeasure | null;
+  amount: ChangeMeasure | null;
+}
+
+export interface WorkLeaders {
+  up: Array<WorkLeader>;
+  down: Array<WorkLeader>;
+}
+
+export interface WorkLeader {
+  name: string;
+  delta: number;
+  percent: number | null;
+  is_new: boolean;
+}
+
+export interface ChangeMeasure {
+  base: number;
+  current: number;
+  delta: number;
+  percent: number | null;
+  negative: boolean;
+  smallBase: boolean;
+  notable: boolean;
+  significant: boolean;
+}
+
+export interface AverageChange extends Partial<AverageFlags> {
+  base: number | null;
+  current: number | null;
+  delta: number | null;
+  percent: number | null;
+}
+
+export interface AverageFlags {
+  negative: boolean;
+  smallBase: boolean;
+  notable: boolean;
+  significant: boolean;
 }
 
 export interface RangeQuery {
@@ -526,6 +686,16 @@ export interface ReferenceChangesRequest {
   page: number;
 }
 
+export type DailyTrendTarget =
+  | { kind: 'total' }
+  | { kind: 'organizations' }
+  | { kind: 'works'; keys: Array<string>; organization?: string | null };
+
+export type DailyTrendResult =
+  | { kind: 'total'; timeline: TimelineSummary }
+  | { kind: 'organizations'; timelines: OrganizationTrends }
+  | { kind: 'works'; timelines: Array<WorkTrendSummary> };
+
 export type PartsWorkbook =
   | { kind: 'legacy'; options: LegacyOptions }
   | { kind: 'wide'; options: WideOptions };
@@ -540,6 +710,9 @@ export type GroupTreeAction =
   | { kind: 'delete'; group: string; delete_descendants: boolean; confirmed: boolean; backup?: string | null };
 
 export interface IpcCommands {
+  native_daily_analysis_compare: { args: NativeDailyAnalysisCompareArgs; result: ComparisonDashboard };
+  native_daily_analysis_compare_window: { args: NativeDailyAnalysisCompareWindowArgs; result: { rows: ComparisonValue[]; total_rows: number } };
+  native_daily_analysis_trends: { args: NativeDailyAnalysisTrendsArgs; result: DailyTrendResult };
   native_daily_analysis_summary: { args: NativeDailyAnalysisSummaryArgs; result: DailySummary };
   native_parts_import_sources: { args: NativePartsImportSourcesArgs; result: Array<PartsSource> };
   native_parts_import_preview: { args: NativePartsImportPreviewArgs; result: PartsImportReview };

@@ -392,7 +392,7 @@ impl Analytics<'_> {
             },
         )
     }
-    pub(crate) fn analysis_comparison_window(&self,expected:i64,s:&AnalysisScope,q:&ComparisonQuery,org:Option<&str>,page_index:usize,size:usize)->Result<SqlPage<ComparisonValue>,String> {
+    pub(crate) fn analysis_comparison_window(&self,expected:i64,s:&AnalysisScope,q:&ComparisonQuery,org:Option<&str>,page_index:usize,size:usize)->Result<SqlPage<ComparisonValue>,AnalysisReadError> {
         let limit=cap(size)?;
         self.with_cached_snapshot(
             expected, s, json!(["comparison", q, org]),
@@ -404,10 +404,10 @@ impl Analytics<'_> {
                 let offset=crate::storage::direct_page_offset(page_index,size,total_rows)?;
                 let b_observed = observed_reports(&tx,1,org)?;
                 let a_observed = observed_reports(&tx,2,org)?;
-                let mut statement=tx.prepare(&format!("SELECT {COMPARISON_COLUMNS} FROM temp.an_comparison ORDER BY key LIMIT ?1 OFFSET ?2")).map_err(err)?;
-                let mut result=statement.query(params![limit,offset]).map_err(err)?;
+                let mut statement=tx.prepare(&format!("SELECT {COMPARISON_COLUMNS} FROM temp.an_comparison ORDER BY key LIMIT ?1 OFFSET ?2"))?;
+                let mut result=statement.query(params![limit,offset])?;
                 let mut rows=Vec::new();
-                while let Some(row)=result.next().map_err(err)? {
+                while let Some(row)=result.next()? {
                     let mut value = observed_comparison_value(row,q,b_observed,a_observed)?;
                     if !(before && after) {
                         value.status = None;
@@ -478,7 +478,7 @@ impl Storage {
     }
 
     pub fn analysis_comparison_window(&self,expected:i64,s:&AnalysisScope,q:&ComparisonQuery,org:Option<&str>,page_index:usize,size:usize)->Result<SqlPage<ComparisonValue>,String> {
-        self.analysis().analysis_comparison_window(expected, s, q, org, page_index, size)
+        self.analysis().analysis_comparison_window(expected, s, q, org, page_index, size).map_err(Into::into)
     }
 
     pub fn analysis_comparison_page(

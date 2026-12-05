@@ -18,6 +18,9 @@ const groupCommands = 'commands/unified_management.rs';
 const dailySource = 'analytics/daily_source.rs';
 const analytics = 'analytics/analytics.rs';
 const ranges = 'analytics/ranges.rs';
+const comparison = 'analytics/comparison.rs';
+const changes = 'analytics/changes.rs';
+const trends = 'analytics/trends.rs';
 
 const partsImport = "shared/shared_parts_import.rs";
 
@@ -25,6 +28,22 @@ const structures = [
   ['DailyDataScope', dailySource, 'Serialize, Deserialize'],
   ['DailySummaryRequest', dailySource, 'Deserialize'],
   ['DailySummary', dailySource],
+  ['DailyTrendRequest', dailySource, 'Deserialize'],
+  ['TimelinePoint', trends],
+  ['TimelineSummary', trends],
+  ['OrganizationTrendPoint', trends],
+  ['OrganizationTrendSeries', trends],
+  ['OrganizationTrends', trends],
+  ['WorkTrendSummary', trends],
+  ['ComparisonDashboard', comparison],
+  ['ComparisonSummary', comparison],
+  ['ComparisonValue', comparison],
+  ['DivisionPeriodChange', comparison],
+  ['WorkLeaders', comparison],
+  ['WorkLeader', comparison],
+  ['ChangeMeasure', changes],
+  ['AverageChange', changes],
+  ['AverageFlags', changes],
   ['RangeQuery', analytics, 'Serialize, Deserialize'],
   ['RangeSummary', ranges],
   ['MissingPeriod', ranges],
@@ -62,11 +81,16 @@ const structures = [
   ['ReferenceChangesRequest', 'analytics/presentation/reference_changes.rs', 'Deserialize']
 ];
 const taggedUnions = [
+  ['DailyTrendTarget', dailySource, 'tag="kind",rename_all="snake_case",deny_unknown_fields'],
+  ['DailyTrendResult', dailySource, 'tag="kind",rename_all="snake_case"', 'Serialize'],
   ['PartsWorkbook', partsImport, 'tag="kind",rename_all="snake_case",deny_unknown_fields'],
   ['UnifiedReportDeletion', 'management/unified_data_admin.rs', 'tag="kind",rename_all="snake_case",deny_unknown_fields'],
   ['GroupTreeAction', groupCommands, 'tag="kind",rename_all="snake_case"']
 ];
 const commands = [
+  ['native_daily_analysis_compare', analysisCommands, 'NativeDailyAnalysisCompareArgs', 'storage::ComparisonDashboard', 'AnalysisReadError'],
+  ['native_daily_analysis_compare_window', analysisCommands, 'NativeDailyAnalysisCompareWindowArgs', 'storage::SqlPage<storage::ComparisonValue>', 'AnalysisReadError'],
+  ['native_daily_analysis_trends', analysisCommands, 'NativeDailyAnalysisTrendsArgs', 'storage::DailyTrendResult', 'AnalysisReadError'],
   ['native_daily_analysis_summary', analysisCommands, 'NativeDailyAnalysisSummaryArgs', 'storage::DailySummary', 'AnalysisReadError'],
   ['native_parts_import_sources', importCommands, 'NativePartsImportSourcesArgs', 'Vec<PartsSource>'],
   ['native_parts_import_preview', importCommands, 'NativePartsImportPreviewArgs', 'PartsImportReview'],
@@ -123,6 +147,10 @@ const qualifiedTypes = {
   'storage::RestorePreview': 'RestorePreview',
   'storage::ScheduledRestore': 'ScheduledRestore',
   'storage::DailySummary': 'DailySummary',
+  'storage::DailyTrendRequest': 'DailyTrendRequest',
+  'storage::DailyTrendResult': 'DailyTrendResult',
+  'storage::ComparisonDashboard': 'ComparisonDashboard',
+  'storage::SqlPage<storage::ComparisonValue>': '{ rows: ComparisonValue[]; total_rows: number }',
   'storage::DailySummaryRequest': 'DailySummaryRequest',
   'native_name_selection::Selection': 'string[] | { excludeGroups: string[] }',
   JavaScriptChannelId: 'TauriIpcChannel<ImportProgress>',
@@ -176,11 +204,17 @@ function structDeclaration(name, file, direction = 'Serialize') {
   const defaultInput = direction === 'Deserialize' && serdeAttributes.includes('#[serde(default)]');
   const fields = [];
   let rename;
+  let flatten = false;
+  let extendsClause = '';
   let optional = false;
   let omitNull = false;
   for (const line of definition[2].trim().split('\n').map(line => line.trim())) {
     if (line.startsWith('//')) continue;
     const serde = compactAttribute(line);
+    if (direction === 'Serialize' && serde === '#[serde(flatten)]') {
+      flatten = true;
+      continue;
+    }
     const renamed = /^#\[serde\(rename="(\w+)"(,skip_serializing_if="Option::is_none")?\)\]$/.exec(serde);
     if (renamed) {
       rename = renamed[1];
@@ -200,34 +234,41 @@ function structDeclaration(name, file, direction = 'Serialize') {
     if (!field) throw new Error(`Unsupported serde declaration for ${name}: ${line}`);
     const key = rename || (camel ? camelCase(field[1]) : field[1]);
     const optionalInput = direction === 'Deserialize' && field[2].startsWith('Option<');
-    fields.push(property(key, field[2], {optional: optional || optionalInput || defaultInput, omitNull}));
+    if (flatten) {
+      const wrapped = /^Option<(\w+)>$/.exec(field[2]);
+      if (!wrapped || extendsClause) throw new Error(`Unsupported flattened field for ${name}: ${line}`);
+      extendsClause = ` extends Partial<${fieldType(wrapped[1])}>`;
+    } else {
+      fields.push(property(key, field[2], {optional: optional || optionalInput || defaultInput, omitNull}));
+    }
+    flatten = false;
     rename = undefined;
     optional = false;
     omitNull = false;
   }
-  return interfaceDeclaration(name, fields);
+  return interfaceDeclaration(name + extendsClause, fields);
 }
 
-function taggedUnionDeclaration(name, file, serde) {
+function taggedUnionDeclaration(name, file, serde, direction = 'Deserialize') {
   const definition = new RegExp(
-    `^#\\[derive\\((?:serde::)?Deserialize\\)\\]\\n#\\[serde\\(([^\\n]+)\\)\\]\\npub enum ${name} \\{\\n([^]*?)^\\}`,
+    `^#\\[derive\\((?:Debug, (?:Clone, )?)?(?:serde::)?${direction}\\)\\]\\n#\\[serde\\(([^\\n]+)\\)\\]\\npub enum ${name} \\{\\n([^]*?)^\\}`,
     'm'
   ).exec(readRust(file));
   if (!definition || compactAttribute(definition[1]) !== serde) {
     throw new Error(`Unsupported serde declaration for ${name}`);
   }
   const variants = definition[2].trim().split('\n').map(line => {
-    const variant = /^(\w+) \{ (.+) \},$/.exec(line.trim());
+    const variant = /^(\w+) \{(?: (.+) )?\},$/.exec(line.trim());
     if (!variant) throw new Error(`Unsupported ${name} variant: ${line}`);
     const tag = variant[1][0].toLowerCase() + variant[1].slice(1).replace(/[A-Z]/g, letter => '_' + letter.toLowerCase());
-    const fields = variant[2].split(', ').map(field => {
+    const fields = (variant[2]?.split(', ') ?? []).map(field => {
       const match = /^(\w+): (.+)$/.exec(field);
       if (!match) throw new Error(`Unsupported ${name} field: ${field}`);
       const [ , fieldName, rustType ] = match;
       const optional = rustType.startsWith('Option<') ? '?' : '';
       return `${fieldName}${optional}: ${fieldType(rustType)}`;
     });
-    return `  | { kind: '${tag}'; ${fields.join('; ')} }`;
+    return `  | { ${[`kind: '${tag}'`, ...fields].join('; ')} }`;
   });
   return `export type ${name} =\n${variants.join('\n')};`;
 }
