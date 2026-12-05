@@ -145,17 +145,22 @@ window.__TAURI__.core.invoke=async (name,args={})=>{
   return {summary:{before,after},divisions:[],amount_leaders:{up:[],down:[]},count_leaders:{up:[],down:[]}};
  }
  if(name==='native_analysis_organizations'&&mode!=='parts')return [report(value(null,{from:args.from,to:args.to}),'Север')];
- if(name==='unified_report_summary')return {reports:f.savedDetailFixture?2:1,rows:f.savedDetailFixture?2:1,
-  amount:9000,latest:second};
+ if(name==='unified_report_summary')return {reports:f.savedDetailFixture?3:2,rows:f.savedDetailFixture?3:2,
+  amount:89000,latest:second};
  if(name==='unified_report_window'){
-  const rows=[{id:'weekly-9000',report_type:'week',start:second,end:year+'-01-18',
-   rows:1,amount:9000,count:1,warnings:0,organizations:['Север']}];
+  const legacy=[
+   {id:'weekly-9000',report_type:'week',start:second,end:year+'-01-18',amount:9000},
+   {id:'monthly-80000',report_type:'month',start:year+'-01-01',end:year+'-01-31',amount:80000}
+  ];
+  const rows=legacy.filter(row=>!args.filter.report_type||row.report_type===args.filter.report_type)
+   .map(row=>({...row,rows:1,count:1,warnings:0,organizations:['Север']}));
   if(f.savedDetailFixture)rows.unshift({id:'composed-detail',report_type:'day',start:first,end:first,
    rows:1,amount:0,count:1,warnings:0,organizations:['Север']});
   return {total_rows:rows.length,rows};
  }
  if(name==='unified_report_rows_window'&&f.savedDetailFixture){
-  const result={total_rows:1,rows:[{work:'Синтетическая работа',organization:'Север',count:1,amount:0}]};
+  const amounts={'weekly-9000':9000,'monthly-80000':80000,'composed-detail':0};
+  const result={total_rows:1,rows:[{work:'Синтетическая работа',organization:'Север',count:1,amount:amounts[args.id]}]};
   if(args.id==='composed-detail')result.source_breakdown=[
    {source_id:'a',name:f.a,present:true,organizations:1,rows:1,rows_without_amount:0,known_amount:0},
    {source_id:'b',name:f.b,present:false,organizations:0,rows:0,rows_without_amount:0,known_amount:null}
@@ -216,10 +221,9 @@ def run():
         expect(page.locator('#s1 tfoot')).to_contain_text('190,00')
         expect(page.locator('#summaryWeeklyReports')).to_contain_text('В выбранном диапазоне есть недельные отчёты')
         page.evaluate('dailyFixture.savedDetailFixture = true')
-        page.locator('#summaryWeeklyReports button').click()
-        expect(page.locator('#reports')).to_contain_text('9 000,00')
-        page.locator('#unifiedUploadList').click()
+        page.locator('#summaryWeeklyReports').get_by_role('button', name='Открыть список отчётов').click()
         expect(page.locator('#unifiedSavedReports')).to_be_visible()
+        expect(page.locator('#unifiedUploadList')).to_have_attribute('aria-pressed', 'true')
         details = page.locator('#unifiedReportRows')
         records = page.locator('#reports .report-record')
         day = page.evaluate("dailyFixture.year + '-01-05'")
@@ -228,12 +232,16 @@ def run():
         expect(details.get_by_role('listitem').filter(has_text=A_NAME)).to_contain_text('Сумма: 0,00')
         expect(details.get_by_role('listitem').filter(has_text=B_NAME)).to_have_text(B_NAME + ' — Часть отсутствует')
         page.locator('#backBtn').click()
-        records.filter(has_text='9 000,00').get_by_role('button', name='Открыть', exact=True).click()
-        expect(details.get_by_text('Синтетическая работа', exact=True)).to_be_visible()
-        expect(details.get_by_role('heading', name='Источники отчёта')).to_have_count(0)
-        page.locator('#backBtn').click()
+        for amount in ('9 000,00', '80 000,00'):
+            records.filter(has_text=amount).get_by_role('button', name='Открыть', exact=True).click()
+            expect(details.get_by_text('Синтетическая работа', exact=True)).to_be_visible()
+            expect(details.locator('tbody tr')).to_contain_text(amount)
+            expect(details.get_by_role('heading', name='Источники отчёта')).to_have_count(0)
+            page.locator('#backBtn').click()
         page.evaluate('dailyFixture.savedDetailFixture = false')
         page.evaluate("referenceDesktop.navigate('s1')")
+        expect(metric).to_be_visible()
+        expect(metric).to_have_text('190,00')
         assert page.locator('#referenceSource, #unifiedSource').count() == 0
         page.locator('#chartPanel button[data-chart="table"]').click()
         page.evaluate('dailyFixture.holdA=true;dailyFixture.holdTrendA=true')
@@ -395,7 +403,19 @@ def run():
                 note=page.locator('#summaryWeeklyReports')
                 expect(note).to_contain_text('Дневных отчётов пока нет')
                 note.get_by_role('button',name='Открыть список отчётов').click()
+                expect(page.locator('#unifiedSavedReports')).to_be_visible()
                 expect(page.locator('#reports')).to_contain_text('9 000,00')
+                expect(page.locator('#reports')).to_contain_text('80 000,00')
+                page.get_by_role('button',name='Сводка',exact=True).first.click()
+                expect(page.locator('#s1 .metric-value').first).to_be_visible()
+                expect(page.locator('#s1 .metric-value').first).to_have_text('—')
+                assert page.evaluate("referenceFilters.scope.type==='day' && referenceFilters.scope.source==='daily'")
+                page.locator('#refImport').click()
+                expect(page.locator('#unifiedUploadImport')).to_have_attribute('aria-pressed','true')
+                page.locator('#uploadSourceFile').click()
+                expect(page.locator('#excelFile')).to_be_attached()
+                page.locator('#uploadSourceFolder').click()
+                expect(page.locator('#sourceFolderRefresh')).to_be_visible()
             page.close()
         print('Chromium passed: 190/130/60, saved source details with zero and missing part, '
               'stale summary and chart A, paired comparison and partial average, '

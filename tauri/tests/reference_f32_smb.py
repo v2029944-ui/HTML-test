@@ -44,7 +44,23 @@ def choose_data(page, name):
 
 
 def expect_amount(page, value):
-    expect(page.locator('#s1 .metric-value').first).to_have_text(value, timeout=90_000)
+    amount = page.locator('#s1 .metric-value').first
+    expect(amount).to_be_visible()
+    expect(amount).to_have_text(value, timeout=90_000)
+
+
+def open_summary(page):
+    page.locator('#sharedHeader .main-nav').get_by_role('button', name='Сводка', exact=True).click()
+    expect(page.locator('#s1')).to_be_visible()
+
+
+def open_old_reports_from_summary(page, text):
+    notice = page.locator('#summaryWeeklyReports')
+    expect(notice).to_be_visible()
+    expect(notice).to_contain_text(text)
+    notice.get_by_role('button', name='Открыть список отчётов', exact=True).click()
+    expect(page.locator('#unifiedSavedReports')).to_be_visible()
+    expect(page.locator('#reports')).to_contain_text('9\u00a0000,00', timeout=90_000)
 
 
 def confirm(client, button, prompt, *, accept=True):
@@ -119,6 +135,8 @@ def verify_output(client, directory, organization, note):
     sentinel.write_bytes(b'F32-keep')
     before_cancel = {path.name for path in directory.glob('*.csv')}
     csv_button = page.locator('#s1 .data-card button').filter(has_text='CSV')
+    expect(csv_button).to_be_visible()
+    expect(csv_button).to_be_enabled()
     csv_button.click()
     title = 'Сохранить результаты анализа'
     hwnd, owner = client.dialogs.find(title)
@@ -208,7 +226,7 @@ def check_f32_share(client, folder, connect_shared, native_select, generations, 
     expect(page.locator('#referenceData')).to_be_disabled()
     connect_shared(client, folder)
     expect(page.locator('#sharedWorkspaceActivateParts')).to_be_visible()
-    navigate(page, 'dashboard')
+    open_summary(page)
     expect(common_filters(page).locator('#referenceData')).to_have_text('Общий итог')
     expect(page.locator('#referenceData')).to_be_disabled()
 
@@ -247,11 +265,9 @@ def check_f32_share(client, folder, connect_shared, native_select, generations, 
     page.locator('.upload-outcome[data-kind="saved"]').get_by_role(
         'button', name='Открыть список отчётов', exact=True).click()
     expect(page.locator('#reports')).to_contain_text('9\u00a0000,00', timeout=90_000)
-    navigate(page, 'dashboard')
+    open_summary(page)
     expect_amount(page, '—')
-    expect(page.locator('#summaryWeeklyReports')).to_contain_text('Дневных отчётов пока нет')
-    page.locator('#summaryWeeklyReports button').click()
-    expect(page.locator('#reports')).to_contain_text('9 000,00', timeout=90_000)
+    open_old_reports_from_summary(page, 'Дневных отчётов пока нет')
 
     auto_dir = directory / 'f32-auto'
     auto_dir.mkdir()
@@ -294,7 +310,7 @@ def check_f32_share(client, folder, connect_shared, native_select, generations, 
     name_a, name_b = (source['name'] for source in source_rows)
     import_book(client, path_a, native_select, kind='day', start=FIRST_DAY,
                 source=name_a, combined=100, changed=3, cancel=True)
-    navigate(page, 'dashboard')
+    open_summary(page)
     common_period(page, 'День', FIRST_DAY)
     expect_amount(page, '100,00')
 
@@ -309,14 +325,14 @@ def check_f32_share(client, folder, connect_shared, native_select, generations, 
 
     import_book(client, path_b, native_select, kind='day', start=FIRST_DAY,
                 source=SOURCE_B, combined=160, changed=2)
-    navigate(page, 'dashboard')
+    open_summary(page)
     expect_amount(page, '160,00')
     workbook(path_a, first, [130, 0, None])
     # Each day belongs to the replaced workbook fingerprint, even when its rows match.
     for changed in [3, 0]:
         import_book(client, path_a, native_select, kind='day', start=FIRST_DAY,
                     source=SOURCE_A, combined=190, replace=bool(changed), changed=changed)
-        navigate(page, 'dashboard')
+        open_summary(page)
         expect_amount(page, '190,00')
 
     before_restart = client.state()
@@ -332,23 +348,23 @@ def check_f32_share(client, folder, connect_shared, native_select, generations, 
     expect_amount(page, '130,00')
     choose_data(page, SOURCE_B)
     expect_amount(page, '60,00')
-    expect(page.locator('#summaryWeeklyReports')).to_contain_text('В выбранном диапазоне есть недельные отчёты')
-    page.locator('#summaryWeeklyReports button').click()
-    expect(page.locator('#reports')).to_contain_text('9\u00a0000,00', timeout=90_000)
-    page.locator('#unifiedUploadList').click()
-    expect(page.locator('#unifiedSavedReports')).to_be_visible()
+    open_old_reports_from_summary(page, 'В выбранном диапазоне есть недельные отчёты')
     check_saved_source_details(page)
     assert generations(folder) == preserved
     note('f32-saved-source-details-after-restart', amounts=[190, 130, 60], sources=renamed)
-    navigate(page, 'dashboard')
+    open_summary(page)
     common_period(page, 'День', SECOND_DAY)
     expect_amount(page, '0,00')
     common_period(page, 'День', THIRD_DAY)
     expect_amount(page, '—')
-    expect(page.locator('#s1 .quality-notice')).to_contain_text('нет дневных отчётов от выбранного источника')
+    notice = page.locator('#s1 .quality-notice')
+    expect(notice).to_be_visible()
+    expect(notice).to_contain_text('нет дневных отчётов от выбранного источника')
     choose_data(page, SOURCE_A)
     expect_amount(page, '—')
-    expect(page.locator('#s1 .metrics-grid .metric-value').nth(1)).to_have_text('1')
+    quantity = page.locator('#s1 .metrics-grid .metric-value').nth(1)
+    expect(quantity).to_be_visible()
+    expect(quantity).to_have_text('1')
     navigate(page, 'upload')
     page.locator('#unifiedUploadImport').click()
     page.locator('#uploadSourceFolder').click()
@@ -366,7 +382,7 @@ def check_f32_share(client, folder, connect_shared, native_select, generations, 
     assert client.state() == before_auto and generations(folder) == preserved
     note('f32-ordinary-import-restart-and-scoped-summary', amounts=[100, 160, 190, 190],
          filters=[190, 130, 60], sources=renamed, generation=before_restart['generation'])
-    navigate(page, 'dashboard')
+    open_summary(page)
     verify_output(client, directory, second, note)
 
     navigate(page, 'databases')
