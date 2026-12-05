@@ -16,6 +16,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "shared_parts_import.rs"]
+mod parts_import;
+pub use parts_import::{PartsDayReview, PartsImportConfirmation, PartsImportReview, PartsSource, PartsWorkbook};
+
 const READ_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const PARTS_RETENTION: &str = "Для F-32 очистка приостановлена. Маркер, снимок активации и цепочка поколений сохраняются.";
 const PARTS_TRANSFER: &str = "Выборочный перенос F-32 пока недоступен. Сохраните полный резерв SQLite и проверьте его в отдельном файле.";

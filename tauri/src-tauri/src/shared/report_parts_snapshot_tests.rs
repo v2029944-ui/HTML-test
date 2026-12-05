@@ -891,3 +891,191 @@ fn runtime_parts_reset_keeps_the_share_on_reserve_error_or_stale_confirmation() 
     assert!(runtime.reset_shared(&current.workspace_token, &reviewed).is_err());
     assert_eq!(head(&folder).unwrap(), 4);
 }
+
+fn manual_workbook(path: &Path, organization: &str, days: &[(&str, Option<i32>)]) {
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    let mut zip = ZipWriter::new(File::create(path).unwrap());
+    zip.start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default()).unwrap();
+    write!(zip, "<worksheet><sheetData><row r=\"2\">").unwrap();
+    for (index, (_, amount)) in days.iter().enumerate() {
+        let [work_col, count_col, amount_col] = [0, 1, 2].map(|offset| (b'A' + (index * 3 + offset) as u8) as char);
+        write!(zip, "<c r=\"{work_col}2\" t=\"inlineStr\"><is><t>{organization}</t></is></c><c r=\"{count_col}2\"><v>1</v></c>").unwrap();
+        if let Some(amount) = amount { write!(zip, "<c r=\"{amount_col}2\"><v>{amount}</v></c>").unwrap(); }
+    }
+    write!(zip, "</row><row r=\"3\">").unwrap();
+    for (index, (work, amount)) in days.iter().enumerate() {
+        let [work_col, count_col, amount_col] = [0, 1, 2].map(|offset| (b'A' + (index * 3 + offset) as u8) as char);
+        write!(zip, "<c r=\"{work_col}3\" t=\"inlineStr\"><is><t>{work}</t></is></c><c r=\"{count_col}3\"><v>1</v></c>").unwrap();
+        if let Some(amount) = amount { write!(zip, "<c r=\"{amount_col}3\"><v>{amount}</v></c>").unwrap(); }
+    }
+    write!(zip, "</row></sheetData></worksheet>").unwrap();
+    zip.finish().unwrap();
+}
+
+fn manual_options(dates: &[&str]) -> crate::storage::shared_runtime::PartsWorkbook {
+    use analiz_import_core::{LegacyOptions, TripleMapping};
+    crate::storage::shared_runtime::PartsWorkbook::Legacy { options: LegacyOptions {
+        sheet: "xl/worksheets/sheet1.xml".into(), kind: "day".into(), start: dates[0].into(),
+        organizations: ["Север".into(), "Юг".into(), "Запад".into(), "Восток".into()],
+        period_dates: Some(dates.iter().map(|day| (*day).to_owned()).collect()),
+        mappings: Some((0..dates.len() as u32).map(|index| TripleMapping {
+            header_row: 1, work_col: index * 3 + 1, count_col: index * 3 + 2, amount_col: index * 3 + 3,
+        }).collect()),
+    }}
+}
+
+#[test]
+fn manual_excel_parts_replace_only_the_confirmed_source_and_survive_restart() {
+    use crate::storage::shared_runtime::PartsImportConfirmation;
+    let (root, folder, first) = fixture();
+    let profile = root.path().join("excel-client");
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let legacy = connect_runtime(&runtime, &folder);
+    let a_file = root.path().join("a.xlsx");
+    let b_file = root.path().join("b.xlsx");
+    manual_workbook(&a_file, "Север", &[("Монтаж, м", Some(100))]);
+    manual_workbook(&b_file, "Юг", &[("Монтаж, м", Some(60))]);
+    let a = a_file.to_str().unwrap();
+    let b = b_file.to_str().unwrap();
+    let options = manual_options(&[DAY]);
+    assert!(runtime.preview_parts_import(&legacy.workspace_token, a, &options, "x").err().unwrap().contains("активированная"));
+    assert_eq!(head(&folder).unwrap(), 1);
+    activate_fixture(root.path(), &folder, first);
+    let active = runtime.sync().unwrap();
+    let ws = &active.workspace_token;
+    let sources = runtime.parts_import_sources(ws).unwrap();
+    let id_a = &sources[0].id;
+    let id_b = &sources[1].id;
+    let accept = PartsImportConfirmation { replace_part: true, accept_other_source: false, accept_quality: true };
+    let review = runtime.preview_parts_import(ws, a, &options, id_a).unwrap();
+    assert_eq!(review.sample_days[0].combined_amount, Some(100.));
+    assert_eq!(head(&folder).unwrap(), 2);
+    assert!(runtime.apply_parts_import(ws, a, &options, id_b, &review.review_token, &accept).is_err());
+    assert_eq!(head(&folder).unwrap(), 2);
+    runtime.apply_parts_import(ws, a, &options, id_a, &review.review_token, &accept).unwrap();
+    let first_id = runtime.execute(Some(ws), Access::Read, |store| {
+        store.connect()?.query_row("SELECT report_id FROM composed_report_days WHERE day=?1", [DAY], |r| r.get::<_, String>(0)).map_err(err)
+    }).unwrap();
+    let other = runtime.preview_parts_import(ws, a, &options, id_b).unwrap();
+    assert_eq!(other.other_source_count, 1);
+    assert!(runtime.apply_parts_import(ws, a, &options, id_b, &other.review_token, &accept).is_err());
+    let before_b = runtime.preview_parts_import(ws, b, &options, id_b).unwrap();
+    assert_eq!(before_b.sample_days[0].combined_amount, Some(160.));
+    runtime.apply_parts_import(ws, b, &options, id_b, &before_b.review_token, &accept).unwrap();
+    assert!(runtime.apply_parts_import(ws, a, &options, id_a, &review.review_token, &accept).is_err());
+    let before_change = runtime.preview_parts_import(ws, a, &options, id_a).unwrap();
+    manual_workbook(&a_file, "Север", &[("Монтаж, м", Some(130))]);
+    assert!(runtime.apply_parts_import(ws, a, &options, id_a, &before_change.review_token, &accept).is_err());
+    let update = runtime.preview_parts_import(ws, a, &options, id_a).unwrap();
+    assert_eq!(update.sample_days[0].previous_amount, Some(100.));
+    assert_eq!(update.sample_days[0].combined_amount, Some(190.));
+    let no_replace = PartsImportConfirmation { replace_part: false, ..accept };
+    assert!(runtime.apply_parts_import(ws, a, &options, id_a, &update.review_token, &no_replace).is_err());
+    assert_eq!(head(&folder).unwrap(), 4);
+    runtime.apply_parts_import(ws, a, &options, id_a, &update.review_token, &accept).unwrap();
+    let repeated = runtime.preview_parts_import(ws, a, &options, id_a).unwrap();
+    assert_eq!(runtime.apply_parts_import(ws, a, &options, id_a, &repeated.review_token, &no_replace).unwrap().changed_count, 0);
+    assert_eq!(head(&folder).unwrap(), 5);
+    drop(runtime);
+    let runtime = Runtime::new(profile).unwrap();
+    let status = runtime.status().unwrap();
+    assert_composed(&runtime, &status, 2, 190.);
+    runtime.execute(Some(&status.workspace_token), Access::Read, |store| {
+        let db = store.connect()?;
+        assert_eq!(db.query_row("SELECT report_id FROM composed_report_days WHERE day=?1", [DAY], |r| r.get::<_, String>(0)).map_err(err)?, first_id);
+        assert_eq!(legacy_amount(&db), 50);
+        let organizations: i64 = db.query_row("SELECT count(DISTINCT organization) FROM daily_report_part_rows", [], |r| r.get(0)).map_err(err)?;
+        assert_eq!(organizations, 2);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn manual_excel_parts_distinguish_null_zero_and_fail_atomically_on_a_legacy_day() {
+    use crate::storage::shared_runtime::PartsImportConfirmation;
+    let (root, folder, first) = fixture();
+    activate_fixture(root.path(), &folder, first);
+    let runtime = Runtime::new(root.path().join("excel-atomic")).unwrap();
+    let active = connect_runtime(&runtime, &folder);
+    let ws = &active.workspace_token;
+    let sources = runtime.parts_import_sources(ws).unwrap();
+    let confirmation = PartsImportConfirmation { replace_part: true, accept_other_source: false, accept_quality: true };
+    let a_file = root.path().join("nullable.xlsx");
+    manual_workbook(&a_file, "Север", &[("Монтаж, м", None), ("Монтаж, шт.", Some(0))]);
+    let a = a_file.to_str().unwrap();
+    let conflict = manual_options(&["2024-01-04", "2024-01-05"]);
+    assert!(runtime.preview_parts_import(ws, a, &conflict, &sources[0].id).err().unwrap().contains("без источника"));
+    assert_eq!(head(&folder).unwrap(), 2);
+    let options = manual_options(&["2024-01-04", "2024-01-06"]);
+    let review = runtime.preview_parts_import(ws, a, &options, &sources[0].id).unwrap();
+    assert_eq!(review.sample_days[0].source_amount, None);
+    assert_eq!(review.sample_days[1].source_amount, Some(0.));
+    assert!(runtime.apply_parts_import(ws, a, &conflict, &sources[0].id, &review.review_token, &confirmation).is_err());
+    assert_eq!(head(&folder).unwrap(), 2);
+    // The review succeeded. Inject an I/O-equivalent SQL failure on day two
+    // in the private checkout, which the runtime will fork for this apply.
+    runtime.execute(Some(ws), Access::Read, |store| {
+        store.connect()?.execute_batch("CREATE TRIGGER stop_second_excel_day BEFORE INSERT ON daily_report_parts
+            WHEN NEW.day='2024-01-06' BEGIN SELECT RAISE(ABORT,'second day failed'); END;").map_err(err)
+    }).unwrap();
+    assert!(runtime.apply_parts_import(ws, a, &options, &sources[0].id, &review.review_token, &confirmation)
+        .err().unwrap().contains("second day failed"));
+    assert_eq!(head(&folder).unwrap(), 2);
+    runtime.execute(Some(ws), Access::Read, |store| {
+        let db = store.connect()?;
+        assert_eq!(db.query_row("SELECT count(*) FROM daily_report_parts", [], |r| r.get::<_, i64>(0)).map_err(err)?, 0);
+        db.execute_batch("DROP TRIGGER stop_second_excel_day").map_err(err)
+    }).unwrap();
+    runtime.apply_parts_import(ws, a, &options, &sources[0].id, &review.review_token, &confirmation).unwrap();
+    assert_eq!(head(&folder).unwrap(), 3);
+    runtime.execute(Some(ws), Access::Read, |store| {
+        let db = store.connect()?;
+        let counts: (i64, i64, i64) = db.query_row(
+            "SELECT count(DISTINCT work),sum(amount IS NULL),count(*) FILTER (WHERE amount=0) FROM daily_report_part_rows", [],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+        ).map_err(err)?;
+        assert_eq!(counts, (2, 1, 1));
+        assert_eq!(legacy_amount(&db), 50);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn manual_excel_parts_accept_the_wide_daily_converter_and_keep_exact_work_labels() {
+    use crate::storage::shared_runtime::{PartsImportConfirmation, PartsWorkbook};
+    let root = tempfile::tempdir().unwrap();
+    let folder = directory_at(root.path(), "wide-share");
+    Checkout::open(&folder, &directory_at(root.path(), "wide-seed")).unwrap().commit().unwrap();
+    let first = read_head(&folder).unwrap().unwrap();
+    activate_fixture(root.path(), &folder, first);
+    let runtime = Runtime::new(root.path().join("wide-client")).unwrap();
+    let active = connect_runtime(&runtime, &folder);
+    let ws = &active.workspace_token;
+    let sources = runtime.parts_import_sources(ws).unwrap();
+    let file = root.path().join("wide.xlsx");
+    crate::storage::import_wide_apply_tests::fixture_at(&file, 1, false, false, false, DAY, "Работа");
+    let options = PartsWorkbook::Wide { options: Default::default() };
+    let file = file.to_str().unwrap();
+    let review = runtime.preview_parts_import(ws, file, &options, &sources[0].id).unwrap();
+    assert_eq!(review.sample_days[0].source_amount, Some(2.));
+    let confirm = PartsImportConfirmation { replace_part: false, accept_other_source: false, accept_quality: true };
+    runtime.apply_parts_import(ws, file, &options, &sources[0].id, &review.review_token, &confirm).unwrap();
+
+    let file = root.path().join("ordinary.xlsx");
+    manual_workbook(&file, "СМУ16", &[("Work, м²", Some(3))]);
+    let mut options = manual_options(&[DAY]);
+    if let PartsWorkbook::Legacy { options } = &mut options {
+        options.organizations = analiz_import_core::WideOptions::default().organizations;
+    }
+    let file = file.to_str().unwrap();
+    let review = runtime.preview_parts_import(ws, file, &options, &sources[1].id).unwrap();
+    runtime.apply_parts_import(ws, file, &options, &sources[1].id, &review.review_token, &confirm).unwrap();
+    let current = runtime.status().unwrap();
+    assert_composed(&runtime, &current, 2, 5.);
+    runtime.execute(Some(ws), Access::Read, |store| {
+        let conn = store.connect()?;
+        let distinct: i64 = conn.query_row("SELECT count(DISTINCT work) FROM daily_report_part_rows", [], |r| r.get(0)).map_err(err)?;
+        assert_eq!(distinct, 2);
+        Ok(())
+    }).unwrap();
+}

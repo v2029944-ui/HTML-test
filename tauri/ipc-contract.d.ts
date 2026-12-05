@@ -1,5 +1,25 @@
 // Generated from Rust by npm run generate:ipc.
 
+export interface NativePartsImportSourcesArgs {
+  workspaceToken: string;
+}
+
+export interface NativePartsImportPreviewArgs {
+  source: string;
+  options: PartsWorkbook;
+  sourceId: string;
+  workspaceToken: string;
+}
+
+export interface NativePartsImportApplyArgs {
+  source: string;
+  options: PartsWorkbook;
+  sourceId: string;
+  reviewToken: string;
+  confirmation: PartsImportConfirmation;
+  workspaceToken: string;
+}
+
 export interface UnifiedNameOptionsArgs {
   revision: number;
   search: string;
@@ -184,6 +204,38 @@ export interface ReferenceSummaryCsvArgs {
   request: ReferenceChangesRequest;
   destination: string;
   workspaceToken?: string | null;
+}
+
+export interface PartsSource {
+  id: string;
+  name: string;
+}
+
+export interface PartsDayReview {
+  day: string;
+  replaces: boolean;
+  previousAmount: number | null;
+  sourceAmount: number | null;
+  combinedAmount: number | null;
+}
+
+export interface PartsImportReview {
+  reviewToken: string;
+  revision: number;
+  source: PartsSource;
+  sourceName: string;
+  reportCount: number;
+  changedCount: number;
+  replacementCount: number;
+  otherSourceCount: number;
+  quality: QualityCounts;
+  sampleDays: Array<PartsDayReview>;
+}
+
+export interface PartsImportConfirmation {
+  replacePart: boolean;
+  acceptOtherSource: boolean;
+  acceptQuality: boolean;
 }
 
 export interface UnifiedNameOption {
@@ -412,6 +464,10 @@ export interface ReferenceChangesRequest {
   page: number;
 }
 
+export type PartsWorkbook =
+  | { kind: 'legacy'; options: LegacyOptions }
+  | { kind: 'wide'; options: WideOptions };
+
 export type UnifiedReportDeletion =
   | { kind: 'selected'; ids: Array<string> }
   | { kind: 'period'; from: string; to: string };
@@ -422,6 +478,9 @@ export type GroupTreeAction =
   | { kind: 'delete'; group: string; delete_descendants: boolean; confirmed: boolean; backup?: string | null };
 
 export interface IpcCommands {
+  native_parts_import_sources: { args: NativePartsImportSourcesArgs; result: Array<PartsSource> };
+  native_parts_import_preview: { args: NativePartsImportPreviewArgs; result: PartsImportReview };
+  native_parts_import_apply: { args: NativePartsImportApplyArgs; result: PartsImportReview };
   unified_name_options: { args: UnifiedNameOptionsArgs; result: UnifiedNameOptions };
   native_import_sheets: { args: NativeImportSheetsArgs; result: Array<NativeWorksheet> };
   native_analysis_index_page: { args: NativeAnalysisIndexPageArgs; result: NativeAnalysisProgress };

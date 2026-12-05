@@ -16,7 +16,13 @@ const legacyImport = '../../import-core/src/legacy_layout.rs';
 const referenceCommands = 'commands/native_reference_changes.rs';
 const groupCommands = 'commands/unified_management.rs';
 
+const partsImport = "shared/shared_parts_import.rs";
+
 const structures = [
+  ['PartsSource', partsImport],
+  ['PartsDayReview', partsImport],
+  ['PartsImportReview', partsImport],
+  ['PartsImportConfirmation', partsImport, 'Deserialize'],
   ['UnifiedNameOption', unifiedResponses],
   ['UnifiedWorkCounts', unifiedResponses],
   ['UnifiedNameOptions', unifiedResponses],
@@ -46,10 +52,14 @@ const structures = [
   ['ReferenceChangesRequest', 'analytics/presentation/reference_changes.rs', 'Deserialize']
 ];
 const taggedUnions = [
+  ['PartsWorkbook', partsImport, 'tag="kind",rename_all="snake_case",deny_unknown_fields'],
   ['UnifiedReportDeletion', 'management/unified_data_admin.rs', 'tag="kind",rename_all="snake_case",deny_unknown_fields'],
   ['GroupTreeAction', groupCommands, 'tag="kind",rename_all="snake_case"']
 ];
 const commands = [
+  ['native_parts_import_sources', importCommands, 'NativePartsImportSourcesArgs', 'Vec<PartsSource>'],
+  ['native_parts_import_preview', importCommands, 'NativePartsImportPreviewArgs', 'PartsImportReview'],
+  ['native_parts_import_apply', importCommands, 'NativePartsImportApplyArgs', 'PartsImportReview'],
   ['unified_name_options', unifiedCommands, 'UnifiedNameOptionsArgs', 'UnifiedNameOptions'],
   ['native_import_sheets', importCommands, 'NativeImportSheetsArgs', 'Vec<NativeWorksheet>'],
   ['native_analysis_index_page', analysisCommands, 'NativeAnalysisIndexPageArgs', 'NativeAnalysisProgress'],
