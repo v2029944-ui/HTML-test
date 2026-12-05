@@ -59,6 +59,13 @@ pub struct WorkspaceResetPreview {
     pub confirmed_generation: u64,
     pub found_generation: u64,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PartsActivationPreview {
+    pub folder: String,
+    pub generation: u64,
+    pub digest: String,
+}
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
@@ -74,6 +81,7 @@ struct Selection {
 struct Pending {
     candidate: Option<Checkout>,
     publication: Option<Publication>,
+    activation_backup: Option<PathBuf>,
 }
 struct State {
     personal: Storage,
@@ -203,12 +211,14 @@ impl Runtime {
                             state.pending = Some(Pending {
                                 candidate: None,
                                 publication: Some(publication),
+                                activation_backup: None,
                             })
                         }
                         Err(error) => {
                             state.pending = Some(Pending {
                                 candidate: None,
                                 publication: None,
+                                activation_backup: None,
                             });
                             state.available = false;
                             state.error = Some(error);
@@ -284,10 +294,10 @@ impl Runtime {
     }
     fn check_trust(selection: &Selection) -> Result<u64, String> {
         let folder = selection.folder.as_ref().ok_or("Общая папка не выбрана.")?;
-        let head = shared_folder::head(folder)?;
+        let (head, marked) = shared_folder::head_with_format(folder)?;
         Self::check_generation(selection, head)?;
-        if selection.parts_checkout && !shared_folder::is_parts_head(folder, head)? {
-            return Err("Общая папка вернулась к прежнему формату. Восстановите снимок F-32.".into());
+        if selection.parts_checkout && !marked {
+            return Err("В общей папке отсутствует маркер активации F-32.".into());
         }
         if selection.highest_generation > 0 {
             let expected = selection.highest_digest.as_deref().ok_or("Не найдена контрольная сумма подтверждённого поколения общей базы.")?;
@@ -543,8 +553,9 @@ impl Runtime {
         if workspace_token != Some(state.token.as_str()) {
             return Err("Выбранная база изменилась. Повторите проверку состояния.".into());
         }
-        if state.pending.is_none() {
-            return Err("Нет неподтверждённой публикации.".into());
+        let prepared = state.pending.as_ref().ok_or("Нет неподтверждённой публикации.")?;
+        if let Some(publication) = &prepared.publication {
+            publication.check_discard()?;
         }
         let pending = self.pending_dir(&state)?;
         if pending.exists() {
@@ -595,6 +606,64 @@ impl Runtime {
         let state = self.state.read().map_err(err)?;
         Self::describe_reset(&state, expected_token)
     }
+
+    fn describe_parts_activation(state: &State, expected_token: &str) -> Result<PartsActivationPreview, String> {
+        Self::checked_workspace(state, Some(expected_token))?;
+        if !state.available || state.pending.is_some() || state.selection.parts_checkout {
+            return Err("Общая база недоступна для активации F-32.".into());
+        }
+        let generation = Self::check_trust(&state.selection)?;
+        let checkout = state.checkout.as_ref().ok_or("Общая база недоступна.")?;
+        if checkout.snapshot.generation() != generation {
+            return Err("Общая база обновилась. Синхронизируйте её и повторите подтверждение.".into());
+        }
+        Ok(PartsActivationPreview {
+            folder: state.selection.folder.as_ref().ok_or("Общая папка не выбрана.")?.to_string_lossy().into_owned(),
+            generation,
+            digest: checkout.snapshot.verified_digest().ok_or("Для активации нужно исходное поколение общей базы.")?,
+        })
+    }
+
+    pub fn preview_parts_activation(&self, expected_token: &str) -> Result<PartsActivationPreview, String> {
+        let state = self.state.read().map_err(err)?;
+        Self::describe_parts_activation(&state, expected_token)
+    }
+
+    /// Explicit activation for the reviewed folder and legacy snapshot.
+    /// No supported operation invokes this from the GUI or on startup.
+    pub fn activate_parts(
+        &self, expected_token: &str, expected: &PartsActivationPreview,
+    ) -> Result<WorkspaceStatus, String> {
+        let _action = WorkspaceAction::enter(self)?;
+        let mut state = self.state.write().map_err(err)?;
+        if Self::describe_parts_activation(&state, expected_token)? != *expected {
+            return Err("Общая база изменилась. Повторите подтверждение активации F-32.".into());
+        }
+        let checkout = state.checkout.as_ref().ok_or("Общая база недоступна.")?;
+        let reserve_root = self.root.join("f32-activation-backups");
+        fs::create_dir_all(&reserve_root).map_err(err)?;
+        let reserve = tempfile::tempdir_in(&reserve_root).map_err(err)?;
+        checkout.storage.backup_sqlite_verified(&reserve.path().join("legacy.sqlite3"))?;
+        let backup = reserve.keep().join("legacy.sqlite3");
+        #[cfg(unix)]
+        for directory in [backup.parent().ok_or("Не найдена папка резерва F-32.")?, &reserve_root, &self.root] {
+            fs::File::open(directory).and_then(|dir| dir.sync_all()).map_err(err)?;
+        }
+        let mut candidate = checkout.snapshot.fork(&checkout.storage, &self.cache_dir(&state)?)?;
+        report_parts::migrate_v4(&mut candidate.storage.connect()?)?;
+        candidate.storage.parts_checkout = true;
+        state.pending = Some(Pending {
+            candidate: Some(candidate),
+            publication: None,
+            activation_backup: Some(backup),
+        });
+        if let Err(error) = self.finish_pending(&mut state) {
+            Self::unavailable(&mut state, error.clone());
+            return Err(format!("Активация F-32 не подтверждена: {error} Проверьте состояние публикации."));
+        }
+        state.token = token();
+        Ok(Self::snapshot(&state))
+    }
     pub fn set_snapshot_retention(&self, expected_token: &str, enabled: bool) -> Result<WorkspaceStatus, String> {
         let mut state = self.state.write().map_err(err)?;
         if state.token != expected_token {
@@ -622,7 +691,7 @@ impl Runtime {
         if let Some(config) = &state.selection.config {
             candidate.storage.install_local_config(config)?;
         }
-        state.pending = Some(Pending { candidate: Some(candidate), publication: None });
+        state.pending = Some(Pending { candidate: Some(candidate), publication: None, activation_backup: None });
         if let Err(error) = self.finish_pending(&mut state) {
             Self::unavailable(&mut state, error.clone());
             return Err(format!("Сброс не подтверждён общей папкой: {error} Проверьте состояние публикации."));
@@ -641,13 +710,23 @@ impl Runtime {
                 .candidate
                 .as_ref()
                 .ok_or("Рабочая копия публикации недоступна.")?;
-            let publication = candidate.snapshot.prepare_publication(&candidate.storage)?;
+            let publication = if pending.activation_backup.is_some() {
+                candidate.snapshot.prepare_parts_activation(&candidate.storage)?
+            } else {
+                candidate.snapshot.prepare_publication(&candidate.storage)?
+            };
             if publication.is_parts() {
                 let parent = directory.parent().ok_or("Не найдена папка ожидающей публикации.")?;
                 let staging = tempfile::tempdir_in(parent).map_err(err)?;
                 candidate.storage.backup_sqlite_verified(&staging.path().join("working.sqlite3"))?;
+                if let Some(backup) = &pending.activation_backup {
+                    fs::hard_link(backup, staging.path().join("legacy.sqlite3")).map_err(err)?;
+                }
                 publication.persist(staging.path())?;
+                #[cfg(not(windows))]
                 fs::rename(staging.path(), &directory).map_err(err)?;
+                #[cfg(windows)]
+                shared_folder::move_write_through(staging.path(), &directory).map_err(err)?;
             } else {
                 fs::create_dir_all(&directory).map_err(err)?;
                 publication.persist(&directory)?;
@@ -655,8 +734,19 @@ impl Runtime {
             pending.publication = Some(publication);
         }
         let publication = pending.publication.as_ref().unwrap();
-        if publication.is_parts() != state.selection.parts_checkout {
+        if !publication.is_parts_activation() && publication.is_parts() != state.selection.parts_checkout {
             return Err("Формат ожидающей публикации не соответствует подтверждённой общей базе.".into());
+        }
+        if publication.is_parts_activation() {
+            let backup = directory.join("legacy.sqlite3");
+            state.personal.restore_preview(&backup)?;
+            let conn = rusqlite::Connection::open_with_flags(&backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(err)?;
+            let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
+            if version != super::STORAGE_SCHEMA_VERSION {
+                return Err("Для активации F-32 нужна проверенная резервная копия v4.".into());
+            }
+            drop(conn);
         }
         #[cfg(unix)]
         if publication.is_parts() {
@@ -667,6 +757,7 @@ impl Runtime {
         if generation >= state.selection.highest_generation {
             state.selection.highest_generation = generation;
             state.selection.highest_digest = Some(pending.publication.as_ref().unwrap().digest());
+            state.selection.parts_checkout = publication.is_parts();
         }
         if let Some(mut candidate) = pending.candidate.take() {
             let publication = pending.publication.as_ref().unwrap();
@@ -843,6 +934,7 @@ impl Runtime {
         state.pending = Some(Pending {
             candidate: Some(candidate),
             publication: None,
+            activation_backup: None,
         });
         if let Err(error) = self.finish_pending(state) {
             Self::unavailable(state, error.clone());

@@ -13,6 +13,9 @@ const EXT: &str = ".snapshot";
 const MAGIC: &[u8; 8] = b"ANALIZ02";
 const RESET_MAGIC: &[u8; 8] = b"ANALIZR2";
 const PENDING: &str = "pending.snapshot";
+// Reserved in the generation namespace so older clients fail closed even
+// between publishing this marker and publishing the first F-32 generation.
+const FORMAT_FLOOR: &str = "analiz-generation-format.snapshot";
 #[path = "shared_folder_retention.rs"]
 pub(super) mod retention;
 #[path = "shared_folder_wire.rs"]
@@ -54,16 +57,43 @@ fn separate(shared: &Path, local: &Path) -> Result<(), String> {
 }
 
 pub fn head(folder: &Path) -> Result<u64, String> {
-    let mut latest = 0;
-    visit_generations(folder, |generation| latest = latest.max(generation))?;
-    Ok(latest)
+    head_with_format(folder).map(|(latest, _)| latest)
 }
 
-fn visit_generations(folder: &Path, mut visit: impl FnMut(u64)) -> Result<(), String> {
+pub(super) fn head_with_format(folder: &Path) -> Result<(u64, bool), String> {
+    let mut latest = 0;
+    let marked = scan_generations(folder, true, |generation| latest = latest.max(generation))?;
+    if marked {
+        let folder = directory(folder)?;
+        let floor = read_format_floor(&folder)?.ok_or("Маркер формата общей базы исчез.")?;
+        let activation = floor.number()?;
+        if latest < activation {
+            return Err("Активация F-32 не завершена. Возобновите её из исходного профиля.".into());
+        }
+        let mut file = open_regular(&path(&folder, activation))?;
+        if !matches!(SharedHeader::read(&mut file, activation)?, SharedHeader::Parts(header) if header == floor) {
+            return Err("Снимок активации не совпадает с маркером формата F-32.".into());
+        }
+        if latest != activation && !is_parts_head(&folder, latest)? {
+            return Err("Общая папка вернулась к прежнему формату. Восстановите снимок F-32.".into());
+        }
+    }
+    Ok((latest, marked))
+}
+
+fn scan_generations(folder: &Path, recognize_floor: bool, mut visit: impl FnMut(u64)) -> Result<bool, String> {
+    let mut marked = false;
     for entry in fs::read_dir(folder).map_err(err)? {
         let entry = entry.map_err(err)?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
+        if recognize_floor && name.eq_ignore_ascii_case(FORMAT_FLOOR) {
+            if name != FORMAT_FLOOR || !entry.file_type().map_err(err)?.is_file() {
+                return Err("Маркер формата общей базы повреждён.".into());
+            }
+            marked = true;
+            continue;
+        }
         if !name.starts_with(PREFIX) || !name.ends_with(EXT) {
             continue;
         }
@@ -77,6 +107,83 @@ fn visit_generations(folder: &Path, mut visit: impl FnMut(u64)) -> Result<(), St
             return Err("Повреждена запись поколения в общей папке.".into());
         }
         visit(generation);
+    }
+    Ok(marked)
+}
+
+fn read_format_floor(folder: &Path) -> Result<Option<PartsHeader>, String> {
+    let target = folder.join(FORMAT_FLOOR);
+    match fs::symlink_metadata(&target) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(err(error)),
+        Ok(_) => {}
+    }
+    let mut file = open_regular(&target)?;
+    let header = PartsHeader::read(&mut file)?;
+    if remaining(&mut file)? != 0 {
+        return Err("Маркер формата общей базы повреждён.".into());
+    }
+    Ok(Some(header))
+}
+
+fn check_parts_lineage(folder: &Path, mut current: PartsHeader) -> Result<(), String> {
+    let floor = read_format_floor(folder)?.ok_or("В общей папке отсутствует маркер активации F-32.")?;
+    let floor_generation = floor.number()?;
+    let mut generation = current.number()?;
+    while generation > floor_generation {
+        generation -= 1;
+        let mut prior = open_regular(&path(folder, generation))?;
+        match SharedHeader::read(&mut prior, generation)? {
+            SharedHeader::Parts(header) if header.digest == current.base_digest() => current = header,
+            _ => return Err("Цепочка снимков F-32 не совпадает с маркером активации.".into()),
+        }
+    }
+    if current != floor {
+        return Err("Цепочка снимков F-32 не совпадает с маркером активации.".into());
+    }
+    Ok(())
+}
+
+fn publish_format_floor(folder: &Path, expected: PartsHeader) -> Result<(), String> {
+    if let Some(floor) = read_format_floor(folder)? {
+        if floor != expected {
+            return Err("Общая папка уже привязана к другой активации F-32.".into());
+        }
+    } else {
+        let mut staged = NamedTempFile::new_in(folder).map_err(err)?;
+        if opened_file_path(staged.as_file())? != staged.path() {
+            return Err("Расположение общей папки изменилось.".into());
+        }
+        expected.write(staged.as_file_mut())?;
+        staged.as_file().sync_all().map_err(err)?;
+        let source = staged.into_temp_path();
+        let target = folder.join(FORMAT_FLOOR);
+        #[cfg(not(windows))]
+        source.persist_noclobber(&target).map_err(err)?;
+        #[cfg(windows)]
+        move_write_through(&source, &target).map_err(err)?;
+    }
+    #[cfg(unix)]
+    File::open(folder).and_then(|directory| directory.sync_all()).map_err(err)?;
+    if read_format_floor(folder)? != Some(expected) {
+        return Err("Общая папка не подтвердила маркер формата F-32.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn move_write_through(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, replacement: *const u16, flags: u32) -> i32;
+    }
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+    let from = wide(source);
+    let to = wide(target);
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
@@ -352,6 +459,7 @@ impl Checkout {
             match header {
                 SharedHeader::Legacy { digest, reset } => Some((input, digest, reset)),
                 SharedHeader::Parts(parts) => {
+                    check_parts_lineage(&folder, parts)?;
                     let local = cache::LocalDirectory::new(&parent)?;
                     let mut storage = Storage::new(local.path().to_owned())?;
                     check_space(&parent, remaining(&mut input)?)?;
@@ -545,9 +653,19 @@ impl LocalSnapshot {
             digest,
             reset,
             parts_header,
+            activation: false,
             source,
             offset: 0,
         })
+    }
+
+    pub(super) fn prepare_parts_activation(&self, storage: &Storage) -> Result<Publication, String> {
+        let mut publication = self.prepare_publication(storage)?;
+        if !publication.is_parts() {
+            return Err("Не подготовлена рабочая копия F-32.".into());
+        }
+        publication.activation = true;
+        Ok(publication)
     }
 }
 
@@ -562,6 +680,8 @@ impl Checkout {
 enum JournalFormat {
     #[serde(rename = "ANALIZ03")]
     Parts,
+    #[serde(rename = "ANALIZ03-activation")]
+    PartsActivation,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -584,6 +704,7 @@ pub struct Publication {
     digest: [u8; 32],
     reset: Option<ResetAnchor>,
     parts_header: Option<PartsHeader>,
+    activation: bool,
     source: PathBuf,
     offset: u64,
 }
@@ -596,6 +717,17 @@ impl Publication {
     }
     pub(super) fn is_parts(&self) -> bool {
         self.parts_header.is_some()
+    }
+    pub(super) fn is_parts_activation(&self) -> bool {
+        self.activation
+    }
+    pub(super) fn check_discard(&self) -> Result<(), String> {
+        if self.activation && read_format_floor(&self.folder)? == self.parts_header
+            && !self.confirmed(&path(&self.folder, self.next))?
+        {
+            return Err("Маркер активации F-32 уже опубликован. Возобновите исходную публикацию.".into());
+        }
+        Ok(())
     }
     fn copy(&self, out: &mut impl Write) -> Result<(), String> {
         let mut input = open_regular(&self.source)?;
@@ -617,7 +749,8 @@ impl Publication {
             base: self.base,
             digest: self.digest,
             reset_missing: self.reset.is_some(),
-            format: self.is_parts().then_some(JournalFormat::Parts),
+            format: if self.activation { Some(JournalFormat::PartsActivation) }
+                else { self.is_parts().then_some(JournalFormat::Parts) },
         })
         .map_err(err)?;
         let len = u32::try_from(journal.len()).map_err(err)?;
@@ -652,6 +785,7 @@ impl Publication {
                 let prior = Self::resume(&self.folder, &parent)?;
                 if prior.next == self.next && prior.digest == self.digest && prior.base == self.base
                     && prior.reset == self.reset && prior.parts_header == self.parts_header
+                    && prior.activation == self.activation
                 {
                     Ok(())
                 } else {
@@ -674,12 +808,13 @@ impl Publication {
         let mut header = vec![0; len];
         file.read_exact(&mut header).map_err(err)?;
         let journal: Journal = serde_json::from_slice(&header).map_err(err)?;
-        let parts = matches!(journal.format, Some(JournalFormat::Parts));
+        let parts = journal.format.is_some();
+        let activation = matches!(journal.format, Some(JournalFormat::PartsActivation));
         if !folder.is_absolute()
             || journal.generation == 0
             || ((journal.generation == 1) != journal.base.is_none())
             || (journal.reset_missing && journal.generation == 1)
-            || (parts && (journal.generation < 3 || journal.reset_missing))
+            || (parts && (journal.generation < if activation { 2 } else { 3 } || journal.reset_missing))
             || (journal.folder != folder
                 && directory(folder).ok().as_ref() != Some(&journal.folder))
         {
@@ -714,6 +849,7 @@ impl Publication {
             digest: journal.digest,
             reset,
             parts_header,
+            activation,
             source,
             offset,
         })
@@ -760,6 +896,9 @@ impl Publication {
         Ok(())
     }
     fn check_parts_base(&self) -> Result<(), String> {
+        if read_format_floor(&self.folder)?.is_none() {
+            return Err("В общей папке отсутствует маркер активации F-32.".into());
+        }
         let generation = self.next - 1;
         let mut file = open_regular(&path(&self.folder, generation))?;
         match SharedHeader::read(&mut file, generation)? {
@@ -771,8 +910,16 @@ impl Publication {
     }
 
     pub fn publish(&self) -> Result<u64, String> {
+        self.publish_with(|| Ok(()))
+    }
+
+    fn publish_with(&self, after_floor: impl FnOnce() -> Result<(), String>) -> Result<u64, String> {
         let _lock = lock_publication(&self.folder)?;
+        if self.activation {
+            return self.publish_activation(after_floor);
+        }
         if self.is_parts() {
+            head(&self.folder)?;
             self.check_parts_base()?;
         } else if self.reset.is_none() && confirmed_digest(&self.folder, self.next - 1)? != self.base {
             return Err("Исходное поколение общей базы изменилось.".into());
@@ -790,6 +937,50 @@ impl Publication {
             }
             return Err("Нарушена последовательность версий общей базы.".into());
         }
+        let staged = self.stage_snapshot()?;
+        self.check_base()?;
+        self.finish_publication(staged, &target)?;
+        Ok(self.next)
+    }
+
+    fn check_activation_base(&self) -> Result<(), String> {
+        let mut current = 0;
+        scan_generations(&self.folder, true, |number| current = current.max(number))?;
+        if current != self.next - 1 {
+            return Err("Общая база изменилась. Проверьте резерв и подтвердите активацию заново.".into());
+        }
+        let mut file = open_regular(&path(&self.folder, current))?;
+        let (digest, reset) = snapshot_header(&mut file, current)?;
+        if Some(digest) != self.base || transfer_snapshot(&mut file, &mut std::io::sink(), reset)? != digest {
+            return Err("Исходный снимок активации F-32 изменился.".into());
+        }
+        Ok(())
+    }
+
+    fn publish_activation(&self, after_floor: impl FnOnce() -> Result<(), String>) -> Result<u64, String> {
+        let expected = self.parts_header.ok_or("Ожидался заголовок активации F-32.")?;
+        let target = path(&self.folder, self.next);
+        let floor = read_format_floor(&self.folder)?;
+        if floor.is_some_and(|floor| floor != expected) {
+            return Err("Общая папка уже привязана к другой активации F-32.".into());
+        }
+        if self.confirmed(&target)? {
+            if floor != Some(expected) {
+                return Err("В общей папке отсутствует маркер активации F-32.".into());
+            }
+            head(&self.folder)?;
+            return Ok(self.next);
+        }
+        self.check_activation_base()?;
+        let staged = self.stage_snapshot()?;
+        publish_format_floor(&self.folder, expected)?;
+        after_floor()?;
+        self.check_activation_base()?;
+        self.finish_publication(staged, &target)?;
+        Ok(self.next)
+    }
+
+    fn stage_snapshot(&self) -> Result<NamedTempFile, String> {
         let mut staged = NamedTempFile::new_in(&self.folder).map_err(err)?;
         if opened_file_path(staged.as_file())? != staged.path() {
             return Err("Расположение общей папки изменилось.".into());
@@ -806,16 +997,22 @@ impl Publication {
         }
         self.copy(staged.as_file_mut())?;
         staged.as_file().sync_all().map_err(err)?;
-        self.check_base()?;
-        self.finish_publication(staged, &target)?;
-        Ok(self.next)
+        Ok(staged)
     }
 
     fn finish_publication(&self, staged: NamedTempFile, target: &Path) -> Result<(), String> {
-        let persistence = staged.into_temp_path().persist_noclobber(target);
+        let staged = staged.into_temp_path();
+        #[cfg(not(windows))]
+        let persistence = staged.persist_noclobber(target).map_err(|failure| failure.error);
+        #[cfg(windows)]
+        let persistence = if self.is_parts() {
+            move_write_through(&staged, target)
+        } else {
+            staged.persist_noclobber(target).map_err(|failure| failure.error)
+        };
         if !self.confirmed(target)? {
             return Err(match persistence {
-                Err(failure)=>format!("Не удалось подтвердить публикацию. Повторите отправку подготовленной копии: {}",failure.error),
+                Err(failure)=>format!("Не удалось подтвердить публикацию. Повторите отправку подготовленной копии: {failure}"),
                 Ok(())=>"Общая папка не подтвердила публикацию. Повторите отправку подготовленной копии.".into()
             });
         }

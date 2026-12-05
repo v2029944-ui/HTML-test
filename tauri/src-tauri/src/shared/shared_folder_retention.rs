@@ -155,7 +155,9 @@ fn insert(history: &mut History, generation: u64, digest: [u8; 32]) -> Result<()
 // The caller owns the share's publication lock throughout the checkpoint and deletion.
 fn prune(folder: &Path, generation: u64, expected: Option<&str>, mut policy: Policy) -> Result<(), String> {
     let mut generations = Vec::new();
-    visit_generations(folder, |number| generations.push(number))?;
+    if scan_generations(folder, true, |number| generations.push(number))? {
+        return Err(PARTS_READ_ONLY.into());
+    }
     generations.sort_unstable();
     if generations.last().copied().unwrap_or(0) != generation {
         return Err("Общая база обновилась. Очистка отложена до следующей публикации.".into());
