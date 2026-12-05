@@ -268,6 +268,12 @@
     },
     unifiedChangesPage:(request,options,after=null,signal)=>cancellableRead('unified_changes_page',{request,options,after},signal),
     unifiedChangesPageAtPage:(request,options,pageIndex=0,signal)=>cancellableRead('unified_changes_page',{request,options,after:null,pageIndex},signal),
+    /**
+     * @param {IpcCommands['unified_changes_page']['args']} args
+     * @param {AbortSignal} [signal]
+     */
+    unifiedDailyChangesPage:({request,options,pageIndex,dailyData},signal)=>
+      checkedCancellableCall('unified_changes_page',{request,options,pageIndex,dailyData},signal),
     analysisCacheDiagnostics:()=>tracked('analysis_cache_diagnostics',{},'reads'),
     unifiedChangesCsv:(request,options,destination)=>tracked('unified_changes_csv',{request,options,destination},'saves'),
     referenceTrendCsv:(request,options,destination)=>tracked('reference_trend_csv',{request,options,destination},'saves'),

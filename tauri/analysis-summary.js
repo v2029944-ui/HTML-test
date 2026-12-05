@@ -2,14 +2,35 @@
 (function () {
   'use strict';
   const titles = Object.freeze({amount:'Сумма', count:'Количество', average:'Сумма / количество'});
+  const sourceOutputUnavailable='Печать и CSV по отдельному источнику пока недоступны.';
   let current = null;
+  function dailyPair({revision,data,organizations,from,to,baseFrom=from,baseTo=to}){
+    return {revision,data,organizations,base:{from:baseFrom,to:baseTo},current:{from,to}};
+  }
   function compare(api,scope,selectedNames,includeWorkLeaders,signal){
     const {revision,type,data,from,to,baseFrom,baseTo,organizations}=scope;
-    if(data)return api.nativeDailyAnalysisCompare({
-      request:{revision,data,organizations,base:{from:baseFrom,to:baseTo},current:{from,to}},
-      selectedNames,includeWorkLeaders
-    },signal);
+    if(data)return api.nativeDailyAnalysisCompare({request:dailyPair(scope),selectedNames,includeWorkLeaders},signal);
     return api.nativeAnalysisCompare(revision,type,baseFrom,baseTo,from,to,organizations,null,selectedNames,includeWorkLeaders,signal);
+  }
+  async function dailyTrend(api,{revision,data,organizations,from,to},grouping,target,selectedNames,signal){
+    const result=await api.nativeDailyAnalysisTrends({
+      request:{revision,data,organizations,range:{from,to},grouping,target},selectedNames
+    },signal);
+    if(result?.kind!==target.kind)throw Error('SQLite вернул несовместимый вид динамики.');
+    return target.kind==='total'?result.timeline:result.timelines;
+  }
+  function dailyWindow(api,scope,{selectedNames,organization=null,pageIndex=0,limit=50},signal){
+    return api.nativeDailyAnalysisCompareWindow({request:dailyPair(scope),selectedNames,organization,pageIndex,limit},signal);
+  }
+  async function organizationRanges(api,scope,selectedNames,signal){
+    const result=await compare(api,scope,selectedNames,false,signal);
+    const ranges=result.organization_ranges;
+    if(!Array.isArray(ranges?.before)||!Array.isArray(ranges?.after))
+      throw Error('SQLite не вернул итоги по выбранным подразделениям.');
+    return ranges;
+  }
+  function tableOutput(scope,options){
+    return scope.data?.source_id?{...options,csvContext:{unavailable:sourceOutputUnavailable}}:options;
   }
   function read(api, scope, includeWorkLeaders=false) {
     const {revision,type,source,displayType,from,to,baseFrom,baseTo,organizations} = scope;
@@ -87,5 +108,6 @@
     }
     return '';
   }
-  window.analysisSummary = Object.freeze({titles,read,compare,timelinePeriods,displayedChange,workLabel,itemLabel,topLevelWorkRows,workSelectionText,workSelection,observed,incomplete,averageNote});
+  window.analysisSummary = Object.freeze({titles,read,compare,dailyPair,dailyTrend,dailyWindow,organizationRanges,tableOutput,sourceOutputUnavailable,
+    timelinePeriods,displayedChange,workLabel,itemLabel,topLevelWorkRows,workSelectionText,workSelection,observed,incomplete,averageNote});
 })();

@@ -2,7 +2,7 @@
 // SQLite returns metadata pages and bounded aggregates, never report JSON.
 (function(){
 'use strict';
-const {observed,incomplete,topLevelWorkRows,workSelection,workSelectionText}=window.analysisSummary;
+const {observed,incomplete,topLevelWorkRows,workSelection,workSelectionText,dailyTrend,dailyWindow,organizationRanges,tableOutput,sourceOutputUnavailable}=window.analysisSummary;
 const excludedWorksLabel='Все работы, кроме выбранных групп';
 const partialChartNote=' Частичные значения рассчитаны по доступным отчётам и заполненным суммам. Пропуски не считаются нулём.';
 const UI=window.unifiedUI,O=window.unifiedOriginal,api=UI.api,$=UI.$;
@@ -193,6 +193,10 @@ async function names(index=0,paging=false){
 }
 async function top(eager=false){
  if(!scope)return false;const mine=ticket,request=++selectionTicket,s={...scope,organizations:orgs()};
+ if(s.data?.source_id){
+  if(!eager)UI.notice('Рейтинг работ для отдельного источника пока недоступен.');
+  return false;
+ }
  const current=()=>valid(mine,s.revision)&&request===selectionTicket;
  try{const result=await api.nativeAnalysisRanking(s.revision,s.type,s.from,s.to,s.organizations,null,chosenMetrics()[0]||'amount','selectable',null,s.excludedGroupKeys?.length?workSelection(s):null);if(!current())return null;
   if(!result.complete&&!result.rows.length){if(!eager)UI.notice('Нет данных для рейтинга за выбранный диапазон.','info');return false;}
@@ -224,6 +228,7 @@ function dateLabel(iso){return /^\d{4}-\d{2}-\d{2}$/.test(iso)?iso.slice(8,10)+'
 function rangeLabel(from,to){return dateLabel(from)+(from===to?'':' — '+dateLabel(to));}
 function sourceRangeLabel(s){return rangeLabel(s.from,s.source==='daily'?s.to:O.periodEnd(s.to,s.displayType));}
 async function renderMissingMatrix(root,s){
+ if(s.data?.source_id){root.replaceChildren(UI.el('p','Проверка отчётов по отдельному источнику пока недоступна.'));return;}
  await window.unifiedCoverage.render(root,s,()=>UI.revision===s.revision&&printCapture?.scope===s);
 }
 function coverageDetails(label,s){
@@ -235,7 +240,8 @@ function coverageDetails(label,s){
 function drawOverview(result,organizations,s,before){
  for(const id of overviewResults)clear(id);
  const summary=result.summary,current=summary.after,previous=summary.before,root=$('overviewKpis'),insights=$('overviewInsights');
- $('overviewPeriodText').textContent=sourceRangeLabel(s)+' · '+s.organizations.join(', ');$('printSummary').disabled=!current.periods;
+ $('overviewPeriodText').textContent=sourceRangeLabel(s)+' · '+s.organizations.join(', ')+(s.dataLabel?' · Данные: '+s.dataLabel:'');
+ $('printSummary').disabled=!current.periods||Boolean(s.data?.source_id);
  for(const [metric,label] of [['amount','Сумма выполненных работ'],['count','Количество'],['average','Сумма / количество']]){
   const card=UI.el('div',null,'kpi'),shown=observed(current)?.[metric],now=overviewValue(current,metric),old=overviewBase(summary,metric);
   const comparable=Number.isFinite(now)&&Number.isFinite(old);
@@ -245,6 +251,7 @@ function drawOverview(result,organizations,s,before){
  for(const item of organizations){const line=UI.el('div',null,'overview-unit');line.append(UI.el('span',item.org),UI.el('strong',fmt(observed(item)?.amount,'amount')+' · Количество: '+fmt(observed(item)?.count,'count')+(incomplete(item)?' · Неполные данные':''),incomplete(item)?'quality-bad':''));$('overviewOrganizations').append(line);}
  const averageNotice=window.analysisSummary.averageNote(current);
  if(averageNotice)root.append(UI.el('p',averageNotice,'muted small'));
+ if(s.data?.source_id)root.append(UI.el('p',sourceOutputUnavailable,'muted small'));
  const flagged=!current.complete||Boolean(current.invalid_reports||current.duplicate_issues||current.overlap_issues||current.import_warning_reports);
  if(!current.complete){
   const alert=UI.el('div',null,'overview-alert warn');
@@ -271,6 +278,7 @@ function drawOverview(result,organizations,s,before){
  displayedOverviewScope=s;window.referenceDetail?.refreshOverviewCaption?.();
 }
 async function calculate(shared=null){
+ if(!shared&&window.referenceFilters?.scope?.data)shared=window.referenceFilters.scope;
  const mine=++ticket,revision=UI.revision;
  let chart,sharedPublished=false;
  printCapture=null;invalidateChart();$('printSummary').disabled=true;
@@ -292,6 +300,7 @@ async function calculate(shared=null){
   const {exceedsAnalysisDuration}=window.nativePeriodSelection;
   if(exceedsAnalysisDuration(range.from,range.to))throw Error('Диапазон анализа не должен превышать десяти лет.');
   const s={...range,revision,organizations:orgs(),selectedNames:[],selectedKeys:[],allNames:false,nameRows:[],
+   ...(shared?.data?{data:shared.data,dataLabel:shared.dataLabel,workspaceToken:shared.workspaceToken}:{}),
    chartGroupDetails:shared?.chartGroupDetails===true};
   const before=shared?{...range,from:shared.baseFrom,to:shared.baseTo}:chosenBaseRange(s);
   if(!before)throw Error('Базовый период выходит за допустимые календарные границы.');
@@ -351,8 +360,9 @@ function chartExport(scope,isCurrent,table,metrics){
 async function readWorkSeries(s,rows,current,signal){
  if(!rows.length||!current())return [];
  const keys=rows.map(row=>row.key);
- const series=await api.nativeWorkTimelines(s.revision,s.type,s.from,s.to,s.organizations,keys,
-  s.source==='daily'?s.displayType:null,workSelection(s),signal);
+ const series=s.data?await dailyTrend(api,s,s.displayType,{kind:'works',keys},workSelection(s),signal):
+  await api.nativeWorkTimelines(s.revision,s.type,s.from,s.to,s.organizations,keys,
+   s.source==='daily'?s.displayType:null,workSelection(s),signal);
  if(!current())return [];
  if(!Array.isArray(series)||series.length!==keys.length||series.some((item,i)=>item?.key!==keys[i])){
   throw Error('Несовпадающий набор рядов графика.');
@@ -477,16 +487,17 @@ async function renderCharts(index=seriesIndex,paging=false){
   const appliesExclusions=s.excludedGroupKeys?.length&&!(value('chartBreakdown')==='organizations'&&value('chartOrgScope')==='all');
   const caption=[appliesExclusions?excludedWorksLabel:null,metricCaption].filter(Boolean).join(' · ')||null;
   displayedChart={scope:requestedScope,mode:state.chart,caption};layout();
-  if(granularity&&state.chart==='line')window.unifiedChartPrint?.($('chartsContainer'));
+  if(granularity&&state.chart==='line'&&!s.data?.source_id)window.unifiedChartPrint?.($('chartsContainer'));
   window.referenceDetail?.refreshChartCaption?.();
  };
  try{if(value('chartBreakdown')==='organizations'){const granularity=await departmentCharts(s,isCurrent);if(isCurrent())commitView(granularity,[...state.chartMetrics]);return;}
   if(!allNames&&!selectedRows.size){if(window.referenceDetail?.setEmpty?.('chartPanel','selection')){commitView();return;}throw Error('Выберите хотя бы одну работу или группу.');}
   const continuous=state.chart!=='table'&&detail;
   const ranked=continuous&&allNames;
+  const sourceCatalog=Boolean(s.data?.source_id)&&allNames;
   const chartRanks=new Map(),metrics=chartMetric?[chartMetric]:chosenMetrics();
-  const pageSize=state.chart==='table'?50:ranked?10:continuous?selectedRows.size:8;let rows,seriesTotal;
-  if(ranked){
+  const pageSize=state.chart==='table'?50:ranked?10:continuous&&!allNames?selectedRows.size:8;let rows,seriesTotal;
+  if(ranked&&!sourceCatalog){
    const rankings=await Promise.all(metrics.map(metric=>api.nativeAnalysisRanking(
     revision,s.type,s.from,s.to,s.organizations,null,metric,'chart',...(s.excludedGroupKeys?.length?[null,workSelection(s)]:[]))));
    if(!isCurrent())return;
@@ -494,13 +505,16 @@ async function renderCharts(index=seriesIndex,paging=false){
    rows=[...new Map(rankings.flatMap(ranking=>ranking.rows.map(row=>[row.key,row]))).values()];
   }else if(allNames){
    const exclusions=s.excludedGroupKeys;
-   const page=await api.unifiedNameOptionsAtPage(revision,'',index,pageSize,true,...(exclusions?.length?[exclusions]:[]));
+   const page=sourceCatalog?
+    await dailyWindow(api,{...s,baseFrom:s.from,baseTo:s.to},{selectedNames:workSelection(s),pageIndex:index,limit:pageSize},signal):
+    await api.unifiedNameOptionsAtPage(revision,'',index,pageSize,true,...(exclusions?.length?[exclusions]:[]));
    if(!isCurrent())return;rows=page.rows;seriesTotal=page.total_rows;
   }
   else {const roots=topLevelWorkRows([...selectedRows.values()]),offset=index*pageSize;seriesTotal=roots.length;rows=roots.slice(offset,offset+pageSize);}
   if(!rows.length){commitView();if(window.referenceDetail?.setEmpty?.('chartPanel','range'))return;clear('chartsContainer','Нет работ для графика.');clear('dataTable','Нет работ для таблицы.');clear('chartOrgTotals');return;}
   const [totals,series]=await Promise.all([
-   api.nativeAnalysisTimeline(revision,s.type,s.from,s.to,s.organizations,null,s.source==='daily'?s.displayType:null,workSelection(s)),
+   s.data?dailyTrend(api,s,s.displayType,{kind:'total'},workSelection(s),signal):
+    api.nativeAnalysisTimeline(revision,s.type,s.from,s.to,s.organizations,null,s.source==='daily'?s.displayType:null,workSelection(s)),
    readWorkSeries(s,rows,isCurrent,signal)
   ]);
   if(!isCurrent())return;
@@ -554,10 +568,10 @@ async function renderCharts(index=seriesIndex,paging=false){
      const rowsForCsv=detailed?()=>Array.from(table.tBodies[0].rows).flatMap(tr=>csvRows.has(tr)?[csvRows.get(tr)]:[]):raw;
      const caption=chartInterval(s)+(detailed?' · Работы внутри групп. Раскройте группу для детализации.':'')
       +(metric==='average'?' · прочерк означает неполные данные или неположительное количество.':' · прочерк означает неполные данные.');
-     UI.table(tableRoot,metric,caption,['Работа / группа',...page.map(O.displayPeriod)],contents,{
+     UI.table(tableRoot,metric,caption,['Работа / группа',...page.map(O.displayPeriod)],contents,tableOutput(s,{
       title:detailed?titles[metric]+' · Работы внутри групп':undefined,
       tableClass:'chart-work-table',csvHeaders,csvRows:rowsForCsv,csvContext:detailed?null:chartExport(s,isCurrent,'works',[metric])
-     });
+     }));
      if(detailed){
       table=tableRoot.lastElementChild.querySelector('table');
       Array.from(table.tBodies[0].rows).forEach((tr,i)=>{
@@ -566,7 +580,7 @@ async function renderCharts(index=seriesIndex,paging=false){
       });
       void firstGroup?.openTree();
      }
-     if(rows.some(row=>row.has_children))printWorkTree(tableRoot.lastElementChild,chartInterval(s),s);
+     if(!s.data?.source_id&&rows.some(row=>row.has_children))printWorkTree(tableRoot.lastElementChild,chartInterval(s),s);
     }
    });
   }else for(const metric of metrics){
@@ -579,7 +593,9 @@ async function renderCharts(index=seriesIndex,paging=false){
     pointNotice:i=>incomplete(points[i])?(points[i].missing?'Неполные данные: пропусков '+points[i].missing:'В некоторых строках сумма не указана.'):''});
   }
   commitView(totals.granularity,metrics,hasTablePager);seriesIndex=index;
-  if(ranked)root.prepend(UI.el('p','До 10 работ и групп по каждому показателю. Полный список доступен в таблице.','muted small'));
+  if(ranked&&sourceCatalog){
+   pager(root,index,i=>renderCharts(i,true),{size:pageSize,total:seriesTotal,count:rows.length,label:'Работы на графике',current:isCurrent});
+  }else if(ranked)root.prepend(UI.el('p','До 10 работ и групп по каждому показателю. Полный список доступен в таблице.','muted small'));
   else if(!continuous)pager(root,index,i=>{seriesIndex=i;return renderCharts(i,true);},{size:pageSize,total:seriesTotal,count:rows.length,label:state.chart==='table'?'Страницы таблицы':'Работы на графике',current:isCurrent});
  }catch(error){if(isCurrent()){for(const id of ['chartsContainer','dataTable'])clear(id,'Не удалось построить аналитику. '+errorText(error));clear('chartOrgTotals');clear('chartHelp');commitView();}}
  finally{if(isCurrent())chartBusy(false);}
@@ -598,14 +614,19 @@ function chartStatus(s,granularity,shown,total,partial,selection){
  }
 }
 async function departmentCharts(base,isCurrent){
+ const signal=chartRequest?.signal;
  const all=value('chartOrgScope')==='all',s=all?{...base,selectedNames:[],selectedKeys:[],excludedGroupKeys:[],allNames:true}:base,chosen=[...state.chartMetrics];
  if(!all&&!base.allNames&&!selectedRows.size)throw Error('Нет отмеченных работ. Выберите работы или учитывайте все выполненные работы.');
  const selection=workSelection(s);
- const [trends,organizations]=await Promise.all([api.nativeOrganizationTrends(s.revision,s.type,s.from,s.to,s.organizations.slice(0,8),null,s.source==='daily'?s.displayType:null,selection),api.nativeAnalysisOrganizations(s.revision,s.type,s.from,s.to,s.organizations,null,selection)]);
+ const read=organizations=>s.data?dailyTrend(api,{...s,organizations},s.displayType,{kind:'organizations'},selection,signal):
+  api.nativeOrganizationTrends(s.revision,s.type,s.from,s.to,organizations,null,s.source==='daily'?s.displayType:null,selection);
+ const [trends,organizations]=await Promise.all([read(s.organizations.slice(0,8)),s.data?
+  organizationRanges(api,s,selection,signal).then(ranges=>ranges.after):
+  api.nativeAnalysisOrganizations(s.revision,s.type,s.from,s.to,s.organizations,null,selection)]);
  if(!isCurrent())return;
  let buckets=reportBuckets(trends);
  for(let offset=8;offset<s.organizations.length;offset+=8){
-  const page=await api.nativeOrganizationTrends(s.revision,s.type,s.from,s.to,s.organizations.slice(offset,offset+8),null,s.source==='daily'?s.displayType:null,selection);
+  const page=await read(s.organizations.slice(offset,offset+8));
   if(!isCurrent())return;
   trends.series.push(...page.series);
   const extra=reportBuckets(page);
@@ -640,8 +661,8 @@ async function departmentCharts(base,isCurrent){
    const rows=raw.slice(index*pageSize,(index+1)*pageSize);
    UI.table(root,'amount',chartInterval(s),headers,
     rows.map(row=>[...row.slice(0,metricsStart),...row.slice(metricsStart).map((n,i)=>fmt(n,chosen[i]))]),
-    {title:'Все выбранные показатели по подразделениям',tableClass:includePeriod?'chart-departments-by-period':'chart-departments-table',
-     totalRow:false,csvRows:raw,csvContext});
+    tableOutput(s,{title:'Все выбранные показатели по подразделениям',tableClass:includePeriod?'chart-departments-by-period':'chart-departments-table',
+     totalRow:false,csvRows:raw,csvContext}));
    if(raw.length>pageSize)pager(root,index,drawPage,{size:pageSize,total:raw.length,count:rows.length,label:'Страницы подразделений',current:isCurrent});
   }
   if(!filteredAll)drawPage(0);
@@ -652,10 +673,10 @@ async function departmentCharts(base,isCurrent){
   else for(const metric of chosen)UI.drawChart(periods,new Set(s.organizations),metric,plotSection($('chartsContainer'),metric,titles[metric]+' · '+chartInterval(s)),{chart:state.chart,orientation:orientation(),continuous,...sizing,limit:continuous?s.organizations.length:undefined,hiddenPeriods,seriesType:'organizations',categories:s.organizations,data,pointNotice});
  }
  const raw=organizations.map(org=>[org.org,...chosen.map(metric=>observed(org)?.[metric]??null),incomplete(org)?(org.missing?'Пропусков: '+org.missing:'Есть строки без суммы'):'Полные данные']);
- UI.table($('chartOrgTotals'),'amount',chartInterval(s),['Подразделение',...chosen.map(m=>titles[m]),'Полнота данных'],raw.map(row=>[row[0],...row.slice(1,-1).map((n,i)=>fmt(n,chosen[i])),row.at(-1)]),{title:'Итог по подразделениям за диапазон',totalRow:false,csvRows:raw,
+ UI.table($('chartOrgTotals'),'amount',chartInterval(s),['Подразделение',...chosen.map(m=>titles[m]),'Полнота данных'],raw.map(row=>[row[0],...row.slice(1,-1).map((n,i)=>fmt(n,chosen[i])),row.at(-1)]),tableOutput(s,{title:'Итог по подразделениям за диапазон',totalRow:false,csvRows:raw,
   headerHelp:[null,...chosen.map(()=>null),
    'При пропусках итог учитывает доступные отчёты, а здесь указано число пропущенных периодов.'],
-  csvContext:chartExport(s,isCurrent,'organizationTotals',chosen)});
+  csvContext:chartExport(s,isCurrent,'organizationTotals',chosen)}));
  chartStatus(s,trends.granularity,points.length,first.length,rawSeries.some(series=>series.points.some(incomplete)),s.excludedGroupKeys?.length?excludedWorksLabel+'.':all?'Учитываются все выполненные работы.':'Учитываются отмеченные работы и группы.');
  return trends.granularity;
 }
@@ -673,7 +694,7 @@ async function configure(snapshot){
   nameIndex=0;seriesIndex=0;await calculate();
  }catch(error){if(valid(mine,revision)){scope=null;clear('overviewAlerts','Не удалось открыть периоды. '+errorText(error));}}
 }
-function print(){const captured=printCapture;if(!captured||captured.revision!==UI.revision){UI.notice('Дождитесь загрузки сводки.',true);return;}const root=$('printReport');root.replaceChildren();root.append(UI.el('h1','Сводка выполненных работ'),UI.el('p','Период: '+sourceRangeLabel(captured.scope)),UI.el('p','Подразделения: '+captured.scope.organizations.join(', ')),UI.el('p','Дата подготовки: '+new Date().toLocaleDateString('ru-RU')));
+function print(){const captured=printCapture;if(!captured||captured.revision!==UI.revision){UI.notice('Дождитесь загрузки сводки.',true);return;}if(captured.scope.data?.source_id){UI.notice(sourceOutputUnavailable,true);return;}const root=$('printReport');root.replaceChildren();root.append(UI.el('h1','Сводка выполненных работ'),UI.el('p','Период: '+sourceRangeLabel(captured.scope)),UI.el('p','Подразделения: '+captured.scope.organizations.join(', ')),UI.el('p','Дата подготовки: '+new Date().toLocaleDateString('ru-RU')));
  const add=(title,headers,rows)=>{root.append(UI.el('h2',title));const table=UI.el('table'),head=UI.el('thead'),tr=UI.el('tr');for(const label of headers)tr.append(UI.el('th',label));head.append(tr);table.append(head);const body=UI.el('tbody');for(const values of rows){const line=UI.el('tr');for(const v of values)line.append(UI.el('td',v));body.append(line);}table.append(body);root.append(table);};
  add('Основные показатели',['Показатель','Текущий результат','Относительно базового периода'],Object.keys(titles).map(metric=>[titles[metric],fmt(observed(captured.summary.after)?.[metric],metric),overviewDifference(overviewValue(captured.summary.after,metric),overviewBase(captured.summary,metric),metric)]));
  if(!captured.summary.after.complete||!captured.summary.before.complete)root.append(UI.el('p','Сравнение учитывает доступные отчёты. Пропуски не считаются нулём.'));

@@ -46,13 +46,20 @@ function notify(message){if(window.unifiedUI?.notice)window.unifiedUI.notice(mes
 function updatePrintButtons(id){
  const root=$(id),summary=id==='#s1';
  const busy=root?.getAttribute('aria-busy')==='true'||(summary&&selectedSummaryAbort!==null);
- for(const node of root?.querySelectorAll('button')||[])if(node.textContent.includes('Печать')){node.inert=busy;node.disabled=busy||!(summary?summaryData:changeData);}
+ for(const node of root?.querySelectorAll('button')||[])if(node.textContent.includes('Печать')){
+  node.inert=busy;
+  node.disabled=busy||!(summary?summaryData:changeData)||!summary&&Boolean(scope?.data?.source_id);
+  if(!summary)node.title=scope?.data?.source_id?window.analysisSummary.sourceOutputUnavailable:'';
+ }
 }
 function setBusy(id,busy){
  const root=$(id);root?.setAttribute('aria-busy',String(busy));
  const selectors=id==='#s1'?'.metrics-grid,.quality-notice,.data-card,.insight-card':'.kpi,.leaders,.table-viewport,.pager-footer,.match-note,.quality-notice,[data-export-changes]';
  for(const node of root?.querySelectorAll(selectors)||[])node.inert=busy;
- if(id==='#s2')$('#referenceChangesRetry').setAttribute('aria-disabled',String(busy));
+ if(id==='#s2'){
+  $('#referenceChangesRetry').setAttribute('aria-disabled',String(busy));
+  if(scope?.data?.source_id)$('#s2 [data-export-changes]').disabled=true;
+ }
  updatePrintButtons(id);
 }
 function captions(s,roots=['#s1','#s2']){
@@ -70,6 +77,8 @@ function captions(s,roots=['#s1','#s2']){
    const sameYear=[from,baseFrom,baseTo].every(value=>value?.slice(0,4)===to?.slice(0,4));
    caption.replaceChildren(el('span',range(from,to,sameYear?compactRangeFormat:datedCompactRangeFormat).replace(/ г\.$/,'')),' · ',
     el('span','Сравнение с '+range(baseFrom,baseTo,datedCompactRangeFormat).replace(/ г\.$/,'')));
+   if(s.dataLabel)caption.append(' · ',el('span','Данные: '+s.dataLabel));
+   if(s.data?.source_id)caption.append(' · ',el('span',window.analysisSummary.sourceOutputUnavailable));
   }
   else caption.textContent='Выберите периоды и подразделения';
  }
@@ -334,6 +343,12 @@ function summaryRequest(s){
  return {revision:s.revision,reportType:s.type,from:s.from,to:s.to,baseFrom:s.baseFrom,baseTo:s.baseTo,organizations:s.organizations.slice(),metric:s.metric,percent:0,minCount:0,minAmount:0,kind:'all',search:'',sort:'name',page:0};
 }
 function request(s){return {...summaryRequest(s),percent,minCount,minAmount,kind,search:$('#s2 input[placeholder]')?.value.trim()||'',sort:$('#s2 [data-sort]')?.value||'delta',page};}
+function readChanges(s,request,signal){
+ if(!s.data)return api.referenceChanges(request,signal);
+ const {metric,percent,minCount,minAmount,kind,search,sort,page}=request;
+ return api.nativeDailyChanges({scope:window.analysisSummary.dailyPair(s),metric,percent,
+  min_count:minCount,min_amount:minAmount,kind,search,sort,page},signal);
+}
 function announceChanges(message){
  const status=$('#referenceChangesStatus');
  if(screen==='s2'&&status.textContent!==message)status.textContent=message;
@@ -408,10 +423,6 @@ async function refreshChanges({debounceSearch=false,retrying=false}={}){
  const s=scope,ticket=++changesTicket,mine=generation;changeData=null;changeRequest=null;setBusy('#s2',true);
  const current=()=>scope===s&&mine===generation&&ticket===changesTicket;
  if(!usable(s)){clearChanges(null,'Выберите периоды и подразделения.');setBusy('#s2',false);return;}
- if(s.data?.source_id){
-  captions(s,['#s2']);clearChanges(s,'Анализ изменений по отдельному источнику пока недоступен.');
-  setBusy('#s2',false);return;
- }
  if(shownChangesRevision!==s.revision)clearChanges(s,'',{retry:retrying});
  announceChanges('Загрузка изменений…');
  const captured=request(s),control=new AbortController();changesAbort=control;
@@ -428,7 +439,7 @@ async function loadChanges(s,captured,current,focusAnchor,control){
    setChangesSearchError(true);
    return;
   }
-  const result=await api.referenceChanges(captured,control.signal);if(!current())return;
+  const result=await readChanges(s,captured,control.signal);if(!current())return;
   if(!Array.isArray(result?.rows)||result.rows.length>CHANGES_PAGE_SIZE||!Number.isSafeInteger(result.total)||result.total<0||!Number.isSafeInteger(result.searched)||!Number.isSafeInteger(result.significant)||result.significant<0||result.searched<result.significant||result.searched<result.total||!Array.isArray(result.comparable)||!Object.keys(categories).every(key=>Number.isSafeInteger(result.counts?.[key])&&result.counts[key]>=0))throw Error('Некорректная страница SQL-изменений.');
   captions(s,['#s2']);shownChangesRevision=s.revision;changeData=result;changeRequest=captured;renderCounts(result.comparable.length || result.leader || Object.values(result.counts).some(n=>n>0) ? result.counts : null);renderChangeLeader(result.leader,s.metric);notice('#s2',s,result.comparable,summaryData?.result.summary);
   changeLabels(s);
@@ -511,7 +522,7 @@ function sensitivity(anchor){
 function sensitivityCaption(){const n=$('#s2 .filter-threshold');if(n)n.textContent='Порог: '+thresholdsFormat.format(percent)+'%';
  const minima=$('#s2 .filter-sensitivity span');
  if(minima)minima.textContent='· Минимум: сумма '+thresholdsFormat.format(minAmount)+', количество '+thresholdsFormat.format(minCount);}
-async function exportChanges(anchor){const captured=changeRequest,s=scope,mine=generation;if(!captured||!changeData?.total)return;anchor.disabled=true;try{const destination=await api.chooseCsvPath('izmeneniya-'+s.from+'-'+s.to+'.csv');if(!destination)return;if(scope!==s||mine!==generation||captured!==changeRequest)throw Error('Параметры изменились. Рассчитайте изменения заново.');await api.referenceChangesCsv(captured,destination);}catch(error){notify(textError(error));}finally{anchor.disabled=!changeData?.total;}}
+async function exportChanges(anchor){const captured=changeRequest,s=scope,mine=generation;if(!captured||!changeData?.total||s?.data?.source_id)return;anchor.disabled=true;try{const destination=await api.chooseCsvPath('izmeneniya-'+s.from+'-'+s.to+'.csv');if(!destination)return;if(scope!==s||mine!==generation||captured!==changeRequest)throw Error('Параметры изменились. Рассчитайте изменения заново.');await api.referenceChangesCsv(captured,destination);}catch(error){notify(textError(error));}finally{anchor.disabled=!changeData?.total||Boolean(scope?.data?.source_id);}}
 async function exportSummary(){const data=summaryData,s=scope,mine=generation,anchor=$('#s1 .data-card button');if(!data||data.scope!==s||s.data?.source_id)return;anchor.disabled=true;try{const destination=await api.chooseCsvPath('svodka-'+s.from+'-'+s.to+'.csv');if(!destination)return;if(scope!==s||mine!==generation||summaryData!==data)throw Error('Параметры изменились. Рассчитайте сводку заново.');await api.referenceSummaryCsv(summaryRequest(s),destination);}catch(error){notify(textError(error));}finally{anchor.disabled=!summaryData||Boolean(scope?.data?.source_id);}}
 function changeTitle(value=kind){return value==='significant'?'Значимые изменения':value==='all'?'Все изменения':categories[value]||'Изменения';}
 function changeLabels(s){
@@ -546,6 +557,7 @@ let printing=false,printAbort=null;
 async function printScreen(event){
  const s=scope,mine=generation,tab=screen,data=tab==='s1'?summaryData:changeData,captured=changeRequest,ticket=changesTicket,anchor=event?.currentTarget||event?.target;
  if(printing)return;
+ if(tab==='s2'&&s?.data?.source_id){notify(window.analysisSummary.sourceOutputUnavailable);return;}
  if(!usable(s)||!data||(tab==='s1'?data.scope!==s||selectedSummaryAbort:!captured)||$('#'+tab)?.getAttribute('aria-busy')==='true'){notify('Дождитесь загрузки данных.');return;}
  const current=()=>scope===s&&generation===mine&&screen===tab&&(tab==='s1'?summaryData===data:changeData===data&&changeRequest===captured&&changesTicket===ticket);
  printing=true;if(tab==='s2')printAbort=new AbortController();if(anchor)anchor.disabled=true;let root;

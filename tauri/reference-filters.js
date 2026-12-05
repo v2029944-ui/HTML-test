@@ -177,7 +177,7 @@ function syncDetails(){
  if(current===appliedDetailScope)return;
  appliedDetailScope=current;
  window.referenceDetail?.updateDataAvailability?.(current);
- return window.unifiedAnalytics.applyReferenceScope(current?.data?.source_id?null:current);
+ return window.unifiedAnalytics.applyReferenceScope(current);
 }
 let draftStart=null,draftReset=false;
 function filterState(){
@@ -606,6 +606,8 @@ async function readBounds(snap,forceClear=false){
  if(forceClear){
   window.unifiedReports?.refreshCalendarScope?.(null);
   window.referenceDetail?.updateDataAvailability?.({data:scopedData(sourceId)});
+  appliedDetailScope=null;
+  window.unifiedAnalytics?.applyReferenceScope(null);
  }
  window.referenceResults.beginScopeChange(snap.revision,forceClear);
  const current=()=>mine===lastTicket&&UI.revision===snap.revision&&workspaceToken===window.sharedWorkspace?.state?.workspace_token;

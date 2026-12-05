@@ -11,7 +11,7 @@
   let attached = false;
   function updateDataAvailability(scope) {
     const native = $('refNative');
-    const restricted = Boolean(scope?.data?.source_id) && [...analyticPanels,'overviewPanel','changes'].includes(active);
+    const restricted = Boolean(scope?.data?.source_id) && ['structurePanel','usualPanel','regularityPanel'].includes(active);
     native.toggleAttribute('data-daily-source-unavailable', restricted);
     let notice = $('nativeDailyDetailNotice');
     if (!notice && restricted) {
@@ -68,7 +68,14 @@
     const end = raw => scope.source === 'daily' ? raw : window.unifiedOriginal.periodEnd(raw, scope.displayType);
     if(key==='comparison')panel.querySelector('.detail-settings .section-filter-row')?.after(line);
     const [period, base] = line.children;
-    period.textContent = scope ? (separatePeriod ? 'Период раздела ' : 'Общий период ') + interval(scope.from, end(scope.to)) : 'Нет выбранного периода';
+    period.textContent = scope ? (separatePeriod ? 'Период раздела ' : 'Общий период ') + interval(scope.from, end(scope.to)) +
+      (scope.dataLabel ? ' · Данные: '+scope.dataLabel : '') : 'Нет выбранного периода';
+    let output=panel.querySelector(':scope > .daily-source-output-note');
+    if(scope?.data?.source_id&&!output){
+      output=node('p',window.analysisSummary.sourceOutputUnavailable,'muted small daily-source-output-note');
+      line.after(output);
+    }
+    if(output)output.hidden=!scope?.data?.source_id;
     base.hidden = !(scope?.baseFrom && scope.baseTo && ['structurePanel','comparison','regularityPanel','overviewPanel'].includes(key));
     const before = key === 'comparison' && $('comparisonMode').value === 'periods' ? comparisonBase(scope) : null;
     if (key === 'comparison' && !before) base.hidden = true;
