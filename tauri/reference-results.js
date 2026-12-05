@@ -5,6 +5,7 @@ const api=window.desktopAPI,$=selector=>document.querySelector(selector),all=sel
 const {titles,observed,incomplete,workLabel,workSelection}=window.analysisSummary,categories={up:'Рост',down:'Снижение',new:'Новые работы',gone:'Только в периоде сравнения'};
 let initialized=false,scope=null,screen='s1',generation=0,changesTicket=0,modalTicket=0,searchTimer=null,summaryData=null,changeData=null,changeRequest=null;
 let selectedSummaryAbort=null,selectedSummaryRows=null;
+let csvJob=null;
 let modalHeading=null,shownSummaryRevision=null,shownChangesRevision=null,scopeBlocked=false;
 const CHANGES_PAGE_SIZE=50;
 let orgSort='amount',orgAscending=false,leaderDirection='up';
@@ -48,18 +49,14 @@ function updatePrintButtons(id){
  const busy=root?.getAttribute('aria-busy')==='true'||(summary&&selectedSummaryAbort!==null);
  for(const node of root?.querySelectorAll('button')||[])if(node.textContent.includes('Печать')){
   node.inert=busy;
-  node.disabled=busy||!(summary?summaryData:changeData)||!summary&&Boolean(scope?.data?.source_id);
-  if(!summary)node.title=scope?.data?.source_id?window.analysisSummary.sourceOutputUnavailable:'';
+  node.disabled=busy||!(summary?summaryData:changeData);
  }
 }
 function setBusy(id,busy){
  const root=$(id);root?.setAttribute('aria-busy',String(busy));
  const selectors=id==='#s1'?'.metrics-grid,.quality-notice,.data-card,.insight-card':'.kpi,.leaders,.table-viewport,.pager-footer,.match-note,.quality-notice,[data-export-changes]';
  for(const node of root?.querySelectorAll(selectors)||[])node.inert=busy;
- if(id==='#s2'){
-  $('#referenceChangesRetry').setAttribute('aria-disabled',String(busy));
-  if(scope?.data?.source_id)$('#s2 [data-export-changes]').disabled=true;
- }
+ if(id==='#s2')$('#referenceChangesRetry').setAttribute('aria-disabled',String(busy));
  updatePrintButtons(id);
 }
 function captions(s,roots=['#s1','#s2']){
@@ -78,7 +75,6 @@ function captions(s,roots=['#s1','#s2']){
    caption.replaceChildren(el('span',range(from,to,sameYear?compactRangeFormat:datedCompactRangeFormat).replace(/ г\.$/,'')),' · ',
     el('span','Сравнение с '+range(baseFrom,baseTo,datedCompactRangeFormat).replace(/ г\.$/,'')));
    if(s.dataLabel)caption.append(' · ',el('span','Данные: '+s.dataLabel));
-   if(s.data?.source_id)caption.append(' · ',el('span',window.analysisSummary.sourceOutputUnavailable));
   }
   else caption.textContent='Выберите периоды и подразделения';
  }
@@ -238,6 +234,7 @@ function drawDivisions(data,restoreFocus=false){
   const diff=orgSort==='org'?x.localeCompare(y,'ru'):(x??0)-(y??0);
   return (orgAscending?diff:-diff)||a.org.localeCompare(b.org,'ru');
  });
+ data.csvOrganizations=rows.map(row=>row.org);
  const table=$('#s1 table'),headers=divisionHeaders(metric);
  writeTable(table,headers,rows.map(org=>{
    const value=org.observed;
@@ -256,6 +253,7 @@ function drawDivisions(data,restoreFocus=false){
  table.querySelectorAll('th').forEach((th,i)=>{
   const key=keys[i],active=key===orgSort;
   const sort=button(headers[i],()=>{
+   if(csvJob?.tab==='s1')csvJob.control.abort();
    orgAscending=key===orgSort?!orgAscending:key==='org';orgSort=key;drawDivisions(data,true);
   },'division-sort');
   if(key==='delta')sort.replaceChildren('Изменение',el('span',headers[i].slice('Изменение'.length),'division-change-measure'));
@@ -287,8 +285,7 @@ async function refreshSummary(s,ticket){
   const after=result.summary.after,available=observed(after);
   captions(s,['#s1']);shownSummaryRevision=s.revision;summaryData={scope:s,result,organizations:rows,observed:available,comparable};
   const csv=$('#s1 .data-card button');
-  csv.disabled=Boolean(s.data?.source_id);
-  csv.title=csv.disabled?'Экспорт для отдельного источника пока недоступен.':'';
+  csv.disabled=false;
   summaryCards(available,result,comparable.length,s.organizations.length);notice('#s1',s,comparable,result.summary);if(screen==='s2'&&changeData)notice('#s2',s,changeData.comparable,result.summary);summaryLeaders(result,s.metric);
   if(s.data?.source_id&&after.available_reports===0){
    $('#s1 .quality-notice').hidden=false;
@@ -343,11 +340,12 @@ function summaryRequest(s){
  return {revision:s.revision,reportType:s.type,from:s.from,to:s.to,baseFrom:s.baseFrom,baseTo:s.baseTo,organizations:s.organizations.slice(),metric:s.metric,percent:0,minCount:0,minAmount:0,kind:'all',search:'',sort:'name',page:0};
 }
 function request(s){return {...summaryRequest(s),percent,minCount,minAmount,kind,search:$('#s2 input[placeholder]')?.value.trim()||'',sort:$('#s2 [data-sort]')?.value||'delta',page};}
-function readChanges(s,request,signal){
- if(!s.data)return api.referenceChanges(request,signal);
+function dailyRequest(s,request){
  const {metric,percent,minCount,minAmount,kind,search,sort,page}=request;
- return api.nativeDailyChanges({scope:window.analysisSummary.dailyPair(s),metric,percent,
-  min_count:minCount,min_amount:minAmount,kind,search,sort,page},signal);
+ return {scope:window.analysisSummary.dailyPair(s),metric,percent,min_count:minCount,min_amount:minAmount,kind,search,sort,page};
+}
+function readChanges(s,request,signal){
+ return s.data?api.nativeDailyChanges(dailyRequest(s,request),signal):api.referenceChanges(request,signal);
 }
 function announceChanges(message){
  const status=$('#referenceChangesStatus');
@@ -417,6 +415,7 @@ function pageControls(total,captured,count){
 }
 async function refreshChanges({debounceSearch=false,retrying=false}={}){
  if(scopeBlocked)return;
+ if(csvJob?.tab==='s2')csvJob.control.abort();
  printAbort?.abort();changesAbort?.abort();clearTimeout(searchTimer);
  const active=document.activeElement;
  const focusAnchor=active?.closest?.('#s2 .kpi, #s2 .pager-footer button');
@@ -522,8 +521,40 @@ function sensitivity(anchor){
 function sensitivityCaption(){const n=$('#s2 .filter-threshold');if(n)n.textContent='Порог: '+thresholdsFormat.format(percent)+'%';
  const minima=$('#s2 .filter-sensitivity span');
  if(minima)minima.textContent='· Минимум: сумма '+thresholdsFormat.format(minAmount)+', количество '+thresholdsFormat.format(minCount);}
-async function exportChanges(anchor){const captured=changeRequest,s=scope,mine=generation;if(!captured||!changeData?.total||s?.data?.source_id)return;anchor.disabled=true;try{const destination=await api.chooseCsvPath('izmeneniya-'+s.from+'-'+s.to+'.csv');if(!destination)return;if(scope!==s||mine!==generation||captured!==changeRequest)throw Error('Параметры изменились. Рассчитайте изменения заново.');await api.referenceChangesCsv(captured,destination);}catch(error){notify(textError(error));}finally{anchor.disabled=!changeData?.total||Boolean(scope?.data?.source_id);}}
-async function exportSummary(){const data=summaryData,s=scope,mine=generation,anchor=$('#s1 .data-card button');if(!data||data.scope!==s||s.data?.source_id)return;anchor.disabled=true;try{const destination=await api.chooseCsvPath('svodka-'+s.from+'-'+s.to+'.csv');if(!destination)return;if(scope!==s||mine!==generation||summaryData!==data)throw Error('Параметры изменились. Рассчитайте сводку заново.');await api.referenceSummaryCsv(summaryRequest(s),destination);}catch(error){notify(textError(error));}finally{anchor.disabled=!summaryData||Boolean(scope?.data?.source_id);}}
+const workspaceToken=()=>window.sharedWorkspace?.state?.workspace_token;
+const activePanel=()=>window.referenceDetail?.active;
+async function saveCsv(anchor,title,s,tab,resultCurrent,write){
+ if(csvJob||screen!==tab)return;
+ const pane=activePanel(),token=s.workspaceToken??workspaceToken(),mine=generation;
+ const current=()=>scope===s&&generation===mine&&screen===tab&&activePanel()===pane&&
+  token===workspaceToken()&&resultCurrent();
+ const job={tab,control:new AbortController()};csvJob=job;
+ anchor.disabled=true;
+ try{
+  const destination=await api.chooseCsvPath(title+'-'+s.from+'-'+s.to+'.csv');
+  if(!destination||job.control.signal.aborted||!current())return;
+  await write(destination,job.control.signal);
+ }catch(error){if(current()&&!job.control.signal.aborted)notify(textError(error));}
+ finally{
+  if(csvJob===job){
+   csvJob=null;
+   anchor.disabled=tab==='s1'?!summaryData:!changeData?.total;
+  }
+ }
+}
+function exportChanges(anchor){
+ const captured=changeRequest,s=scope;
+ if(!captured||!changeData?.total)return;
+ return saveCsv(anchor,'izmeneniya',s,'s2',()=>captured===changeRequest,
+  (path,signal)=>s.data?api.nativeDailyChangesCsv(dailyRequest(s,captured),path,signal):api.referenceChangesCsv(captured,path));
+}
+function exportSummary(){
+ const data=summaryData,s=scope,anchor=$('#s1 .data-card button');
+ if(!data||data.scope!==s)return;
+ const organizations=data.csvOrganizations,request=summaryRequest(s);
+ return saveCsv(anchor,'svodka',s,'s1',()=>summaryData===data&&data.csvOrganizations===organizations,
+  (path,signal)=>s.data?api.nativeDailySummaryCsv(dailyRequest({...s,organizations},request),path,signal):api.referenceSummaryCsv(request,path));
+}
 function changeTitle(value=kind){return value==='significant'?'Значимые изменения':value==='all'?'Все изменения':categories[value]||'Изменения';}
 function changeLabels(s){
  const heading=$('#s2 .changes-heading h2'),metric=$('#s2 [data-current-change-metric]');
@@ -533,7 +564,7 @@ function changeLabels(s){
 function printTable(root,headers,rows,cls){const table=el('table',null,cls);writeTable(table,headers,rows);root.append(table);}
 function printContext(root,s,comparable,overview){
  const summary=overview?.summary;
- if(s.dataLabel)root.append(el('p','Данные: '+s.dataLabel));
+ if(s.dataLabel)root.append(el('p','Данные: '+s.dataLabel+' · Ревизия '+s.revision));
  root.append(el('p','Анализируемый период: '+visibleRange(s)),el('p','Базовый период: '+baseRange(s)),el('p','Область работ: Все работы'),el('p','Выбраны подразделения: '+s.organizations.join(', ')),el('p','Подразделения с полными отчётами: '+comparable.length+' из '+s.organizations.length+(comparable.length?' · '+comparable.join(', '):'')));
  if(comparable.length<s.organizations.length)root.append(el('p',comparisonStatus(comparable.length,s.organizations.length,summary)));
  const excluded=s.organizations.filter(org=>!comparable.includes(org));
@@ -557,9 +588,10 @@ let printing=false,printAbort=null;
 async function printScreen(event){
  const s=scope,mine=generation,tab=screen,data=tab==='s1'?summaryData:changeData,captured=changeRequest,ticket=changesTicket,anchor=event?.currentTarget||event?.target;
  if(printing)return;
- if(tab==='s2'&&s?.data?.source_id){notify(window.analysisSummary.sourceOutputUnavailable);return;}
  if(!usable(s)||!data||(tab==='s1'?data.scope!==s||selectedSummaryAbort:!captured)||$('#'+tab)?.getAttribute('aria-busy')==='true'){notify('Дождитесь загрузки данных.');return;}
- const current=()=>scope===s&&generation===mine&&screen===tab&&(tab==='s1'?summaryData===data:changeData===data&&changeRequest===captured&&changesTicket===ticket);
+ const token=s.workspaceToken??workspaceToken(),pane=activePanel();
+ const current=()=>scope===s&&generation===mine&&screen===tab&&token===workspaceToken()&&pane===activePanel()&&
+  (tab==='s1'?summaryData===data:changeData===data&&changeRequest===captured&&changesTicket===ticket);
  printing=true;if(tab==='s2')printAbort=new AbortController();if(anchor)anchor.disabled=true;let root;
  try{
   root=el('section');root.id='referencePrintDocument';
@@ -578,7 +610,11 @@ async function printScreen(event){
    }
   }else{
    root.append(el('h1',changeTitle(captured.kind)),el('p','Показатель: '+titles[captured.metric]));
-   const comparable=data.comparable;let overview=summaryData?.scope===s?summaryData.result:null;if(!overview){overview=await api.nativeAnalysisCompare(s.revision,s.type,s.baseFrom,s.baseTo,s.from,s.to,s.organizations);if(!current())return;}
+   const comparable=data.comparable;let overview=summaryData?.scope===s?summaryData.result:null;
+   if(!overview){
+    overview=await window.analysisSummary.compare(api,s,null,false,printAbort.signal);
+    if(!current())return;
+   }
    printContext(root,s,comparable,overview);
    if(comparable.length<s.organizations.length&&data.total)root.append(el('p','Изменения в таблице рассчитываются по доступным отчётам, если данные есть за оба интервала.'));
    root.append(el('p','Фильтр: '+changeTitle(captured.kind)+(captured.search?' · Поиск: '+captured.search:'')+' · Сортировка: '+({delta:'по величине изменения',percent:'по изменению, %',name:'по названию'}[captured.sort]||captured.sort)),el('p','Порог: '+captured.percent+'% · Количество: '+captured.minCount+' · Сумма: '+captured.minAmount));
@@ -586,7 +622,8 @@ async function printScreen(event){
    let rowCount=0;
    const body=writeTable(table,['Работа','Подразделение','Было','Стало','Изменение','Изменение, %'],[]);
    root.append(totalLine,table);
-   const printedSample=await api.referenceChangesPrint(captured,batch=>{
+   const print=s.data?api.nativeDailyChangesPrint:api.referenceChangesPrint;
+   const printedSample=await print(s.data?dailyRequest(s,captured):captured,batch=>{
     if(!current())return;
     if(!Array.isArray(batch)||batch.length===0||batch.length>128||rowCount+batch.length>data.total)throw Error('Не удалось подтвердить полноту строк печати. Повторите расчёт.');
     for(const row of batch){
@@ -629,6 +666,7 @@ function init(){if(initialized)return;initialized=true;
 }
 function invalidateScope(value){
  printAbort?.abort();changesAbort?.abort();
+ csvJob?.control.abort();
  const weekNote=$('#summaryWeeklyReports');if(weekNote){weekNote.hidden=true;weekNote.replaceChildren();}
  selectedSummaryAbort?.abort();selectedSummaryAbort=null;selectedSummaryRows=null;
  $('#selectedWorkSummary').hidden=true;
@@ -638,7 +676,12 @@ function invalidateScope(value){
  if(modalHeading?.isConnected&&document.getElementById('sheet')?.open)document.getElementById('sheet').close();
  modalHeading=null;generation++;changesTicket++;modalTicket++;clearTimeout(searchTimer);
  scope=value?{...value,organizations:value.organizations.slice()}:null;summaryData=null;changeData=null;changeRequest=null;page=0;
- $('#s1 .data-card button').disabled=true;$('#s2 [data-export-changes]').disabled=true;
+ const summaryCsv=$('#s1 .data-card button'),changesCsv=$('#s2 [data-export-changes]');
+ for(const button of [summaryCsv,changesCsv])button.disabled=true;
+ const showOutputs=Boolean(scope?.data);
+ summaryCsv.hidden=!showOutputs;
+ if(changesCsv.parentElement?.matches?.('.table-footer > div'))changesCsv.parentElement.hidden=!showOutputs;
+ for(const print of all('[data-print-report]'))print.hidden=!showOutputs;
 }
 function clearSummary(s,loading){
  const empty=$('#summaryEmpty');if(empty)empty.hidden=true;
@@ -675,6 +718,7 @@ function setScreen(id){
  const reopening=screen!=='s2'&&id==='s2';
  if(screen!==id){
   printAbort?.abort();
+  csvJob?.control.abort();
   if(screen==='s2'){
    changesAbort?.abort();changesTicket++;clearTimeout(searchTimer);
    if(!scopeBlocked)setBusy('#s2',false);

@@ -288,6 +288,7 @@ fn comparison_csv_context(
             None => "Общий итог".into(),
         };
         csv_record(writer, &[Text("Данные"), Text(&label)])?;
+        csv_record(writer, &[Text("Ревизия"), Text(&q.revision.to_string())])?;
     }
     csv_record(writer,&[Text("Область работ"),Text("Все работы")])?;
     csv_record(writer,&[Text("Выбранные подразделения"),Text(&q.organizations.join(", "))])?;
@@ -437,7 +438,7 @@ impl Analytics<'_> {
         q: &ReferenceChangesRequest,
         scope: &AnalysisScope,
         destination: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<(), AnalysisReadError> {
         if !destination.is_absolute()
             || destination.as_os_str().len() > 32767
             || !destination
@@ -447,42 +448,49 @@ impl Analytics<'_> {
         {
             return Err("Choose an absolute CSV file path".into());
         }
-        let mut conn=self.database.connect()?;let tx=conn.transaction().map_err(err)?;
-        workspace(&tx, q.revision, scope)?;
-        prepare_reference_values(&tx,q,scope)?;
-        export(destination,|writer| {
-            let (before,after)=comparison_csv_context(writer,&tx,q,scope,"Сводка доступных данных",None)?;
-            csv_record(writer,&[Cell::Text("Наблюдаемые итоги анализируемого интервала"),Cell::Text("Все выбранные подразделения"),Cell::Text("Доли от суммы заполненных ячеек")])?;
-            csv_record(writer,&[Cell::Text("Подразделение"),Cell::Text("Сумма"),Cell::Text("Количество"),Cell::Text("Доля суммы, %"),Cell::Text("Сумма / количество"),Cell::Text("Состояние"),Cell::Text(if q.metric=="count" {"Изменение · Количество"} else {"Изменение · Сумма"})])?;
-            let mut statement=tx.prepare("WITH observed AS (
-                SELECT p.slot,v.org,count(DISTINCT v.report_id) reports,coalesce(sum(x.count),0.0) count,CASE WHEN COUNT(x.row_index)=0 THEN 0 WHEN COUNT(x.amount)=COUNT(x.row_index) THEN SUM(x.amount) END amount,SUM(x.amount) known_amount,
-                       SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) paired_count
-                FROM an_valid v JOIN an_periods p ON p.start=v.start
-                LEFT JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org GROUP BY p.slot,v.org)
-                SELECT f.item,coalesce(o.reports,0),o.count,o.amount,
-                NOT EXISTS(SELECT 1 FROM an_missing m WHERE m.slot=2 AND m.org=f.item),
-                (SELECT SUM(coalesce(amount,known_amount)) FROM observed WHERE slot=2),o.known_amount,o.paired_count,
-                CASE WHEN ?2='count' THEN o.count-b.count
-                     ELSE coalesce(o.amount,o.known_amount)-coalesce(b.amount,b.known_amount) END
-                FROM analysis_filter_items f LEFT JOIN observed o ON o.org=f.item AND o.slot=2
-                LEFT JOIN observed b ON b.org=f.item AND b.slot=1 WHERE f.id=?1
-                ORDER BY (coalesce(o.amount,o.known_amount) IS NULL),coalesce(o.amount,o.known_amount) DESC,f.item COLLATE classic_ru,f.item").map_err(err)?;
-            let mut rows=statement.query(params![scope.organizations,q.metric]).map_err(err)?;
-            while let Some(row)=rows.next().map_err(err)? {
-                let org:String=row.get(0).map_err(err)?;let available:i64=row.get(1).map_err(err)?;
-                let strict_amount:Option<f64>=row.get(3).map_err(err)?;
-                let totals=paired_observed_totals(row.get::<_,Option<f64>>(2).map_err(err)?.unwrap_or(0.),
-                    strict_amount,row.get(6).map_err(err)?,row.get(7).map_err(err)?,available>0)?;
-                let total=row.get::<_,Option<f64>>(5).map_err(err)?.map(finite).transpose()?;
-                let share=match (totals.amount,total) {(Some(a),Some(t)) if t>0.=>Some(finite(a/t*100.)?),_=>None};
-                let complete:bool=row.get(4).map_err(err)?;
-                let state=if available==0 {"нет данных"} else if strict_amount.is_none() {"частичные данные, есть строки без суммы"} else if complete {"полные периоды"} else {"частичные данные"};
-                csv_record(writer,&[Cell::Text(&org),Cell::Number(totals.amount),Cell::Number(totals.count),Cell::Number(share),Cell::Number(totals.average),Cell::Text(state),Cell::Number(row.get::<_,Option<f64>>(8).map_err(err)?.map(finite).transpose()?)])?;
-            }
-            let (old,new)=if q.metric=="count" {(before.count,after.count)} else {(before.amount,after.amount)};
-            let delta=old.zip(new).map(|(b,a)|finite(a-b)).transpose()?;
-            csv_record(writer,&[Cell::Text("Итого"),Cell::Number(after.amount),Cell::Number(after.count),
-                Cell::Number(after.amount.filter(|a|*a>0.).map(|_|100.)),Cell::Number(after.average),Cell::Text(""),Cell::Number(delta)])
+        self.with_snapshot(q.revision, scope, |tx| {
+            prepare_reference_values(tx,q,scope)?;
+            let order = if self.daily_data.is_some() {
+                "f.ordinal"
+            } else {
+                "(coalesce(o.amount,o.known_amount) IS NULL),coalesce(o.amount,o.known_amount) DESC,f.item COLLATE classic_ru,f.item"
+            };
+            crate::storage::csv_export::export_checked(destination, |writer| {
+                let (before,after)=comparison_csv_context(writer,tx,q,scope,"Сводка доступных данных",self.daily_data)?;
+                csv_record(writer,&[Cell::Text("Наблюдаемые итоги анализируемого интервала"),Cell::Text("Все выбранные подразделения"),Cell::Text("Доли от суммы заполненных ячеек")])?;
+                csv_record(writer,&[Cell::Text("Подразделение"),Cell::Text("Сумма"),Cell::Text("Количество"),Cell::Text("Доля суммы, %"),Cell::Text("Сумма / количество"),Cell::Text("Состояние"),Cell::Text(if q.metric=="count" {"Изменение · Количество"} else {"Изменение · Сумма"})])?;
+                let mut statement=tx.prepare(&format!("WITH observed AS (
+                    SELECT p.slot,v.org,count(DISTINCT v.report_id) reports,coalesce(sum(x.count),0.0) count,CASE WHEN COUNT(x.row_index)=0 THEN 0 WHEN COUNT(x.amount)=COUNT(x.row_index) THEN SUM(x.amount) END amount,SUM(x.amount) known_amount,
+                           SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) paired_count
+                    FROM an_valid v JOIN an_periods p ON p.start=v.start
+                    LEFT JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org GROUP BY p.slot,v.org)
+                    SELECT f.item,coalesce(o.reports,0),o.count,o.amount,
+                    NOT EXISTS(SELECT 1 FROM an_missing m WHERE m.slot=2 AND m.org=f.item),
+                    (SELECT SUM(coalesce(amount,known_amount)) FROM observed WHERE slot=2),o.known_amount,o.paired_count,
+                    CASE WHEN ?2='count' THEN o.count-b.count
+                         ELSE coalesce(o.amount,o.known_amount)-coalesce(b.amount,b.known_amount) END
+                    FROM analysis_filter_items f LEFT JOIN observed o ON o.org=f.item AND o.slot=2
+                    LEFT JOIN observed b ON b.org=f.item AND b.slot=1 WHERE f.id=?1
+                    ORDER BY {order}"))?;
+                let mut rows=statement.query(params![scope.organizations,q.metric]).map_err(err)?;
+                while let Some(row)=rows.next().map_err(err)? {
+                    self.check_read_control()?;
+                    let org:String=row.get(0).map_err(err)?;let available:i64=row.get(1).map_err(err)?;
+                    let strict_amount:Option<f64>=row.get(3).map_err(err)?;
+                    let totals=paired_observed_totals(row.get::<_,Option<f64>>(2).map_err(err)?.unwrap_or(0.),
+                        strict_amount,row.get(6).map_err(err)?,row.get(7).map_err(err)?,available>0)?;
+                    let total=row.get::<_,Option<f64>>(5).map_err(err)?.map(finite).transpose()?;
+                    let share=match (totals.amount,total) {(Some(a),Some(t)) if t>0.=>Some(finite(a/t*100.)?),_=>None};
+                    let complete:bool=row.get(4).map_err(err)?;
+                    let state=if available==0 {"нет данных"} else if strict_amount.is_none() {"частичные данные, есть строки без суммы"} else if complete {"полные периоды"} else {"частичные данные"};
+                    csv_record(writer,&[Cell::Text(&org),Cell::Number(totals.amount),Cell::Number(totals.count),Cell::Number(share),Cell::Number(totals.average),Cell::Text(state),Cell::Number(row.get::<_,Option<f64>>(8).map_err(err)?.map(finite).transpose()?)])?;
+                }
+                let (old,new)=if q.metric=="count" {(before.count,after.count)} else {(before.amount,after.amount)};
+                let delta=old.zip(new).map(|(b,a)|finite(a-b)).transpose()?;
+                csv_record(writer,&[Cell::Text("Итого"),Cell::Number(after.amount),Cell::Number(after.count),
+                    Cell::Number(after.amount.filter(|a|*a>0.).map(|_|100.)),Cell::Number(after.average),Cell::Text(""),Cell::Number(delta)])?;
+                Ok(())
+            }, || self.check_read_control())
         })
     }
 }
@@ -522,6 +530,17 @@ impl Storage {
     ) -> Result<(), AnalysisReadError> {
         self.with_daily_reference_changes(request, control, |analysis, scope, query| {
             analysis.reference_changes_csv(query, scope, destination)
+        })
+    }
+
+    pub fn analysis_daily_summary_csv(
+        &self,
+        request: &DailyChangesRequest,
+        destination: &Path,
+        control: Option<&AnalysisReadControl>,
+    ) -> Result<(), AnalysisReadError> {
+        self.with_daily_reference_changes(request, control, |analysis, scope, query| {
+            analysis.reference_summary_csv(query, scope, destination)
         })
     }
 
@@ -602,7 +621,7 @@ impl Storage {
         q: &ReferenceChangesRequest,
         destination: &Path,
     ) -> Result<(), String> {
-        self.with_persistent_reference_scope(q, |scope| self.analysis().reference_summary_csv(q, scope, destination))
+        self.with_persistent_reference_scope(q, |scope| self.analysis().reference_summary_csv(q, scope, destination).map_err(Into::into))
     }
 }
 #[cfg(test)]

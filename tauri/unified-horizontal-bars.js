@@ -293,18 +293,22 @@ function printableLine(plot,source,index){
  if(gaps)section.append(gaps.cloneNode(true));
  return section;
 }
-function chartPrint(container){
+function chartPrint(container,{caption,isCurrent=()=>true}={}){
  const charts=()=>[...container.querySelectorAll('.metric-plot .chart-plot-scroll > svg')]
   .filter(svg=>compactLineLayouts.has(svg)&&svg.querySelector('.chart-series'));
  if(!charts().length)return;
  const button=document.createElement('button');
  button.type='button';button.className='button secondary';button.textContent='Печать графиков / PDF';
  button.addEventListener('click',()=>{
+  if(!button.isConnected||!isCurrent())return;
   const sources=charts();
   if(!sources.length||document.getElementById('referencePrintDocument'))return;
   const print=document.createElement('section'),heading=document.createElement('h1');
   print.id='referencePrintDocument';print.className='print-line-document';
   heading.textContent='Динамика';print.append(heading);
+  if(caption){
+   const context=document.createElement('p');context.textContent=caption;print.append(context);
+  }
   for(const [index,source] of sources.entries())print.append(printableLine(source.closest('.metric-plot'),source,index));
   document.body.append(print);document.body.dataset.referencePrint='document';
   try{window.print();}finally{print.remove();delete document.body.dataset.referencePrint;}

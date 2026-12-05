@@ -29,8 +29,21 @@
       throw Error('SQLite не вернул итоги по выбранным подразделениям.');
     return ranges;
   }
-  function tableOutput(scope,options){
-    return scope.data?.source_id?{...options,csvContext:{unavailable:sourceOutputUnavailable}}:options;
+  function outputContext(scope){
+    return [
+      ['Данные',scope.dataLabel??'Общий итог'],
+      ['Ревизия',String(scope.revision)],
+      ['Подразделения',scope.organizations.join(', ')]
+    ];
+  }
+  function tableOutput(scope,options,current,metadata=[]){
+    if(!scope.data)return options;
+    if(!current)return scope.data.source_id?{...options,csvContext:{unavailable:sourceOutputUnavailable}}:options;
+    const workspace = scope.workspaceToken ?? window.sharedWorkspace?.state?.workspace_token;
+    return {...options,csvContext:{
+      pageCurrent:()=>current()&&workspace===window.sharedWorkspace?.state?.workspace_token,
+      metadata:[...outputContext(scope),...metadata]
+    }};
   }
   function read(api, scope, includeWorkLeaders=false) {
     const {revision,type,source,displayType,from,to,baseFrom,baseTo,organizations} = scope;
@@ -108,6 +121,6 @@
     }
     return '';
   }
-  window.analysisSummary = Object.freeze({titles,read,compare,dailyPair,dailyTrend,dailyWindow,organizationRanges,tableOutput,sourceOutputUnavailable,
+  window.analysisSummary = Object.freeze({titles,read,compare,dailyPair,dailyTrend,dailyWindow,organizationRanges,outputContext,tableOutput,sourceOutputUnavailable,
     timelinePeriods,displayedChange,workLabel,itemLabel,topLevelWorkRows,workSelectionText,workSelection,observed,incomplete,averageNote});
 })();

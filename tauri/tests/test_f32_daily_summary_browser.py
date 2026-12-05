@@ -1,6 +1,7 @@
 """Exercise the daily F-32 shell using the prepared renderer and a synthetic IPC transport."""
 from mimetypes import guess_type
 from pathlib import Path
+import csv
 import shutil
 import subprocess
 import tempfile
@@ -18,7 +19,17 @@ IPC = r"""
 const next = window.__TAURI__.core.invoke.bind(window.__TAURI__.core);
 const year = String(new Date().getFullYear());
 const first = year+'-01-05', second = year+'-01-12';
-const f = window.dailyFixture = {year, revision:7, calls:[], a:'A', b:'B', held:null, holdA:false,heldTrend:null,holdTrendA:false};
+const f = window.dailyFixture = {year, revision:7, calls:[], a:'A', b:'B', held:null, holdA:false,heldTrend:null,holdTrendA:false,
+  saves:[], prints:[], picker:null, holdPicker:false, cancelPicker:false};
+window.__TAURI__.dialog.save=async options=>{
+  f.saves.push(options);
+  if(f.holdPicker){f.holdPicker=false;return new Promise(resolve=>{f.picker=resolve;});}
+  return f.cancelPicker?null:'/synthetic/output.csv';
+};
+window.print=()=>{
+  const section=document.querySelector('#referencePrintDocument')||document.querySelector('#printReport');
+  f.prints.push({title:section.querySelector('h1').textContent,text:section.innerText});
+};
 const status = {
  mode:mode==='personal'?'personal':'shared', folder:mode==='personal'?null:'/synthetic/shared',
  workspace_token:'daily-workspace', generation:12, pending:false, available:true,
@@ -35,7 +46,7 @@ const report=(amount,org)=>({
 });
 const value=(id,range)=>{
  if(mode==='empty'||!range)return null;
- if(range.from<=second&&range.to>=second)return f.missingB&&id==='b'?null:id==='a'?130:id==='b'?60:190;
+ if(range.from<=second&&range.to>=second)return f.missingB&&id==='b'?null:id==='a'?130:id==='b'?(f.zeroB?0:60):190;
  if(range.from<=first&&range.to>=first)return id==='a'?100:id==='b'?40:140;
  return null;
 };
@@ -105,9 +116,16 @@ window.__TAURI__.core.invoke=async (name,args={})=>{
   if(kind==='works')return {kind,timelines:req.target.keys.map(key=>({...t,key,name:work.name}))};
   return {kind,timelines:{...t,series:req.organizations.map(organization=>({organization,points:t.points}))}};
  }
- if(name==='native_daily_changes'){
-  const {scope,metric}=args.request,a=value(scope.data.source_id,scope.base),b=value(scope.data.source_id,scope.current);
+ if(['native_daily_summary_csv','native_daily_changes_csv','unified_changes_csv'].includes(name))return;
+ if(name==='native_daily_changes'||name==='reference_changes_print'&&args.dailyRequest){
+  const {scope,metric}=args.dailyRequest??args.request,a=value(scope.data.source_id,scope.base),b=value(scope.data.source_id,scope.current);
   const rows=a==null||b==null?[]:[{name:work.name,org:work.org,before:a,after:b,delta:b-a,percent:100*(b-a)/a}];
+  if(name==='reference_changes_print'){
+   args.batches.onmessage({kind:'ready',control:'print-batch'});
+   if(rows.length)args.batches.onmessage({kind:'rows',offset:0,rows});
+   args.batches.onmessage({kind:'done'});
+   return rows.length?[work.org]:[];
+  }
   return {rows,total:rows.length,searched:rows.length,significant:rows.length,leader:null,comparable:rows.length?[work.org]:[],
    counts:{up:rows.length,down:0,new:0,gone:0}};
  }
@@ -145,6 +163,7 @@ def run():
 
         def open_page(mode):
             page = browser.new_page(viewport={'width': 710, 'height': 900})
+            page.set_default_timeout(6500)
 
             def serve(route):
                 name = urlsplit(route.request.url).path.lstrip('/') or 'index.html'
@@ -210,23 +229,90 @@ def run():
         page.evaluate("name=>{dailyFixture.b=name;return unifiedUI.refreshWorkspace()}", RENAMED)
         expect(metric).to_have_text('60,00')
         expect(page.locator('#referenceData')).to_have_text(RENAMED)
+        summary_csv = page.locator('#s1 .data-card button').filter(has_text='CSV')
+        summary_csv.click()
+        page.wait_for_function("dailyFixture.calls.some(c=>c.name==='native_daily_summary_csv')")
+        page.keyboard.press('Control+p')
+        page.wait_for_function("dailyFixture.prints.at(-1)?.text.includes('60,00')")
+        assert RENAMED in page.evaluate("dailyFixture.prints.at(-1).text")
+        page.evaluate('dailyFixture.holdPicker=true')
+        summary_csv.click()
+        page.wait_for_function('dailyFixture.picker!==null')
+        page.evaluate('dailyFixture.revision++; unifiedUI.refreshWorkspace()')
+        page.wait_for_function("referenceFilters.scope.revision===8 && document.querySelector('#s1 .metric-value').textContent==='60,00'")
+        page.evaluate("dailyFixture.picker('/synthetic/stale.csv')")
+        expect(summary_csv).to_be_enabled()
+        assert page.evaluate("dailyFixture.calls.filter(c=>c.name==='native_daily_summary_csv').length") == 1
+        page.evaluate('dailyFixture.cancelPicker=true')
+        summary_csv.click()
+        page.wait_for_function('dailyFixture.saves.length===3')
+        expect(summary_csv).to_be_enabled()
+        assert page.evaluate("dailyFixture.calls.filter(c=>c.name==='native_daily_summary_csv').length") == 1
+        page.evaluate('dailyFixture.cancelPicker=false')
         page.get_by_role('button',name='Анализ изменений',exact=True).first.click()
         expect(page.locator('#s2 .changes-table')).to_contain_text('60,00')
-        expect(page.locator('#s2 [data-export-changes]')).to_be_disabled()
+        page.locator('#s2 [data-sort]').select_option('percent')
+        expect(page.locator('#s2 .changes-table')).to_contain_text('60,00')
+        page.locator('#s2 [data-export-changes]').click()
+        page.wait_for_function("dailyFixture.calls.some(c=>c.name==='native_daily_changes_csv')")
+        page.get_by_role('button',name='Печать / PDF',exact=True).click()
+        page.wait_for_function("dailyFixture.calls.some(c=>c.name==='reference_changes_print')")
+        page.wait_for_function("dailyFixture.prints.at(-1)?.text.includes('Синтетическая работа')")
+        assert RENAMED in page.evaluate("dailyFixture.prints.at(-1).text")
         page.locator('#referenceAdjacentHistory').click()
         expect(page.locator('#changesResults')).to_contain_text('60,00')
-        expect(page.locator('#changes .daily-source-output-note')).to_be_visible()
+        page.locator('#changesResults button').filter(has_text='Скачать CSV').click()
+        page.wait_for_function("dailyFixture.calls.some(c=>c.name==='unified_changes_csv')")
+        page.locator('#changesResults').get_by_role('button',name='Печать страницы').click()
+        assert RENAMED in page.evaluate("dailyFixture.prints.at(-1).text")
+        assert '60,00' in page.evaluate("dailyFixture.prints.at(-1).text")
+        page.evaluate("""() => {
+          const calls=dailyFixture.calls;
+          const get=name=>calls.findLast(c=>c.name===name).args;
+          const read=get('native_daily_changes').request;
+          const changes=get('native_daily_changes_csv');
+          const printed=get('reference_changes_print').dailyRequest;
+          const adjacent=get('unified_changes_csv'), adjacentRead=get('unified_changes_page');
+          if(JSON.stringify(read)!==JSON.stringify(changes.request)||
+             JSON.stringify(read)!==JSON.stringify(printed)||
+             changes.request.sort!=='percent'||changes.request.scope.data.source_id!=='b'||
+             JSON.stringify(adjacent.request)!==JSON.stringify(adjacentRead.request)||
+             JSON.stringify(adjacent.options)!==JSON.stringify(adjacentRead.options)||
+             adjacent.dailyData.source_id!=='b')throw Error('CSV/print scopes diverged from displayed requests');
+        }""")
         page.get_by_role('button',name='Сводка',exact=True).first.click()
         page.locator('#toolsPage .tool-tabs [data-section="comparison"]').click()
         page.locator('#refComparisonModes button[data-value="periods"]').click()
         expect(page.locator('#comparisonTable')).to_contain_text('60,00')
         average=page.locator('#referenceComparisonTotals tr',has_text='Сумма / количество')
         expect(average.locator('td').last).to_have_text('—')
+        with page.expect_download() as comparison_csv:
+            page.locator('#comparisonTable').get_by_role('button',name='Скачать CSV страницы').first.click()
+        with Path(comparison_csv.value.path()).open(encoding='utf-8-sig',newline='') as exported:
+            comparison_rows = list(csv.reader(exported,delimiter=';'))
+        assert ['Данные', RENAMED] in comparison_rows and ['Ревизия','8'] in comparison_rows
+        assert any(row[:1]==['Базовый период'] for row in comparison_rows)
+        assert any(row[:1]==['Анализируемый период'] for row in comparison_rows)
+        assert any('60' in row for row in comparison_rows) and not any('9000' in row for row in comparison_rows)
         page.get_by_role('button',name='Динамика периодов',exact=True).click()
         page.get_by_role('group',name='Линии',exact=True).get_by_role('button',name='Подразделения').click()
         page.get_by_role('group',name='Шаг динамики').get_by_role('button',name='Неделя').click()
         expect(page.locator('.period-dynamics-totals')).to_contain_text('60,00')
-        expect(page.locator('.period-dynamics-totals')).to_contain_text('Печать и CSV')
+        page.get_by_role('button',name='Печать итогов',exact=True).click()
+        page.get_by_role('button',name='Таблица точек',exact=True).click()
+        page.get_by_role('button',name='Печать страницы',exact=True).click()
+        printed = page.evaluate("dailyFixture.prints.slice(-2)")
+        assert [doc['title'] for doc in printed] == ['Итоги двух интервалов','Точки динамики периодов']
+        for doc in printed:
+            assert RENAMED in doc['text'] and 'Ревизия 8' in doc['text']
+            assert 'Базовый период' in doc['text'] and 'Анализируемый период' in doc['text'] and 'Север' in doc['text']
+            assert '60,00' in doc['text'] and '9000' not in doc['text']
+        with page.expect_download() as pending:
+            page.locator('.period-dynamics-actions button').click()
+        with Path(pending.value.path()).open(encoding='utf-8-sig', newline='') as exported:
+            rows = list(csv.reader(exported,delimiter=';'))
+        assert ['Данные', RENAMED] in rows and ['Ревизия','8'] in rows
+        assert any('60' in row for row in rows) and not any('9000' in row for row in rows)
         assert page.evaluate("""
           () => {
             const calls=dailyFixture.calls;
@@ -244,7 +330,12 @@ def run():
         expect(page.locator('#s1 .quality-notice')).to_contain_text('нет дневных отчётов от выбранного источника')
         expect(page.locator('.period-dynamics-totals')).to_contain_text('Нет отчёта')
         expect(page.locator('.period-dynamics-totals')).not_to_contain_text('60,00')
-        page.evaluate('dailyFixture.missingB=false')
+        page.evaluate('dailyFixture.missingB=false;dailyFixture.zeroB=true;unifiedUI.refreshWorkspace()')
+        expect(metric).to_have_text('0,00')
+        expect(page.locator('.period-dynamics-totals')).to_contain_text('0,00')
+        page.get_by_role('button',name='Печать итогов',exact=True).click()
+        assert '0,00' in page.evaluate("dailyFixture.prints.at(-1).text")
+        page.evaluate('dailyFixture.zeroB=false')
         page.evaluate("referenceDesktop.openPanel('storage')")
         page.locator('input[name="appearanceThemeChoice"][value="light"]').check()
         page.evaluate("referenceDesktop.navigate('s1')")
@@ -278,7 +369,8 @@ def run():
                 expect(page.locator('#reports')).to_contain_text('9 000,00')
             page.close()
         print('Chromium passed: 190/130/60, stale summary and chart A, paired comparison and partial average, '
-              'period dynamics and missing reports, adjacent changes, separate 9000, scoped calendar and both legacy modes.')
+              'native CSV/print request parity, stale and cancelled saves, two dynamics print actions and CSV, '
+              'missing reports, adjacent changes, separate 9000, scoped calendar and both legacy modes.')
 
 
 if __name__ == '__main__':

@@ -379,7 +379,7 @@ function render(model,current){
   const rows=raw.slice(index*pageSize,(index+1)*pageSize).map(formatPoint);
   pointRows.replaceChildren();
   UI.table(pointRows,metric,caption,pointHeaders,rows,A.tableOutput(snapshot.scope,{title:'Точки динамики периодов',totalRow:false}));
-  if(!snapshot.scope.data?.source_id)UI.addTablePrint(pointRows,'Точки динамики периодов',printCaption,pointHeaders,rows,current,{
+  UI.addTablePrint(pointRows,'Точки динамики периодов',printCaption,pointHeaders,rows,current,{
    label:'Печать страницы',tableClass:'period-dynamics-print period-dynamics-print-points'
   });
   if(raw.length>pageSize)window.sqlRowScroll.attach(pointRows,{index,size:pageSize,total:raw.length,count:rows.length,
@@ -388,17 +388,14 @@ function render(model,current){
  };
  renderPage(0);
  UI.table(result,metric,caption,totalHeaders,totalRows,A.tableOutput(snapshot.scope,{title:'Итоги двух интервалов',totalRow:false}));
- if(snapshot.scope.data?.source_id){
-  result.prepend(UI.el('p',A.sourceOutputUnavailable,'muted small'));
-  return;
- }
  UI.addTablePrint(result,'Итоги двух интервалов',printCaption,totalHeaders,totalRows,current,{
   label:'Печать итогов',full:true,tableClass:'period-dynamics-print period-dynamics-print-totals'
  });
  const download=UI.el('div',null,'period-dynamics-actions');
+ const metadata=snapshot.scope.data?A.outputContext(snapshot.scope):[['Подразделения',snapshot.scope.organizations.join(', ')]];
  O.tableCsvButton(download,'Динамика периодов',metric,caption,totalHeaders,
   [...exportTotals,[],pointHeaders,...raw],[['Источник',snapshot.source==='daily'?'Дневные отчёты':'Импортированные отчёты'],
-   ['Подразделения',snapshot.scope.organizations.join(', ')],['Состав',snapshot.scope.allNames?'Все работы':snapshot.scope.selectedNames.join(', ')||
+   ...metadata,['Состав',snapshot.scope.allNames?'Все работы':snapshot.scope.selectedNames.join(', ')||
    ('Все работы, кроме выбранных групп ('+snapshot.scope.excludedGroupKeys.length+')')],['Шаг',units[step]]],unit);
  const csv=download.querySelector('button');csv.hidden=false;
  csv.addEventListener('click',event=>{if(!current())event.stopImmediatePropagation();},true);
@@ -424,7 +421,7 @@ async function refresh(scope,ranges){
    return {days,text:roles[role]+' период '+rangeLabel(range.from,end)+' ('+days+' дн.)'};
   });
   const caption=dates.map(item=>item.text).join(' · ')+' · '+A.titles[snapshot.metric]+' ('+O.metricUnit(snapshot.metric)+')'+
-   (scope.dataLabel?' · Данные: '+scope.dataLabel:'')+
+   (scope.dataLabel?' · Данные: '+scope.dataLabel+' · Ревизия '+scope.revision:'')+
    ' · Шаг: '+units[snapshot.step].toLowerCase()+
    (snapshot.descendants?' · Потомки выбранных групп включены в родительский ряд.':'')+
    (dates[0].days!==dates[1].days?' · Интервалы разной длины. Итоги относятся к разному времени.':'');

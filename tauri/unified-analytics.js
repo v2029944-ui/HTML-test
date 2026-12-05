@@ -2,7 +2,7 @@
 // SQLite returns metadata pages and bounded aggregates, never report JSON.
 (function(){
 'use strict';
-const {observed,incomplete,topLevelWorkRows,workSelection,workSelectionText,dailyTrend,dailyWindow,organizationRanges,tableOutput,sourceOutputUnavailable}=window.analysisSummary;
+const {observed,incomplete,topLevelWorkRows,workSelection,workSelectionText,dailyTrend,dailyWindow,organizationRanges,tableOutput,outputContext}=window.analysisSummary;
 const excludedWorksLabel='Все работы, кроме выбранных групп';
 const partialChartNote=' Частичные значения рассчитаны по доступным отчётам и заполненным суммам. Пропуски не считаются нулём.';
 const UI=window.unifiedUI,O=window.unifiedOriginal,api=UI.api,$=UI.$;
@@ -241,7 +241,7 @@ function drawOverview(result,organizations,s,before){
  for(const id of overviewResults)clear(id);
  const summary=result.summary,current=summary.after,previous=summary.before,root=$('overviewKpis'),insights=$('overviewInsights');
  $('overviewPeriodText').textContent=sourceRangeLabel(s)+' · '+s.organizations.join(', ')+(s.dataLabel?' · Данные: '+s.dataLabel:'');
- $('printSummary').disabled=!current.periods||Boolean(s.data?.source_id);
+ $('printSummary').disabled=!current.periods;
  for(const [metric,label] of [['amount','Сумма выполненных работ'],['count','Количество'],['average','Сумма / количество']]){
   const card=UI.el('div',null,'kpi'),shown=observed(current)?.[metric],now=overviewValue(current,metric),old=overviewBase(summary,metric);
   const comparable=Number.isFinite(now)&&Number.isFinite(old);
@@ -251,7 +251,6 @@ function drawOverview(result,organizations,s,before){
  for(const item of organizations){const line=UI.el('div',null,'overview-unit');line.append(UI.el('span',item.org),UI.el('strong',fmt(observed(item)?.amount,'amount')+' · Количество: '+fmt(observed(item)?.count,'count')+(incomplete(item)?' · Неполные данные':''),incomplete(item)?'quality-bad':''));$('overviewOrganizations').append(line);}
  const averageNotice=window.analysisSummary.averageNote(current);
  if(averageNotice)root.append(UI.el('p',averageNotice,'muted small'));
- if(s.data?.source_id)root.append(UI.el('p',sourceOutputUnavailable,'muted small'));
  const flagged=!current.complete||Boolean(current.invalid_reports||current.duplicate_issues||current.overlap_issues||current.import_warning_reports);
  if(!current.complete){
   const alert=UI.el('div',null,'overview-alert warn');
@@ -344,6 +343,10 @@ function confirmedZero(point){return point&&point.missing===0&&point.total?.coun
 function reportBuckets(result){return Array.isArray(result.buckets_with_reports)?new Set(result.buckets_with_reports):null;}
 function withoutReports(point,buckets){return point.missing>0&&buckets!==null&&!buckets.has(point.start);}
 function chartInterval(s){const to=s.source==='daily'?s.to:O.periodEnd(s.to,s.displayType);return O.displayDay(s.from)+(to===s.from?'':' — '+O.displayDay(to));}
+function chartOutputCurrent(s,current){
+ const token=s.workspaceToken??window.sharedWorkspace?.state?.workspace_token;
+ return ()=>current()&&window.referenceDetail?.active==='chartPanel'&&token===window.sharedWorkspace?.state?.workspace_token;
+}
 function plotSection(root,metric,title=titles[metric]){const section=UI.el('section',null,'metric-chart'),plot=UI.el('div',null,'metric-plot');section.append(UI.el('h3',title),plot);root.append(section);return plot;}
 function chartExport(scope,isCurrent,table,metrics){
  if(window.referenceDetail?.active!=='chartPanel')return null;
@@ -487,7 +490,11 @@ async function renderCharts(index=seriesIndex,paging=false){
   const appliesExclusions=s.excludedGroupKeys?.length&&!(value('chartBreakdown')==='organizations'&&value('chartOrgScope')==='all');
   const caption=[appliesExclusions?excludedWorksLabel:null,metricCaption].filter(Boolean).join(' · ')||null;
   displayedChart={scope:requestedScope,mode:state.chart,caption};layout();
-  if(granularity&&state.chart==='line'&&!s.data?.source_id)window.unifiedChartPrint?.($('chartsContainer'));
+  if(granularity&&state.chart==='line'){
+   const caption=s.data?[chartInterval(s),...outputContext(s).map(([key,value])=>key+': '+value),grouping].join(' · '):undefined;
+   if(s.data)window.unifiedChartPrint?.($('chartsContainer'),{caption,isCurrent:chartOutputCurrent(s,isCurrent)});
+   else window.unifiedChartPrint?.($('chartsContainer'));
+  }
   window.referenceDetail?.refreshChartCaption?.();
  };
  try{if(value('chartBreakdown')==='organizations'){const granularity=await departmentCharts(s,isCurrent);if(isCurrent())commitView(granularity,[...state.chartMetrics]);return;}
@@ -570,8 +577,11 @@ async function renderCharts(index=seriesIndex,paging=false){
       +(metric==='average'?' · прочерк означает неполные данные или неположительное количество.':' · прочерк означает неполные данные.');
      UI.table(tableRoot,metric,caption,['Работа / группа',...page.map(O.displayPeriod)],contents,tableOutput(s,{
       title:detailed?titles[metric]+' · Работы внутри групп':undefined,
-      tableClass:'chart-work-table',csvHeaders,csvRows:rowsForCsv,csvContext:detailed?null:chartExport(s,isCurrent,'works',[metric])
-     }));
+      tableClass:'chart-work-table',
+      csvHeaders:s.data&&!detailed?['Работа / группа',...page.map(O.displayPeriod)]:csvHeaders,
+      csvRows:s.data&&!detailed?raw.map(row=>[row[0],...row.slice(offset+1,end+1)]):rowsForCsv,
+      csvContext:detailed?null:chartExport(s,isCurrent,'works',[metric])
+     },detailed?null:chartOutputCurrent(s,isCurrent),[['Группировка',bucketLabel(totals.granularity,s)]]));
      if(detailed){
       table=tableRoot.lastElementChild.querySelector('table');
       Array.from(table.tBodies[0].rows).forEach((tr,i)=>{
@@ -579,6 +589,7 @@ async function renderCharts(index=seriesIndex,paging=false){
        if(visible[i-1]?.row.has_children)tr.classList.add('chart-detail-group');
       });
       void firstGroup?.openTree();
+      if(s.data?.source_id)tableRoot.append(UI.el('p','CSV и печать раскрытого дерева групп пока недоступны.','muted small'));
      }
      if(!s.data?.source_id&&rows.some(row=>row.has_children))printWorkTree(tableRoot.lastElementChild,chartInterval(s),s);
     }
@@ -662,7 +673,8 @@ async function departmentCharts(base,isCurrent){
    UI.table(root,'amount',chartInterval(s),headers,
     rows.map(row=>[...row.slice(0,metricsStart),...row.slice(metricsStart).map((n,i)=>fmt(n,chosen[i]))]),
     tableOutput(s,{title:'Все выбранные показатели по подразделениям',tableClass:includePeriod?'chart-departments-by-period':'chart-departments-table',
-     totalRow:false,csvRows:raw,csvContext}));
+     totalRow:false,csvRows:s.data?raw.slice(index*pageSize,(index+1)*pageSize):raw,csvContext},
+     chartOutputCurrent(s,isCurrent),[['Группировка',bucketLabel(trends.granularity,s)]]));
    if(raw.length>pageSize)pager(root,index,drawPage,{size:pageSize,total:raw.length,count:rows.length,label:'Страницы подразделений',current:isCurrent});
   }
   if(!filteredAll)drawPage(0);
@@ -676,7 +688,7 @@ async function departmentCharts(base,isCurrent){
  UI.table($('chartOrgTotals'),'amount',chartInterval(s),['Подразделение',...chosen.map(m=>titles[m]),'Полнота данных'],raw.map(row=>[row[0],...row.slice(1,-1).map((n,i)=>fmt(n,chosen[i])),row.at(-1)]),tableOutput(s,{title:'Итог по подразделениям за диапазон',totalRow:false,csvRows:raw,
   headerHelp:[null,...chosen.map(()=>null),
    'При пропусках итог учитывает доступные отчёты, а здесь указано число пропущенных периодов.'],
-  csvContext:chartExport(s,isCurrent,'organizationTotals',chosen)}));
+  csvContext:chartExport(s,isCurrent,'organizationTotals',chosen)},chartOutputCurrent(s,isCurrent)));
  chartStatus(s,trends.granularity,points.length,first.length,rawSeries.some(series=>series.points.some(incomplete)),s.excludedGroupKeys?.length?excludedWorksLabel+'.':all?'Учитываются все выполненные работы.':'Учитываются отмеченные работы и группы.');
  return trends.granularity;
 }
@@ -694,7 +706,11 @@ async function configure(snapshot){
   nameIndex=0;seriesIndex=0;await calculate();
  }catch(error){if(valid(mine,revision)){scope=null;clear('overviewAlerts','Не удалось открыть периоды. '+errorText(error));}}
 }
-function print(){const captured=printCapture;if(!captured||captured.revision!==UI.revision){UI.notice('Дождитесь загрузки сводки.',true);return;}if(captured.scope.data?.source_id){UI.notice(sourceOutputUnavailable,true);return;}const root=$('printReport');root.replaceChildren();root.append(UI.el('h1','Сводка выполненных работ'),UI.el('p','Период: '+sourceRangeLabel(captured.scope)),UI.el('p','Подразделения: '+captured.scope.organizations.join(', ')),UI.el('p','Дата подготовки: '+new Date().toLocaleDateString('ru-RU')));
+function print(){const captured=printCapture;
+ if(!captured||captured.revision!==UI.revision||captured.scope.workspaceToken!=null&&captured.scope.workspaceToken!==window.sharedWorkspace?.state?.workspace_token){UI.notice('Дождитесь загрузки сводки.',true);return;}
+ const root=$('printReport');root.replaceChildren();root.append(UI.el('h1','Сводка выполненных работ'),UI.el('p','Анализируемый период: '+sourceRangeLabel(captured.scope)),
+  UI.el('p','Базовый период: '+sourceRangeLabel(captured.before)),UI.el('p','Подразделения: '+captured.scope.organizations.join(', ')),UI.el('p','Дата подготовки: '+new Date().toLocaleDateString('ru-RU')));
+ if(captured.scope.data)root.append(UI.el('p','Данные: '+captured.scope.dataLabel+' · Ревизия '+captured.revision));
  const add=(title,headers,rows)=>{root.append(UI.el('h2',title));const table=UI.el('table'),head=UI.el('thead'),tr=UI.el('tr');for(const label of headers)tr.append(UI.el('th',label));head.append(tr);table.append(head);const body=UI.el('tbody');for(const values of rows){const line=UI.el('tr');for(const v of values)line.append(UI.el('td',v));body.append(line);}table.append(body);root.append(table);};
  add('Основные показатели',['Показатель','Текущий результат','Относительно базового периода'],Object.keys(titles).map(metric=>[titles[metric],fmt(observed(captured.summary.after)?.[metric],metric),overviewDifference(overviewValue(captured.summary.after,metric),overviewBase(captured.summary,metric),metric)]));
  if(!captured.summary.after.complete||!captured.summary.before.complete)root.append(UI.el('p','Сравнение учитывает доступные отчёты. Пропуски не считаются нулём.'));

@@ -292,6 +292,13 @@ export interface NativeDailyChangesCsvArgs {
   control?: TauriIpcChannel<string> | null;
 }
 
+export interface NativeDailySummaryCsvArgs {
+  request: DailyChangesRequest;
+  destination: string;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
 export interface ReferenceChangesCsvArgs {
   request: ReferenceChangesRequest;
   destination: string;
@@ -1071,6 +1078,7 @@ export interface IpcCommands {
   reference_changes_print: { args: ReferenceChangesPrintArgs; result: Array<string> };
   native_daily_changes: { args: NativeDailyChangesArgs; result: ReferenceChangesPage };
   native_daily_changes_csv: { args: NativeDailyChangesCsvArgs; result: null };
+  native_daily_summary_csv: { args: NativeDailySummaryCsvArgs; result: null };
   reference_changes_csv: { args: ReferenceChangesCsvArgs; result: null };
   reference_summary_csv: { args: ReferenceSummaryCsvArgs; result: null };
 }

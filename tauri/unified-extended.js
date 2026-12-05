@@ -28,7 +28,7 @@ function rawDifference(now,base){return [Number.isFinite(now)&&Number.isFinite(b
 function number(id){const raw=value(id).trim(),n=Number(raw);if(!raw||!Number.isFinite(n)||n<0)throw Error('Укажите неотрицательные числовые пороги.');return n;}
 function textError(e){return window.analizUserError?window.analizUserError(e):(e?.message||String(e));}
 function current(s,t,revision){return s.ticket===t&&UI.revision===revision;}
-function invalidate(name){const s=slot(name);s.control?.abort();for(const id of s.ids||[]){if($(id)){$(id).inert=false;$(id).setAttribute('aria-busy','false');}window.sqlRowScroll?.reset($(id));}s.ticket++;s.page=null;s.captured=null;s.index=0;delete s.metricTotals;if(s.timer){clearTimeout(s.timer);s.timer=null;}return s;}
+function invalidate(name){const s=slot(name);s.control?.abort();s.exportControl?.abort();for(const id of s.ids||[]){if($(id)){$(id).inert=false;$(id).setAttribute('aria-busy','false');}window.sqlRowScroll?.reset($(id));}s.ticket++;s.page=null;s.captured=null;s.index=0;delete s.metricTotals;if(s.timer){clearTimeout(s.timer);s.timer=null;}return s;}
 function pager(name,result,index){
  const state=slot(name);state.page=result;state.index=index;
  const root=$(name+'Results'),previous=$(name+'Prev'),next=$(name+'Next'),label=$(name+'Page'),revision=UI.revision,mine=state.ticket;
@@ -43,6 +43,7 @@ function loading(name,ids,paging=false){
  if(panel)window.referenceDetail?.resetEmpty?.(panel);
  const s=slot(name),ticket=++s.ticket,revision=UI.revision,retain=s.renderedRevision===revision;
  s.control?.abort();
+ s.exportControl?.abort();
  const control=new AbortController();s.control=control;
  s.page=null;s.captured=null;s.ids=ids;
  const pendingText=window.referenceDetail?.active?'':'Загрузка…';
@@ -103,6 +104,22 @@ function fullExport(task,req,section,metric,fields={}){
   if(!current())throw Error('Данные изменились. Рассчитайте заново.');
   await api.referenceDetailCsv(spec,path);
  }};
+}
+function outputCurrent(task,s){
+ const panel=window.referenceDetail?.active,token=s.workspaceToken??window.sharedWorkspace?.state?.workspace_token;
+ return ()=>task.valid()&&window.referenceDetail?.active===panel&&window.sharedWorkspace?.state?.workspace_token===token;
+}
+async function exportAdjacent(task,captured,isCurrent){
+ if(!isCurrent())throw Error('Параметры анализа изменились. Рассчитайте заново.');
+ const {scope:s,request,options}=captured;
+ const control=new AbortController();task.s.exportControl?.abort();task.s.exportControl=control;
+ try{
+  const destination=await api.chooseCsvPath('izmeneniya-'+s.from+'-'+s.to+'.csv');
+  if(!destination||!isCurrent()||control.signal.aborted)return;
+  if(s.data)await api.unifiedDailyChangesCsv({request,options,dailyData:s.data,destination},control.signal);
+  else await api.unifiedChangesCsv(request,options,destination);
+ }catch(error){if(!control.signal.aborted&&isCurrent())throw error;}
+ finally{if(task.s.exportControl===control)task.s.exportControl=null;}
 }
 function dateLabel(iso){return /^\d{4}-\d{2}-\d{2}$/.test(iso)?iso.slice(8,10)+'.'+iso.slice(5,7)+'.'+iso.slice(0,4):iso||'—';}
 function visibleEnd(range){return range.source==='daily'?range.to:periodEnd(range.to,range.displayType);}
@@ -237,10 +254,19 @@ async function changes(index=0,paging=false){
    const row=result.rows[Math.floor(position/chosen.length)],metric=chosen[position%chosen.length];
    const m=changeMeasure(row,metric),name=itemButton(row,{...captured.scope,from:row.baseStart,to:captured.scope.source==='daily'?periodEnd(row.currentStart,captured.scope.displayType):row.currentStart},row.org,'change');const shown=window.analysisSummary.displayedChange(m.delta,metric,fmt),direction=changeLabel(row,m,shown),kind=m.smallBase?' · малая база':'';
    rows.push([name,row.org,periodLabel(row.baseStart,captured.scope.displayType),periodLabel(row.currentStart,captured.scope.displayType),titles[metric],fmt(m.base,metric),fmt(m.current,metric),delta(m.delta,metric),percent(m.percent),UI.el('span',direction+kind,changeColor(shown.direction))]);raw.push([row.name,row.org,row.baseStart,row.currentStart,titles[metric],m.base,m.current,m.delta,m.percent,direction+kind]);}
-  if(rows.length)UI.table($('changesResults'),'count',caption(captured.scope),['Работа / группа','Подразделение','Базовый период','Текущий период','Показатель','Было','Стало','Изменение','Изменение, %','Направление'],rows,{title:'Изменения между соседними периодами',totalRow:false,csvRows:raw,
-   csvContext:captured.scope.data?.source_id?{unavailable:A.sourceOutputUnavailable}:{text:'Все строки по текущим фильтрам',export:async()=>{
-   if(!task.valid())throw Error('Параметры анализа изменились. Рассчитайте заново.');const path=await api.chooseCsvPath('izmeneniya-'+captured.scope.from+'-'+captured.scope.to+'.csv');if(!path)return;if(!task.valid())throw Error('Данные изменились. Рассчитайте заново.');await api.unifiedChangesCsv(captured.request,captured.options,path);
-  }}});
+  if(rows.length){
+   const s=captured.scope,root=$('changesResults'),title='Изменения между соседними периодами';
+   const headers=['Работа / группа','Подразделение','Базовый период','Текущий период','Показатель','Было','Стало','Изменение','Изменение, %','Направление'];
+   const isCurrent=outputCurrent(task,s);
+   UI.table(root,'count',caption(s),headers,rows,{title,totalRow:false,csvRows:raw,
+    csvContext:{text:'Все строки по текущим фильтрам',visible:Boolean(s.data),export:()=>exportAdjacent(task,captured,isCurrent)}});
+   if(s.data){
+    const context=A.outputContext(s).map(([key,value])=>key+': '+value).join(' · ');
+    const filters='Сортировка: '+captured.options.sort+' · Направление: '+captured.options.direction+
+     (captured.options.search?' · Поиск: '+captured.options.search:'');
+    UI.addTablePrint?.(root,title,caption(s)+' · '+context+' · '+filters,headers,rows,isCurrent,{label:'Печать страницы'});
+   }
+  }
   task.s.captured=captured;pager('changes',{count:rows.length,total_rows:result.total_rows*chosen.length},index);
  }catch(error){task.error(error);}finally{task.done();}
 }
@@ -423,8 +449,12 @@ async function comparison(index=0,paging=false,keepSummary=false){
     const a=entry.observed_after?.[metric]??measure.current??(afterComplete&&!beforeComplete?entry.available?.[metric]:null);
     append(itemButton(entry,onlyOne?{...s,...availableRange}:combinedRange),entryLabel(entry),b,a,measure.delta??null,measure.percent??null);
    }
-   if(rows.length)UI.table($('comparisonTable'),metric,onlyOne?caption(availableRange):caption(before)+' / '+caption(after),
-    headers,rows,A.tableOutput(s,{csvRows:raw,csvContext:fullExport(task,req,'comparison',metric,{before:{from:before.from,to:before.to}})}));
+   if(rows.length){
+    const dates=s.data?caption(before)+' / '+caption(after):onlyOne?caption(availableRange):caption(before)+' / '+caption(after);
+    UI.table($('comparisonTable'),metric,dates,headers,rows,A.tableOutput(s,{
+     csvRows:raw,csvContext:fullExport(task,req,'comparison',metric,{before:{from:before.from,to:before.to}})
+    },outputCurrent(task,s),[['Базовый период',caption(before)],['Анализируемый период',caption(after)],['Состав',workScopeText(s)]]));
+   }
   }
   task.s.index=index;addBoundedPager($('comparisonTable'),task.s,page,i=>comparison(i,true),windowPage.total_rows);
  }catch(error){
@@ -508,8 +538,11 @@ async function departmentComparison(task,index){
    rows.push(make(button,item.rows));raw.push(makeRaw(all?item.entry.name:entryLabel(item.entry),item.rows));}
   const headers=['Работа / группа',...s.organizations.flatMap(org=>org===baseOrg?[org]:[org,org+' · разница',org+' · %'])];
   const table=$('comparisonTable'),dates=caption(range);
-  UI.table(table,metric,dates,headers,rows,A.tableOutput(s,{csvRows:raw,csvContext:fullExport(task,request(s),'organizations',metric,{baseOrg})}));
-  if(!s.data?.source_id)UI.addTablePrint?.(table,'Сравнение подразделений · '+titles[metric],dates+' · '+workScopeText(s),headers,rows,task.valid);
+  const isCurrent=outputCurrent(task,s);
+  UI.table(table,metric,dates,headers,rows,A.tableOutput(s,{csvRows:raw,csvContext:fullExport(task,request(s),'organizations',metric,{baseOrg})},
+   isCurrent,[['Базовое подразделение',baseOrg],['Состав',workScopeText(s)]]));
+  const context=s.data?A.outputContext(s).map(([key,value])=>key+': '+value).join(' · ')+' · Базовое подразделение: '+baseOrg+' · ':'';
+  UI.addTablePrint?.(table,'Сравнение подразделений · '+titles[metric],dates+' · '+context+workScopeText(s),headers,rows,isCurrent);
   const plot=UI.el('div',null,'metric-plot');$('comparisonCharts').append(UI.el('h3',titles[metric]+' · '+caption(range)),plot);
   UI.drawChart([{type:s.displayType,start:s.from,end:visibleEnd(s)}],new Set(s.organizations),metric,plot,{chart:'bar',seriesType:'organizations',categories:s.organizations,data:[totals],hideZeroRankingRows:false,rankingHint:!organizationRange()});
  }
@@ -557,15 +590,18 @@ async function departmentDynamics(task,s,range,chosen,unknown,singlePeriod){
     if(!task.valid())return false;
     window.sqlRowScroll?.reset(tableRoot);
     tableRoot.replaceChildren();
-    const rows=raw.slice(index*pageSize,(index+1)*pageSize)
+    const visible=raw.slice(index*pageSize,(index+1)*pageSize);
+    const rows=visible
      .map(([period,...cells])=>[period,...cells.slice(0,-1).map(n=>fmt(n,metric)),cells.at(-1)]);
-    UI.table(tableRoot,metric,caption(range),headers,rows,A.tableOutput(s,{title,totalRow:false,csvRows:raw,csvContext:{
+    const isCurrent=outputCurrent(task,s);
+    UI.table(tableRoot,metric,caption(range),headers,rows,A.tableOutput(s,{title,totalRow:false,csvRows:s.data?visible:raw,csvContext:{
      allRows:true,metadata:[['Подразделения',s.organizations.join(', ')],['Работы и группы',s.excludedGroupKeys?.length?excludedWorksLabel:s.allNames?'Все':s.selectedNames.join(', ')]]
-    }}));
+    }},isCurrent,[['Состав',workScopeText(s)]]));
     if(raw.length>pageSize)window.sqlRowScroll?.attach(tableRoot,{
      index,size:pageSize,count:rows.length,total:raw.length,label:title,direct:true,go:render
     });
-    if(!s.data?.source_id)UI.addTablePrint?.(tableRoot,title,caption(range)+' · '+workScopeText(s),headers,rows,task.valid);
+    const context=s.data?A.outputContext(s).map(([key,value])=>key+': '+value).join(' · ')+' · ':'';
+    UI.addTablePrint?.(tableRoot,title,caption(range)+' · '+context+workScopeText(s),headers,rows,isCurrent);
     return true;
    };
    render(0);
@@ -846,6 +882,7 @@ function leaveDetail(){
  window.periodDynamics?.clear();
  for(const key of ['analyticsHistory','comparison','contribution','structure','usual','regularity'])if(channels.has(key))invalidate(key);
  historyTriggers.delete('analytics');$('analyticsDetails').hidden=true;
+ if(channels.has('changes'))slot('changes').exportControl?.abort();
 }
 window.unifiedExtended=Object.freeze({init,openComparison:comparison,openPatterns:mode=>scope&&patterns(mode),leaveDetail});
 })();
