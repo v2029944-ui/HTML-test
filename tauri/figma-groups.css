@@ -37,7 +37,7 @@
 #refNative #groupWorkspace .group-details[open] > summary::after {content:'⌃' / ''}
 #refNative #groupWorkspace .group-details[open] {display:block}
 #refNative #groupWorkspace .group-details[open] > .group-heading-actions {
- justify-content:flex-start;align-items:center;gap:.5rem;padding:0 1rem .5rem;
+ justify-content:flex-start;align-items:center;gap:.5rem;padding:var(--figma-gap-xs) 1rem .5rem;
 }
 #refNative #groupWorkspace .group-details > summary small {flex:0 1 auto;margin:0;font-size:.875rem}
 #refNative #groupWorkspace .group-heading-actions .button {min-height:2.25rem}

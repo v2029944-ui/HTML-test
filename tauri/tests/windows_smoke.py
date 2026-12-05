@@ -12,7 +12,7 @@ sys.path.insert(0,str(ROOT/'tauri'/'examples'))
 from make_metric_xlsx import create_example
 from shared_period_controls import common_filters, common_period
 from reference_control_layout import check_control_layout
-from reference_smoke import check_compact_print, check_reference, compact_line_values
+from reference_smoke import check_compact_print, check_group_action_spacing, check_reference, compact_line_values
 from reference_catalog import check_reference_catalog
 from reference_import_flow import check_reference_import_flow
 from reference_window_size import set_client_width
@@ -1639,7 +1639,7 @@ def check_extended(page):
     expect(rows).to_have_count(20)
 
 
-def check_groups(page, confirmations):
+def check_groups(page, confirmations, output):
     navigate(page,'groups')
     def create():
         page.locator('#createGroup').click()
@@ -1658,6 +1658,7 @@ def check_groups(page, confirmations):
     expect(page.locator('#groupCoverage')).to_contain_text('1')
     expect(group.locator('.group-members .group-assign').first).to_be_visible()
     expect(group.locator('.group-members [data-sql-pager]')).to_have_count(0)
+    check_group_action_spacing(page, group, output)
     edit = group.get_by_role('button', name='Изменить состав', exact=True)
     edit.click()
     editor = page.get_by_role('dialog', name='Изменить состав')
@@ -2417,7 +2418,7 @@ def run():
                 report['checks'].append('Daily-source annual and February totals, exact work and organization filters, missing-week analytics, 200% zoom and responsive widths, and protected UTF-8 CSV')
                 check_extended(page)
                 report['checks'].append('Canonical changes, usual level, regularity, structure and contribution views use the current SQLite selection; print uses the dedicated layout')
-                check_groups(page,confirmations)
+                check_groups(page,confirmations,output)
                 report['checks'].append('Group creation, member assignment and removal, and native Cancel/OK for explicit deletion')
                 check_reference_catalog(page,confirmations,output)
                 report['checks'].append('Catalog search and create/reset validation precede the compact bounded list at desktop and narrow widths; the owned test entry is removed')
