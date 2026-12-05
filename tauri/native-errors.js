@@ -2,6 +2,7 @@
 // Do not display opaque Rust/SQLite internals or untrusted error strings in the UI.
 (function(root){
 'use strict';
+const diskFullMessage='На диске недостаточно места для выполнения операции. Освободите место и повторите попытку.';
 const rules=[
  [/^Pattern history exceeds 3660 calendar buckets\b/i,'Слишком длинный исторический диапазон. Сократите анализируемый диапазон или число предыдущих окон.'],
  [/^Management session disk quota exceeded\b/i,'Превышен допустимый объём временных данных. Освободите место на диске или уменьшите объём операции.'],
@@ -19,7 +20,7 @@ const rules=[
  [/^Source control mismatch\b/i,'Контрольные итоги исходного файла не совпадают с рассчитанными. Проверьте значения в Excel.'],
  [/^mismatch$/i,'Данные не совпадают с ожидаемыми. Проверьте выбранный файл и настройки импорта.'],
  [/^(?:database is locked|database table is locked)\b/i,'База данных занята другой операцией. Закройте другие экземпляры программы и повторите попытку.'],
- [/^(?:database or disk is full|disk full|no space left on device)\b/i,'На диске недостаточно места для выполнения операции. Освободите место и повторите попытку.'],
+ [/^(?:database or disk is full|disk full|no space left on device)\b/i,diskFullMessage],
  [/^(?:permission denied|access is denied)\b/i,'Нет доступа к файлу или папке. Проверьте разрешения и выберите доступное место.'],
  [/^no such file or directory\b/i,'Файл не найден. Проверьте, что он не был перемещён или удалён.']
 ];
@@ -35,6 +36,9 @@ function userError(error){
  if(Object.hasOwn(analysisErrors,error?.code))return analysisErrors[error.code];
  const value=typeof error==='string'?error:typeof error?.message==='string'?error.message:'';
  const raw=value.trim().replace(/^(?:Error:\s*)+/i,'');
+ // Windows ERROR_DISK_FULL has a different OS message. Match it with its
+ // code, which can also occur in unrelated errors or file paths.
+ if(/^There is not enough space on the disk\. \(os error 112\)(?: at path "[^\r\n]*")?$/i.test(raw))return diskFullMessage;
  for(const [pattern,message] of rules){
   if(!pattern.test(raw))continue;
   const cell=raw.match(/(?:^|[^A-Za-z0-9_])([A-Z]{1,3}[1-9][0-9]{0,6})(?![A-Za-z0-9_])/);

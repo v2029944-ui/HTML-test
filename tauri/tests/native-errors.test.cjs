@@ -30,6 +30,27 @@ test('native error messages keep validated cell references and safe Russian cont
  const original='Ревизия базы изменилась во время резервного копирования';
  assert.equal(userError(new Error(original)),original);
 });
+test('disk-full hints recognize the Windows message and retain Linux and SQLite guidance',()=>{
+ const hint='На диске недостаточно места для выполнения операции. Освободите место и повторите попытку.';
+ const windows='There is not enough space on the disk. (os error 112)';
+ for(const error of [
+  windows,
+  new Error('Error: '+windows+' at path "D:\\D15\\.analiz-export-test"'),
+  'No space left on device (os error 28)',
+  'database or disk is full'
+ ])assert.equal(userError(error),hint);
+});
+test('unrelated file errors and paths containing 112 keep their original classification',()=>{
+ const fallback='Операция не выполнена. Проверьте исходные данные и повторите действие.';
+ for(const error of [
+  'Host is down (os error 112)',
+  'There is not enough space on the disk. (os error 113)',
+  'There is not enough space on the disk. at path "/tmp/os error 112/groups.json"',
+  'Invalid argument (os error 22) at path "/tmp/(os error 112)/groups.json"',
+  'Invalid argument (os error 22) at path "/tmp/There is not enough space on the disk. (os error 112)"'
+ ])assert.equal(userError(error),fallback);
+ assert.match(userError('Access is denied. (os error 5) at path "C:\\112\\groups.json"'),/^Нет доступа к файлу или папке/);
+});
 test('unknown and sensitive technical errors fail closed',()=>{
  for(const error of [new Error(''),new Error('sqlite internals with secret=abc'),new Error('SQL SELECT * FROM reports'),null,{},'Stack trace: /secret/path']){
   const translated=userError(error);
