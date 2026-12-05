@@ -15,6 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from shared_period_controls import common_filters, common_period
 from reference_data_smoke import apply_filter_edits, choose_calendar_date, select_filter_period
+from reference_organization_contrast import check_organization_contrast
 from reference_shell_layout import check_sidebar_date_labels, check_sidebar_shift_labels
 
 
@@ -72,6 +73,9 @@ class PeriodDynamics(unittest.TestCase):
             self.page.evaluate('window.scrollTo(0,0)')
             self.page.screenshot(path=str(target / name), animations='disabled', full_page=True,
                                  clip=self.panel.bounding_box())
+
+    def test_organization_picker_text_contrast(self):
+        check_organization_contrast(self.page, common_filters(self.page), self.output)
 
     def test_sidebar_shift_buttons_fit_and_move_period(self):
         page = self.page
