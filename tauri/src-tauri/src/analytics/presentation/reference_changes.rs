@@ -23,6 +23,43 @@ pub struct ReferenceChangesRequest {
     pub sort: String,
     pub page: u32,
 }
+/// One captured day-only input for the reference changes table and CSV.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DailyChangesRequest {
+    pub scope: DailySummaryRequest,
+    pub metric: String,
+    pub percent: f64,
+    pub min_count: f64,
+    pub min_amount: f64,
+    pub kind: String,
+    pub search: String,
+    pub sort: String,
+    pub page: u32,
+}
+
+impl DailyChangesRequest {
+    fn reference_query(&self) -> ReferenceChangesRequest {
+        ReferenceChangesRequest {
+            revision: self.scope.revision,
+            report_type: "day".into(),
+            from: self.scope.current.from.clone(),
+            to: self.scope.current.to.clone(),
+            base_from: self.scope.base.from.clone(),
+            base_to: self.scope.base.to.clone(),
+            organizations: self.scope.organizations.clone(),
+            metric: self.metric.clone(),
+            percent: self.percent,
+            min_count: self.min_count,
+            min_amount: self.min_amount,
+            kind: self.kind.clone(),
+            search: self.search.clone(),
+            sort: self.sort.clone(),
+            page: self.page,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct ReferenceChangeRow {
     pub name: String,
@@ -234,6 +271,7 @@ fn comparison_csv_context(
     q: &ReferenceChangesRequest,
     s: &AnalysisScope,
     title: &str,
+    daily_data: Option<&DailyDataScope>,
 ) -> Result<(AnalysisTotals, AnalysisTotals), String> {
     use Cell::{Number, Text};
     let current_end=end(&q.report_type,date(&q.to)?)?.to_string();
@@ -241,6 +279,16 @@ fn comparison_csv_context(
     csv_record(writer,&[Text(title),Text(&q.from),Text(&current_end)])?;
     csv_record(writer,&[Text("База сравнения"),Text(&q.base_from),Text(&baseline_end)])?;
     csv_record(writer,&[Text("Тип исходных отчётов"),Text(&q.report_type)])?;
+    if let Some(data) = daily_data {
+        let label = match &data.source_id {
+            Some(id) => c.query_row(
+                "SELECT name FROM main.report_data_sources WHERE id=?1",
+                [id], |row| row.get::<_, String>(0),
+            ).map_err(err)?,
+            None => "Общий итог".into(),
+        };
+        csv_record(writer, &[Text("Данные"), Text(&label)])?;
+    }
     csv_record(writer,&[Text("Область работ"),Text("Все работы")])?;
     csv_record(writer,&[Text("Выбранные подразделения"),Text(&q.organizations.join(", "))])?;
     let members=c.prepare("SELECT f.item,
@@ -265,7 +313,22 @@ fn comparison_csv_context(
     };
     let before = observed(1)?;
     let after = observed(2)?;
-    let average_pair = before.average.zip(after.average);
+    let average_pair = if daily_data.is_some() {
+        // Apply the existing single-work rule to partial means. The CSV
+        // total spans organizations, so require the same priced sample there.
+        let same_priced_sample: bool = c.query_row(
+            "WITH priced AS (SELECT slot,org,name FROM ref_values WHERE known_amount IS NOT NULL)
+             SELECT count(DISTINCT name)=1 AND NOT EXISTS (
+                 SELECT 1 FROM priced a LEFT JOIN priced b ON a.slot<>b.slot AND a.org=b.org AND a.name=b.name
+                 WHERE b.slot IS NULL
+             ) FROM priced",
+            [], |row| row.get(0),
+        ).map_err(err)?;
+        comparable_averages(&before, &after, same_priced_sample)
+            .filter(|_| same_priced_sample || members.iter().all(|(_, before, after)| *before && *after))
+    } else {
+        before.average.zip(after.average)
+    };
     csv_record(writer,&[Text("Сравнение по доступным отчётам · все работы")])?;
     csv_record(writer,&[Text("Показатель"),Text("Было"),Text("Стало"),Text("Изменение"),Text("Изменение, %")])?;
     for (label,before,after,pair) in [("Сумма",before.amount,after.amount,before.amount.zip(after.amount)),
@@ -344,7 +407,7 @@ impl Analytics<'_> {
         q: &ReferenceChangesRequest,
         scope: &AnalysisScope,
         destination: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<(), AnalysisReadError> {
         if !destination.is_absolute()
             || destination.as_os_str().len() > 32767
             || !destination
@@ -354,28 +417,29 @@ impl Analytics<'_> {
         {
             return Err("Choose an absolute CSV file path".into());
         }
-        let mut conn=self.database.connect()?;let tx=conn.transaction().map_err(err)?;
-        workspace(&tx, q.revision, scope)?;
-        prepare_reference(&tx,q,scope)?;
-        export(destination,|writer| {
-            comparison_csv_context(writer,&tx,q,scope,"Анализируемый период")?;
-            csv_record(writer,&[Cell::Text("Качество данных"),Cell::Text("Изменения в таблице рассчитываются по доступным отчётам, если данные есть за оба интервала. Пропуски не считаются нулём.")])?;
-            csv_record(writer,&[Cell::Text("Показатель строк"),Cell::Text(if q.metric=="amount"{"Сумма"}else{"Количество"})])?;
-            csv_record(writer,&[Cell::Text("Фильтр позиций"),Cell::Text(&q.kind)])?;
-            csv_record(writer,&[Cell::Text("Поиск работ"),Cell::Text(&q.search)])?;
-            csv_record(writer,&[Cell::Text("Сортировка"),Cell::Text(&q.sort)])?;
-            csv_record(writer,&[Cell::Text("Порог изменения, %"),Cell::Number(Some(q.percent))])?;
-            csv_record(writer,&[Cell::Text("Минимальное количество"),Cell::Number(Some(q.min_count))])?;
-            csv_record(writer,&[Cell::Text("Минимальная сумма"),Cell::Number(Some(q.min_amount))])?;
-            csv_record(writer,&[])?;
-            csv_record(writer,&[Cell::Text("Работа"),Cell::Text("Подразделение"),Cell::Text("Было"),Cell::Text("Стало"),Cell::Text("Изменение"),Cell::Text("%")])?;
-            let mut stmt=tx.prepare(&filtered_rows_sql(q)).map_err(err)?;
-            let mut rows=stmt.query(params![q.kind,analysis_presentation::normalized(&q.search)]).map_err(err)?;
-            while let Some(row)=rows.next().map_err(err)? {
-                let value=change_row(row).map_err(err)?;
-                csv_record(writer,&[Cell::Text(&value.name),Cell::Text(&value.org),Cell::Number(value.before),Cell::Number(value.after),Cell::Number(value.delta),Cell::Number(value.percent)])?;
-            }
-            Ok(())
+        self.with_snapshot(q.revision, scope, |tx| {
+            prepare_reference(tx, q, scope)?;
+            crate::storage::csv_export::export_checked(destination, |writer| {
+                comparison_csv_context(writer, tx, q, scope, "Анализируемый период", self.daily_data)?;
+                csv_record(writer,&[Cell::Text("Качество данных"),Cell::Text("Изменения в таблице рассчитываются по доступным отчётам, если данные есть за оба интервала. Пропуски не считаются нулём.")])?;
+                csv_record(writer,&[Cell::Text("Показатель строк"),Cell::Text(if q.metric=="amount"{"Сумма"}else{"Количество"})])?;
+                csv_record(writer,&[Cell::Text("Фильтр позиций"),Cell::Text(&q.kind)])?;
+                csv_record(writer,&[Cell::Text("Поиск работ"),Cell::Text(&q.search)])?;
+                csv_record(writer,&[Cell::Text("Сортировка"),Cell::Text(&q.sort)])?;
+                csv_record(writer,&[Cell::Text("Порог изменения, %"),Cell::Number(Some(q.percent))])?;
+                csv_record(writer,&[Cell::Text("Минимальное количество"),Cell::Number(Some(q.min_count))])?;
+                csv_record(writer,&[Cell::Text("Минимальная сумма"),Cell::Number(Some(q.min_amount))])?;
+                csv_record(writer,&[])?;
+                csv_record(writer,&[Cell::Text("Работа"),Cell::Text("Подразделение"),Cell::Text("Было"),Cell::Text("Стало"),Cell::Text("Изменение"),Cell::Text("%")])?;
+                let mut stmt=tx.prepare(&filtered_rows_sql(q)).map_err(err)?;
+                let mut rows=stmt.query(params![q.kind,analysis_presentation::normalized(&q.search)]).map_err(err)?;
+                while let Some(row) = rows.next()? {
+                    self.check_read_control()?;
+                    let value = change_row(row)?;
+                    csv_record(writer,&[Cell::Text(&value.name),Cell::Text(&value.org),Cell::Number(value.before),Cell::Number(value.after),Cell::Number(value.delta),Cell::Number(value.percent)])?;
+                }
+                Ok(())
+            }, || self.check_read_control())
         })
     }
     pub(crate) fn reference_summary_csv(
@@ -397,7 +461,7 @@ impl Analytics<'_> {
         workspace(&tx, q.revision, scope)?;
         prepare_reference_values(&tx,q,scope)?;
         export(destination,|writer| {
-            let (before,after)=comparison_csv_context(writer,&tx,q,scope,"Сводка доступных данных")?;
+            let (before,after)=comparison_csv_context(writer,&tx,q,scope,"Сводка доступных данных",None)?;
             csv_record(writer,&[Cell::Text("Наблюдаемые итоги анализируемого интервала"),Cell::Text("Все выбранные подразделения"),Cell::Text("Доли от суммы заполненных ячеек")])?;
             csv_record(writer,&[Cell::Text("Подразделение"),Cell::Text("Сумма"),Cell::Text("Количество"),Cell::Text("Доля суммы, %"),Cell::Text("Сумма / количество"),Cell::Text("Состояние"),Cell::Text(if q.metric=="count" {"Изменение · Количество"} else {"Изменение · Сумма"})])?;
             let mut statement=tx.prepare("WITH observed AS (
@@ -434,6 +498,43 @@ impl Analytics<'_> {
 }
 
 impl Storage {
+    fn with_daily_reference_changes<T>(
+        &self,
+        request: &DailyChangesRequest,
+        control: Option<&AnalysisReadControl>,
+        read: impl FnOnce(&Analytics<'_>, &AnalysisScope, &ReferenceChangesRequest) -> Result<T, AnalysisReadError>,
+    ) -> Result<T, AnalysisReadError> {
+        let q = request.reference_query();
+        q.validate()?;
+        let scope = &request.scope;
+        self.with_daily_analysis_scope(
+            scope.revision, &scope.data, &scope.organizations,
+            &[&scope.base, &scope.current], (&[], &[]), control,
+            |analysis, scope| read(analysis, scope, &q),
+        )
+    }
+
+    pub fn analysis_daily_changes(
+        &self,
+        request: &DailyChangesRequest,
+        control: Option<&AnalysisReadControl>,
+    ) -> Result<ReferenceChangesPage, AnalysisReadError> {
+        self.with_daily_reference_changes(request, control, |analysis, scope, query| {
+            analysis.reference_changes(query, scope)
+        })
+    }
+
+    pub fn analysis_daily_changes_csv(
+        &self,
+        request: &DailyChangesRequest,
+        destination: &Path,
+        control: Option<&AnalysisReadControl>,
+    ) -> Result<(), AnalysisReadError> {
+        self.with_daily_reference_changes(request, control, |analysis, scope, query| {
+            analysis.reference_changes_csv(query, scope, destination)
+        })
+    }
+
     pub(crate) fn with_reference_analysis<T, E: From<String>>(
         &self,
         q: &ReferenceChangesRequest,
@@ -488,7 +589,7 @@ impl Storage {
         q: &ReferenceChangesRequest,
         destination: &Path,
     ) -> Result<(), String> {
-        self.with_persistent_reference_scope(q, |scope| self.analysis().reference_changes_csv(q, scope, destination))
+        self.with_persistent_reference_scope(q, |scope| self.analysis().reference_changes_csv(q, scope, destination).map_err(Into::into))
     }
 
     pub fn reference_summary_csv(

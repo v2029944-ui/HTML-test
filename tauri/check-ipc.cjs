@@ -15,6 +15,7 @@ const wideImport = '../../import-core/src/wide.rs';
 const legacyImport = '../../import-core/src/legacy_layout.rs';
 const referenceCommands = 'commands/native_reference_changes.rs';
 const groupCommands = 'commands/unified_management.rs';
+const referenceChanges = 'analytics/presentation/reference_changes.rs';
 const dailySource = 'analytics/daily_source.rs';
 const analytics = 'analytics/analytics.rs';
 const ranges = 'analytics/ranges.rs';
@@ -78,7 +79,11 @@ const structures = [
   ['LegacyOptions', legacyImport, 'Deserialize'],
   ['NativeWideConfirmation', importCommands, 'Deserialize'],
   ['ImportProgress', importApply],
-  ['ReferenceChangesRequest', 'analytics/presentation/reference_changes.rs', 'Deserialize']
+  ['ReferenceChangesRequest', referenceChanges, 'Deserialize'],
+  ['DailyChangesRequest', referenceChanges, 'Deserialize'],
+  ['ReferenceChangesPage', referenceChanges],
+  ['ReferenceChangeRow', referenceChanges],
+  ['ReferenceChangeCounts', referenceChanges]
 ];
 const taggedUnions = [
   ['DailyTrendTarget', dailySource, 'tag="kind",rename_all="snake_case",deny_unknown_fields'],
@@ -121,6 +126,8 @@ const commands = [
   ['native_wide_import_apply', importCommands, 'NativeWideImportApplyArgs', 'ImportReceipt'],
   ['native_legacy_import_preview', importCommands, 'NativeLegacyImportPreviewArgs', 'NativeWideReview'],
   ['native_legacy_import_apply', importCommands, 'NativeLegacyImportApplyArgs', 'ImportReceipt'],
+  ['native_daily_changes', referenceCommands, 'NativeDailyChangesArgs', 'ReferenceChangesPage', 'AnalysisReadError'],
+  ['native_daily_changes_csv', referenceCommands, 'NativeDailyChangesCsvArgs', '()', 'AnalysisReadError'],
   ['reference_changes_csv', referenceCommands, 'ReferenceChangesCsvArgs', '()'],
   ['reference_summary_csv', referenceCommands, 'ReferenceSummaryCsvArgs', '()']
 ];

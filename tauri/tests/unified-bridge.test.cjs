@@ -156,6 +156,25 @@ test('daily summary sends both ranges with the same source and revision',async()
  assert.equal(m.events.at(-1).detail.reads,0);
 });
 
+test('daily changes page and CSV use the same captured source, windows and filters',async()=>{
+ const request={
+  scope:{revision:17,data:{source_id:'source-a'},organizations:['Север'],
+   base:{from:'2024-01-01',to:'2024-01-07'},current:{from:'2024-01-08',to:'2024-01-14'}},
+  metric:'amount',percent:30,min_count:5,min_amount:1000,kind:'up',search:'Монтаж',sort:'percent',page:1
+ };
+ const destination='C:/Exports/changes.csv';
+ const {api,calls,events}=mount();
+ await api.nativeDailyChanges(request);
+ await api.nativeDailyChangesCsv(request,destination);
+ assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
+  {command:'native_daily_changes',args:{request}},
+  {command:'native_daily_changes_csv',args:{request,destination}}
+ ]);
+ assert.deepEqual(events.filter(event=>event.detail.saves>0).map(event=>event.detail.command),[
+  'native_daily_changes_csv'
+ ]);
+});
+
 test('daily comparison and group page forward the same source, revision and windows',async()=>{
  const request={
   revision:17,data:{source_id:'source-a'},organizations:['Север'],

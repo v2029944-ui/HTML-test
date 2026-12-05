@@ -122,7 +122,7 @@ pub(super) fn lease_object(name: &str) -> bool {
 }
 
 impl Storage {
-    fn with_daily_analysis_scope<T>(
+    pub(super) fn with_daily_analysis_scope<T>(
         &self,
         revision: i64,
         data: &DailyDataScope,
@@ -159,7 +159,11 @@ impl Storage {
                     ..analysis.with_read_control(control)
                 };
                 let result = read(&analysis, scope);
-                analysis.check_read_control()?;
+                // An export can already have published its file. Cancellation
+                // before publication is checked by the writer itself.
+                if result.is_err() {
+                    analysis.check_read_control()?;
+                }
                 result
             },
         )

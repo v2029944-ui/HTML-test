@@ -1213,6 +1213,25 @@ fn daily_analysis_fixture() -> (tempfile::TempDir, PathBuf, Runtime, WorkspaceSt
                 PartRow { organization:"Север", work:"Работа", count:3., amount:None },
             ],
         }, false)?;
+        let second: String = conn.query_row(
+            "SELECT id FROM report_data_sources WHERE slot=2", [], |row| row.get(0),
+        ).map_err(err)?;
+        rename_source(conn, read_model::revision(conn)?, &second, "Бригада")?;
+        let labels: Vec<_> = (1..=53).map(|number| match number {
+            52 => "Монтаж, м".into(),
+            53 => "Монтаж, шт".into(),
+            _ => format!("Монтаж {number:02}"),
+        }).collect();
+        for (day, marker) in [("2024-01-24", 5), ("2024-01-25", 6)] {
+            let rows: Vec<_> = labels.iter().enumerate().map(|(index, work)| PartRow {
+                organization: "Север", work, count: 1.,
+                amount: Some(if marker == 5 { 1. } else { index as f64 + 2. }),
+            }).collect();
+            apply_day_part(conn, read_model::revision(conn)?, &DayPart {
+                day, source_id: &id, file_sha256: [marker; 32],
+                organizations: &["Север"], rows: &rows,
+            }, false)?;
+        }
         Ok(())
     }).unwrap().publish().unwrap();
     let runtime = Runtime::new(root.path().join("reader")).unwrap();
@@ -1492,6 +1511,211 @@ fn daily_source_comparison_and_trends_share_scope_and_legacy_reads_still_use_wee
         assert_eq!(legacy.points[0].available_total.amount, Some(9000.));
         assert_eq!(read_head(&folder)?, Some(head));
         assert_eq!(store.revision()?, revision);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn daily_changes_use_source_for_both_ranges_and_all_ranked_candidates() {
+    use crate::storage::{AnalysisReadControl, AnalysisReadError, DailyChangesRequest, RangeQuery};
+
+    let (_root, _folder, runtime, workspace) = daily_analysis_fixture();
+    let token = Some(workspace.workspace_token.as_str());
+    let range = |from: &str, to: &str| RangeQuery { from: from.into(), to: to.into() };
+    runtime.execute_cached_read(token, None, |store| {
+        let revision = store.revision()?;
+        let conn = store.connect()?;
+        let source = |slot| conn.query_row("SELECT id FROM report_data_sources WHERE slot=?1",
+            [slot], |r| r.get::<_, String>(0)).unwrap();
+        let (first, second) = (source(1), source(2));
+        let mut request: DailyChangesRequest = serde_json::from_value(json!({
+            "scope":{"revision":revision,"data":{},"organizations":["Север"],
+                "base":{"from":"2024-01-01","to":"2024-01-07"},
+                "current":{"from":"2024-01-22","to":"2024-01-22"}},
+            "metric":"amount","percent":0,"min_count":0,"min_amount":0,
+            "kind":"significant","search":"Работа","sort":"delta","page":0
+        })).unwrap();
+        for (id, before, after) in [
+            (None, 190., Some(20.)),
+            (Some(first.clone()), 130., Some(20.)),
+            (Some(second.clone()), 60., None),
+            (None, 190., Some(20.)),
+        ] {
+            request.scope.data.source_id = id;
+            let page = store.analysis_daily_changes(&request, None)?;
+            assert_eq!(page.total, 1);
+            assert_eq!(page.significant, i64::from(after.is_some()));
+            assert_eq!(page.partial_fallback, after.is_none());
+            assert_eq!(page.counts.down, i64::from(after.is_some()));
+            assert_eq!(page.counts.gone, 0);
+            let work = &page.rows[0];
+            assert_eq!((work.before, work.after, work.delta), (Some(before), after, after.map(|v| v - before)));
+            assert_eq!(page.leader.as_ref().and_then(|row| row.before), after.map(|_| before));
+        }
+
+        request.scope.base = range(DAY, DAY);
+        request.scope.current = range("2024-01-23", "2024-01-23");
+        request.scope.data.source_id = Some(first.clone());
+        request.kind = "all".into();
+        let unknown = store.analysis_daily_changes(&request, None)?;
+        assert_eq!((unknown.rows[0].before, unknown.rows[0].after), (Some(130.), None));
+        assert_eq!(unknown.counts.gone, 0);
+
+        request.scope.organizations = vec!["Юг".into()];
+        request.scope.current = range("2024-01-22", "2024-01-22");
+        let zero = store.analysis_daily_changes(&request, None)?;
+        assert_eq!((zero.rows[0].before, zero.rows[0].after, zero.rows[0].delta), (None, Some(0.), None));
+
+        request.scope.organizations = vec!["Север".into()];
+        request.scope.base = range("2024-01-24", "2024-01-24");
+        request.scope.current = range("2024-01-25", "2024-01-25");
+        request.kind = "up".into();
+        request.search = "Монтаж".into();
+        let page = store.analysis_daily_changes(&request, None)?;
+        assert_eq!((page.total, page.counts.up, page.rows.len()), (53, 53, 50));
+        assert_eq!((page.rows[0].name.as_str(), page.rows[1].name.as_str()), ("Монтаж, шт", "Монтаж, м"));
+        assert_eq!(page.leader.unwrap().delta, Some(53.));
+        assert_eq!(page.rows[0].delta, Some(53.));
+        assert_eq!(page.rows[1].delta, Some(52.));
+        request.page = 1;
+        let rest = store.analysis_daily_changes(&request, None)?;
+        assert_eq!(rest.rows.len(), 3);
+        assert_eq!(rest.rows.last().unwrap().delta, Some(1.));
+        request.sort = "name".into();
+        request.page = 0;
+        let by_name = store.analysis_daily_changes(&request, None)?;
+        assert_ne!(by_name.rows[0].name, page.rows[0].name);
+        request.scope.data.source_id = Some(second);
+        let other_source = store.analysis_daily_changes(&request, None)?;
+        assert_eq!((other_source.total, other_source.counts.up), (0, 0));
+        assert!(other_source.leader.is_none());
+
+        let control = AnalysisReadControl::default();
+        control.cancel();
+        assert_eq!(store.analysis_daily_changes(&request, Some(&control)).unwrap_err(), AnalysisReadError::Cancelled);
+        request.scope.revision -= 1;
+        assert_eq!(store.analysis_daily_changes(&request, None).unwrap_err(), AnalysisReadError::StaleRevision);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn daily_changes_csv_matches_the_source_sort_and_filters_and_checks_publication() {
+    use crate::storage::{
+        csv_export::{csv_record, Cell},
+        AnalysisReadControl, AnalysisReadError, DailyChangesRequest, RangeQuery,
+    };
+
+    let (root, folder, runtime, workspace) = daily_analysis_fixture();
+    let exports = directory_at(root.path(), "exports");
+    let token = Some(workspace.workspace_token.as_str());
+    let range = |from: &str, to: &str| RangeQuery { from: from.into(), to: to.into() };
+    runtime.execute_cached_read(token, None, |store| {
+        let head = read_head(&folder)?.unwrap();
+        let revision = store.revision()?;
+        let conn = store.connect()?;
+        let source = |slot| conn.query_row("SELECT id FROM report_data_sources WHERE slot=?1",
+            [slot], |r| r.get::<_, String>(0)).unwrap();
+        let (first, second) = (source(1), source(2));
+        let mut request: DailyChangesRequest = serde_json::from_value(json!({
+            "scope":{"revision":revision,"data":{},"organizations":["Север"],
+                "base":{"from":"2024-01-01","to":"2024-01-07"},
+                "current":{"from":"2024-01-22","to":"2024-01-22"}},
+            "metric":"amount","percent":0,"min_count":0,"min_amount":0,
+            "kind":"significant","search":"Работа","sort":"delta","page":0
+        })).unwrap();
+        for (name, id, before, after) in [
+            ("Общий итог", None, "190", "20"),
+            ("Подрядчик", Some(first.clone()), "130", "20"),
+            ("Бригада", Some(second), "60", ""),
+        ] {
+            request.scope.data.source_id = id;
+            let destination = exports.join(format!("{before}.csv"));
+            store.analysis_daily_changes_csv(&request, &destination, None)?;
+            let csv = fs::read_to_string(&destination).unwrap();
+            assert!(csv.contains(&format!("\"Данные\";\"{name}\"")));
+            assert!(csv.contains(&format!("\"Работа\";\"Север\";\"{before}\";\"{after}\"")));
+            assert!(csv.contains(r#""База сравнения";"2024-01-01";"2024-01-07""#));
+            assert!(csv.contains(r#""Анализируемый период";"2024-01-22";"2024-01-22""#));
+            assert!(!csv.contains("9000"));
+            if name == "Бригада" {
+                assert!(csv.contains(r#""Работа";"Север";"60";"";"";"""#));
+            }
+            if name == "Подрядчик" {
+                assert!(csv.contains(r#""Сумма / количество";"65";"10";"-55";"#));
+            }
+        }
+
+        request.scope.data.source_id = Some(first);
+        request.scope.base = range(DAY, DAY);
+        request.scope.current = range("2024-01-23", "2024-01-23");
+        request.kind = "all".into();
+        let partial = exports.join("partial.csv");
+        store.analysis_daily_changes_csv(&request, &partial, None)?;
+        let csv = fs::read_to_string(partial).unwrap();
+        assert!(csv.contains(r#""Сумма / количество";"65";"8";"";"""#));
+        assert!(csv.contains(r#""Работа";"Север";"130";"";"";"""#));
+        assert!(!csv.contains("Распил"));
+
+        request.scope.organizations = vec!["Юг".into()];
+        request.scope.current = range("2024-01-22", "2024-01-22");
+        let zero = exports.join("zero.csv");
+        store.analysis_daily_changes_csv(&request, &zero, None)?;
+        let csv = fs::read_to_string(zero).unwrap();
+        assert!(csv.contains(r#""Работа";"Юг";"";"0";"";"""#));
+        assert!(!csv.contains(r#""Работа";"Север""#));
+
+        request.scope.organizations.push("Север".into());
+        let changed_sample = exports.join("changed-sample.csv");
+        store.analysis_daily_changes_csv(&request, &changed_sample, None)?;
+        let csv = fs::read_to_string(changed_sample).unwrap();
+        let average = csv.lines().find(|line| line.starts_with(r#""Сумма / количество";"65";"#)).unwrap();
+        assert!(average.ends_with(r#";"";"""#));
+
+        request.scope.organizations = vec!["Север".into()];
+        request.scope.base = range("2024-01-24", "2024-01-24");
+        request.scope.current = range("2024-01-25", "2024-01-25");
+        request.kind = "up".into();
+        request.search = "Монтаж".into();
+        request.sort = "percent".into();
+        let mut expected = Vec::new();
+        for page in [0, 1] {
+            request.page = page;
+            for row in store.analysis_daily_changes(&request, None)?.rows {
+                csv_record(&mut expected, &[
+                    Cell::Text(&row.name), Cell::Text(&row.org), Cell::Number(row.before),
+                    Cell::Number(row.after), Cell::Number(row.delta), Cell::Number(row.percent),
+                ])?;
+            }
+        }
+        let sorted = exports.join("sorted.csv");
+        store.analysis_daily_changes_csv(&request, &sorted, None)?;
+        let csv = fs::read_to_string(&sorted).unwrap();
+        let (_, table) = csv.split_once("\"Работа\";\"Подразделение\";\"Было\";\"Стало\";\"Изменение\";\"%\"\r\n").unwrap();
+        assert_eq!(table.as_bytes(), expected);
+        assert_eq!(table.lines().count(), 53);
+        assert!(table.starts_with(r#""Монтаж, шт""#));
+        assert!(table.contains(r#""Монтаж, м""#));
+        let bytes = fs::read(&sorted).unwrap();
+        assert_eq!(&bytes[..3], b"\xef\xbb\xbf");
+        assert!(store.analysis_daily_changes_csv(&request, &sorted, None).unwrap_err().to_string()
+            .contains("already exists"));
+        assert_eq!(fs::read(&sorted).unwrap(), bytes);
+
+        let control = AnalysisReadControl::default();
+        control.cancel();
+        let stopped = exports.join("cancelled.csv");
+        assert_eq!(store.analysis_daily_changes_csv(&request, &stopped, Some(&control)).unwrap_err(),
+            AnalysisReadError::Cancelled);
+        assert!(!stopped.exists());
+        request.scope.revision -= 1;
+        let stale = exports.join("stale.csv");
+        assert_eq!(store.analysis_daily_changes_csv(&request, &stale, None).unwrap_err(),
+            AnalysisReadError::StaleRevision);
+        assert!(!stale.exists());
+        assert_eq!(fs::read_dir(&exports).unwrap().count(), 7);
+        assert_eq!(store.revision()?, revision);
+        assert_eq!(read_head(&folder)?, Some(head));
         Ok(())
     }).unwrap();
 }

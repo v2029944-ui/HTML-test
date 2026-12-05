@@ -1,6 +1,6 @@
 //! IPC adapters for explicit independent reference comparison intervals.
-use crate::native_analysis_queries::cancellable_read;
-use crate::storage::{AnalysisReadControl, AnalysisReadError, ReferenceChangeRow, ReferenceChangesPage, ReferenceChangesRequest};
+use crate::native_analysis_queries::{cancellable_operation, cancellable_read};
+use crate::storage::{AnalysisReadControl, AnalysisReadError, DailyChangesRequest, ReferenceChangeRow, ReferenceChangesPage, ReferenceChangesRequest};
 use std::sync::mpsc;
 use std::time::Duration;
 use tauri::{ipc::JavaScriptChannelId, AppHandle, Listener, Webview};
@@ -27,6 +27,19 @@ pub async fn reference_changes(
         })
     })
     .await
+}
+
+#[tauri::command]
+pub async fn native_daily_changes(
+    app: AppHandle,
+    webview: Webview,
+    request: DailyChangesRequest,
+    workspace_token: Option<String>,
+    control: Option<JavaScriptChannelId>,
+) -> Result<ReferenceChangesPage, AnalysisReadError> {
+    cancellable_read(app, webview, control, workspace_token, move |storage, control| {
+        storage.analysis_daily_changes(&request, control)
+    }).await
 }
 
 #[tauri::command]
@@ -98,11 +111,26 @@ pub async fn reference_changes_csv(
             crate::storage::shared_runtime::Access::Read,
             |storage| storage.with_reference_analysis(&request, |analysis, scope| {
                 analysis.reference_changes_csv(&request, scope, std::path::Path::new(&destination))
+                    .map_err(Into::into)
             }),
         )
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn native_daily_changes_csv(
+    app: AppHandle,
+    webview: Webview,
+    request: DailyChangesRequest,
+    destination: String,
+    workspace_token: Option<String>,
+    control: Option<JavaScriptChannelId>,
+) -> Result<(), AnalysisReadError> {
+    cancellable_operation(app, webview, control, workspace_token, false, move |storage, control| {
+        storage.analysis_daily_changes_csv(&request, std::path::Path::new(&destination), control)
+    }).await
 }
 
 #[tauri::command]
