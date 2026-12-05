@@ -62,12 +62,20 @@ def history_scroll_evidence(page, directory, label):
         restore_viewport(page, viewport, native)
 
 
-def _capture(page, cases, name, control, offset, action, row_count):
+def _wait_for_replacement(page, row):
+    page.wait_for_function('row => !row.isConnected', arg=row)
+
+
+def _capture(page, cases, name, control, offset, action, row_count, *, replace_rows=False):
     result = page.locator('#changesResults')
+    rows = result.locator('tbody tr')
+    previous = rows.first.element_handle() if replace_rows else None
     page.evaluate(TRACK_HISTORY, {'control': control, 'offset': offset})
     try:
         action()
-        expect(result.locator('tbody tr')).to_have_count(row_count)
+        if previous is not None:
+            _wait_for_replacement(page, previous)
+        expect(rows).to_have_count(row_count)
         expect(result).not_to_have_attribute('aria-busy', 'true')
         page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     finally:
@@ -115,24 +123,30 @@ def check_history_scroll(page, cases, state):
         expect(empty.get_by_role('button', name='Проверить отчёты')).to_be_enabled()
         return
 
-    # Exercise two rendered result sets as well as the empty-to-table transition.
+    # The installed fixture repeats the same work, so filter and clear may both
+    # return 24 rows. Wait for the old row to be replaced before measuring.
     mode.select_option('all')
     expect(rows).to_have_count(24)
     item = rows.first.locator('.service-link')
     expect(item).to_be_enabled()
     name = item.inner_text().strip()
+    previous = rows.first.element_handle()
     search.fill(name)
-    expect(rows).not_to_have_count(24)
+    _wait_for_replacement(page, previous)
+    expect(page.locator('#changesResults')).not_to_have_attribute('aria-busy', 'true')
     expect(rows.first).to_be_visible()
     subset = rows.count()
-    assert 0 < subset < 24
+    assert 0 < subset <= 24
     for offset in (0, 60):
         _capture(page, cases, f'populated-search-{offset}-clear', 'changesSearch', offset,
-                 lambda: search.fill(''), 24)
+                 lambda: search.fill(''), 24, replace_rows=True)
         _capture(page, cases, f'populated-search-{offset}-filter', 'changesSearch', offset,
-                 lambda: search.fill(name), subset)
+                 lambda: search.fill(name), subset, replace_rows=True)
+    previous = rows.first.element_handle()
     search.fill('')
+    _wait_for_replacement(page, previous)
     expect(rows).to_have_count(24)
+    expect(page.locator('#changesResults')).not_to_have_attribute('aria-busy', 'true')
     scroll_top, mid = page.evaluate('() => [scrollY, innerHeight / 2]')
     page.mouse.move(2, mid)
     page.mouse.wheel(0, -120)
