@@ -211,12 +211,16 @@ pub(in crate::storage) fn maintain(folder: &Path, generation: u64, expected: Opt
 
 pub(in crate::storage) fn configure(folder: &Path, enable: bool, generation: u64, expected: Option<&str>) -> Result<(), String> {
     let _lock = lock_publication(folder)?;
+    let latest = head(folder)?;
+    if is_parts_head(folder, latest)? {
+        return Err(PARTS_READ_ONLY.into());
+    }
     let mut policy = policy(folder)?;
     if !enable {
         if policy.enabled { policy.enabled = false; write_policy(folder, &policy)?; }
         return Ok(());
     }
-    if head(folder)? != generation || advertised(folder, generation)?.map(hex_digest).as_deref() != expected {
+    if latest != generation || advertised(folder, generation)?.map(hex_digest).as_deref() != expected {
         return Err("Общая база изменилась. Проверьте подключение и повторите действие.".into());
     }
     if !policy.enabled {

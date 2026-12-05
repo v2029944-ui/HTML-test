@@ -66,6 +66,8 @@ struct Selection {
     highest_generation: u64,
     #[serde(default)]
     highest_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    parts_checkout: bool,
 }
 struct Pending {
     candidate: Option<Checkout>,
@@ -282,6 +284,9 @@ impl Runtime {
         let folder = selection.folder.as_ref().ok_or("Общая папка не выбрана.")?;
         let head = shared_folder::head(folder)?;
         Self::check_generation(selection, head)?;
+        if selection.parts_checkout && !shared_folder::is_parts_head(folder, head)? {
+            return Err("Общая папка вернулась к прежнему формату. Восстановите снимок F-32.".into());
+        }
         if selection.highest_generation > 0 {
             let expected = selection.highest_digest.as_deref().ok_or("Не найдена контрольная сумма подтверждённого поколения общей базы.")?;
             match shared_folder::generation_digest(folder, selection.highest_generation) {
@@ -296,6 +301,18 @@ impl Runtime {
         }
         Ok(head)
     }
+
+    fn confirm_checkout(selection: &mut Selection, checkout: &Checkout) -> Result<(), String> {
+        Self::check_generation(selection, checkout.snapshot.generation())?;
+        if selection.parts_checkout && !checkout.storage.parts_checkout {
+            return Err("Общая папка вернулась к прежнему формату. Восстановите снимок F-32.".into());
+        }
+        selection.highest_generation = checkout.snapshot.generation();
+        selection.highest_digest = checkout.snapshot.verified_digest();
+        selection.parts_checkout = checkout.storage.parts_checkout;
+        Ok(())
+    }
+
     fn pull(&self, state: &mut State) -> Result<SharedStartupTimings, String> {
         let folder = state
             .selection
@@ -310,10 +327,8 @@ impl Runtime {
         let checkout_elapsed = checkout_started.elapsed();
         let after_checkout = Instant::now();
         Self::check_trust(&state.selection)?;
-        Self::check_generation(&state.selection, checkout.snapshot.generation())?;
+        Self::confirm_checkout(&mut state.selection, &checkout)?;
         let verification_elapsed = first_verification + after_checkout.elapsed();
-        state.selection.highest_generation = checkout.snapshot.generation();
-        state.selection.highest_digest = checkout.snapshot.verified_digest();
         self.save_selection(&state.selection)?;
         if let Some(config) = &state.selection.config {
             checkout.storage.install_local_config(config)?;
@@ -406,9 +421,7 @@ impl Runtime {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(err)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Selection {
                 folder: Some(folder.clone()),
-                config: None,
-                highest_generation: 0,
-                highest_digest: None,
+                ..Selection::default()
             },
             Err(e) => return Err(err(e)),
         };
@@ -425,9 +438,7 @@ impl Runtime {
         Self::check_trust(&selection)?;
         let mut checkout = Checkout::open(&folder, &cache)?;
         Self::check_trust(&selection)?;
-        Self::check_generation(&selection, checkout.snapshot.generation())?;
-        selection.highest_generation = checkout.snapshot.generation();
-        selection.highest_digest = checkout.snapshot.verified_digest();
+        Self::confirm_checkout(&mut selection, &checkout)?;
         if let Some(config) = &selection.config {
             checkout.storage.install_local_config(config)?;
         }
@@ -556,6 +567,9 @@ impl Runtime {
         if state.pending.is_some() {
             return Err("Сначала завершите неподтверждённую публикацию общей базы.".into());
         }
+        if state.selection.parts_checkout {
+            return Err(shared_folder::PARTS_READ_ONLY.into());
+        }
         let folder = state.selection.folder.as_ref().ok_or("Общая папка не выбрана.")?;
         let found = shared_folder::head(folder)?;
         let confirmed = state.selection.highest_generation;
@@ -585,6 +599,9 @@ impl Runtime {
             return Err("Выбранная база изменилась. Откройте настройки повторно.".into());
         }
         self.latest(&mut state)?;
+        if state.selection.parts_checkout {
+            return Err(shared_folder::PARTS_READ_ONLY.into());
+        }
         let folder = state.selection.folder.as_deref().ok_or("Общая папка не выбрана.")?;
         let result = shared_folder::retention::configure(folder, enabled, state.selection.highest_generation,
             state.selection.highest_digest.as_deref());
@@ -650,8 +667,10 @@ impl Runtime {
         state.available = true;
         state.error = None;
         let folder = state.selection.folder.as_deref().ok_or("Общая папка не выбрана.")?;
-        state.retention_warning = shared_folder::retention::maintain(folder, state.selection.highest_generation,
-            state.selection.highest_digest.as_deref()).err();
+        if !state.selection.parts_checkout {
+            state.retention_warning = shared_folder::retention::maintain(folder, state.selection.highest_generation,
+                state.selection.highest_digest.as_deref()).err();
+        }
         Ok(())
     }
     fn checked_workspace(state: &State, expected: Option<&str>) -> Result<(), String> {
@@ -812,6 +831,9 @@ impl Runtime {
         }
         self.latest(&mut state)?;
         let shared = state.checkout.as_ref().ok_or("Общая база недоступна.")?;
+        if shared.storage.parts_checkout {
+            return Err(shared_folder::PARTS_READ_ONLY.into());
+        }
         action(&state.personal, &shared.storage)
     }
 

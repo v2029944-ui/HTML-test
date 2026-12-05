@@ -1,6 +1,8 @@
 use super::*;
 use crate::storage::{read_model, report_parts::{apply_day_part, rename_source, DayPart, PartRow}};
 use crate::storage::shared_folder::{retention, Publication};
+use crate::storage::shared_runtime::{Access, Runtime, WorkspaceStatus};
+use crate::storage::TransferDirection;
 use serde_json::json;
 use std::cell::Cell;
 
@@ -19,7 +21,7 @@ fn write_legacy(checkout: &Checkout, amount: i32) {
 fn directory_at(root: &Path, name: &str) -> PathBuf {
     let directory = root.join(name);
     fs::create_dir(&directory).unwrap();
-    directory
+    directory.canonicalize().unwrap()
 }
 
 fn fixture() -> (tempfile::TempDir, PathBuf, Generation) {
@@ -86,9 +88,9 @@ fn legacy_remains_default_and_activation_stops_cached_fresh_and_pending_legacy_w
     let head = activation.publish().unwrap();
     assert_eq!((head.number, head.format), (2, Format::Parts));
     assert_eq!(super::head(&folder).unwrap(), 2); // the legacy scanner sees the same filename.
-    for cache in [&old_cache, &directory_at(root.path(), "fresh-old-cache")] {
-        assert!(Checkout::open(&folder, cache).err().unwrap().contains("формат общей базы"));
-    }
+    // The legacy reader enters through the strict header parser before it checks the cache.
+    let mut legacy_input = open_regular(&path(&folder, head.number)).unwrap();
+    assert!(snapshot_header(&mut legacy_input, head.number).err().unwrap().contains("только для чтения"));
     assert_eq!(legacy_amount(&old.storage.connect().unwrap()), 50);
     assert!(old_write.publish().is_err());
     drop(old_write);
@@ -204,7 +206,8 @@ fn rollback_uses_a_separate_v4_copy_and_preserves_new_snapshot_and_backup() {
     restore_tool.restore_verified_copy(&backup, &v4_copy.verification, &restored_v4.join("reports.sqlite3"))
         .unwrap();
     assert_eq!(legacy_amount(&Storage::new(restored_v4).unwrap().connect().unwrap()), 50);
-    assert!(Checkout::open(&folder, &directory_at(root.path(), "old-refused")).is_err());
+    let mut legacy_input = open_regular(&path(&folder, latest.number)).unwrap();
+    assert!(snapshot_header(&mut legacy_input, latest.number).is_err());
 
     let fresh = directory_at(root.path(), "fresh-v5");
     let conn = restore_parts(&path(&folder, latest.number), latest, &fresh).unwrap();
@@ -225,7 +228,7 @@ fn rollback_uses_a_separate_v4_copy_and_preserves_new_snapshot_and_backup() {
     assert_eq!(read_head(&folder).unwrap(), Some(latest));
 
     // Verifying a damaged copy must fail before touching an independent target.
-    let corrupt = root.path().join("damaged.snapshot");
+    let corrupt = root.path().canonicalize().unwrap().join("damaged.snapshot");
     fs::copy(path(&folder, latest.number), &corrupt).unwrap();
     File::options().append(true).open(&corrupt).unwrap().write_all(b"changed").unwrap();
     let untouched = directory_at(root.path(), "untouched");
@@ -242,7 +245,7 @@ fn newer_header_alone_is_not_a_valid_parts_payload() {
     io::copy(&mut old, payload.as_file_mut()).unwrap();
     payload.as_file_mut().rewind().unwrap();
     let mut header = PartsHeader { digest:[0;32], base:first.number, base_digest:first.digest };
-    let mut framed = NamedTempFile::new_in(root.path()).unwrap();
+    let mut framed = NamedTempFile::new_in(root.path().canonicalize().unwrap()).unwrap();
     header.write(framed.as_file_mut()).unwrap();
     header.digest = header.copy_payload(payload.as_file_mut(), framed.as_file_mut()).unwrap();
     framed.as_file_mut().rewind().unwrap();
@@ -254,4 +257,172 @@ fn newer_header_alone_is_not_a_valid_parts_payload() {
     let conn = Connection::open(copied.join("data/reports.sqlite3")).unwrap();
     let inserted: i64 = conn.query_row("SELECT count(*) FROM reports", [], |r| r.get(0)).unwrap();
     assert_eq!(inserted, 0);
+}
+
+fn connect_runtime(runtime: &Runtime, folder: &Path) -> WorkspaceStatus {
+    runtime.grant(folder.to_owned()).unwrap();
+    runtime.connect(folder).unwrap()
+}
+
+fn activate_fixture(root: &Path, folder: &Path, base: Generation) -> Generation {
+    PendingParts::prepare_activation(
+        folder, &directory_at(root, "runtime-activation"), base, &root.join("pre-f32.sqlite3"),
+    ).unwrap().publish().unwrap()
+}
+
+fn publish_test_parts(root: &Path, folder: &Path, base: Generation) -> Generation {
+    PendingParts::prepare_update(folder, &directory_at(root, "runtime-parts"), base, |conn| {
+        part(conn, 1, Some(0.))?;
+        part(conn, 2, None)
+    }).unwrap().publish().unwrap()
+}
+
+#[test]
+fn runtime_reads_parts_on_pull_connect_and_restart_and_guards_incompatible_actions() {
+    let (root, folder, first) = fixture();
+    let profile = root.path().join("runtime-reader");
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let prior = connect_runtime(&runtime, &folder);
+    assert_eq!(prior.generation, Some(1));
+    let active = activate_fixture(root.path(), &folder, first);
+    let latest = publish_test_parts(root.path(), &folder, active);
+    let current = runtime.sync().unwrap();
+    assert!(current.available);
+    assert_eq!(current.generation, Some(latest.number));
+    let token = Some(current.workspace_token.as_str());
+    assert!(runtime.execute::<()>(token, Access::Write, |_| {
+        panic!("write action ran on a parts checkout");
+    }).is_err());
+    assert!(runtime.preview_reset(&current.workspace_token).is_err());
+    assert!(runtime.set_snapshot_retention(&current.workspace_token, true).is_err());
+    assert!(runtime.set_snapshot_retention(&current.workspace_token, false).is_err());
+    for direction in [TransferDirection::ToPersonal, TransferDirection::ToShared] {
+        assert!(runtime.preview_report_transfer(token, 0, direction, None).is_err());
+    }
+
+    let saved = root.path().join("runtime-backup.sqlite3");
+    let composed_id = runtime.execute(token, Access::Read, |store| {
+        let report = store.load()?["reports"].as_array().unwrap().iter()
+            .find(|report| report["start"] == DAY).unwrap().clone();
+        assert_eq!(report["rows"][0]["amount"], 0.);
+        assert!(report["rows"][1]["amount"].is_null());
+        let revision = store.revision()?;
+        assert_eq!(store.report_page(revision, &Default::default(), None, 10)?.len(), 2);
+        store.startup_report_page(revision, "day".into(), None, 10)?;
+        assert_eq!(store.backup_sqlite_verified(&saved)?, revision);
+        assert!(store.connect_analysis_snapshot(None).is_ok());
+        assert!(wire::export_wire(store, &root.path().join("incomplete-v1.sqlite3")).is_err());
+        Ok(report["id"].as_str().unwrap().to_owned())
+    }).unwrap();
+    runtime.execute(token, Access::CachedIndex, |store| {
+        let revision = store.revision()?;
+        store.analysis_index_settings(revision)?;
+        store.analysis_index_report_for_startup(&composed_id, revision)?;
+        Ok(())
+    }).unwrap();
+    let backup = Connection::open(&saved).unwrap();
+    let marks: (i64, i64) = backup.query_row(
+        "SELECT sum(amount IS NULL),sum(amount=0) FROM daily_report_part_rows",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(marks, (1, 1));
+    drop(backup);
+    let fresh = Runtime::new(root.path().join("runtime-fresh")).unwrap();
+    assert_eq!(connect_runtime(&fresh, &folder).generation, Some(latest.number));
+    let personal = Storage::new(root.path().join("personal")).unwrap();
+    let check = personal.restore_preview(&saved).unwrap();
+    let copy = root.path().join("runtime-recovery-copy.sqlite3");
+    assert_eq!(personal.restore_verified_copy(&saved, &check.verification, &copy).unwrap().verification,
+        check.verification);
+    assert!(personal.schedule_restore(&saved, &check.verification).unwrap_err().contains("не поддерживается"));
+    assert!(!personal.restore_is_pending().unwrap());
+
+    drop(runtime);
+    let restarted = Runtime::new(profile.clone()).unwrap();
+    assert_eq!(restarted.status().unwrap().generation, Some(latest.number));
+    assert_eq!(read_head(&folder).unwrap(), Some(latest));
+    // A higher number alone cannot make an old-format snapshot the new head.
+    let incompatible = path(&folder, latest.number + 1);
+    fs::copy(path(&folder, first.number), &incompatible).unwrap();
+    let blocked = restarted.sync().unwrap();
+    assert!(!blocked.available);
+    assert!(blocked.error.unwrap().contains("вернулась к прежнему формату"));
+    fs::remove_file(incompatible).unwrap();
+    assert_eq!(restarted.sync().unwrap().generation, Some(latest.number));
+    drop(restarted);
+
+    // A locally remembered parts checkout must never become an empty v4 reset,
+    // even after restart with all remote snapshots absent.
+    fs::rename(&folder, root.path().join("preserved-share")).unwrap();
+    fs::create_dir(&folder).unwrap();
+    let missing = Runtime::new(profile).unwrap();
+    let status = missing.status().unwrap();
+    assert!(!status.available);
+    assert!(missing.preview_reset(&status.workspace_token).unwrap_err().contains("только для чтения"));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+fn interrupted_legacy_write(runtime: &Runtime, folder: &Path, profile: &Path) -> PathBuf {
+    let before = connect_runtime(runtime, folder);
+    assert!(runtime.set_snapshot_retention(&before.workspace_token, true).unwrap().retention_enabled);
+    let lock = lock_publication(&directory(folder).unwrap()).unwrap();
+    let error = runtime.execute(Some(&before.workspace_token), Access::Write, |store| {
+        store.save(json!({"settings":{"orgNames":["Север","Юг","Запад","Восток"],"groups":[],"catalog":[]},
+            "reports":[{"id":"old-draft","type":"day","start":"2024-01-07","end":"2024-01-07","rows":[]}]}))
+    }).unwrap_err();
+    assert!(error.contains("пока не подтверждены"), "{error}");
+    drop(lock);
+    assert!(runtime.status().unwrap().pending);
+    let caches = profile.join("private-workspace/shared-cache");
+    fs::read_dir(caches).unwrap().next().unwrap().unwrap().path().join("pending")
+}
+
+#[test]
+fn runtime_restart_keeps_a_conflicting_legacy_pending_until_explicit_discard() {
+    let (root, folder, first) = fixture();
+    let profile = root.path().join("runtime-conflict");
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let journal = interrupted_legacy_write(&runtime, &folder, &profile);
+    drop(runtime);
+    let latest = activate_fixture(root.path(), &folder, first);
+    let runtime = Runtime::new(profile).unwrap();
+    let conflict = runtime.sync().unwrap();
+    assert!(conflict.pending && !conflict.available);
+    assert!(journal.exists());
+    assert_eq!(read_head(&folder).unwrap(), Some(latest));
+    let settled = runtime.discard_pending(Some(&conflict.workspace_token)).unwrap();
+    assert!(!settled.pending && settled.available);
+    assert_eq!(settled.generation, Some(latest.number));
+    runtime.execute(Some(&settled.workspace_token), Access::Read, |store| {
+        assert_eq!(legacy_amount(&store.connect()?), 50);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn runtime_restart_confirms_an_old_ack_then_pulls_the_later_parts_generation() {
+    let (root, folder, _) = fixture();
+    let profile = root.path().join("runtime-ack");
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let journal = interrupted_legacy_write(&runtime, &folder, &profile);
+    drop(runtime);
+    // The share committed the write, but the originating runtime did not see its result.
+    assert_eq!(Publication::resume(&folder, &journal).unwrap().publish().unwrap(), 2);
+    let latest = activate_fixture(root.path(), &folder, read_head(&folder).unwrap().unwrap());
+    let latest = publish_test_parts(root.path(), &folder, latest);
+    let runtime = Runtime::new(profile).unwrap();
+    assert!(runtime.status().unwrap().pending);
+    let status = runtime.sync().unwrap();
+    assert!(status.available && !status.pending);
+    assert_eq!(status.generation, Some(latest.number));
+    assert!(!journal.exists());
+    assert!(status.retention_enabled);
+    assert!(path(&folder, 1).exists(), "the legacy policy did not prune a mixed-format share");
+    runtime.execute(Some(&status.workspace_token), Access::Read, |store| {
+        let reports = store.load()?;
+        assert!(reports["reports"].as_array().unwrap().iter().any(|report| report["id"] == "old-draft"));
+        assert!(reports["reports"].as_array().unwrap().iter().any(|report| report["start"] == DAY));
+        Ok(())
+    }).unwrap();
+    assert_eq!(read_head(&folder).unwrap(), Some(latest));
 }

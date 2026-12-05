@@ -428,7 +428,7 @@ impl Storage {
     }
 
     fn management_connect(&self) -> Result<Connection, String> {
-        let mut c = new_connection(&self.db_path())?;
+        let mut c = self.connect_initialized()?;
         if !self.has_management_migration(&c)? {
             let tx = c.transaction().map_err(err)?;
             tx.execute(
