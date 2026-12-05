@@ -1,5 +1,22 @@
 // Generated from Rust by npm run generate:ipc.
 
+export interface SharedWorkspaceStatusArgs {
+
+}
+
+export interface NativeDailyFilterContextArgs {
+  request: DailyFilterContextRequest;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface NativeDailySourceRollupArgs {
+  request: DailySourceRollupRequest;
+  selectedNames?: string[] | { excludeGroups: string[] } | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
 export interface NativeDailyAnalysisCompareArgs {
   request: DailySummaryRequest;
   selectedNames?: string[] | { excludeGroups: string[] } | null;
@@ -277,6 +294,97 @@ export interface DailyTrendRequest {
   range: RangeQuery;
   grouping: string;
   target: DailyTrendTarget;
+}
+
+export interface DailyFilterScope {
+  revision: number;
+  data: DailyDataScope;
+  organizations: Array<string>;
+  range: RangeQuery;
+}
+
+export interface DailyFilterContextRequest {
+  scope: DailyFilterScope;
+  search: string;
+  page_index: number;
+  limit: number;
+  selected_keys: Array<string>;
+}
+
+export interface DailyFilterDay {
+  day: string;
+  covered_organizations: number;
+  missing_organizations: number;
+}
+
+export interface DailyFilterOrganization {
+  name: string;
+  covered_days: number;
+}
+
+export interface DailyFilterName {
+  key: string;
+  name: string;
+  kind: string;
+  available: boolean;
+}
+
+export interface DailyFilterContext {
+  revision: number;
+  data: DailyDataScope;
+  sources: Array<PartsSource>;
+  first_day: string | null;
+  last_day: string | null;
+  days: Array<DailyFilterDay>;
+  organizations: Array<DailyFilterOrganization>;
+  candidates: Array<DailyFilterName>;
+  candidate_count: number;
+  selected: Array<DailyFilterName>;
+}
+
+export interface DailySourceRollupRequest {
+  scope: DailyFilterScope;
+  grouping: string;
+  after?: string | null;
+  limit: number;
+}
+
+export interface DailyRollupPage {
+  granularity: string;
+  points: Array<DailyRollupPoint>;
+  next_cursor: string | null;
+}
+
+export interface DailyRollupPoint {
+  start: string;
+  days: number;
+  missing: number;
+  available_reports: number;
+  complete: boolean;
+  total: AnalysisTotals;
+  available_total: AnalysisTotals;
+}
+
+export interface WorkspaceStatus {
+  personal_database_path: string;
+  mode: string;
+  folder: string | null;
+  generation: number | null;
+  available: boolean;
+  error: string | null;
+  pending: boolean;
+  report_parts: boolean;
+  daily_source_filters: boolean;
+  workspace_token: string;
+  retention_enabled: boolean;
+  retention_limit: number | null;
+  retention_warning: string | null;
+  startup?: SharedStartupTimings;
+}
+
+export interface SharedStartupTimings {
+  verification_ms: number;
+  checkout_ms: number;
 }
 
 export interface TimelinePoint {
@@ -762,6 +870,9 @@ export type GroupTreeAction =
   | { kind: 'delete'; group: string; delete_descendants: boolean; confirmed: boolean; backup?: string | null };
 
 export interface IpcCommands {
+  shared_workspace_status: { args: SharedWorkspaceStatusArgs; result: WorkspaceStatus };
+  native_daily_filter_context: { args: NativeDailyFilterContextArgs; result: DailyFilterContext };
+  native_daily_source_rollup: { args: NativeDailySourceRollupArgs; result: DailyRollupPage };
   native_daily_analysis_compare: { args: NativeDailyAnalysisCompareArgs; result: ComparisonDashboard };
   native_daily_analysis_compare_window: { args: NativeDailyAnalysisCompareWindowArgs; result: { rows: ComparisonValue[]; total_rows: number } };
   native_daily_analysis_trends: { args: NativeDailyAnalysisTrendsArgs; result: DailyTrendResult };

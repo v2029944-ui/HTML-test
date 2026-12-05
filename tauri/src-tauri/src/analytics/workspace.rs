@@ -194,19 +194,36 @@ pub(super) fn tree_indexed(c: &Connection) -> Result<bool, String> {
 // The catalog includes assigned works even if they are absent from the
 // reporting history. In analytical series they appear only below their group.
 pub(super) fn create_tree_catalog(c: &Connection) -> Result<(), String> {
-    c.execute_batch("CREATE TEMP TABLE an_tree_catalog(
+    create_tree_catalog_from(c, "SELECT work FROM report_rows")
+}
+
+fn create_tree_catalog_from(c: &Connection, works: &str) -> Result<(), String> {
+    c.execute_batch(&format!("CREATE TEMP TABLE an_tree_catalog(
         key TEXT PRIMARY KEY,name TEXT,kind TEXT,parent_key TEXT,work TEXT
     ) WITHOUT ROWID;
     INSERT INTO an_tree_catalog
         SELECT key,name,'group',parent_key,NULL FROM analysis_group_nodes;
     INSERT INTO an_tree_catalog SELECT 'work:'||w.work,w.work,'work',g.key,w.work
-        FROM (SELECT work FROM report_rows UNION SELECT work FROM analysis_groups) w
-        LEFT JOIN analysis_groups g ON g.work=w.work WHERE w.work<>'';").map_err(err)
+        FROM ({works} UNION SELECT work FROM analysis_groups) w
+        LEFT JOIN analysis_groups g ON g.work=w.work WHERE w.work<>'';")).map_err(err)
 }
 
 pub(super) fn create_name_catalog(tx: &Connection, all_series: bool) -> Result<bool, String> {
+    create_name_catalog_from(tx, all_series, "SELECT work FROM report_rows")
+}
+
+pub(super) fn create_daily_identity_catalog(tx: &Connection) -> Result<bool, String> {
+    // This catalog identifies saved selections across a source switch.
+    // Source-specific availability is derived from the scoped facts separately.
+    create_name_catalog_from(
+        tx, false,
+        "SELECT x.work FROM main.report_rows x JOIN main.reports r ON r.id=x.report_id WHERE r.report_type='day'",
+    )
+}
+
+fn create_name_catalog_from(tx: &Connection, all_series: bool, works: &str) -> Result<bool, String> {
     if tree_indexed(tx)? {
-        create_tree_catalog(tx)?;
+        create_tree_catalog_from(tx, works)?;
         if all_series {
             tx.execute_batch("CREATE TEMP TABLE unified_names AS
                 SELECT key,name,kind,CASE WHEN COUNT(*) OVER(PARTITION BY name)>1
@@ -236,7 +253,7 @@ pub(super) fn create_name_catalog(tx: &Connection, all_series: bool) -> Result<b
     };
     tx.execute_batch(&format!("CREATE TEMP TABLE unified_names AS WITH candidates AS (
             SELECT g.key,g.name,'group' kind FROM analysis_groups g GROUP BY g.key,g.name
-            UNION ALL SELECT 'work:'||x.work,x.work,'work' FROM report_rows x
+            UNION ALL SELECT 'work:'||x.work,x.work,'work' FROM ({works}) x
             WHERE NOT EXISTS(SELECT 1 FROM analysis_groups g WHERE g.work=x.work) GROUP BY x.work
         ) {labels}")).map_err(err)?;
     if all_series { return Ok(false); }

@@ -401,6 +401,34 @@ pub async fn native_analysis_organization_trends(
 
 
 #[tauri::command]
+pub async fn native_daily_filter_context(
+    app: AppHandle,
+    webview: Webview,
+    request: storage::DailyFilterContextRequest,
+    workspace_token: Option<String>,
+    control: Option<JavaScriptChannelId>,
+) -> Result<storage::DailyFilterContext, AnalysisReadError> {
+    cancellable_read(app, webview, control, workspace_token, move |store, control| {
+        store.analysis_daily_filter_context(&request, control)
+    }).await
+}
+
+#[tauri::command]
+pub async fn native_daily_source_rollup(
+    app: AppHandle,
+    webview: Webview,
+    request: storage::DailySourceRollupRequest,
+    selected_names: Option<native_name_selection::Selection>,
+    workspace_token: Option<String>,
+    control: Option<JavaScriptChannelId>,
+) -> Result<storage::DailyRollupPage, AnalysisReadError> {
+    cancellable_read(app, webview, control, workspace_token, move |store, control| {
+        let (names, excluded) = native_name_selection::normalize_selection(None, selected_names)?;
+        store.analysis_daily_source_rollup(&request, (&names, &excluded), control)
+    }).await
+}
+
+#[tauri::command]
 pub async fn native_daily_rollup(
     app: tauri::AppHandle,
     revision: i64,
@@ -451,7 +479,7 @@ pub async fn native_daily_rollup(
                             &granularity,
                             after.as_deref(),
                             limit,
-                        )
+                        ).map_err(Into::into)
                     },
                 )
             },

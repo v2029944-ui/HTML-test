@@ -1719,3 +1719,206 @@ fn daily_changes_csv_matches_the_source_sort_and_filters_and_checks_publication(
         Ok(())
     }).unwrap();
 }
+
+#[test]
+fn daily_source_filter_context_keeps_bounds_calendar_and_selection_on_the_same_checkout() {
+    use crate::storage::{AnalysisReadControl, AnalysisReadError, DailyFilterContextRequest,
+        DailySourceRollupRequest, RangeQuery};
+
+    let (_root, folder, runtime, previous) = daily_analysis_fixture();
+    assert!(previous.daily_source_filters);
+    let previous_sources = runtime.parts_import_sources(&previous.workspace_token).unwrap();
+    let (first, second) = (previous_sources[0].id.clone(), previous_sources[1].id.clone());
+    let label = format!("Северное подразделение — {}", "Длинное имя ".repeat(55).trim());
+    let shared = runtime.rename_parts_source(
+        &previous.workspace_token, previous.generation.unwrap(), &first, &label,
+    ).unwrap();
+    assert!(shared.daily_source_filters);
+    assert_ne!(shared.workspace_token, previous.workspace_token);
+    assert_eq!(runtime.execute_cached_read(Some(&previous.workspace_token), None, |_| Ok(()))
+        .unwrap_err(), AnalysisReadError::WorkspaceChanged);
+    let token = Some(shared.workspace_token.as_str());
+    let range = |from: &str, to: &str| RangeQuery { from: from.into(), to: to.into() };
+
+    runtime.execute(token, Access::CachedIndex, |store| {
+        let revision = store.revision()?;
+        for report_type in ["day", "week"] {
+            store.index_unified_startup_page(
+                revision, report_type.into(), None, 20, &crate::storage::ManagementJob::new(),
+            )?;
+        }
+        store.analysis_index_settings(revision)
+    }).unwrap();
+
+    runtime.execute_cached_read(token, None, |store| {
+        let before = read_head(&folder)?.unwrap();
+        let revision = store.revision()?;
+        let conn = store.connect()?;
+        let persisted = || conn.query_row(
+            "SELECT (SELECT count(*) FROM reports), (SELECT count(*) FROM daily_report_parts),
+                    (SELECT sum(amount) FROM daily_report_part_rows)", [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?)),
+        );
+        let facts = persisted()?;
+        let mut request: DailyFilterContextRequest = serde_json::from_value(json!({
+            "scope":{"revision":revision,"data":{},"organizations":["Север","Юг"],
+                "range":{"from":"2024-01-22","to":"2024-01-23"}},
+            "search":"","page_index":0,"limit":1,
+            "selected_keys":["work:Распил","group:g","work:Только недельная"]
+        })).unwrap();
+
+        let combined = store.analysis_daily_filter_context(&request, None)?;
+        assert_eq!(combined.revision, revision);
+        assert_eq!(combined.data, request.scope.data);
+        assert_eq!(combined.sources[0].id, first);
+        assert_eq!(combined.sources[0].name, label);
+        assert_eq!((combined.first_day.as_deref(), combined.last_day.as_deref()),
+            (Some("2023-12-31"), Some("2024-01-25")));
+        assert_eq!((combined.days[0].covered_organizations, combined.days[0].missing_organizations), (2, 0));
+        assert_eq!((combined.days[1].covered_organizations, combined.days[1].missing_organizations), (1, 1));
+        assert_eq!(combined.organizations[1].name, "Юг");
+        assert_eq!(combined.organizations[1].covered_days, 1);
+
+        request.scope.data.source_id = Some(first.clone());
+        let only_first = store.analysis_daily_filter_context(&request, None)?;
+        assert_eq!(only_first.first_day.as_deref(), Some(DAY));
+        assert!(only_first.selected.iter().any(|row| row.key == "work:Распил" && row.available));
+        assert!(only_first.selected.iter().any(|row| row.key == "group:g" && row.available));
+        assert_eq!(only_first.selected.len(), 2);
+        assert!(only_first.candidate_count > 1);
+        request.page_index = 1;
+        let next = store.analysis_daily_filter_context(&request, None)?;
+        assert_ne!(only_first.candidates[0].key, next.candidates[0].key);
+        request.page_index = 0;
+        request.search = "Распил".into();
+        let search = store.analysis_daily_filter_context(&request, None)?;
+        assert_eq!(search.candidates[0].key, "work:Распил");
+
+        request.scope.data.source_id = Some(second.clone());
+        let only_second = store.analysis_daily_filter_context(&request, None)?;
+        assert_eq!((only_second.first_day.as_deref(), only_second.last_day.as_deref()), (Some(DAY), Some(DAY)));
+        assert!(only_second.days.iter().all(|day| day.covered_organizations == 0 && day.missing_organizations == 2));
+        assert!(only_second.organizations.iter().all(|org| org.covered_days == 0));
+        assert!(only_second.candidates.is_empty());
+        assert_eq!(only_second.selected.len(), 2);
+        assert_eq!(only_second.selected[0].key, "work:Распил");
+        assert!(only_second.selected.iter().all(|selection| !selection.available));
+        assert_eq!(only_second.data.source_id, Some(second.clone()));
+
+        request.search.clear();
+        request.scope.range = range("2023-12-31", "2023-12-31");
+        let unassigned_second = store.analysis_daily_filter_context(&request, None)?;
+        assert_eq!(unassigned_second.days[0].covered_organizations, 0);
+        request.scope.data.source_id = Some(first.clone());
+        let unassigned_first = store.analysis_daily_filter_context(&request, None)?;
+        assert_eq!(unassigned_first.days[0].covered_organizations, 0);
+        request.scope.data.source_id = None;
+        let unassigned_total = store.analysis_daily_filter_context(&request, None)?;
+        assert_eq!(unassigned_total.days[0].covered_organizations, 1);
+        request.scope.range = range("2024-01-08", "2024-01-14");
+        request.scope.data.source_id = None;
+        let week_only = store.analysis_daily_filter_context(&request, None)?;
+        assert!(week_only.days.iter().all(|day| day.covered_organizations == 0));
+        assert_eq!(week_only.candidate_count, 0);
+        assert!(store.unified_calendar(revision, 2024)?.days.iter().any(|day|
+            day["date"] == "2024-01-08" && day["week_reports"] == 1));
+        let stored_week: i64 = conn.query_row(
+            "SELECT json_extract(CAST(json AS TEXT),'$.rows[0].amount') FROM reports WHERE id='week-without-days'",
+            [], |row| row.get(0),
+        )?;
+        assert_eq!(stored_week, 9000);
+
+        for (id, amount) in [(None, 190.), (Some(first.clone()), 130.), (Some(second), 60.)] {
+            request.scope.data.source_id = id;
+            request.scope.range = range("2024-01-01", "2024-01-14");
+            let rollup = DailySourceRollupRequest {
+                scope: crate::storage::DailyFilterScope {
+                    revision, data: request.scope.data.clone(), organizations: vec!["Север".into()],
+                    range: range("2024-01-01", "2024-01-14"),
+                },
+                grouping: "week".into(), after: None, limit: 60,
+            };
+            let points = store.analysis_daily_source_rollup(&rollup, (&[], &[]), None)?.points;
+            assert_eq!(points[0].available_total.amount, Some(amount));
+            assert_eq!((points[1].available_reports, points[1].available_total.amount), (0, None));
+        }
+
+        // A covered report can have no rows of the preserved selected work.
+        request.scope.data.source_id = only_second.data.source_id;
+        let rollup = DailySourceRollupRequest {
+            scope: crate::storage::DailyFilterScope {
+                revision, data: request.scope.data.clone(), organizations: vec!["Север".into()],
+                range: range(DAY, DAY),
+            },
+            grouping: "day".into(), after: None, limit: 60,
+        };
+        let points = store.analysis_daily_source_rollup(&rollup, (&["Распил".into()], &[]), None)?.points;
+        assert_eq!(points[0].total.amount, Some(0.));
+        assert_eq!(points[0].available_reports, 1);
+
+        let control = AnalysisReadControl::default();
+        control.cancel();
+        assert_eq!(store.analysis_daily_filter_context(&request, Some(&control)).unwrap_err(),
+            AnalysisReadError::Cancelled);
+        request.scope.revision -= 1;
+        assert_eq!(store.analysis_daily_filter_context(&request, None).unwrap_err(), AnalysisReadError::StaleRevision);
+        assert_eq!(read_head(&folder)?, Some(before));
+        assert_eq!(store.revision()?, revision);
+        assert_eq!(persisted()?, facts);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn daily_source_capability_keeps_personal_and_shared_v4_on_the_legacy_daily_reader() {
+    use crate::storage::{DailyFilterContextRequest, RangeQuery};
+
+    let (root, folder, before) = fixture();
+    let runtime = Runtime::new(root.path().join("legacy-reader")).unwrap();
+    let personal = runtime.status().unwrap();
+    runtime.execute(Some(&personal.workspace_token), Access::Write, |store| {
+        store.save(json!({
+            "settings":{"orgNames":["Север","Юг","Запад","Восток"],"groups":[],"catalog":[]},
+            "reports":[{"id":"legacy-day","type":"day","start":"2024-01-05","end":"2024-01-05",
+                "rows":[{"organization":"Север","work":"Работа","count":1,"amount":80}]}]
+        }))
+    }).unwrap();
+
+    for (expected_mode, expected_amount) in [("personal", 80.), ("shared", 50.)] {
+        let workspace = if expected_mode == "personal" {
+            runtime.status().unwrap()
+        } else {
+            connect_runtime(&runtime, &folder)
+        };
+        assert_eq!(workspace.mode, expected_mode);
+        assert!(workspace.available);
+        assert!(!workspace.report_parts);
+        assert!(!workspace.daily_source_filters);
+        assert_eq!(serde_json::to_value(&workspace).unwrap()["daily_source_filters"], false);
+        let token = Some(workspace.workspace_token.as_str());
+        runtime.execute(token, Access::CachedIndex, |store| {
+            let revision = store.revision()?;
+            store.analysis_index_report_for_startup("legacy-day", revision)?;
+            store.analysis_index_settings(revision)
+        }).unwrap();
+        runtime.execute_cached_read(token, None, |store| {
+            let revision = store.revision()?;
+            let conn = store.connect()?;
+            assert_eq!(conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?, 4);
+            let bounds = store.unified_period_options(revision, "day", None, None, 1, None)?;
+            assert_eq!(bounds.max.as_deref(), Some("2024-01-05"));
+            let range = RangeQuery { from: "2024-01-05".into(), to: "2024-01-05".into() };
+            let rollup = store.with_temporary_analysis_scope(revision, "day", &["Север".into()], &[],
+                |analysis, scope| analysis.analysis_daily_rollup(revision, scope, &range, "day", None, 1))?;
+            assert_eq!(rollup.points[0].total.amount, Some(expected_amount));
+            let request: DailyFilterContextRequest = serde_json::from_value(json!({
+                "scope":{"revision":revision,"data":{},"organizations":["Север"],"range":range},
+                "search":"","page_index":0,"limit":1,"selected_keys":[]
+            })).unwrap();
+            assert!(store.analysis_daily_filter_context(&request, None).unwrap_err().to_string()
+                .contains("после активации"));
+            Ok(())
+        }).unwrap();
+    }
+    assert_eq!(read_head(&folder).unwrap(), Some(before));
+}

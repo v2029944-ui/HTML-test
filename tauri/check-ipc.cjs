@@ -17,6 +17,9 @@ const referenceCommands = 'commands/native_reference_changes.rs';
 const groupCommands = 'commands/unified_management.rs';
 const referenceChanges = 'analytics/presentation/reference_changes.rs';
 const dailySource = 'analytics/daily_source.rs';
+const dailyContext = 'analytics/daily_filter_context.rs';
+const sharedRuntime = 'shared/shared_runtime.rs';
+const sharedCommands = 'commands/native_shared_runtime.rs';
 const analytics = 'analytics/analytics.rs';
 const ranges = 'analytics/ranges.rs';
 const comparison = 'analytics/comparison.rs';
@@ -30,6 +33,17 @@ const structures = [
   ['DailySummaryRequest', dailySource, 'Deserialize'],
   ['DailySummary', dailySource],
   ['DailyTrendRequest', dailySource, 'Deserialize'],
+  ['DailyFilterScope', dailyContext, 'Deserialize'],
+  ['DailyFilterContextRequest', dailyContext, 'Deserialize'],
+  ['DailyFilterDay', dailyContext],
+  ['DailyFilterOrganization', dailyContext],
+  ['DailyFilterName', dailyContext],
+  ['DailyFilterContext', dailyContext],
+  ['DailySourceRollupRequest', dailyContext, 'Deserialize'],
+  ['DailyRollupPage', trends],
+  ['DailyRollupPoint', trends],
+  ['WorkspaceStatus', sharedRuntime],
+  ['SharedStartupTimings', sharedRuntime],
   ['TimelinePoint', trends],
   ['TimelineSummary', trends],
   ['OrganizationTrendPoint', trends],
@@ -93,6 +107,9 @@ const taggedUnions = [
   ['GroupTreeAction', groupCommands, 'tag="kind",rename_all="snake_case"']
 ];
 const commands = [
+  ['shared_workspace_status', sharedCommands, 'SharedWorkspaceStatusArgs', 'WorkspaceStatus'],
+  ['native_daily_filter_context', analysisCommands, 'NativeDailyFilterContextArgs', 'storage::DailyFilterContext', 'AnalysisReadError'],
+  ['native_daily_source_rollup', analysisCommands, 'NativeDailySourceRollupArgs', 'storage::DailyRollupPage', 'AnalysisReadError'],
   ['native_daily_analysis_compare', analysisCommands, 'NativeDailyAnalysisCompareArgs', 'storage::ComparisonDashboard', 'AnalysisReadError'],
   ['native_daily_analysis_compare_window', analysisCommands, 'NativeDailyAnalysisCompareWindowArgs', 'storage::SqlPage<storage::ComparisonValue>', 'AnalysisReadError'],
   ['native_daily_analysis_trends', analysisCommands, 'NativeDailyAnalysisTrendsArgs', 'storage::DailyTrendResult', 'AnalysisReadError'],
@@ -154,6 +171,10 @@ const qualifiedTypes = {
   'storage::RestorePreview': 'RestorePreview',
   'storage::ScheduledRestore': 'ScheduledRestore',
   'storage::DailySummary': 'DailySummary',
+  'storage::DailyFilterContextRequest': 'DailyFilterContextRequest',
+  'storage::DailyFilterContext': 'DailyFilterContext',
+  'storage::DailySourceRollupRequest': 'DailySourceRollupRequest',
+  'storage::DailyRollupPage': 'DailyRollupPage',
   'storage::DailyTrendRequest': 'DailyTrendRequest',
   'storage::DailyTrendResult': 'DailyTrendResult',
   'storage::ComparisonDashboard': 'ComparisonDashboard',
