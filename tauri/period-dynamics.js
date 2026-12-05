@@ -57,6 +57,12 @@ function incomplete(point,metric){
  return metric==='count'?point.complete===false||point.missing>0:A.incomplete(point);
 }
 
+function printList(labels){
+ const limit=4;
+ const rest=labels.length-limit;
+ return labels.slice(0,limit).join(', ')+(rest>0?' и ещё '+rest:'');
+}
+
 function capture(scope,ranges,settings){
  const {source,type,revision,organizations}=scope;
  if(!organizations.length)throw Error('Выберите подразделения в общих фильтрах.');
@@ -77,8 +83,13 @@ function capture(scope,ranges,settings){
  if(new Set(workScope.selectedNames).size!==workScope.selectedNames.length){
   throw Error('Совпадают названия выбранных работ и групп. Уточните выбор в общих фильтрах.');
  }
- const objects=byWork?filtered.map(row=>({key:row.key,label:A.itemLabel(row,true)})):
+ const selectedObjects=selected?filtered.map(row=>({key:row.key,label:A.itemLabel(row,true)})):[];
+ const objects=byWork?selectedObjects:
   organizations.map(org=>({key:org,label:org}));
+ const selection=A.workSelection(workScope);
+ const printComposition=selection.excludeGroups?.length?
+  'Все работы, кроме выбранных групп ('+selection.excludeGroups.length+')':
+  workScope.allNames?'Все работы':printList(selectedObjects.map(object=>object.label));
  const rangeData={};
  for(const role of Object.keys(roles)){
   const {from,to}=ranges[role];
@@ -87,7 +98,7 @@ function capture(scope,ranges,settings){
  return {scope:workScope,revision,source,type,step,byWork,objects,ranges:rangeData,metric:settings.metric,
   descendants:selected?scope.selectedKeys.length-filtered.length:0,
   workspace:window.sharedWorkspace?.state?.workspace_token,
-  selection:A.workSelection(workScope)};
+  selection,printComposition};
 }
 
 async function side(snapshot,range,signal){
@@ -318,6 +329,7 @@ function tooltipPoint(point,metric){
 function render(model,current){
  const {snapshot,points,summaries}=model,{metric,byWork,objects,step}=snapshot;
  const unit=O.metricUnit(metric), caption=scopeLabel.textContent;
+ const printCaption=caption+' · Подразделения: '+printList(snapshot.scope.organizations)+' · Состав: '+snapshot.printComposition;
  const keys=objects.flatMap(({key})=>Object.keys(roles).map(role=>role+':'+key));
  const series=new Map(objects.flatMap(object=>Object.keys(roles).map(role=>[role+':'+object.key,{...object,role}])));
  const colors=(byWork?O.visibleWorkColors:O.visibleDepartmentColors)(objects.map(({key})=>key));
@@ -362,7 +374,7 @@ function render(model,current){
   const rows=raw.slice(index*pageSize,(index+1)*pageSize).map(formatPoint);
   pointRows.replaceChildren();
   UI.table(pointRows,metric,caption,pointHeaders,rows,{title:'Точки динамики периодов',totalRow:false});
-  UI.addTablePrint(pointRows,'Точки динамики периодов',caption,pointHeaders,rows,current,{
+  UI.addTablePrint(pointRows,'Точки динамики периодов',printCaption,pointHeaders,rows,current,{
    label:'Печать страницы',tableClass:'period-dynamics-print period-dynamics-print-points'
   });
   if(raw.length>pageSize)window.sqlRowScroll.attach(pointRows,{index,size:pageSize,total:raw.length,count:rows.length,
@@ -371,7 +383,7 @@ function render(model,current){
  };
  renderPage(0);
  UI.table(result,metric,caption,totalHeaders,totalRows,{title:'Итоги двух интервалов',totalRow:false});
- UI.addTablePrint(result,'Итоги двух интервалов',caption,totalHeaders,totalRows,current,{
+ UI.addTablePrint(result,'Итоги двух интервалов',printCaption,totalHeaders,totalRows,current,{
   label:'Печать итогов',full:true,tableClass:'period-dynamics-print period-dynamics-print-totals'
  });
  const download=UI.el('div',null,'period-dynamics-actions');
