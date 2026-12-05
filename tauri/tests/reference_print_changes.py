@@ -1,6 +1,7 @@
 """Check the filtered rows handed to the native print UI on the installed application."""
 import json
 from playwright.sync_api import expect
+from reference_history_popup import check_history_organization_popup
 from reference_print_probe import probe_reference_print
 
 
@@ -167,3 +168,16 @@ def check_print_all_changes(page, temporary, output, pid, api, make_workbook, op
     expect(on_screen.first).to_contain_text(names[0])
     (output / 'reference-print-51.json').write_text(json.dumps(captured, ensure_ascii=False), encoding='utf-8')
     _check_change_controls(page, output, on_screen, names)
+    viewport = page.viewport_size
+    page.locator('#referenceAdjacentHistory').click()
+    page.locator('#changesMoreOptions > summary').click()
+    page.locator('#changesMode').select_option('all')
+    expect(page.locator('#changesResults table').first).to_be_visible()
+    page.locator('#changesMoreOptions > summary').click()
+    try:
+        page.set_viewport_size({'width': 1016, 'height': 574})
+        proof = check_history_organization_popup(page)
+        (output / 'reference-history-organization-popup.json').write_text(
+            json.dumps(proof, indent=2), encoding='utf-8')
+    finally:
+        page.set_viewport_size(viewport)
