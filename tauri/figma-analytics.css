@@ -418,8 +418,8 @@
   background:transparent;border:0;border-radius:var(--tool-button-radius);font-size:var(--figma-label-size);
   color:var(--muted);line-height:1.2;font-weight:500;white-space:normal;text-align:center;cursor:pointer;
 }
-#refRoot #toolsPage #refNative :is(#comparisonMetrics,#chartMetrics) {flex-wrap:wrap}
-#refRoot #toolsPage #refNative :is(#comparisonMetrics,#chartMetrics) .multi-choice {
+#refRoot #toolsPage #refNative :is(#usualMetrics,#comparisonMetrics,#chartMetrics) {flex-wrap:wrap}
+#refRoot #toolsPage #refNative :is(#usualMetrics,#comparisonMetrics,#chartMetrics) .multi-choice {
   flex:1 0 auto;white-space:nowrap;overflow-wrap:normal;
 }
 #refRoot #toolsPage #refNative :is(.analysis-choice-bar > button[aria-pressed=true],:is(#usualMetrics,#comparisonMetrics,#chartMetrics) .multi-choice:has(:checked)) {
@@ -500,7 +500,7 @@
 }
 #refNative #comparison .period-dynamics-choice .sel {width:100%;max-width:100%}
 #refNative #comparison .period-dynamics {
- display:grid;gap:var(--figma-gap-sm);min-width:0;max-width:100%
+ display:grid;grid-template-columns:minmax(0,1fr);gap:var(--figma-gap-sm);min-width:0;max-width:100%
 }
 #refNative #comparison .period-dynamics > p:empty {display:none}
 .period-dynamics-totals,.period-dynamics-actions {margin-block-start:var(--figma-gap-sm)}
