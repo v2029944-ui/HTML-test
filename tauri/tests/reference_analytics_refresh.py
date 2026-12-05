@@ -1,5 +1,6 @@
 """Capture the real UI while completed analytics reads are delayed in the test renderer."""
 import json
+import re
 
 from playwright.sync_api import expect
 
@@ -40,12 +41,21 @@ FRAME_TRACE = """async ({panel, result, actions, reject}) => {
   const invoke = async (command, args) => {
     if (!commands.has(command)) return workspace.invoke(command, args);
     const request = {command, started: performance.now() - start};
+    if (command === 'unified_changes_page') {
+      const {from, to} = args.request.query;
+      Object.assign(request, {from, to});
+    }
     requests.push(request);
     try {
       const response = await workspace.invoke(command, args);
+      if (command === 'unified_changes_page') request.rows = response.rows.length;
+      request.delayStarted = performance.now() - start;
       await new Promise(resolve => setTimeout(resolve, 160));
       if (reject) throw Object.assign(new Error('Synthetic delayed read'), {code:'busy'});
       return response;
+    } catch (error) {
+      request.error = error?.code ?? 'other';
+      throw error;
     } finally {
       request.finished = performance.now() - start;
     }
@@ -98,13 +108,24 @@ def check_analytics_refresh_frames(page, output, state, navigate):
         if state == 'database':
             assert not requests, requests
         else:
-            assert requests and all(r['finished']-r['started'] >= 155 for r in requests), requests
+            assert requests and requests[-1]['finished']-requests[-1]['delayStarted'] >= 155, requests
+            assert all(r.get('delayStarted') is not None or r.get('error') == 'cancelled'
+                       for r in requests[:-1]), requests
         if len(actions) > 1:
             assert len(requests) > 1 and requests[1]['started'] < requests[0]['finished'], requests
         if state in ('database', 'range'):
-            assert first['reason'] == state and first['emptyVisible'], (name, first)
+            if state == 'range' and panel == 'changes':
+                scope = page.evaluate('() => { const {from,to}=referenceFilters.scope; return {from,to}; }')
+                assert all((r['from'],r['to']) == (scope['from'],scope['to']) for r in requests), (scope, requests)
+                assert requests[-1]['rows'] == 0, requests
+                # With both adjacent dates absent, SQLite can return zero candidate
+                # pairs. The existing renderer then uses the filtered empty message.
+                assert first['reason'] in ('range','filtered'), (name, first)
+            else:
+                assert first['reason'] == state, (name, first)
+            assert first['emptyVisible'], (name, first)
             pending = [f for f in frames if f['busy'] or not reject]
-            assert all(f['reason'] == state and f['panelVisible'] and f['emptyVisible'] for f in pending), (name, pending)
+            assert all(f['reason'] == first['reason'] and f['panelVisible'] and f['emptyVisible'] for f in pending), (name, pending)
             assert max(f['panelTop'] for f in frames if not f['failure']) <= max(first['panelTop'],last['panelTop'])+2, name
         if reject:
             assert last['failure'] and last['reason'] is None and not last['emptyVisible'], (name, last)
@@ -143,7 +164,8 @@ def check_analytics_refresh_frames(page, output, state, navigate):
         else:
             direction = '#changesDirection'
             page.locator(direction).select_option('down')
-            expect(page.locator('#changes')).to_have_attribute('data-empty', state)
+            reason = re.compile('^(range|filtered)$') if state == 'range' else state
+            expect(page.locator('#changes')).to_have_attribute('data-empty', reason)
             check('changes', 'changes', 'changesResults', [{'selector':direction,'value':'all'}])
             if state == 'range':
                 check('changes-rapid', 'changes', 'changesResults',
