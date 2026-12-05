@@ -1,10 +1,10 @@
 # Анализ работ — Tauri для Windows
 
-## Выпуск 1.13.15 для Windows x64
+## Выпуск 1.13.16 для Windows x64
 
-[Скачать установщик](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.15/Analiz-rabot-Tauri-Windows-x64-setup.exe) · [Подпись](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.15/Analiz-rabot-Tauri-Windows-x64-setup.exe.sig) · [Изменения в версии 1.13.15](https://github.com/v2029944-ui/HTML-test/releases/tag/tauri-v1.13.15)
+[Скачать установщик](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.16/Analiz-rabot-Tauri-Windows-x64-setup.exe) · [Подпись](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.16/Analiz-rabot-Tauri-Windows-x64-setup.exe.sig) · [Изменения в версии 1.13.16](https://github.com/v2029944-ui/HTML-test/releases/tag/tauri-v1.13.16)
 
-Обновление до 1.13.15 доступно через «Управление → Настройки → Проверить обновления». [План разработки и оставшиеся задачи](https://github.com/v2029944-ui/HTML-test/issues/79).
+Обновление до 1.13.16 доступно через «Управление → Настройки → Проверить обновления». [План разработки и оставшиеся задачи](https://github.com/v2029944-ui/HTML-test/issues/79).
 
 Рабочая копия общей базы сохраняется между запусками и при обновлении получает изменившиеся блоки. В фильтре сначала показываются группы, их состав загружается при раскрытии. Аналитика переиспользует подготовленные выборки. Компактные линейные графики «Динамики» можно прокручивать и сохранять в PDF. [Подключение сотрудников](tauri/README.md#общая-база-сотрудников).
 
@@ -97,7 +97,7 @@ npm --prefix tauri run prepare:frontend
 
 Циклы зависимостей и доступ к внутреннему состоянию стоит разбирать по показанным связям. Ширина интерфейса, длина файла и число файлов в каталоге помогают выбрать участки для дальнейшего ревью. Линтер используется как дополнительная локальная проверка. Сборка и тесты выполняются отдельно.
 
-Выпуск 1.13.15 проверен на синтетических книгах и изолированных базах. [Windows CI](https://github.com/v2029944-ui/HTML-test/actions/runs/47361759164) · [Проверка подписанного установщика](https://github.com/v2029944-ui/HTML-test/actions/runs/47367721831).
+Выпуск 1.13.16 проверен на синтетических книгах и изолированных базах. На Windows VPS проверены установка скачанного из GitHub Release EXE и сохранность тестовых данных при обновлении с 1.13.15. [Windows CI](https://github.com/v2029944-ui/HTML-test/actions/runs/47543467981) · [Проверка подписанного установщика](https://github.com/v2029944-ui/HTML-test/actions/runs/47550291924).
 
 Корневой [index.html](index.html) используется при подготовке интерфейса Tauri и сохраняет самостоятельный запуск в браузере. Основная платформа разработки — Windows Tauri; сохранение автономного HTML закреплено в [AGENTS.md](AGENTS.md).
 
