@@ -38,7 +38,7 @@ function pager(name,result,index){
  if(previous)previous.disabled=index===0;if(next)next.disabled=index+1>=pages;if(label)label.textContent='Показано '+count+' из '+total+' позиций';
 }
 function loading(name,ids,paging=false){
- const panel={usual:'usualPanel',regularity:'regularityPanel',structure:'structurePanel',changes:'changes'}[name];
+ const panel={usual:'usualPanel',regularity:'regularityPanel',structure:'structurePanel'}[name];
  if(panel)window.referenceDetail?.resetEmpty?.(panel);
  const s=slot(name),ticket=++s.ticket,revision=UI.revision,retain=s.renderedRevision===revision;
  s.control?.abort();
@@ -196,13 +196,24 @@ function renderChangeSummary(summary,chosen){clear('changesSummary');const root=
 async function changes(index=0,paging=false){
  if($('changesPercent').validity?.valid===false)return;
  if(emptyDatabase('changes'))return;
- changeLayout();const task=loading('changes',['changesResults','changesSummary','changesWarnings'],paging);$('changeDetails').hidden=true;
+ const ids=['changesResults','changesSummary','changesWarnings'],s=slot('changes');
+ let task;
+ changeLayout();$('changeDetails').hidden=true;
  try{
   const captured=changeContext(),chosen=captured.options.metrics;
+  const {revision,source,displayType,organizations,query:{method,from,to}}=captured.request;
+  // Keep the current empty message for local filter changes within this comparison.
+  const context=JSON.stringify([revision,source,displayType,method,from,to,[...organizations].sort()]);
+  if(s.displayedContext!==context){
+   window.referenceDetail?.resetEmpty?.('changes');
+   s.renderedRevision=null;s.displayedContext=null;
+  }
+  task=loading('changes',ids,paging);
   // One 50-record SQL page expands to one 50-row display page per selected metric.
   const sqlIndex=Math.floor(index/chosen.length),first=(index%chosen.length)*RESULTS_PAGE_SIZE;
   const result=await api.unifiedChangesPageAtPage(captured.request,captured.options,sqlIndex,task.signal);if(!task.valid())return;
   const end=Math.min(first+RESULTS_PAGE_SIZE,result.rows.length*chosen.length);
+  if(first<end)window.referenceDetail?.resetEmpty?.('changes');
   clear('changesResults','',false);clear('changesWarnings','',false);renderChangeSummary(result.summary,captured.options.metrics);
   const diagnostic=result.summary.totals;
   const missingAmount=result.summary.rows_with_missing_amount??0;
@@ -228,8 +239,12 @@ async function changes(index=0,paging=false){
   if(rows.length)UI.table($('changesResults'),'count',caption(captured.scope),['Работа / группа','Подразделение','Базовый период','Текущий период','Показатель','Было','Стало','Изменение','Изменение, %','Направление'],rows,{title:'Изменения между соседними периодами',totalRow:false,csvRows:raw,csvContext:{text:'Все строки по текущим фильтрам',export:async()=>{
    if(!task.valid())throw Error('Параметры анализа изменились. Рассчитайте заново.');const path=await api.chooseCsvPath('izmeneniya-'+captured.scope.from+'-'+captured.scope.to+'.csv');if(!path)return;if(!task.valid())throw Error('Данные изменились. Рассчитайте заново.');await api.unifiedChangesCsv(captured.request,captured.options,path);
   }}});
-  task.s.captured=captured;pager('changes',{count:rows.length,total_rows:result.total_rows*chosen.length},index);
- }catch(error){task.error(error);}finally{task.done();}
+  s.displayedContext=context;s.captured=captured;pager('changes',{count:rows.length,total_rows:result.total_rows*chosen.length},index);
+ }catch(error){
+  task??=loading('changes',ids,paging);
+  if(task.valid()){s.displayedContext=null;window.referenceDetail?.resetEmpty?.('changes');}
+  task.error(error);
+ }finally{task?.done();}
 }
 function referencePanel(id){return window.referenceDetail?.active===id;}
 function emptyDatabase(panel){
@@ -811,6 +826,10 @@ function init(){if(initialized)return;initialized=true;explainSensitivity();desc
 }
 function leaveDetail(){
  window.periodDynamics?.clear();
+ if(referencePanel('changes')&&channels.has('changes')){
+  const s=slot('changes');
+  if(s.control||$('changes')?.dataset.empty){invalidate('changes');s.displayedContext=null;s.renderedRevision=null;}
+ }
  for(const key of ['analyticsHistory','comparison','contribution','structure','usual','regularity'])if(channels.has(key))invalidate(key);
  historyTriggers.delete('analytics');$('analyticsDetails').hidden=true;
 }
