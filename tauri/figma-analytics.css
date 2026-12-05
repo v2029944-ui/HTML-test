@@ -254,6 +254,10 @@
 #refNative[data-panel] #changes .detail-history-note > p {margin:0;font-size:var(--figma-label-size)}
 #refNative[data-panel] #changes .detail-history-note > p:first-child {font-size:var(--figma-body-size)}
 #refNative[data-panel] #changes #changesMoreOptions {margin:0}
+/* While working in these filters, anchor to the options rather than the changing results. */
+#refNative[data-panel=changes] #changes:has(#changesMoreOptions[open]:focus-within) > :not(#changesMoreOptions) {
+  overflow-anchor:none;
+}
 #refNative[data-panel] #changes #changesMoreOptions > summary {
   width:fit-content;color:var(--accent);font-weight:500;font-size:var(--figma-label-size);
 }
