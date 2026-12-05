@@ -258,6 +258,25 @@
     color: var(--muted);
     font-size: var(--figma-label-size);
   }
+  #refRoot #sheet #dialogBody .change-threshold-range > input[type=range] {
+    appearance: auto;
+    display: block;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    accent-color: var(--accent);
+  }
+  #refRoot #sheet #dialogBody .change-threshold-range > input[type=range]:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  @media (forced-colors: active) {
+    #refRoot #sheet #dialogBody .change-threshold-range > input[type=range] { accent-color: auto; }
+    #refRoot #sheet #dialogBody .change-threshold-range > input[type=range]:focus-visible { outline-color: Highlight; }
+  }
   #refRoot #s2 .table-tools {
     display: grid;
     grid-template-columns: minmax(0, 570fr) minmax(0, 734fr);
