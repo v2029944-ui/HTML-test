@@ -2422,6 +2422,103 @@ fn prepare_management_settings(runtime: &Runtime, workspace: &WorkspaceStatus) {
     }).unwrap();
 }
 
+fn stored_parts_and_reports(conn: &Connection) -> Result<Vec<Vec<rusqlite::types::Value>>, String> {
+    let mut stored = Vec::new();
+    for sql in [
+        "SELECT * FROM reports ORDER BY id",
+        "SELECT * FROM report_data_sources ORDER BY slot",
+        "SELECT * FROM composed_report_days ORDER BY day",
+        "SELECT * FROM daily_report_parts ORDER BY day,source_id",
+        "SELECT * FROM daily_report_part_organizations ORDER BY day,source_id,organization",
+        "SELECT * FROM daily_report_part_rows ORDER BY day,source_id,row_no",
+    ] {
+        let mut stmt = conn.prepare(sql).map_err(err)?;
+        let fields = stmt.column_count();
+        let rows = stmt.query_map([], |row| (0..fields).map(|i| row.get(i)).collect()).map_err(err)?;
+        stored.extend(rows.collect::<Result<Vec<Vec<_>>, _>>().map_err(err)?);
+    }
+    Ok(stored)
+}
+
+#[test]
+fn move_group_in_active_parts_changes_only_parent_and_derived_groups() {
+    use crate::storage::{DailySummaryRequest, shared_runtime::ReportIndependentEdit::*};
+
+    let (root, folder, writer, workspace) = daily_analysis_fixture();
+    let token = Some(workspace.workspace_token.as_str());
+    prepare_management_settings(&writer, &workspace);
+    let revision = || writer.execute(token, Access::Read, |store| store.revision()).unwrap();
+    let handle = |id: &str| writer.execute(token, Access::Read, |store| store.connect()?.query_row(
+        "SELECT handle FROM management_groups WHERE id=?1", [id], |row| row.get::<_, i64>(0),
+    ).map_err(err)).unwrap();
+    writer.edit_report_independent_settings(token, revision(), CreateEmptyGroup {
+        id: "parent".into(), name: "Новый родитель".into(),
+    }).unwrap();
+    let group = handle("g");
+    let previous_revision = revision();
+    writer.edit_report_independent_settings(token, previous_revision, CreateGroupUnder {
+        id: "child".into(), name: "Вложенная группа".into(), parent: Some(group),
+    }).unwrap();
+    let (parent, child) = (handle("parent"), handle("child"));
+    let current_revision = revision();
+    let initial = read_head(&folder).unwrap().unwrap();
+    let reader = Runtime::new(root.path().join("group-move-reader")).unwrap();
+    let reader_before = connect_runtime(&reader, &folder);
+    assert_eq!(reader_before.generation, Some(initial.number));
+
+    let snapshot = |runtime: &Runtime, status: &WorkspaceStatus, moved: bool| {
+        let token = Some(status.workspace_token.as_str());
+        runtime.execute(token, Access::CachedIndex, |store| {
+            let revision = store.revision()?;
+            let job = crate::storage::ManagementJob::new();
+            store.index_unified_startup_page(revision, "day".into(), None, 20, &job)?;
+            store.analysis_index_settings(revision)
+        }).unwrap();
+        runtime.execute(token, Access::Read, |store| {
+            let revision = store.revision()?;
+            let conn = store.connect()?;
+            let source = |slot| conn.query_row("SELECT id FROM report_data_sources WHERE slot=?1",
+                [slot], |row| row.get::<_, String>(0)).map_err(err);
+            for (source_id, amount) in [(None, 190.), (Some(source(1)?), 130.), (Some(source(2)?), 60.)] {
+                let request: DailySummaryRequest = serde_json::from_value(json!({
+                    "revision":revision,"data":{"source_id":source_id},"organizations":["Север"],
+                    "base":{"from":DAY,"to":DAY},"current":{"from":DAY,"to":DAY}
+                })).unwrap();
+                let summary = store.analysis_daily_summary(&request, &[], &[], None)?;
+                assert_eq!(summary.base.total.amount, Some(amount));
+                let grouped = store.analysis_daily_summary(&request, &["Новый родитель".into()], &[], None)?;
+                assert_eq!(grouped.base.available_total.amount, Some(if moved { amount } else { 0. }));
+            }
+            Ok((store.load()?["settings"].clone(), stored_parts_and_reports(&conn)?))
+        }).unwrap()
+    };
+    let (mut expected_settings, parts) = snapshot(&reader, &reader_before, false);
+    let move_to = |rev, parent| writer.edit_report_independent_settings(
+        token, rev, MoveGroup { group, parent: Some(parent) },
+    );
+    assert!(move_to(previous_revision, parent).is_err());
+    assert_eq!(revision(), current_revision);
+    assert_eq!(read_head(&folder).unwrap(), Some(initial));
+    assert!(!writer.status().unwrap().pending);
+
+    let moved = move_to(current_revision, parent).unwrap();
+    let latest = read_head(&folder).unwrap().unwrap();
+    assert_eq!((latest.format, latest.number), (Format::Parts, initial.number + 1));
+    assert_eq!(move_to(current_revision, parent).unwrap_err(), "Stale storage revision; refresh the selection.");
+    assert!(move_to(moved.revision, child).unwrap_err().contains("цикл"));
+    assert_eq!(revision(), moved.revision);
+    assert!(!writer.status().unwrap().pending);
+    let received = reader.sync().unwrap();
+    assert_eq!(received.generation, Some(latest.number));
+    expected_settings["workGroupTreeParents"].as_array_mut().unwrap()
+        .push(json!({"child":"g","parent":"parent"}));
+    assert_eq!(snapshot(&reader, &received, true), (expected_settings, parts));
+
+    let blocked = writer.execute::<()>(token, Access::Write, |_| panic!("generic writer admitted"));
+    assert!(blocked.unwrap_err().contains("только для чтения"));
+    assert_eq!(read_head(&folder).unwrap(), Some(latest));
+}
+
 #[test]
 fn report_independent_edits_publish_without_touching_parts_or_reports() {
     use crate::storage::{DailySummaryRequest, shared_runtime::ReportIndependentEdit::*};
@@ -2429,20 +2526,7 @@ fn report_independent_edits_publish_without_touching_parts_or_reports() {
     fn read_data(runtime: &Runtime, token: &str) -> (Vec<Vec<rusqlite::types::Value>>, Vec<String>) {
         runtime.execute(Some(token), Access::Read, |store| {
             let conn = store.connect()?;
-            let mut stored = Vec::new();
-            for sql in [
-                "SELECT * FROM reports ORDER BY id",
-                "SELECT * FROM report_data_sources ORDER BY slot",
-                "SELECT * FROM composed_report_days ORDER BY day",
-                "SELECT * FROM daily_report_parts ORDER BY day,source_id",
-                "SELECT * FROM daily_report_part_organizations ORDER BY day,source_id,organization",
-                "SELECT * FROM daily_report_part_rows ORDER BY day,source_id,row_no",
-            ] {
-                let mut stmt = conn.prepare(sql).map_err(err)?;
-                let fields = stmt.column_count();
-                let rows = stmt.query_map([], |row| (0..fields).map(|i| row.get(i)).collect()).map_err(err)?;
-                stored.extend(rows.collect::<Result<Vec<Vec<_>>, _>>().map_err(err)?);
-            }
+            let stored = stored_parts_and_reports(&conn)?;
             let revision = store.revision()?;
             let source_ids = runtime_source_ids(&conn)?;
             let group_name: String = conn.query_row(

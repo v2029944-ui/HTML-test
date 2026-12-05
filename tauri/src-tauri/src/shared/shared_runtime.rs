@@ -43,6 +43,7 @@ pub enum Access {
 pub enum ReportIndependentEdit {
     CreateEmptyGroup { id: String, name: String },
     CreateGroupUnder { id: String, name: String, parent: Option<i64> },
+    MoveGroup { group: i64, parent: Option<i64> },
     RenameGroup { handle: i64, name: String },
     AddCatalogEntry { work: String, organization: Option<String> },
 }
@@ -961,6 +962,9 @@ impl Runtime {
                 CreateEmptyGroup { id, name } => store.unified_save_group(revision, None, &id, &name, &[]),
                 CreateGroupUnder { id, name, parent } => {
                     store.unified_group_tree_edit(revision, GroupTreeEdit::Create { id, name, parent })
+                }
+                MoveGroup { group, parent } => {
+                    store.unified_group_tree_edit(revision, GroupTreeEdit::Move { group, parent })
                 }
                 RenameGroup { handle, name } => {
                     if name.trim().is_empty() || name.len() > 1024 {
