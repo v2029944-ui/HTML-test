@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 const PARTS_SCHEMA_VERSION: i64 = 5;
 
-fn migrate_v4(conn: &mut Connection) -> Result<(), String> {
+pub(super) fn migrate_v4(conn: &mut Connection) -> Result<(), String> {
     conn.pragma_update(None, "foreign_keys", true).map_err(err)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
     if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).map_err(err)? != 4 {
@@ -76,7 +76,7 @@ fn begin_write(conn: &mut Connection, revision: i64) -> Result<Transaction<'_>, 
     Ok(tx)
 }
 
-fn rename_source(conn: &mut Connection, revision: i64, source_id: &str, name: &str) -> Result<(), String> {
+pub(super) fn rename_source(conn: &mut Connection, revision: i64, source_id: &str, name: &str) -> Result<(), String> {
     let name = name.trim();
     let key = management_tree::unified_normalized(name);
     if key.is_empty() || name.chars().any(char::is_control) {
@@ -104,29 +104,29 @@ fn rename_source(conn: &mut Connection, revision: i64, source_id: &str, name: &s
 }
 
 #[derive(Serialize)]
-struct PartRow<'a> {
-    organization: &'a str,
-    work: &'a str,
-    count: f64,
-    amount: Option<f64>,
+pub(super) struct PartRow<'a> {
+    pub(super) organization: &'a str,
+    pub(super) work: &'a str,
+    pub(super) count: f64,
+    pub(super) amount: Option<f64>,
 }
 
-struct DayPart<'a> {
-    day: &'a str,
-    source_id: &'a str,
-    file_sha256: [u8; 32],
+pub(super) struct DayPart<'a> {
+    pub(super) day: &'a str,
+    pub(super) source_id: &'a str,
+    pub(super) file_sha256: [u8; 32],
     // Only explicitly covered organizations, even when a covered organization has zero rows.
-    organizations: &'a [&'a str],
-    rows: &'a [PartRow<'a>],
+    pub(super) organizations: &'a [&'a str],
+    pub(super) rows: &'a [PartRow<'a>],
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum PartChange {
+pub(super) enum PartChange {
     Unchanged,
     Published,
 }
 
-fn apply_day_part(
+pub(super) fn apply_day_part(
     conn: &mut Connection, revision: i64, part: &DayPart<'_>, confirm_other_source: bool,
 ) -> Result<PartChange, String> {
     if !valid_date(part.day) || part.day.starts_with("0000-") {
@@ -243,7 +243,20 @@ fn rebuild_daily_report(tx: &Transaction<'_>, day: &str, report_id: &str) -> Res
     }
     // Preserve row multiplicity and each amount/count pair. The ordinary
     // analytical index then applies the same grouping and partial-amount rules.
+    let json = daily_report_json(tx, day, report_id)?;
     tx.execute(
+        "INSERT INTO reports(id,report_type,period_start,period_end,json)
+         VALUES(?1,'day',?2,?2,?3) ON CONFLICT(id) DO UPDATE SET json=excluded.json",
+        params![report_id,day,json.as_bytes()],
+    ).map_err(err)?;
+    if !analytics::index_analysis_report_in(tx, report_id, || Ok(()))? {
+        return Err("Не удалось построить индекс составного отчёта.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn daily_report_json(conn: &Connection, day: &str, report_id: &str) -> Result<String, String> {
+    conn.query_row(
         "WITH coverage AS (
             SELECT DISTINCT organization FROM daily_report_part_organizations WHERE day=?1
         ), facts AS (
@@ -255,8 +268,7 @@ fn rebuild_daily_report(tx: &Transaction<'_>, day: &str, report_id: &str) -> Res
                 CASE WHEN count(f.count)=count(f.amount) THEN total(f.amount) END AS amount
             FROM coverage c LEFT JOIN facts f USING(organization) GROUP BY c.organization
         )
-        INSERT INTO reports(id,report_type,period_start,period_end,json)
-        SELECT ?2,'day',?1,?1,CAST(json_object(
+        SELECT json_object(
             'id',?2,'type','day','start',?1,'end',?1,
             'count',total(count),'amount',CASE WHEN count(*)=count(amount) THEN total(amount) END,
             'organizations',json((SELECT json_group_array(organization ORDER BY organization) FROM coverage)),
@@ -264,14 +276,9 @@ fn rebuild_daily_report(tx: &Transaction<'_>, day: &str, report_id: &str) -> Res
                 'organization',organization,'count',count,'amount',amount) ORDER BY organization) FROM org_totals)),
             'rows',json_group_array(json_object('organization',organization,'work',work,
                 'count',count,'amount',amount) ORDER BY slot,row_no)
-        ) AS BLOB) FROM facts WHERE true
-        ON CONFLICT(id) DO UPDATE SET json=excluded.json",
-        params![day, report_id],
-    ).map_err(err)?;
-    if !analytics::index_analysis_report_in(tx, report_id, || Ok(()))? {
-        return Err("Не удалось построить индекс составного отчёта.".into());
-    }
-    Ok(())
+        ) FROM facts",
+        params![day, report_id], |row| row.get(0),
+    ).map_err(err)
 }
 
 #[cfg(test)]

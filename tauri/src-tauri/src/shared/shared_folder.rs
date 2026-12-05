@@ -23,6 +23,10 @@ mod blocks;
 #[path = "shared_folder_cache.rs"]
 mod cache;
 
+#[cfg(test)]
+#[path = "report_parts_snapshot.rs"]
+mod report_parts_snapshot;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ResetAnchor {
     generation: u64,
