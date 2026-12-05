@@ -24,6 +24,7 @@ from statistics import median
 
 from playwright.sync_api import expect, sync_playwright
 
+from reference_f32_smb import check_f32_share
 from reference_file_dialogs import OwnedFileDialogs
 from windows_smoke import (ROOT, NativeConfirmations, api, navigate, ready,
                            record_secondary_failure, set_calendar_field, wait_for_app_state, wait_for_text,
@@ -775,8 +776,13 @@ def run():
                 note('group-cleanup-synced-once-with-verified-backup-and-unchanged-totals')
                 verify_explicit_reset(b, a, folder, root)
                 note('explicit-reset-retains-snapshots-and-recovers-same-path-for-two-clients', writer=b.state(), reader=a.state())
+                parts_folder = folder / 'f32-isolated'
+                parts_folder.mkdir()
+                with InstalledClient(playwright, executables[0], root / 'f32-client',
+                                     'f32', 9241, output) as client:
+                    check_f32_share(client, parts_folder, connect_shared, native_select, generations, note)
         # windows_test_workspace has now released its profile-specific workers.
-        for port in (9231, 9232, 9234, 9235, 9236, 9237, 9238, 9239):
+        for port in (9231, 9232, 9234, 9235, 9236, 9237, 9238, 9239, 9241, 9242):
             wait_for_webview_shutdown(port)
         proof['status'] = 'passed'
         record.write_text(json.dumps(proof, ensure_ascii=False, indent=2), encoding='utf-8')
