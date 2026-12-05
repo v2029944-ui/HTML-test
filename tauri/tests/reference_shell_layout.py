@@ -64,6 +64,28 @@ def check_shell_layout(page, *, headings=False, chart=False, folded=False):
     return metrics
 
 
+def check_sidebar_shift_labels(page):
+    """The entire visible label, including its arrow, must remain in the button."""
+    group = page.locator('#refRoot[data-filter-sidebar] #reportShell .date-shifts')
+    expect(group).to_be_visible()
+    buttons = group.get_by_role('button')
+    expect(buttons).to_have_count(2)
+    for button in buttons.all():
+        expect(button).to_be_enabled()
+        measured = button.evaluate("""button => {
+            const range = document.createRange();
+            range.selectNodeContents(button);
+            const rect = button.getBoundingClientRect();
+            const lines = [...range.getClientRects()];
+            return {label: button.textContent, button: rect.toJSON(), lines: lines.map(r => r.toJSON()),
+                contained: lines.every(r => r.left >= rect.left - 0.5 && r.right <= rect.right + 0.5 &&
+                    r.top >= rect.top - 0.5 && r.bottom <= rect.bottom + 0.5)};
+        }""")
+        assert measured['lines'] and measured['contained'], measured
+    assert group.evaluate("""group => [group, group.closest('.filter-content')].every(
+        el => el.scrollWidth <= el.clientWidth + 1)""")
+
+
 def check_filter_placement(page, record):
     """Exercise the same report controls as a pinned bar and as a sidebar."""
     placement = page.locator('#appearanceFilterPlacement')
@@ -199,6 +221,19 @@ def check_filter_placement(page, record):
         side_box = fold.bounding_box()
         report_box = page.locator('#s1 .title-row').bounding_box()
         assert side_box['x'] + side_box['width'] <= report_box['x'] + 2, (side_box,report_box)
+        theme = page.locator('#appearanceTheme')
+        initial_theme = theme.input_value()
+        try:
+            for color in ('light', 'dark'):
+                theme.select_option(color, force=True)
+                expect(page.locator('#refRoot')).to_have_attribute('data-theme', color)
+                for width in (2160, 2600):
+                    page.set_viewport_size({'width':width,'height':530})
+                    page.evaluate(settle)
+                    check_sidebar_shift_labels(page)
+                    record(f'18-filter-shifts-{color}-{width}', fold.locator('.filter-shift-group'))
+        finally:
+            theme.select_option(initial_theme, force=True)
         # The Figma widths exercise the current fallback: the wide report
         # leaves insufficient space at 2000 px for the minimum sidebar width.
         for width in (2000, 800, 720):

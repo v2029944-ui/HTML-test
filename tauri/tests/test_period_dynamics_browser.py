@@ -14,7 +14,8 @@ from playwright.sync_api import expect, sync_playwright
 
 
 from shared_period_controls import common_filters, common_period
-from reference_data_smoke import choose_calendar_date, select_filter_period
+from reference_data_smoke import apply_filter_edits, choose_calendar_date, select_filter_period
+from reference_shell_layout import check_sidebar_shift_labels
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -71,6 +72,40 @@ class PeriodDynamics(unittest.TestCase):
             self.page.evaluate('window.scrollTo(0,0)')
             self.page.screenshot(path=str(target / name), animations='disabled', full_page=True,
                                  clip=self.panel.bounding_box())
+
+    def test_sidebar_shift_buttons_fit_and_move_period(self):
+        page = self.page
+        page.locator('#refSettings').click()
+        page.locator('#appearanceFilterPlacement').check()
+        page.locator('#backBtn').click()
+
+        for theme in ('light', 'dark'):
+            page.locator('#appearanceTheme').select_option(theme, force=True)
+            expect(page.locator('#refRoot')).to_have_attribute('data-theme', theme)
+            for width in (2120, 2600):
+                with self.subTest(theme=theme, width=width):
+                    page.set_viewport_size({'width': width, 'height': 530})
+                    check_sidebar_shift_labels(page)
+                    fold = common_filters(page)
+                    forward = fold.get_by_role('button', name='Сдвинуть вперёд на 4 дн.')
+                    back = fold.get_by_role('button', name='Сдвинуть назад на 4 дн.')
+                    expect(fold.locator('[data-shift-caption]')).to_have_text('Сдвиг на 4 дня')
+                    forward.click()
+                    apply_filter_edits(page)
+                    self.assertEqual(page.evaluate('referenceFilters.scope.from'), '2024-02-05')
+                    forward.focus()
+                    page.keyboard.press('Shift+Tab')
+                    expect(back).to_be_focused()
+                    page.keyboard.press('Enter')
+                    apply_filter_edits(page)
+                    self.assertEqual(page.evaluate('referenceFilters.scope.from'), '2024-02-01')
+
+                    forward.press('Space')
+                    apply_filter_edits(page)
+                    self.assertEqual(page.evaluate('referenceFilters.scope.from'), '2024-02-05')
+                    back.click()
+                    apply_filter_edits(page)
+                    self.assertEqual(page.evaluate('referenceFilters.scope.from'), '2024-02-01')
 
     def test_comparison_paths_legends_csv_print_widths_and_return_to_totals(self):
         expect(self.totals).to_have_attribute('aria-pressed', 'true')

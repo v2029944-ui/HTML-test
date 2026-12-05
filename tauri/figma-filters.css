@@ -121,7 +121,7 @@
   #refRoot[data-filter-sidebar] #reportShell .report-date-card {gap:1px}
   #refRoot[data-filter-sidebar] #reportShell .filter-periods {order:0}
   #refRoot[data-filter-sidebar] #reportShell .report-dates {order:1}
-  #refRoot[data-filter-sidebar] #reportShell .filter-shift-group {order:2}
+  #refRoot[data-filter-sidebar] #reportShell .filter-shift-group {order:2;align-self:stretch}
   #refRoot[data-filter-sidebar] #reportShell .filter-shift-note {order:3}
   #refRoot[data-filter-sidebar] #reportShell .filter-options {
     order:4;border-block:1px solid var(--border);padding-block:var(--figma-filter-corner) var(--figma-gap-sm);
@@ -133,6 +133,9 @@
   #refRoot[data-filter-sidebar] #reportShell .date-range-caption {display:none}
   #refRoot[data-filter-sidebar] #reportShell .filter-shift-note {margin:0;font-size:var(--figma-sidebar-note-size)}
   #refRoot[data-filter-sidebar] #reportShell .date-shifts {min-height:var(--figma-inline-control)}
+  #refRoot[data-filter-sidebar] #reportShell .date-shifts .filter-shift {
+    padding-inline:var(--figma-gap-xs);white-space:nowrap;
+  }
   #refRoot[data-filter-sidebar] #reportShell .date-label-pair > .date-field-trigger {padding-inline:24px 2px;font-size:12px}
   #refRoot[data-filter-sidebar] #reportShell .date-label-pair > .date-section-label {left:5px;font-size:12px}
   #refRoot[data-filter-sidebar] #reportShell .single-date .date-label-pair > .date-field-trigger {padding-inline-start:48px}
