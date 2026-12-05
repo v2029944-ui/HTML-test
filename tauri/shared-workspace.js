@@ -51,6 +51,61 @@
   }
 
   const node = id => document.getElementById(id);
+  let partsSettingsKey = null;
+  async function renderPartsSettings() {
+    const panel = node('reportPartsSettings');
+    if (!panel) return;
+    const selected = state;
+    panel.hidden = !selected?.report_parts;
+    const fields = node('reportPartsNames'), message = node('reportPartsSettingsStatus');
+    if (panel.hidden || !selected.available || selected.pending) {
+      partsSettingsKey = null;
+      fields.replaceChildren();
+      message.textContent = panel.hidden ? '' : 'Общая база недоступна.';
+      return;
+    }
+    const key = selected.workspace_token + ':' + selected.generation;
+    if (partsSettingsKey === key) return;
+    partsSettingsKey = key;
+    fields.replaceChildren();message.textContent = 'Загрузка источников…';
+    try {
+      const sources = await invoke('native_parts_import_sources', {});
+      if (partsSettingsKey !== key) return;
+      sources.forEach((source, index) => {
+        const row = document.createElement('div'), label = document.createElement('label');
+        const input = document.createElement('input'), save = document.createElement('button');
+        label.textContent = 'Название источника ' + (index === 0 ? 'А' : 'Б');
+        input.value = source.name;input.maxLength = 200;input.required = true;label.append(input);
+        save.className = 'button secondary';save.type = 'button';save.textContent = 'Сохранить название';
+        save.disabled = true;
+        input.addEventListener('input', () => {save.disabled = input.value.trim() === source.name;});
+        save.addEventListener('click', async () => {
+          const name = input.value.trim();
+          if (!name) {message.textContent = 'Введите непустое название источника.';input.focus();return;}
+          if (state?.workspace_token !== selected.workspace_token || state.generation !== selected.generation) {
+            message.textContent = 'Общая база обновилась. Проверьте названия источников.';return;
+          }
+          if (window.tauriOperations?.updating) return;
+          input.disabled = save.disabled = true;
+          try {
+            const result = await raw('shared_workspace_rename_parts_source', {
+              workspaceToken:selected.workspace_token,generation:selected.generation,sourceId:source.id,name
+            });
+            if (state?.workspace_token !== selected.workspace_token) return;
+            // Reload the labels and invalidate any review pinned to the earlier generation.
+            await apply(result, true);
+            if (state?.workspace_token === result.workspace_token) message.textContent = 'Название источника сохранено.';
+          } catch (error) {message.textContent = statusMessage(error);}
+          finally {input.disabled = false;save.disabled = input.value.trim() === source.name;}
+        });
+        row.append(label, save);fields.append(row);
+      });
+      message.textContent = '';
+    } catch (error) {
+      if (partsSettingsKey === key) {partsSettingsKey = null;message.textContent = statusMessage(error);}
+    }
+  }
+
   function render(error) {
     const status = node('sharedWorkspaceStatus'), message = node('sharedWorkspaceMessage');
     let label;
@@ -118,6 +173,7 @@
   async function apply(result, force = false) {
     const previous = state;
     state = accepted(result);
+    void renderPartsSettings();
     if (previous?.workspace_token !== state.workspace_token) { transfer = null; selectedTransferIds.clear(); }
     if (previous && (previous.workspace_token !== state.workspace_token || (previous.available && !state.available))) {
       window.nativeFolderAutoImport?.forgetWorkspaceSession();
@@ -463,7 +519,8 @@
     });
     node('personalTransferApply')?.addEventListener('click',applyTransfer);
     window.addEventListener('pagehide', () => { ready = false; clearTimeout(timer); }, {once:true});
-    try { await initial(); render(); }
+    window.unifiedUI?.onView?.('storage', renderPartsSettings);
+    try { await initial(); render(); void renderPartsSettings(); }
     catch (failure) { render(statusMessage(failure)); }
     schedule();
   }

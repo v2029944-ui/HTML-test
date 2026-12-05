@@ -32,6 +32,7 @@ pub enum Access {
     /// Preparation of derived indexes in the local working copy.
     CachedIndex,
     Write,
+    ManualPeriodWrite,
     Local,
     PersonalOnly,
 }
@@ -44,6 +45,7 @@ pub struct WorkspaceStatus {
     pub available: bool,
     pub error: Option<String>,
     pub pending: bool,
+    pub report_parts: bool,
     pub workspace_token: String,
     pub retention_enabled: bool,
     pub retention_limit: Option<usize>,
@@ -388,6 +390,7 @@ impl Runtime {
             available: state.available,
             error: state.error.clone(),
             pending: state.pending.is_some(),
+            report_parts: parts,
             workspace_token: state.token.clone(),
             retention_enabled: retention.as_ref().is_ok_and(|value| *value == Some(true)),
             retention_limit: (!parts).then_some(shared_folder::retention::SNAPSHOTS),
@@ -939,7 +942,7 @@ impl Runtime {
             return Err("Восстановление при перезапуске доступно только для личной базы.".into());
         }
         let checkout = state.checkout.as_ref().ok_or("Общая база недоступна.")?;
-        if access != Access::Write {
+        if !matches!(access, Access::Write | Access::ManualPeriodWrite) {
             let result = action(&checkout.storage);
             if access == Access::Local {
                 state.selection.config = Some(checkout.storage.local_config()?);
@@ -947,7 +950,7 @@ impl Runtime {
             }
             return result;
         }
-        if checkout.storage.parts_checkout {
+        if checkout.storage.parts_checkout && access != Access::ManualPeriodWrite {
             return Err(shared_folder::PARTS_READ_ONLY.into());
         }
         let mut candidate = checkout.snapshot.fork(&checkout.storage, &self.cache_dir(&state)?)?;
