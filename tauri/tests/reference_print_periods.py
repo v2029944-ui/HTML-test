@@ -8,6 +8,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
+from reference_analytics_text import check_analytics_text
 from reference_data_smoke import choose_calendar_date
 from reference_print_probe import probe_reference_print
 from shared_period_controls import common_period
@@ -251,5 +252,6 @@ def check_period_comparison_print(page, temporary, output, pid, api, make_workbo
     assert zero[0] == 'День 2' and _number(zero[5]) == _number(zero[10]) == 0, zero
     _check_unequal_periods(page, comparison, output, pid, organizations[:3],
                            next(entry for entry in selection if entry['kind'] == 'group'))
+    check_analytics_text(page, output)
     final = api(page, 'nativeSettingsBootstrap')
     assert final['revision'] == snapshot['revision'] and final['reports'] == 4, final
