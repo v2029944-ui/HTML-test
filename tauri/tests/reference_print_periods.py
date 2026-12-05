@@ -8,6 +8,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
+from reference_data_smoke import choose_calendar_date
 from reference_print_probe import probe_reference_print
 from shared_period_controls import common_period
 
@@ -76,13 +77,16 @@ def _verify_csv(visible, exported, *, points):
                 rendered, expected = _number(cell), _number(exported_cell)
                 assert (rendered is expected if expected is None else
                         rendered is not None and isclose(rendered, expected, abs_tol=0.0051)), (cell, exported_cell)
-            elif index in dates and exported_cell:
-                assert cell == date.fromisoformat(exported_cell).strftime('%d.%m.%Y'), (cell, exported_cell)
+            elif index in dates:
+                expected = date.fromisoformat(exported_cell).strftime('%d.%m.%Y') if exported_cell else '—'
+                assert cell == expected, (cell, exported_cell)
             else:
                 assert cell == exported_cell, (cell, exported_cell)
 
 
-def _check_button(page, host, table, output, pid, *, points):
+def _check_button(page, host, table, output, pid, *, points, exported=None,
+                  caption_parts=('01.01.2024', '02.01.2024', '03.01.2024', '04.01.2024'),
+                  artifact_stem='reference-print-period'):
     button_name, title, kind = (('Печать страницы', 'Точки динамики периодов', 'points') if points else
                                 ('Печать итогов', 'Итоги двух интервалов', 'totals'))
     trigger = host.get_by_role('button', name=button_name, exact=True)
@@ -90,7 +94,8 @@ def _check_button(page, host, table, output, pid, *, points):
     expect(trigger).to_be_enabled()
     rows = table.evaluate("""table => Array.from(table.rows, row =>
         Array.from(row.cells, cell => cell.textContent.trim()))""")
-    exported = _csv_rows(host.get_by_role('button', name='Скачать таблицу CSV: Динамика периодов'))
+    if exported is None:
+        exported = _csv_rows(host.get_by_role('button', name='Скачать таблицу CSV: Динамика периодов'))
     _verify_csv(rows, exported, points=points)
     trigger.evaluate("""button => {
         window.periodPrintEvidence = {activations:[], contents:[]};
@@ -108,7 +113,7 @@ def _check_button(page, host, table, output, pid, *, points):
             });
         },{once:true});
     }""")
-    prefix = 'reference-print-period-' + kind
+    prefix = artifact_stem + '-' + kind
     probe = probe_reference_print(page, output, pid, trigger=trigger, artifact_prefix=prefix)
     assert probe['status'] == 'observed-button-cancel' and probe['cancel_observed'], probe['status']
     captured = page.evaluate('window.periodPrintEvidence')
@@ -120,10 +125,70 @@ def _check_button(page, host, table, output, pid, *, points):
     printed = captured['contents'][0]
     assert printed['title'] == title, printed
     assert set(printed['classes'].split()) == {'period-dynamics-print', 'period-dynamics-print-' + kind}, printed
-    assert all(day in printed['caption'] for day in ('01.01.2024', '02.01.2024', '03.01.2024', '04.01.2024')), printed
+    assert all(part in printed['caption'] for part in caption_parts), printed
     assert printed['rows'] == rows, printed
     expect(trigger).to_be_visible()
     return rows[1:]
+
+
+def _check_unequal_periods(page, comparison, output, pid, organizations, group):
+    # Reuse the four imported reports. January 5 has no report in any division.
+    page.evaluate("""async ({organizations, group}) => {
+      await referenceFilters.setOrganizations(organizations);
+      await referenceFilters.setWorks(false, [[group.key, group]]);
+    }""", {'organizations': organizations, 'group': group})
+    common_period(page, 'День', '2024-01-03', '2024-01-05', base='2024-01-01')
+    comparison.locator('#refComparisonDates [data-edit-base]').click()
+    choose_calendar_date(page, comparison.locator('[data-compare-date="1"]'), '2024-01-02')
+    expect(comparison.locator('#refComparisonDates [data-lengths]')).to_have_text(
+        'Дней в базе: 2 · в анализируемом периоде: 3 · Интервалы разной длительности.')
+    expect(comparison.get_by_label('Состав показателя')).to_have_value('selected')
+    dynamics = comparison.locator('.period-dynamics')
+    table_toggle = dynamics.get_by_role('button', name='Таблица точек', exact=True)
+    if table_toggle.get_attribute('aria-pressed') != 'true':
+        table_toggle.click()
+    totals_table = dynamics.locator('.period-dynamics-totals table')
+    points_table = dynamics.get_by_role('table').filter(
+        has=page.get_by_role('columnheader', name='Значение базы', exact=True))
+    expect(totals_table.locator('tbody tr')).to_have_count(3, timeout=90_000)
+    expect(points_table.locator('tbody tr')).to_have_count(9, timeout=90_000)
+
+    exported = _csv_rows(dynamics.get_by_role('button', name='Скачать таблицу CSV: Динамика периодов'))
+    organizations_text = ', '.join(organizations)
+    assert ['Подразделения', organizations_text] in exported and ['Состав', 'G'] in exported, exported
+    periods = ('01.01.2024 — 02.01.2024 (2 дн.)', '03.01.2024 — 05.01.2024 (3 дн.)',
+               'Интервалы разной длины', 'Сумма / количество', 'Шаг: день')
+    conditions = next(row[1] for row in exported if len(row) == 2 and row[0] == 'Условия')
+    assert all(part in conditions for part in periods), conditions
+    totals_start = next(index + 1 for index, row in enumerate(exported) if row and row[0] == 'Объект')
+    points_start = next(index + 1 for index, row in enumerate(exported) if row and row[0] == 'Шаг' and len(row) == 12)
+    assert points_start - totals_start == 5 and len(exported[points_start:]) == 9, exported
+    assert exported[points_start - 2] in ([], ['']), exported
+    for row in exported[points_start:]:
+        if row[0] == 'День 3':
+            assert row[2:7] == ['', '', '', '', 'Вне интервала'], row
+            assert row[7:11] == ['2024-01-05', '2024-01-05', '1', ''], row
+
+    caption_parts = (*periods, f'Подразделения: {organizations_text} · Состав: G (группа)')
+    options = dict(exported=exported, caption_parts=caption_parts, artifact_stem='reference-print-unequal-period')
+    totals = _check_button(page, dynamics, totals_table, output, pid, points=False, **options)
+    points = _check_button(page, dynamics, points_table, output, pid, points=True, **options)
+    assert [row[0] for row in totals] == organizations, totals
+    second = organizations[1]
+    second_total = totals[1]
+    assert _number(second_total[3]) == 0 and 'пропусков: 2' in second_total[4], second_total
+    by_point = {(row[0], row[1]): row for row in points}
+    assert set(by_point) == {(f'День {day}', org) for day in range(1, 4) for org in organizations}, points
+    missing = by_point['День 1', second]
+    assert missing[2:4] == ['01.01.2024'] * 2 and missing[7:9] == ['03.01.2024'] * 2, missing
+    assert missing[10] == '—' and missing[11] == 'Нет отчёта · пропусков: 1', missing
+    zero = by_point['День 2', second]
+    assert zero[2:4] == ['02.01.2024'] * 2 and zero[7:9] == ['04.01.2024'] * 2, zero
+    assert _number(zero[10]) == 0 and zero[11] == 'Полные данные', zero
+    for org in organizations:
+        outside = by_point['День 3', org]
+        assert outside[2:7] == ['—', '—', '—', '—', 'Вне интервала'], outside
+        assert outside[7:] == ['05.01.2024', '05.01.2024', '1', '—', 'Нет отчёта · пропусков: 1'], outside
 
 
 def check_period_comparison_print(page, temporary, output, pid, api, make_workbook, navigate):
@@ -184,5 +249,7 @@ def check_period_comparison_print(page, temporary, output, pid, api, make_workbo
     missing, zero = [row for row in points if row[1] == second]
     assert missing[0] == 'День 1' and missing[10] == '—' and 'Нет отчёта' in missing[11], missing
     assert zero[0] == 'День 2' and _number(zero[5]) == _number(zero[10]) == 0, zero
+    _check_unequal_periods(page, comparison, output, pid, organizations[:3],
+                           next(entry for entry in selection if entry['kind'] == 'group'))
     final = api(page, 'nativeSettingsBootstrap')
     assert final['revision'] == snapshot['revision'] and final['reports'] == 4, final
