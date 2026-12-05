@@ -1,6 +1,9 @@
 # Анализ работ — Tauri для Windows
 
-Основная платформа — Windows x64, Tauri 2 и системный WebView2. Личные данные хранятся в SQLite в папке «Документы/Анализ работ». При подключении к общей папке компьютеры обмениваются проверенными снимками отчётов. Корневой [`index.html`](../index.html) используется при подготовке интерфейса Tauri.
+Единственный разрабатываемый и поддерживаемый продукт — приложение Windows x64 на Tauri 2 с системным WebView2.
+Отдельная браузерная версия и запуск корневого `index.html` напрямую не поддерживаются.
+
+Личные данные хранятся в SQLite в папке «Документы/Анализ работ». При подключении к общей папке компьютеры обмениваются проверенными снимками отчётов. Корневой [`index.html`](../index.html) служит обязательным входом сборки интерфейса Tauri.
 
 ## Выпуск 1.13.13 для Windows x64
 
@@ -65,7 +68,8 @@ cargo test --locked --manifest-path tauri/storage-core/Cargo.toml
 npm --prefix tauri run build:windows -- -- --locked
 ```
 
-Эти этапы также выполняет [tools/verify-tauri-windows.ps1](../tools/verify-tauri-windows.ps1) с параметром `-BuildInstaller`. Шаблон `tests/test_*.cjs` исключает вспомогательные `native_*_golden.cjs`, которые читают JSON из stdin. `tauri/web/` генерируется из корневого HTML и desktop-модулей, поэтому его не редактируют вручную. Самостоятельность корневого HTML сохраняется согласно [AGENTS.md](../AGENTS.md).
+Эти этапы также выполняет [tools/verify-tauri-windows.ps1](../tools/verify-tauri-windows.ps1) с параметром `-BuildInstaller`. Шаблон `tests/test_*.cjs` исключает вспомогательные `native_*_golden.cjs`, которые читают JSON из stdin. `tauri/web/` генерируется из корневого HTML и desktop-модулей, поэтому его не редактируют вручную. Chromium служит для предварительной проверки UX Windows на подготовленном интерфейсе.
+Критерием приёмки приложения остаётся проверка установленной сборки в WebView2. [Правила разработки](../AGENTS.md).
 
 Контракты IPC `unified_name_options`, `native_import_sheets` и `native_analysis_index_page` проверяются вместе с frontend-тестами. Если изменились параметры Rust-команды или поля ответа, обновите декларации через `npm --prefix tauri run generate:ipc` и запустите `npm --prefix tauri run check:ipc`.
 
