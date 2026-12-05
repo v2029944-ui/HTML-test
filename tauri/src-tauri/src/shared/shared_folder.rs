@@ -446,6 +446,31 @@ pub(super) struct LocalSnapshot {
 }
 
 impl Checkout {
+    pub(super) fn empty_parts_successor(&self, local_parent: &Path) -> Result<Self, String> {
+        let digest = self.snapshot.verified_digest();
+        let mut candidate = Self::empty_successor(
+            &self.snapshot.folder, local_parent, self.snapshot.generation(), digest.as_deref(), false,
+        )?;
+        let source = self.storage.connect()?;
+        let mut target = candidate.storage.connect()?;
+        crate::storage::report_parts::migrate_v4(&mut target)?;
+        let tx = target.transaction().map_err(err)?;
+        tx.execute("DELETE FROM report_data_sources", []).map_err(err)?;
+        let mut sources = source.prepare("SELECT id,slot,name,name_key FROM report_data_sources").map_err(err)?;
+        let mut rows = sources.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let id: String = row.get(0).map_err(err)?;
+            let slot: i64 = row.get(1).map_err(err)?;
+            let name: String = row.get(2).map_err(err)?;
+            let key: String = row.get(3).map_err(err)?;
+            tx.execute("INSERT INTO report_data_sources(id,slot,name,name_key) VALUES(?1,?2,?3,?4)",
+                rusqlite::params![id, slot, name, key]).map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        candidate.storage.parts_checkout = true;
+        Ok(candidate)
+    }
+
     pub fn open(folder: &Path, local_parent: &Path) -> Result<Self, String> {
         let folder = directory(folder)?;
         let parent = directory(local_parent)?;
@@ -654,6 +679,7 @@ impl LocalSnapshot {
             reset,
             parts_header,
             activation: false,
+            parts_reset_backup: None,
             source,
             offset: 0,
         })
@@ -665,6 +691,15 @@ impl LocalSnapshot {
             return Err("Не подготовлена рабочая копия F-32.".into());
         }
         publication.activation = true;
+        Ok(publication)
+    }
+
+    pub(super) fn prepare_parts_reset(&self, storage: &Storage, verification: String) -> Result<Publication, String> {
+        let mut publication = self.prepare_publication(storage)?;
+        if !publication.is_parts() {
+            return Err("Для сброса F-32 нужна рабочая копия этого формата.".into());
+        }
+        publication.parts_reset_backup = Some(verification);
         Ok(publication)
     }
 }
@@ -682,6 +717,8 @@ enum JournalFormat {
     Parts,
     #[serde(rename = "ANALIZ03-activation")]
     PartsActivation,
+    #[serde(rename = "ANALIZ03-reset")]
+    PartsReset,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -694,6 +731,8 @@ struct Journal {
     reset_missing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     format: Option<JournalFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parts_reset_backup: Option<String>,
 }
 
 pub struct Publication {
@@ -705,6 +744,7 @@ pub struct Publication {
     reset: Option<ResetAnchor>,
     parts_header: Option<PartsHeader>,
     activation: bool,
+    parts_reset_backup: Option<String>,
     source: PathBuf,
     offset: u64,
 }
@@ -720,6 +760,9 @@ impl Publication {
     }
     pub(super) fn is_parts_activation(&self) -> bool {
         self.activation
+    }
+    pub(super) fn parts_reset_backup(&self) -> Option<&str> {
+        self.parts_reset_backup.as_deref()
     }
     pub(super) fn check_discard(&self) -> Result<(), String> {
         if self.activation && read_format_floor(&self.folder)? == self.parts_header
@@ -750,7 +793,9 @@ impl Publication {
             digest: self.digest,
             reset_missing: self.reset.is_some(),
             format: if self.activation { Some(JournalFormat::PartsActivation) }
+                else if self.parts_reset_backup.is_some() { Some(JournalFormat::PartsReset) }
                 else { self.is_parts().then_some(JournalFormat::Parts) },
+            parts_reset_backup: self.parts_reset_backup.clone(),
         })
         .map_err(err)?;
         let len = u32::try_from(journal.len()).map_err(err)?;
@@ -786,6 +831,7 @@ impl Publication {
                 if prior.next == self.next && prior.digest == self.digest && prior.base == self.base
                     && prior.reset == self.reset && prior.parts_header == self.parts_header
                     && prior.activation == self.activation
+                    && prior.parts_reset_backup == self.parts_reset_backup
                 {
                     Ok(())
                 } else {
@@ -810,11 +856,15 @@ impl Publication {
         let journal: Journal = serde_json::from_slice(&header).map_err(err)?;
         let parts = journal.format.is_some();
         let activation = matches!(journal.format, Some(JournalFormat::PartsActivation));
+        let parts_reset = matches!(journal.format, Some(JournalFormat::PartsReset));
         if !folder.is_absolute()
             || journal.generation == 0
             || ((journal.generation == 1) != journal.base.is_none())
             || (journal.reset_missing && journal.generation == 1)
             || (parts && (journal.generation < if activation { 2 } else { 3 } || journal.reset_missing))
+            || (parts_reset != journal.parts_reset_backup.is_some())
+            || journal.parts_reset_backup.as_ref().is_some_and(|value|
+                value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()))
             || (journal.folder != folder
                 && directory(folder).ok().as_ref() != Some(&journal.folder))
         {
@@ -850,6 +900,7 @@ impl Publication {
             reset,
             parts_header,
             activation,
+            parts_reset_backup: journal.parts_reset_backup,
             source,
             offset,
         })
@@ -903,6 +954,9 @@ impl Publication {
         let mut file = open_regular(&path(&self.folder, generation))?;
         match SharedHeader::read(&mut file, generation)? {
             SharedHeader::Parts(header) if Some(header.digest) == self.base => {
+                if self.parts_reset_backup.is_some() {
+                    check_parts_lineage(&self.folder, header)?;
+                }
                 header.verify_payload(&mut file, &mut std::io::sink())
             }
             _ => Err("Исходный снимок F-32 изменился.".into()),

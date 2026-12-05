@@ -12,6 +12,14 @@ fn exchange_folder() -> TempDir {
 }
 
 #[test]
+fn parts_reset_keeps_the_anchor_sources_and_complete_reserves() {
+    let local = tempfile::tempdir().unwrap();
+    let share = exchange_folder();
+    let folder = directory(share.path()).unwrap();
+    report_parts_snapshot::tests::check_parts_reset_on_share(local.path(), &folder);
+}
+
+#[test]
 fn measures_a_burst_of_analytics_reads_on_the_windows_smb_runner() {
     use crate::storage::shared_runtime::{Access, Runtime};
     use std::time::Instant;

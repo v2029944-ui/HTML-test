@@ -17,6 +17,8 @@ use std::{
 };
 
 const READ_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+const PARTS_RETENTION: &str = "Для F-32 очистка приостановлена. Маркер, снимок активации и цепочка поколений сохраняются.";
+const PARTS_TRANSFER: &str = "Выборочный перенос F-32 пока недоступен. Сохраните полный резерв SQLite и проверьте его в отдельном файле.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Access {
@@ -40,7 +42,7 @@ pub struct WorkspaceStatus {
     pub pending: bool,
     pub workspace_token: String,
     pub retention_enabled: bool,
-    pub retention_limit: usize,
+    pub retention_limit: Option<usize>,
     pub retention_warning: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub startup: Option<SharedStartupTimings>,
@@ -81,7 +83,11 @@ struct Selection {
 struct Pending {
     candidate: Option<Checkout>,
     publication: Option<Publication>,
-    activation_backup: Option<PathBuf>,
+    reserve: Option<PendingReserve>,
+}
+enum PendingReserve {
+    Activation(PathBuf),
+    Reset { path: PathBuf, verification: String },
 }
 struct State {
     personal: Storage,
@@ -211,14 +217,14 @@ impl Runtime {
                             state.pending = Some(Pending {
                                 candidate: None,
                                 publication: Some(publication),
-                                activation_backup: None,
+                                reserve: None,
                             })
                         }
                         Err(error) => {
                             state.pending = Some(Pending {
                                 candidate: None,
                                 publication: None,
-                                activation_backup: None,
+                                reserve: None,
                             });
                             state.available = false;
                             state.error = Some(error);
@@ -358,7 +364,8 @@ impl Runtime {
         })
     }
     fn snapshot(state: &State) -> WorkspaceStatus {
-        let retention = state.selection.folder.as_deref().filter(|_| state.available)
+        let parts = state.selection.parts_checkout;
+        let retention = state.selection.folder.as_deref().filter(|_| state.available && !parts)
             .map(shared_folder::retention::enabled).transpose();
         WorkspaceStatus {
             personal_database_path: state.personal.db_path().to_string_lossy().into_owned(),
@@ -379,8 +386,9 @@ impl Runtime {
             pending: state.pending.is_some(),
             workspace_token: state.token.clone(),
             retention_enabled: retention.as_ref().is_ok_and(|value| *value == Some(true)),
-            retention_limit: shared_folder::retention::SNAPSHOTS,
-            retention_warning: state.retention_warning.clone().or_else(|| retention.err()),
+            retention_limit: (!parts).then_some(shared_folder::retention::SNAPSHOTS),
+            retention_warning: if parts { Some(PARTS_RETENTION.into()) }
+                else { state.retention_warning.clone().or_else(|| retention.err()) },
             startup: state.startup.clone(),
         }
     }
@@ -580,9 +588,6 @@ impl Runtime {
         if state.pending.is_some() {
             return Err("Сначала завершите неподтверждённую публикацию общей базы.".into());
         }
-        if state.selection.parts_checkout {
-            return Err(shared_folder::PARTS_READ_ONLY.into());
-        }
         let folder = state.selection.folder.as_ref().ok_or("Общая папка не выбрана.")?;
         let found = shared_folder::head(folder)?;
         let confirmed = state.selection.highest_generation;
@@ -591,7 +596,12 @@ impl Runtime {
         }
         // An unreadable directory, partial loss, a changed digest, or a
         // different generation are not permission to start an empty share.
-        if found != 0 || confirmed == 0 {
+        if state.selection.parts_checkout {
+            Self::check_trust(&state.selection)?;
+            if !state.available || state.checkout.as_ref().map(|copy| copy.snapshot.generation()) != Some(found) {
+                return Err("Синхронизируйте проверенную рабочую копию F-32 перед сбросом.".into());
+            }
+        } else if found != 0 || confirmed == 0 {
             Self::check_trust(&state.selection)?;
         } else if state.selection.highest_digest.is_none() {
             return Err("Не удалось подтвердить исходное состояние общей базы.".into());
@@ -640,22 +650,14 @@ impl Runtime {
             return Err("Общая база изменилась. Повторите подтверждение активации F-32.".into());
         }
         let checkout = state.checkout.as_ref().ok_or("Общая база недоступна.")?;
-        let reserve_root = self.root.join("f32-activation-backups");
-        fs::create_dir_all(&reserve_root).map_err(err)?;
-        let reserve = tempfile::tempdir_in(&reserve_root).map_err(err)?;
-        checkout.storage.backup_sqlite_verified(&reserve.path().join("legacy.sqlite3"))?;
-        let backup = reserve.keep().join("legacy.sqlite3");
-        #[cfg(unix)]
-        for directory in [backup.parent().ok_or("Не найдена папка резерва F-32.")?, &reserve_root, &self.root] {
-            fs::File::open(directory).and_then(|dir| dir.sync_all()).map_err(err)?;
-        }
+        let backup = self.retain_reserve(&checkout.storage, "f32-activation-backups", "legacy.sqlite3")?;
         let mut candidate = checkout.snapshot.fork(&checkout.storage, &self.cache_dir(&state)?)?;
         report_parts::migrate_v4(&mut candidate.storage.connect()?)?;
         candidate.storage.parts_checkout = true;
         state.pending = Some(Pending {
             candidate: Some(candidate),
             publication: None,
-            activation_backup: Some(backup),
+            reserve: Some(PendingReserve::Activation(backup)),
         });
         if let Err(error) = self.finish_pending(&mut state) {
             Self::unavailable(&mut state, error.clone());
@@ -671,7 +673,7 @@ impl Runtime {
         }
         self.latest(&mut state)?;
         if state.selection.parts_checkout {
-            return Err(shared_folder::PARTS_READ_ONLY.into());
+            return Err(PARTS_RETENTION.into());
         }
         let folder = state.selection.folder.as_deref().ok_or("Общая папка не выбрана.")?;
         let result = shared_folder::retention::configure(folder, enabled, state.selection.highest_generation,
@@ -686,12 +688,33 @@ impl Runtime {
             return Err("Состояние общей папки изменилось. Повторите подтверждение сброса.".into());
         }
         let folder = state.selection.folder.as_ref().ok_or("Общая папка не выбрана.")?;
-        let candidate = Checkout::empty_successor(folder, &self.cache_dir(&state)?, expected.confirmed_generation,
-            state.selection.highest_digest.as_deref(), expected.found_generation != expected.confirmed_generation)?;
+        let cache = self.cache_dir(&state)?;
+        let (candidate, reserve) = if state.selection.parts_checkout {
+            let checkout = state.checkout.as_ref().ok_or("Общая база недоступна.")?;
+            let path = self.retain_reserve(&checkout.storage, "f32-reset-backups", "before-reset.sqlite3")?;
+            let verification = state.personal.restore_preview(&path)?.verification;
+            let directory = path.parent().ok_or("Не найдена папка резерва F-32.")?;
+            let receipt = serde_json::json!({
+                "folder": expected.folder,
+                "generation": expected.confirmed_generation,
+                "snapshotSha256": checkout.snapshot.verified_digest().ok_or("Не подтверждён снимок резерва F-32.")?,
+                "sqliteVerification": verification,
+            });
+            super::file_publish::write_new_file_before(&directory.join("generation.json"),
+                |output| serde_json::to_writer(output, &receipt).map_err(err), || {})?;
+            #[cfg(unix)]
+            fs::File::open(directory).and_then(|dir| dir.sync_all()).map_err(err)?;
+            let candidate = checkout.empty_parts_successor(&cache)?;
+            (candidate, Some(PendingReserve::Reset { path, verification }))
+        } else {
+            let candidate = Checkout::empty_successor(folder, &cache, expected.confirmed_generation,
+                state.selection.highest_digest.as_deref(), expected.found_generation != expected.confirmed_generation)?;
+            (candidate, None)
+        };
         if let Some(config) = &state.selection.config {
             candidate.storage.install_local_config(config)?;
         }
-        state.pending = Some(Pending { candidate: Some(candidate), publication: None, activation_backup: None });
+        state.pending = Some(Pending { candidate: Some(candidate), publication: None, reserve });
         if let Err(error) = self.finish_pending(&mut state) {
             Self::unavailable(&mut state, error.clone());
             return Err(format!("Сброс не подтверждён общей папкой: {error} Проверьте состояние публикации."));
@@ -699,6 +722,20 @@ impl Runtime {
         state.token = token();
         Ok(Self::snapshot(&state))
     }
+
+    fn retain_reserve(&self, storage: &Storage, name: &str, filename: &str) -> Result<PathBuf, String> {
+        let root = self.root.join(name);
+        fs::create_dir_all(&root).map_err(err)?;
+        let reserve = tempfile::tempdir_in(&root).map_err(err)?;
+        storage.backup_sqlite_verified(&reserve.path().join(filename))?;
+        let path = reserve.keep();
+        #[cfg(unix)]
+        for directory in [&path, &root, &self.root] {
+            fs::File::open(directory).and_then(|dir| dir.sync_all()).map_err(err)?;
+        }
+        Ok(path.join(filename))
+    }
+
     fn finish_pending(&self, state: &mut State) -> Result<(), String> {
         let directory = self.pending_dir(state)?;
         let pending = state
@@ -710,17 +747,21 @@ impl Runtime {
                 .candidate
                 .as_ref()
                 .ok_or("Рабочая копия публикации недоступна.")?;
-            let publication = if pending.activation_backup.is_some() {
-                candidate.snapshot.prepare_parts_activation(&candidate.storage)?
-            } else {
-                candidate.snapshot.prepare_publication(&candidate.storage)?
+            let publication = match &pending.reserve {
+                Some(PendingReserve::Activation(_)) => candidate.snapshot.prepare_parts_activation(&candidate.storage)?,
+                Some(PendingReserve::Reset { verification, .. }) => {
+                    candidate.snapshot.prepare_parts_reset(&candidate.storage, verification.clone())?
+                }
+                None => candidate.snapshot.prepare_publication(&candidate.storage)?,
             };
             if publication.is_parts() {
                 let parent = directory.parent().ok_or("Не найдена папка ожидающей публикации.")?;
                 let staging = tempfile::tempdir_in(parent).map_err(err)?;
                 candidate.storage.backup_sqlite_verified(&staging.path().join("working.sqlite3"))?;
-                if let Some(backup) = &pending.activation_backup {
-                    fs::hard_link(backup, staging.path().join("legacy.sqlite3")).map_err(err)?;
+                match &pending.reserve {
+                    Some(PendingReserve::Activation(path)) => fs::hard_link(path, staging.path().join("legacy.sqlite3")).map_err(err)?,
+                    Some(PendingReserve::Reset { path, .. }) => fs::hard_link(path, staging.path().join("before-reset.sqlite3")).map_err(err)?,
+                    None => {}
                 }
                 publication.persist(staging.path())?;
                 #[cfg(not(windows))]
@@ -737,16 +778,24 @@ impl Runtime {
         if !publication.is_parts_activation() && publication.is_parts() != state.selection.parts_checkout {
             return Err("Формат ожидающей публикации не соответствует подтверждённой общей базе.".into());
         }
-        if publication.is_parts_activation() {
-            let backup = directory.join("legacy.sqlite3");
-            state.personal.restore_preview(&backup)?;
+        let reserve = if publication.is_parts_activation() {
+            Some(("legacy.sqlite3", super::STORAGE_SCHEMA_VERSION, None))
+        } else {
+            publication.parts_reset_backup().map(|expected|
+                ("before-reset.sqlite3", report_parts::PARTS_SCHEMA_VERSION, Some(expected)))
+        };
+        if let Some((filename, expected_version, expected_verification)) = reserve {
+            let backup = directory.join(filename);
+            let checked = state.personal.restore_preview(&backup)?;
+            if expected_verification.is_some_and(|expected| checked.verification != expected) {
+                return Err("Резервная копия перед сбросом F-32 изменилась. Сброс остановлен.".into());
+            }
             let conn = rusqlite::Connection::open_with_flags(&backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(err)?;
             let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
-            if version != super::STORAGE_SCHEMA_VERSION {
-                return Err("Для активации F-32 нужна проверенная резервная копия v4.".into());
+            if version != expected_version {
+                return Err("Версия резервной копии не соответствует подтверждённой операции F-32.".into());
             }
-            drop(conn);
         }
         #[cfg(unix)]
         if publication.is_parts() {
@@ -934,7 +983,7 @@ impl Runtime {
         state.pending = Some(Pending {
             candidate: Some(candidate),
             publication: None,
-            activation_backup: None,
+            reserve: None,
         });
         if let Err(error) = self.finish_pending(state) {
             Self::unavailable(state, error.clone());
@@ -975,7 +1024,7 @@ impl Runtime {
         self.latest(&mut state)?;
         let shared = state.checkout.as_ref().ok_or("Общая база недоступна.")?;
         if shared.storage.parts_checkout {
-            return Err(shared_folder::PARTS_READ_ONLY.into());
+            return Err(PARTS_TRANSFER.into());
         }
         action(&state.personal, &shared.storage)
     }
@@ -1021,6 +1070,9 @@ impl Runtime {
             let state = self.state.read().map_err(err)?;
             if state.selection.folder.is_none() {
                 return Err("Перенос доступен только при подключённой общей базе.".into());
+            }
+            if state.selection.parts_checkout {
+                return Err(PARTS_TRANSFER.into());
             }
             state.personal.root.clone()
         };

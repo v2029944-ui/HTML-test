@@ -365,4 +365,4 @@ impl PendingParts {
 
 #[cfg(test)]
 #[path = "report_parts_snapshot_tests.rs"]
-mod tests;
+pub(super) mod tests;
