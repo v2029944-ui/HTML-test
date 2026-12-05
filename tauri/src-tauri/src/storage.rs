@@ -40,6 +40,11 @@ pub use report_quality::{QualityScope, ReportQualityPage};
 mod unified_reports;
 pub use unified_reports::{UnifiedQualityFilter, UnifiedQualityPage, UnifiedCalendar};
 
+// F-32 is isolated until the shared format and the other data writers support it.
+#[cfg(test)]
+#[path = "reports/report_parts.rs"]
+mod report_parts;
+
 #[path = "shared/shared_runtime.rs"]
 pub mod shared_runtime;
 

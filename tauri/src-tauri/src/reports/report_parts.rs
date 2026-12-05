@@ -1,0 +1,279 @@
+//! Internal F-32 storage contract. Compiled only for tests until all data
+//! writers and both versions of the shared format can preserve the parts.
+use super::{analytics, default_settings, err, management_tree, read_model, valid_date};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+const PARTS_SCHEMA_VERSION: i64 = 5;
+
+fn migrate_v4(conn: &mut Connection) -> Result<(), String> {
+    conn.pragma_update(None, "foreign_keys", true).map_err(err)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).map_err(err)? != 4 {
+        return Err("Expected the v4 database for the report-parts migration".into());
+    }
+    read_model::revision(&tx)?;
+    tx.execute_batch(
+        "CREATE TABLE report_data_sources (
+            id TEXT PRIMARY KEY NOT NULL,
+            slot INTEGER NOT NULL UNIQUE CHECK(slot IN (1,2)),
+            name TEXT NOT NULL,
+            name_key TEXT NOT NULL UNIQUE
+        ) WITHOUT ROWID;
+        CREATE TABLE composed_report_days (
+            day TEXT PRIMARY KEY NOT NULL,
+            report_id TEXT NOT NULL UNIQUE REFERENCES reports(id) DEFERRABLE INITIALLY DEFERRED
+        ) WITHOUT ROWID;
+        CREATE TABLE daily_report_parts (
+            day TEXT NOT NULL REFERENCES composed_report_days(day),
+            source_id TEXT NOT NULL REFERENCES report_data_sources(id),
+            file_sha256 BLOB NOT NULL CHECK(length(file_sha256)=32),
+            content_sha256 BLOB NOT NULL CHECK(length(content_sha256)=32),
+            PRIMARY KEY(day,source_id)
+        ) WITHOUT ROWID;
+        CREATE TABLE daily_report_part_organizations (
+            day TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            organization TEXT NOT NULL,
+            PRIMARY KEY(day,source_id,organization),
+            FOREIGN KEY(day,source_id) REFERENCES daily_report_parts(day,source_id) ON DELETE CASCADE
+        ) WITHOUT ROWID;
+        CREATE TABLE daily_report_part_rows (
+            day TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            row_no INTEGER NOT NULL CHECK(row_no>=0),
+            organization TEXT NOT NULL,
+            work TEXT NOT NULL,
+            count REAL NOT NULL,
+            amount REAL,
+            PRIMARY KEY(day,source_id,row_no),
+            FOREIGN KEY(day,source_id,organization)
+                REFERENCES daily_report_part_organizations(day,source_id,organization) ON DELETE CASCADE
+        ) WITHOUT ROWID;",
+    ).map_err(err)?;
+    for (slot, name) in [(1, "Источник А"), (2, "Источник Б")] {
+        tx.execute(
+            "INSERT INTO report_data_sources VALUES(lower(hex(randomblob(16))),?1,?2,?3)",
+            params![slot, name, management_tree::unified_normalized(name)],
+        ).map_err(err)?;
+    }
+    tx.pragma_update(None, "user_version", PARTS_SCHEMA_VERSION).map_err(err)?;
+    tx.commit().map_err(err)
+}
+
+fn begin_write(conn: &mut Connection, revision: i64) -> Result<Transaction<'_>, String> {
+    // Foreign-key enforcement is connection-local, including after restart.
+    conn.pragma_update(None, "foreign_keys", true).map_err(err)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).map_err(err)?
+        != PARTS_SCHEMA_VERSION
+    {
+        return Err("Report parts require the migrated database".into());
+    }
+    read_model::check_revision(&tx, revision)?;
+    Ok(tx)
+}
+
+fn rename_source(conn: &mut Connection, revision: i64, source_id: &str, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    let key = management_tree::unified_normalized(name);
+    if key.is_empty() || name.chars().any(char::is_control) {
+        return Err("Введите непустое название источника отчётов.".into());
+    }
+    management_tree::label(name)?;
+    let tx = begin_write(conn, revision)?;
+    let current: String = tx.query_row(
+        "SELECT name FROM report_data_sources WHERE id=?1", [source_id], |row| row.get(0),
+    ).optional().map_err(err)?.ok_or("Источник отчётов не найден.")?;
+    if current != name {
+        let duplicate: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM report_data_sources WHERE name_key=?1 AND id<>?2)",
+            params![key, source_id], |row| row.get(0),
+        ).map_err(err)?;
+        if duplicate {
+            return Err("Источник отчётов с таким названием уже существует.".into());
+        }
+        tx.execute("UPDATE report_data_sources SET name=?1,name_key=?2 WHERE id=?3",
+                   params![name, key, source_id]).map_err(err)?;
+        tx.execute("UPDATE storage_revision SET revision=revision+1 WHERE singleton=1", [])
+            .map_err(err)?;
+    }
+    tx.commit().map_err(err)
+}
+
+#[derive(Serialize)]
+struct PartRow<'a> {
+    organization: &'a str,
+    work: &'a str,
+    count: f64,
+    amount: Option<f64>,
+}
+
+struct DayPart<'a> {
+    day: &'a str,
+    source_id: &'a str,
+    file_sha256: [u8; 32],
+    // Only explicitly covered organizations, even when a covered organization has zero rows.
+    organizations: &'a [&'a str],
+    rows: &'a [PartRow<'a>],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PartChange {
+    Unchanged,
+    Published,
+}
+
+fn apply_day_part(
+    conn: &mut Connection, revision: i64, part: &DayPart<'_>, confirm_other_source: bool,
+) -> Result<PartChange, String> {
+    if !valid_date(part.day) || part.day.starts_with("0000-") {
+        return Err("Укажите точную дату дневного отчёта.".into());
+    }
+    let organizations: BTreeSet<_> = part.organizations.iter().copied().collect();
+    if organizations.is_empty() || organizations.len() != part.organizations.len() {
+        return Err("Некорректное покрытие подразделений в части отчёта.".into());
+    }
+    for row in part.rows {
+        management_tree::label(row.work)?;
+        if row.work.trim().is_empty() || !organizations.contains(row.organization)
+            || !row.count.is_finite() || row.amount.is_some_and(|amount| !amount.is_finite())
+        {
+            return Err("Некорректная исходная строка части отчёта.".into());
+        }
+    }
+    let mut digest = Sha256::new();
+    serde_json::to_writer(&mut digest, &(&organizations, part.rows)).map_err(err)?;
+    let content_sha256: [u8; 32] = digest.finalize().into();
+
+    let tx = begin_write(conn, revision)?;
+    let source: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM report_data_sources WHERE id=?1)",
+                                   [part.source_id], |row| row.get(0)).map_err(err)?;
+    if !source {
+        return Err("Источник отчётов не найден.".into());
+    }
+    let defaults = default_settings()["orgNames"].to_string();
+    for org in &organizations {
+        management_tree::label(org)?;
+        let known: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM json_each(COALESCE(
+                (SELECT json_extract(CAST(json AS TEXT),'$.orgNames') FROM kv WHERE name='settings'),
+                ?1)) WHERE value=?2)",
+            params![defaults, org], |row| row.get(0),
+        ).map_err(err)?;
+        if !known {
+            return Err("Подразделение части отсутствует в настройках базы.".into());
+        }
+    }
+
+    let report_id: Option<String> = tx.query_row(
+        "SELECT report_id FROM composed_report_days WHERE day=?1", [part.day], |row| row.get(0),
+    ).optional().map_err(err)?;
+    let legacy_conflict: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM reports WHERE report_type='day' AND period_start=?1 AND id IS NOT ?2)",
+        params![part.day, report_id], |row| row.get(0),
+    ).map_err(err)?;
+    if legacy_conflict {
+        return Err("За эту дату уже есть дневной отчёт без источника.".into());
+    }
+
+    let unchanged: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM daily_report_parts
+            WHERE day=?1 AND source_id=?2 AND file_sha256=?3 AND content_sha256=?4)",
+        params![part.day, part.source_id, &part.file_sha256, &content_sha256], |row| row.get(0),
+    ).map_err(err)?;
+    if unchanged {
+        return Ok(PartChange::Unchanged);
+    }
+    let other_source: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM daily_report_parts
+            WHERE day=?1 AND source_id<>?2 AND file_sha256=?3)",
+        params![part.day, part.source_id, &part.file_sha256], |row| row.get(0),
+    ).map_err(err)?;
+    if other_source && !confirm_other_source {
+        return Err("Этот файл уже загружен для другого источника за эту дату.".into());
+    }
+
+    let report_id = match report_id {
+        Some(id) => id,
+        None => tx.query_row(
+            "INSERT INTO composed_report_days VALUES(?1,'composed-'||lower(hex(randomblob(16))))
+             RETURNING report_id", [part.day], |row| row.get(0),
+        ).map_err(err)?,
+    };
+    tx.execute("DELETE FROM daily_report_parts WHERE day=?1 AND source_id=?2",
+               params![part.day, part.source_id]).map_err(err)?;
+    tx.execute("INSERT INTO daily_report_parts VALUES(?1,?2,?3,?4)",
+               params![part.day, part.source_id, &part.file_sha256, &content_sha256]).map_err(err)?;
+    for org in &organizations {
+        tx.execute("INSERT INTO daily_report_part_organizations VALUES(?1,?2,?3)",
+                   params![part.day, part.source_id, org]).map_err(err)?;
+    }
+    {
+        let mut insert = tx.prepare("INSERT INTO daily_report_part_rows VALUES(?1,?2,?3,?4,?5,?6,?7)")
+            .map_err(err)?;
+        for (row_no, row) in part.rows.iter().enumerate() {
+            insert.execute(params![part.day, part.source_id, row_no, row.organization, row.work,
+                                   row.count, row.amount]).map_err(err)?;
+        }
+    }
+    rebuild_daily_report(&tx, part.day, &report_id)?;
+    tx.commit().map_err(err)?;
+    Ok(PartChange::Published)
+}
+
+fn rebuild_daily_report(tx: &Transaction<'_>, day: &str, report_id: &str) -> Result<(), String> {
+    // Check both the full total and each covered organization's total for overflow.
+    let mut totals = tx.prepare(
+        "SELECT total(count),sum(amount),count(amount) FROM daily_report_part_rows WHERE day=?1
+         UNION ALL
+         SELECT total(count),sum(amount),count(amount)
+         FROM daily_report_part_rows WHERE day=?1 GROUP BY organization",
+    ).map_err(err)?;
+    let mut totals = totals.query([day]).map_err(err)?;
+    while let Some(row) = totals.next().map_err(err)? {
+        let count: Option<f64> = row.get(0).map_err(err)?;
+        let amount: Option<f64> = row.get(1).map_err(err)?;
+        let priced: i64 = row.get(2).map_err(err)?;
+        if !count.is_some_and(f64::is_finite) || (priced > 0 && !amount.is_some_and(f64::is_finite)) {
+            return Err("Итоги частей отчёта выходят за допустимый диапазон.".into());
+        }
+    }
+    // Preserve row multiplicity and each amount/count pair. The ordinary
+    // analytical index then applies the same grouping and partial-amount rules.
+    tx.execute(
+        "WITH coverage AS (
+            SELECT DISTINCT organization FROM daily_report_part_organizations WHERE day=?1
+        ), facts AS (
+            SELECT r.organization,r.work,r.count,r.amount,s.slot,r.row_no
+            FROM daily_report_part_rows r JOIN report_data_sources s ON s.id=r.source_id
+            WHERE r.day=?1
+        ), org_totals AS (
+            SELECT c.organization,total(f.count) AS count,
+                CASE WHEN count(f.count)=count(f.amount) THEN total(f.amount) END AS amount
+            FROM coverage c LEFT JOIN facts f USING(organization) GROUP BY c.organization
+        )
+        INSERT INTO reports(id,report_type,period_start,period_end,json)
+        SELECT ?2,'day',?1,?1,CAST(json_object(
+            'id',?2,'type','day','start',?1,'end',?1,
+            'count',total(count),'amount',CASE WHEN count(*)=count(amount) THEN total(amount) END,
+            'organizations',json((SELECT json_group_array(organization ORDER BY organization) FROM coverage)),
+            'organizationTotals',json((SELECT json_group_array(json_object(
+                'organization',organization,'count',count,'amount',amount) ORDER BY organization) FROM org_totals)),
+            'rows',json_group_array(json_object('organization',organization,'work',work,
+                'count',count,'amount',amount) ORDER BY slot,row_no)
+        ) AS BLOB) FROM facts WHERE true
+        ON CONFLICT(id) DO UPDATE SET json=excluded.json",
+        params![day, report_id],
+    ).map_err(err)?;
+    if !analytics::index_analysis_report_in(tx, report_id, || Ok(()))? {
+        return Err("Не удалось построить индекс составного отчёта.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "report_parts_tests.rs"]
+mod tests;
