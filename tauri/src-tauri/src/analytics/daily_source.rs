@@ -122,7 +122,7 @@ pub(super) fn lease_object(name: &str) -> bool {
 }
 
 impl Storage {
-    fn with_daily_analysis_scope<T>(
+    pub(super) fn with_daily_analysis_scope<T>(
         &self,
         revision: i64,
         data: &DailyDataScope,

@@ -231,6 +231,8 @@
   }
   window.desktopAPI=Object.freeze({
     referenceChangesPrint,
+    /** @param {IpcCommands['native_daily_changes']['args']['request']} request @param {AbortSignal} [signal] */
+    nativeDailyChanges:(request,signal)=>checkedCancellableRead('native_daily_changes',{request},signal),
     referenceChanges:(request,signal)=>cancellableRead('reference_changes',{request},signal),
     /** @param {ReferenceChangesRequest} request @param {string} destination */
     referenceChangesCsv:(request,destination)=>checkedCall('reference_changes_csv',{request,destination},'saves'),

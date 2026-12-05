@@ -226,6 +226,12 @@ export interface NativeLegacyImportApplyArgs {
   progress?: TauriIpcChannel<ImportProgress> | null;
 }
 
+export interface NativeDailyChangesArgs {
+  request: DailyChangesRequest;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
 export interface ReferenceChangesCsvArgs {
   request: ReferenceChangesRequest;
   destination: string;
@@ -686,6 +692,45 @@ export interface ReferenceChangesRequest {
   page: number;
 }
 
+export interface DailyChangesRequest {
+  scope: DailySummaryRequest;
+  metric: string;
+  percent: number;
+  min_count: number;
+  min_amount: number;
+  kind: string;
+  search: string;
+  sort: string;
+  page: number;
+}
+
+export interface ReferenceChangesPage {
+  rows: Array<ReferenceChangeRow>;
+  total: number;
+  searched: number;
+  significant: number;
+  counts: ReferenceChangeCounts;
+  leader: ReferenceChangeRow | null;
+  comparable: Array<string>;
+  partial_fallback: boolean;
+}
+
+export interface ReferenceChangeRow {
+  name: string;
+  org: string;
+  before: number | null;
+  after: number | null;
+  delta: number | null;
+  percent: number | null;
+}
+
+export interface ReferenceChangeCounts {
+  up: number;
+  down: number;
+  new: number;
+  gone: number;
+}
+
 export type DailyTrendTarget =
   | { kind: 'total' }
   | { kind: 'organizations' }
@@ -743,6 +788,7 @@ export interface IpcCommands {
   native_wide_import_apply: { args: NativeWideImportApplyArgs; result: ImportReceipt };
   native_legacy_import_preview: { args: NativeLegacyImportPreviewArgs; result: NativeWideReview };
   native_legacy_import_apply: { args: NativeLegacyImportApplyArgs; result: ImportReceipt };
+  native_daily_changes: { args: NativeDailyChangesArgs; result: ReferenceChangesPage };
   reference_changes_csv: { args: ReferenceChangesCsvArgs; result: null };
   reference_summary_csv: { args: ReferenceSummaryCsvArgs; result: null };
 }

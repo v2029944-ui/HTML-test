@@ -23,6 +23,43 @@ pub struct ReferenceChangesRequest {
     pub sort: String,
     pub page: u32,
 }
+/// One captured day-only input for the reference changes table and CSV.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DailyChangesRequest {
+    pub scope: DailySummaryRequest,
+    pub metric: String,
+    pub percent: f64,
+    pub min_count: f64,
+    pub min_amount: f64,
+    pub kind: String,
+    pub search: String,
+    pub sort: String,
+    pub page: u32,
+}
+
+impl DailyChangesRequest {
+    fn reference_query(&self) -> ReferenceChangesRequest {
+        ReferenceChangesRequest {
+            revision: self.scope.revision,
+            report_type: "day".into(),
+            from: self.scope.current.from.clone(),
+            to: self.scope.current.to.clone(),
+            base_from: self.scope.base.from.clone(),
+            base_to: self.scope.base.to.clone(),
+            organizations: self.scope.organizations.clone(),
+            metric: self.metric.clone(),
+            percent: self.percent,
+            min_count: self.min_count,
+            min_amount: self.min_amount,
+            kind: self.kind.clone(),
+            search: self.search.clone(),
+            sort: self.sort.clone(),
+            page: self.page,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct ReferenceChangeRow {
     pub name: String,
@@ -434,6 +471,32 @@ impl Analytics<'_> {
 }
 
 impl Storage {
+    fn with_daily_reference_changes<T>(
+        &self,
+        request: &DailyChangesRequest,
+        control: Option<&AnalysisReadControl>,
+        read: impl FnOnce(&Analytics<'_>, &AnalysisScope, &ReferenceChangesRequest) -> Result<T, AnalysisReadError>,
+    ) -> Result<T, AnalysisReadError> {
+        let q = request.reference_query();
+        q.validate()?;
+        let scope = &request.scope;
+        self.with_daily_analysis_scope(
+            scope.revision, &scope.data, &scope.organizations,
+            &[&scope.base, &scope.current], (&[], &[]), control,
+            |analysis, scope| read(analysis, scope, &q),
+        )
+    }
+
+    pub fn analysis_daily_changes(
+        &self,
+        request: &DailyChangesRequest,
+        control: Option<&AnalysisReadControl>,
+    ) -> Result<ReferenceChangesPage, AnalysisReadError> {
+        self.with_daily_reference_changes(request, control, |analysis, scope, query| {
+            analysis.reference_changes(query, scope)
+        })
+    }
+
     pub(crate) fn with_reference_analysis<T, E: From<String>>(
         &self,
         q: &ReferenceChangesRequest,
