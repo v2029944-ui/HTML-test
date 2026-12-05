@@ -178,9 +178,33 @@ test('summary keeps quantities and reports unavailable amounts in complete perio
  await f.window.referenceResults.refresh({...f.scope,metric:'count'});
  assert.deepEqual(f.s1.querySelectorAll('.metric-value').map(n=>n.textContent),['—','17','Нет сопоставимых строк']);
  assert.match(f.s1.querySelector('.quality-counters').textContent,/Есть строки без суммы/);
- assert.match(f.s1.querySelector('.quality-details').textContent,/сумма не указана.*Количество учтено/);
+ const details=f.s1.querySelector('.quality-details');
+ assert.match(details.textContent,/За отчётный период количество учтено, а сумма недоступна/);
+ assert.doesNotMatch(details.textContent,/заполненным ячейкам|показана сумма/);
+ assert.match(f.s1.querySelector('.quality-counters').textContent,/Пропусков: 0/);
  await f.s1.querySelector('.metric-sample').click();
  assert.match(f.document.querySelector('#sheet').textContent,/A: полные отчёты за оба интервала/);
+});
+test('coverage explains a known zero and unknown amounts separately from an absent report',async()=>{
+ const f=fixture();
+ const unknown={...f.full,amount_missing_rows:true,total:{amount:null,count:5,average:null},available_total:{amount:null,count:5,average:null}};
+ const zero={...f.full,amount_missing_rows:true,total:{amount:null,count:9,average:null},available_total:{amount:0,count:9,average:0}};
+ const absent={...f.full,complete:false,missing:1,available_reports:0,total:{amount:null,count:null,average:null},available_total:null};
+ const summary={before:unknown,after:zero};
+ f.api.nativeAnalysisCompare=async()=>({summary,
+  divisions:[{organization:'A',before:summary.before.total,after:summary.after.total}]});
+ f.window.referenceResults.init();
+ await f.window.referenceResults.refresh(f.scope);
+ const details=()=>f.s1.querySelector('.quality-details').textContent;
+ assert.equal(f.s1.querySelector('.metric-value').textContent,'0,00');
+ assert.match(details(),/За отчётный период количество учтено, а сумма рассчитана по заполненным ячейкам/);
+ assert.match(details(),/За базовый период количество учтено, а сумма недоступна/);
+ summary.before=absent;
+ summary.after=f.full;
+ await f.window.referenceResults.refresh(f.scope);
+ assert.match(details(),/Пропуск — сочетание «подразделение × период»/);
+ assert.doesNotMatch(details(),/сумма недоступна|заполненным ячейкам/);
+ assert.match(f.s1.querySelector('.quality-counters').textContent,/Пропусков: 1/);
 });
 test('null refresh rejects stale summary and changes replies',async()=>{
  const delayed=deferred(),f=fixture({nativeAnalysisCompare:()=>delayed.promise});assert.ok(f.window.referenceResults);f.window.referenceResults.init();const pending=f.window.referenceResults.refresh(f.scope);await f.window.referenceResults.refresh(null);delayed.resolve({summary:{before:f.full,after:f.full},divisions:[],top_amount:[],top_count:[]});await pending;assert.doesNotMatch(f.s1.querySelector('.metric-value').textContent,/100/);
