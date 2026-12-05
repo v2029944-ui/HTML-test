@@ -243,6 +243,32 @@ export interface NativeLegacyImportApplyArgs {
   progress?: TauriIpcChannel<ImportProgress> | null;
 }
 
+export interface UnifiedChangesPageArgs {
+  request: AdvancedRequest;
+  dailyData?: DailyDataScope | null;
+  options: UnifiedChangeOptions;
+  after?: string | null;
+  pageIndex?: number | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface UnifiedChangesCsvArgs {
+  request: AdvancedRequest;
+  dailyData?: DailyDataScope | null;
+  options: UnifiedChangeOptions;
+  destination: string;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface ReferenceChangesPrintArgs {
+  request?: ReferenceChangesRequest | null;
+  dailyRequest?: DailyChangesRequest | null;
+  batches: TauriIpcChannel<PrintEvent>;
+  workspaceToken?: string | null;
+}
+
 export interface NativeDailyChangesArgs {
   request: DailyChangesRequest;
   workspaceToken?: string | null;
@@ -439,11 +465,116 @@ export interface WorkTrendSummary {
 export interface ComparisonDashboard {
   summary: ComparisonSummary;
   divisions: Array<DivisionPeriodChange>;
+  organization_ranges?: OrganizationComparisonRanges;
   top_amount: Array<ComparisonValue>;
   top_count: Array<ComparisonValue>;
   amount_leaders: WorkLeaders;
   count_leaders: WorkLeaders;
   top_average: Array<ComparisonValue>;
+}
+
+export interface OrganizationComparisonRanges {
+  before: Array<OrganizationSummary>;
+  after: Array<OrganizationSummary>;
+}
+
+export interface OrganizationSummary {
+  org: string;
+  average_source_work?: string;
+  complete: boolean;
+  missing: number;
+  amount_missing_rows: boolean;
+  total: AnalysisTotals;
+  available_total: AnalysisTotals;
+}
+
+export interface AdvancedRequest {
+  revision: number;
+  source: string;
+  displayType: string;
+  organizations: Array<string>;
+  selectedNames: string[] | { excludeGroups: string[] };
+  query: ChangeQuery;
+}
+
+export interface UnifiedChangeOptions {
+  metrics: Array<string>;
+  mode: string;
+  search: string;
+  direction: string;
+  sort: string;
+}
+
+export interface UnifiedChangeSummary {
+  rows: number;
+  grown: number;
+  fallen: number;
+  new: number;
+  gone: number;
+  top_count: ChangeValue | null;
+  top_amount: ChangeValue | null;
+  top_average: ChangeValue | null;
+  rows_with_missing_amount: number;
+  totals: ChangesSummary;
+}
+
+export interface UnifiedChangesPage {
+  rows: Array<ChangeValue>;
+  next: string | null;
+  total_rows: number;
+  summary: UnifiedChangeSummary;
+  missing_examples: Array<ChangePair>;
+  first_base: string | null;
+  last_current: string | null;
+}
+
+export interface ChangeQuery {
+  method: string;
+  from: string;
+  to: string;
+  percent: number;
+  min_count: number;
+  min_amount: number;
+}
+
+export interface ChangeValue {
+  key: string;
+  name: string;
+  kind: string;
+  org: string;
+  baseStart: string;
+  currentStart: string;
+  status: string;
+  count: ChangeMeasure;
+  amount: ChangeMeasure | null;
+  average: AverageChange;
+  observedAmountBefore?: number;
+  observedAmountAfter?: number;
+}
+
+export interface ChangesSummary {
+  count: ChangeMeasure | null;
+  amount: ChangeMeasure | null;
+  average: AverageChange;
+  rows: number;
+  new: number;
+  gone: number;
+  existing: number;
+  missing_pairs: number;
+  partial_pairs: number;
+  import_warning_pairs: number;
+  invalid_reports: number;
+  duplicate_issues: number;
+  overlap_issues: number;
+}
+
+export interface ChangePair {
+  current_start: string;
+  base_start: string;
+  org: string;
+  missing_base: boolean;
+  missing_current: boolean;
+  import_warning: boolean;
 }
 
 export interface ComparisonSummary {
@@ -846,6 +977,11 @@ export interface ReferenceChangeCounts {
   gone: number;
 }
 
+export type PrintEvent =
+  | { kind: 'ready'; control: string }
+  | { kind: 'rows'; offset: number; rows: Array<ReferenceChangeRow> }
+  | { kind: 'done' };
+
 export type DailyTrendTarget =
   | { kind: 'total' }
   | { kind: 'organizations' }
@@ -906,6 +1042,9 @@ export interface IpcCommands {
   native_wide_import_apply: { args: NativeWideImportApplyArgs; result: ImportReceipt };
   native_legacy_import_preview: { args: NativeLegacyImportPreviewArgs; result: NativeWideReview };
   native_legacy_import_apply: { args: NativeLegacyImportApplyArgs; result: ImportReceipt };
+  unified_changes_page: { args: UnifiedChangesPageArgs; result: UnifiedChangesPage };
+  unified_changes_csv: { args: UnifiedChangesCsvArgs; result: null };
+  reference_changes_print: { args: ReferenceChangesPrintArgs; result: Array<string> };
   native_daily_changes: { args: NativeDailyChangesArgs; result: ReferenceChangesPage };
   native_daily_changes_csv: { args: NativeDailyChangesCsvArgs; result: null };
   reference_changes_csv: { args: ReferenceChangesCsvArgs; result: null };
