@@ -208,6 +208,11 @@ struct FolderImportSession {
 pub(super) struct FolderImportCancellation(Arc<Mutex<Option<FolderImportSession>>>);
 
 impl FolderImportCancellation {
+    pub(super) fn stop(&self) -> Result<(), String> {
+        cancel_folder_import(&mut *self.0.lock().map_err(err)?);
+        Ok(())
+    }
+
     pub(super) fn close_window(&self, owner: &str) {
         if let Ok(mut session) = self.0.lock() {
             if session.as_ref().is_some_and(|current| current.owner == owner) {
@@ -827,6 +832,9 @@ impl Storage {
     }
 
     pub fn set_folder_import_session(&self, owner: &str, enabled: bool) -> Result<Option<String>, String> {
+        if enabled && self.parts_checkout {
+            return Err("Автоимпорт недоступен для общей базы с источниками. Загрузите Excel вручную.".into());
+        }
         let mut session = self.folder_import.lock().map_err(err)?;
         if session.as_ref().is_some_and(|current| current.owner != owner) {
             return Err("Auto import is controlled by another window.".into());

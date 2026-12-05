@@ -4,6 +4,16 @@ export interface SharedWorkspaceStatusArgs {
 
 }
 
+export interface PartsActivationPreviewArgs {
+  workspaceToken: string;
+}
+
+export interface PartsActivationApplyArgs {
+  workspaceToken: string;
+  preview: PartsActivationPreview;
+  clientsConfirmed: boolean;
+}
+
 export interface NativeDailyFilterContextArgs {
   request: DailyFilterContextRequest;
   workspaceToken?: string | null;
@@ -411,6 +421,18 @@ export interface WorkspaceStatus {
 export interface SharedStartupTimings {
   verification_ms: number;
   checkout_ms: number;
+}
+
+export interface PartsActivationPreview {
+  folder: string;
+  generation: number;
+  revision: number;
+  digest: string;
+}
+
+export interface PartsActivationReceipt {
+  status: WorkspaceStatus;
+  backupPath: string;
 }
 
 export interface TimelinePoint {
@@ -1007,6 +1029,8 @@ export type GroupTreeAction =
 
 export interface IpcCommands {
   shared_workspace_status: { args: SharedWorkspaceStatusArgs; result: WorkspaceStatus };
+  shared_workspace_parts_activation_preview: { args: PartsActivationPreviewArgs; result: PartsActivationPreview };
+  shared_workspace_parts_activation_apply: { args: PartsActivationApplyArgs; result: PartsActivationReceipt };
   native_daily_filter_context: { args: NativeDailyFilterContextArgs; result: DailyFilterContext };
   native_daily_source_rollup: { args: NativeDailySourceRollupArgs; result: DailyRollupPage };
   native_daily_analysis_compare: { args: NativeDailyAnalysisCompareArgs; result: ComparisonDashboard };

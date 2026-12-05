@@ -45,6 +45,8 @@ const structures = [
   ['DailyRollupPoint', trends],
   ['WorkspaceStatus', sharedRuntime],
   ['SharedStartupTimings', sharedRuntime],
+  ['PartsActivationPreview', sharedRuntime, 'Serialize, Deserialize'],
+  ['PartsActivationReceipt', sharedRuntime],
   ['TimelinePoint', trends],
   ['TimelineSummary', trends],
   ['OrganizationTrendPoint', trends],
@@ -120,6 +122,8 @@ const taggedUnions = [
 ];
 const commands = [
   ['shared_workspace_status', sharedCommands, 'SharedWorkspaceStatusArgs', 'WorkspaceStatus'],
+  ['shared_workspace_parts_activation_preview', sharedCommands, 'PartsActivationPreviewArgs', 'PartsActivationPreview'],
+  ['shared_workspace_parts_activation_apply', sharedCommands, 'PartsActivationApplyArgs', 'PartsActivationReceipt'],
   ['native_daily_filter_context', analysisCommands, 'NativeDailyFilterContextArgs', 'storage::DailyFilterContext', 'AnalysisReadError'],
   ['native_daily_source_rollup', analysisCommands, 'NativeDailySourceRollupArgs', 'storage::DailyRollupPage', 'AnalysisReadError'],
   ['native_daily_analysis_compare', analysisCommands, 'NativeDailyAnalysisCompareArgs', 'storage::ComparisonDashboard', 'AnalysisReadError'],

@@ -1,5 +1,5 @@
 use crate::storage::{
-    shared_runtime::{Access, Runtime, WorkspaceResetPreview, WorkspaceStatus},
+    shared_runtime::{Access, PartsActivationPreview, PartsActivationReceipt, Runtime, WorkspaceResetPreview, WorkspaceStatus},
     AnalysisReadError, Storage, TransferDirection, TransferPeriod,
 };
 use tauri::{Manager, Runtime as TauriRuntime};
@@ -121,6 +121,28 @@ pub async fn shared_workspace_reset_apply(
     preview: WorkspaceResetPreview,
 ) -> Result<WorkspaceStatus, String> {
     tauri::async_runtime::spawn_blocking(move || app.state::<Runtime>().reset_shared(&workspace_token, &preview))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn shared_workspace_parts_activation_preview(
+    app: tauri::AppHandle,
+    workspace_token: String,
+) -> Result<PartsActivationPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Runtime>().preview_parts_activation(&workspace_token))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn shared_workspace_parts_activation_apply(
+    app: tauri::AppHandle,
+    workspace_token: String,
+    preview: PartsActivationPreview,
+    clients_confirmed: bool,
+) -> Result<PartsActivationReceipt, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Runtime>().activate_parts(&workspace_token, &preview, clients_confirmed))
         .await
         .map_err(|e| e.to_string())?
 }

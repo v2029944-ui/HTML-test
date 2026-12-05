@@ -614,7 +614,7 @@ fn runtime_activation_resumes_on_both_sides_of_the_first_snapshot_publication() 
     assert_eq!(old.generation, Some(1));
     assert!(peer.set_snapshot_retention(&old.workspace_token, true).unwrap().retention_enabled);
     let lock = lock_publication(&folder).unwrap();
-    assert!(activator.activate_parts(&before.workspace_token, &preview).unwrap_err().contains("не подтверждена"));
+    assert!(activator.activate_parts(&before.workspace_token, &preview, true).unwrap_err().contains("не подтверждена"));
     let journal = runtime_pending(&profile);
     let v4_copy = Connection::open(journal.join("legacy.sqlite3")).unwrap();
     assert_eq!(legacy_amount(&v4_copy), 50);
@@ -694,12 +694,14 @@ fn runtime_activation_requires_review_and_a_v4_reserve_before_changing_the_share
     let runtime = Runtime::new(profile.clone()).unwrap();
     let status = connect_runtime(&runtime, &folder);
     let preview = runtime.preview_parts_activation(&status.workspace_token).unwrap();
+    assert!(runtime.activate_parts(&status.workspace_token, &preview, false).is_err());
+    assert!(!profile.join("private-workspace/f32-activation-backups").exists());
     let mut stale_preview = preview.clone();
-    stale_preview.generation += 1;
-    assert!(runtime.activate_parts(&status.workspace_token, &stale_preview).is_err());
+    stale_preview.revision += 1;
+    assert!(runtime.activate_parts(&status.workspace_token, &stale_preview, true).is_err());
     let reserve = profile.join("private-workspace/f32-activation-backups");
     fs::write(&reserve, b"reserved location unavailable").unwrap();
-    assert!(runtime.activate_parts(&status.workspace_token, &preview).is_err());
+    assert!(runtime.activate_parts(&status.workspace_token, &preview, true).is_err());
     assert!(!runtime.status().unwrap().pending);
     assert_eq!(fs::read(&reserve).unwrap(), b"reserved location unavailable");
     assert!(!folder.join(super::super::FORMAT_FLOOR).exists());
@@ -717,7 +719,7 @@ fn runtime_legacy_publication_can_win_before_the_marker_and_requires_reconfirmat
     let peer = Runtime::new(root.path().join("activation-legacy-writer")).unwrap();
     let legacy = connect_runtime(&peer, &folder);
     let lock = lock_publication(&folder).unwrap();
-    assert!(activator.activate_parts(&before.workspace_token, &preview).is_err());
+    assert!(activator.activate_parts(&before.workspace_token, &preview, true).is_err());
     let pend = runtime_pending(&profile);
     assert!(pend.join("pending.snapshot").exists());
     drop(lock);
@@ -732,10 +734,10 @@ fn runtime_legacy_publication_can_win_before_the_marker_and_requires_reconfirmat
     assert!(!folder.join(super::super::FORMAT_FLOOR).exists());
     assert_eq!(read_head(&folder).unwrap().unwrap().format, Format::Legacy);
     let available = activator.discard_pending(Some(&conflict.workspace_token)).unwrap();
-    assert!(activator.activate_parts(&available.workspace_token, &preview).is_err());
+    assert!(activator.activate_parts(&available.workspace_token, &preview, true).is_err());
     let reviewed = activator.preview_parts_activation(&available.workspace_token).unwrap();
     assert_eq!(reviewed.generation, 2);
-    let active = activator.activate_parts(&available.workspace_token, &reviewed).unwrap();
+    let active = activator.activate_parts(&available.workspace_token, &reviewed, true).unwrap().status;
     assert_eq!(active.generation, Some(3));
     let data = activator.execute(Some(&active.workspace_token), Access::Read, |store| store.load()).unwrap();
     assert_eq!(data["reports"][0]["id"], "legacy-won");
@@ -754,7 +756,7 @@ pub(in crate::storage::shared_folder) fn check_parts_reset_on_share(root: &Path,
     let legacy = connect_runtime(&runtime, folder);
     assert!(runtime.set_snapshot_retention(&legacy.workspace_token, true).unwrap().retention_enabled);
     let review = runtime.preview_parts_activation(&legacy.workspace_token).unwrap();
-    let active = runtime.activate_parts(&legacy.workspace_token, &review).unwrap();
+    let active = runtime.activate_parts(&legacy.workspace_token, &review, true).unwrap().status;
     assert_eq!(active.generation, Some(2));
     assert!(!active.retention_enabled);
     assert_eq!(active.retention_limit, None);
@@ -896,7 +898,14 @@ fn manual_workbook(path: &Path, organization: &str, days: &[(&str, Option<i32>)]
     use zip::{write::SimpleFileOptions, ZipWriter};
     let mut zip = ZipWriter::new(File::create(path).unwrap());
     zip.start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default()).unwrap();
-    write!(zip, "<worksheet><sheetData><row r=\"2\">").unwrap();
+    write!(zip, "<worksheet><sheetData><row r=\"1\">").unwrap();
+    for index in 0..days.len() {
+        for (offset, heading) in ["Работа", "Количество", "Сумма"].into_iter().enumerate() {
+            let column = (b'A' + (index * 3 + offset) as u8) as char;
+            write!(zip, "<c r=\"{column}1\" t=\"inlineStr\"><is><t>{heading}</t></is></c>").unwrap();
+        }
+    }
+    write!(zip, "</row><row r=\"2\">").unwrap();
     for (index, (_, amount)) in days.iter().enumerate() {
         let [work_col, count_col, amount_col] = [0, 1, 2].map(|offset| (b'A' + (index * 3 + offset) as u8) as char);
         write!(zip, "<c r=\"{work_col}2\" t=\"inlineStr\"><is><t>{organization}</t></is></c><c r=\"{count_col}2\"><v>1</v></c>").unwrap();
@@ -909,6 +918,13 @@ fn manual_workbook(path: &Path, organization: &str, days: &[(&str, Option<i32>)]
         if let Some(amount) = amount { write!(zip, "<c r=\"{amount_col}3\"><v>{amount}</v></c>").unwrap(); }
     }
     write!(zip, "</row></sheetData></worksheet>").unwrap();
+    for (name, xml) in [
+        ("xl/workbook.xml", r#"<workbook xmlns:r="r"><sheets><sheet name="Отчёт" r:id="r1"/></sheets></workbook>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>"#),
+    ] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(xml.as_bytes()).unwrap();
+    }
     zip.finish().unwrap();
 }
 
@@ -922,6 +938,93 @@ fn manual_options(dates: &[&str]) -> crate::storage::shared_runtime::PartsWorkbo
             header_row: 1, work_col: index * 3 + 1, count_col: index * 3 + 2, amount_col: index * 3 + 3,
         }).collect()),
     }}
+}
+
+#[test]
+fn active_parts_disallow_auto_import_even_for_a_clean_new_workbook() {
+    use crate::storage::{FolderImportRequest, Rule};
+    use analiz_import_core::{ImportMode, LegacyOptions, Limits, StageArea};
+
+    let (root, folder, _) = fixture();
+    let profile = root.path().join("auto-client");
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let personal = runtime.status().unwrap();
+    assert!(runtime.execute(Some(&personal.workspace_token), Access::Local, |store|
+        store.set_folder_import_session("main", true)).unwrap().is_some());
+    let legacy = connect_runtime(&runtime, &folder);
+    let token = legacy.workspace_token.as_str();
+    let excel = directory_at(root.path(), "excel");
+    let book = excel.join("new.xlsx");
+    manual_workbook(&book, "Север", &[("Новая работа", Some(17))]);
+    let listing = runtime.execute(Some(token), Access::Local, |store| {
+        store.set_folder(excel.to_string_lossy().into_owned())?;
+        store.set_rule("new.xlsx".into(), Rule {
+            kind: "day".into(), start: DAY.into(), format: Some("legacy".into()), ..Rule::default()
+        })?;
+        store.list_excel()
+    }).unwrap();
+    let request = FolderImportRequest {
+        session: runtime.execute(Some(token), Access::Local, |store|
+            store.set_folder_import_session("main", true)).unwrap().unwrap(),
+        folder: listing["folder"].as_str().unwrap().into(),
+        revision: listing["revision"].as_i64().unwrap(),
+        name: "new.xlsx".into(),
+        signature: listing["files"][0]["nativeSignature"].as_str().unwrap().into(),
+    };
+    let lease = runtime.execute(Some(token), Access::Read, |store| Ok(store.folder_import_cancellation())).unwrap();
+    runtime.execute(Some(token), Access::Read, |store| {
+        store.with_folder_import("main", &request, |job| {
+            let (rule, source, file) = store.checked_folder_import(&request)?;
+            let organizations = store.folder_import_organizations(request.revision)?;
+            let area = StageArea::open(root.path().join("auto-review-stage")).unwrap();
+            let mut stage = area.ingest_opened(source, file, Limits::default(), job.cancellation(), |_| {}).unwrap();
+            let sheet = rule.native_legacy_sheet(&stage.sheet_names().unwrap())?;
+            stage.convert_legacy(&LegacyOptions {
+                sheet, kind: rule.kind, start: rule.start, organizations, period_dates: None, mappings: None,
+            }, job.cancellation(), |_| {}).unwrap();
+            let prepared = stage.prepare_with_mode(ImportMode::Folder, job.cancellation(), |_| {}).unwrap();
+            let preview = store.preview_import_with_cancel(&prepared, job.cancellation())?;
+            let (counts, q) = (preview.counts(), preview.quality());
+            assert_eq!((counts.new_reports, counts.replacements, counts.cross_type_overlaps), (1, 0, 0));
+            assert!([q.issues, q.invalid, q.skipped, q.mismatches, q.other_notices, q.mismatch_reports,
+                q.source_issues, q.relevant_source_issues, q.deferred_source_issues].into_iter().all(|count| count == 0),
+                "workbook did not pass unattended import checks: {q:?}");
+            Ok(())
+        })
+    }).unwrap();
+    let peer = Runtime::new(root.path().join("auto-peer")).unwrap();
+    let peer_legacy = connect_runtime(&peer, &folder);
+    let peer_lease = peer.execute(Some(&peer_legacy.workspace_token), Access::Local, |store| {
+        assert!(store.set_folder_import_session("main", true)?.is_some());
+        Ok(store.folder_import_cancellation())
+    }).unwrap();
+    let preview = runtime.preview_parts_activation(token).unwrap();
+    let receipt = runtime.activate_parts(token, &preview, true).unwrap();
+    assert_eq!(legacy_amount(&Connection::open(&receipt.backup_path).unwrap()), 50);
+    let active = receipt.status;
+    let token = active.workspace_token.as_str();
+    assert!(lease.0.lock().unwrap().is_none());
+    assert_eq!(peer.sync().unwrap().generation, active.generation);
+    assert!(peer_lease.0.lock().unwrap().is_none());
+    assert!(runtime.execute::<()>(Some(token), Access::Write, |_| {
+        panic!("auto-import reached the write callback")
+    }).is_err());
+    assert!(runtime.execute(Some(token), Access::Local, |store|
+        store.set_folder_import_session("main", true)).is_err(),
+        "the client receives a lease and displays auto-import as enabled despite a blocked write");
+    drop(runtime);
+    let runtime = Runtime::new(profile).unwrap();
+    let restored = runtime.status().unwrap();
+    assert!(!restored.pending && restored.available && restored.report_parts);
+    assert_eq!(restored.generation, Some(preview.generation + 1));
+    runtime.execute(Some(&restored.workspace_token), Access::Read, |store| {
+        let preserved = store.list_excel()?;
+        assert_eq!(preserved["folder"], listing["folder"]);
+        assert_eq!(preserved["rules"], listing["rules"]);
+        assert_eq!(legacy_amount(&store.connect()?), 50);
+        assert!(store.set_folder_import_session("main", true).is_err());
+        Ok(())
+    }).unwrap();
 }
 
 #[test]
