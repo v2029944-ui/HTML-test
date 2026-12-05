@@ -147,9 +147,14 @@ function notice(root,s,comparable,summary){
  const current=summary?.after,baseline=summary?.before;
  const n=$(root+' .quality-notice');if(!n)return;const span=n.querySelector('span');const excluded=s.organizations.filter(org=>!comparable.includes(org));
  const warnings=historicalQuality(current);
- const missingAmount=[current,baseline].some(period=>period?.available_reports>0&&(period.amount_missing_rows===true || (period.amount_missing_rows==null&&period?.available_total?.amount==null)));
+ const missingAmounts=[[current,'отчётный'],[baseline,'базовый']].filter(([period])=>
+  period?.available_reports>0&&(period.amount_missing_rows===true||(period.amount_missing_rows==null&&period.available_total?.amount==null)));
+ const missingAmount=missingAmounts.length>0;
  const averageNotice=window.analysisSummary.averageNote(current);
- const amountNotice=missingAmount?' В некоторых строках сумма не указана. Количество учтено, показана сумма заполненных ячеек.'+(averageNotice?' '+averageNotice:''):'';
+ const amountNotice=missingAmounts.map(([period,label])=>
+  ' За '+label+' период количество учтено, а сумма '+(Number.isFinite(observed(period)?.amount)?
+   'рассчитана по заполненным ячейкам.':'недоступна, поскольку не указана ни в одной строке.')).join('')+
+  (missingAmount&&averageNotice?' '+averageNotice:'');
  const shareNotice=root==='#s1'&&current?.amount_missing_rows&&observed(current)?.amount>0?' Доли рассчитаны по заполненным суммам.':'';
  const gap=current?.missing===1&&baseline?.missing===0?current.single_missing:baseline?.missing===1&&current?.missing===0?baseline.single_missing:null;
  const detail=excluded.length===1&&gap?.org===excluded[0]&&date(gap.start)!=='—'?' · '+date(gap.start)+': нет пригодного отчёта':'';
