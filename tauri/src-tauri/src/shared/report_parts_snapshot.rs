@@ -1,0 +1,325 @@
+//! Test-only F-32 transport. The application still routes through shared_folder.
+use super::{directory, err, head, lock_publication, open_regular, path, remaining, separate};
+use super::{snapshot_header, wire, Checkout, Storage};
+use crate::storage::{analytics, management_tree, report_parts, valid_date};
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
+
+const MAGIC: &[u8; 8] = b"ANALIZ03";
+const RETRY: &str = "Поколение общей базы изменилось. Перечитайте его и повторите подтверждение.";
+const PART_TABLES: &[(&str, &str)] = &[
+    ("report_data_sources", "id,slot,name,name_key"),
+    ("composed_report_days", "day,report_id"),
+    ("daily_report_parts", "day,source_id,file_sha256,content_sha256"),
+    ("daily_report_part_organizations", "day,source_id,organization"),
+    ("daily_report_part_rows", "day,source_id,row_no,organization,work,count,amount"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Format {
+    Legacy,
+    Parts,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Generation {
+    number: u64,
+    digest: [u8; 32],
+    format: Format,
+}
+
+#[derive(Clone, Copy)]
+struct PartsHeader {
+    digest: [u8; 32],
+    base: u64,
+    base_digest: [u8; 32],
+}
+
+impl PartsHeader {
+    fn number(self) -> Result<u64, String> {
+        self.base.checked_add(1).filter(|_| self.base != 0)
+            .ok_or_else(|| "Некорректное базовое поколение снимка F-32.".into())
+    }
+
+    fn generation(self) -> Result<Generation, String> {
+        Ok(Generation { number: self.number()?, digest: self.digest, format: Format::Parts })
+    }
+
+    fn read(input: &mut File) -> Result<Self, String> {
+        let mut magic = [0; 8];
+        input.read_exact(&mut magic).map_err(err)?;
+        if &magic != MAGIC {
+            return Err("Ожидался снимок F-32.".into());
+        }
+        let (mut digest, mut base, mut base_digest) = ([0; 32], [0; 8], [0; 32]);
+        input.read_exact(&mut digest).map_err(err)?;
+        input.read_exact(&mut base).map_err(err)?;
+        input.read_exact(&mut base_digest).map_err(err)?;
+        let header = Self { digest, base: u64::from_le_bytes(base), base_digest };
+        header.number()?;
+        Ok(header)
+    }
+
+    fn write(self, output: &mut File) -> Result<(), String> {
+        output.write_all(MAGIC).map_err(err)?;
+        output.write_all(&self.digest).map_err(err)?;
+        output.write_all(&self.base.to_le_bytes()).map_err(err)?;
+        output.write_all(&self.base_digest).map_err(err)
+    }
+
+    fn copy_payload(self, input: &mut File, output: &mut impl Write) -> Result<[u8; 32], String> {
+        let mut hash = Sha256::new();
+        hash.update(MAGIC);
+        hash.update(self.base.to_le_bytes());
+        hash.update(self.base_digest);
+        let length = remaining(input)?;
+        let mut reader = input.take(length);
+        let mut buffer = [0; 64 * 1024];
+        while reader.limit() != 0 {
+            let count = reader.read(&mut buffer).map_err(err)?;
+            if count == 0 {
+                return Err("Неполный снимок F-32.".into());
+            }
+            hash.update(&buffer[..count]);
+            output.write_all(&buffer[..count]).map_err(err)?;
+        }
+        if remaining(reader.into_inner())? != 0 {
+            return Err("Размер снимка F-32 изменился.".into());
+        }
+        Ok(hash.finalize().into())
+    }
+
+    fn verify_payload(self, input: &mut File, output: &mut impl Write) -> Result<(), String> {
+        if self.copy_payload(input, output)? != self.digest {
+            return Err("Контрольная сумма снимка F-32 не совпала.".into());
+        }
+        Ok(())
+    }
+}
+
+fn read_head(folder: &Path) -> Result<Option<Generation>, String> {
+    let number = head(folder)?;
+    if number == 0 { return Ok(None); }
+    let mut input = open_regular(&path(folder, number))?;
+    let mut magic = [0; 8];
+    input.read_exact(&mut magic).map_err(err)?;
+    input.rewind().map_err(err)?;
+    if &magic == MAGIC {
+        let generation = PartsHeader::read(&mut input)?.generation()?;
+        if generation.number != number { return Err(RETRY.into()); }
+        Ok(Some(generation))
+    } else {
+        let (digest, _) = snapshot_header(&mut input, number)?;
+        Ok(Some(Generation { number, digest, format: Format::Legacy }))
+    }
+}
+
+fn check_reviewed(folder: &Path, reviewed: Generation) -> Result<(), String> {
+    if read_head(folder)? != Some(reviewed) {
+        return Err(RETRY.into());
+    }
+    Ok(())
+}
+
+fn validate_parts(conn: &Connection) -> Result<(), String> {
+    let broken: bool = conn.query_row(
+        "SELECT (SELECT count(*) FROM report_data_sources)<>2
+         OR EXISTS(SELECT 1 FROM pragma_foreign_key_check)
+         OR EXISTS(SELECT 1 FROM composed_report_days c JOIN reports r ON r.id=c.report_id
+             WHERE r.report_type<>'day' OR r.period_start<>c.day OR r.period_end<>c.day
+                OR EXISTS(SELECT 1 FROM reports other
+                    WHERE other.report_type='day' AND other.period_start=c.day AND other.id<>c.report_id)
+                OR NOT EXISTS(SELECT 1 FROM daily_report_parts p WHERE p.day=c.day))
+         OR EXISTS(SELECT 1 FROM daily_report_parts p
+             WHERE typeof(p.file_sha256)<>'blob' OR typeof(p.content_sha256)<>'blob'
+                 OR NOT EXISTS(SELECT 1 FROM daily_report_part_organizations o
+                     WHERE o.day=p.day AND o.source_id=p.source_id))
+         OR EXISTS(SELECT 1 FROM daily_report_part_rows
+             WHERE typeof(count)<>'real' OR abs(count)>?1
+                OR (amount IS NOT NULL AND (typeof(amount)<>'real' OR abs(amount)>?1)))",
+        [f64::MAX], |row| row.get(0),
+    ).map_err(err)?;
+    if broken {
+        return Err("Не сходятся источники, части и дневные отчёты в снимке F-32.".into());
+    }
+    let mut sources = conn.prepare("SELECT id,name,name_key FROM report_data_sources").map_err(err)?;
+    let mut sources = sources.query([]).map_err(err)?;
+    while let Some(row) = sources.next().map_err(err)? {
+        let id: String = row.get(0).map_err(err)?;
+        let name: String = row.get(1).map_err(err)?;
+        let key: String = row.get(2).map_err(err)?;
+        if id.len() != 32 || !id.bytes().all(|ch| ch.is_ascii_hexdigit()) || key.is_empty()
+            || name.chars().any(char::is_control) || management_tree::unified_normalized(&name) != key
+        {
+            return Err("Некорректный источник в снимке F-32.".into());
+        }
+        management_tree::label(&name)?;
+    }
+    let mut documents = conn.prepare(
+        "SELECT c.day,c.report_id,CAST(r.json AS TEXT)
+         FROM composed_report_days c JOIN reports r ON r.id=c.report_id ORDER BY c.day",
+    ).map_err(err)?;
+    let mut documents = documents.query([]).map_err(err)?;
+    while let Some(row) = documents.next().map_err(err)? {
+        let day: String = row.get(0).map_err(err)?;
+        let id: String = row.get(1).map_err(err)?;
+        let json: String = row.get(2).map_err(err)?;
+        if !valid_date(&day) || day.starts_with("0000-") || report_parts::daily_report_json(conn, &day, &id)? != json {
+            return Err("Итоговый отчёт не соответствует частям снимка F-32.".into());
+        }
+    }
+    Ok(())
+}
+
+// Restores into a fresh private directory. Only the composed indexes are built
+// here. Ordinary reports follow the existing startup indexing path.
+fn restore_parts(input: &Path, expected: Generation, scratch: &Path) -> Result<Connection, String> {
+    let mut input = open_regular(input)?;
+    let header = PartsHeader::read(&mut input)?;
+    if header.generation()? != expected { return Err(RETRY.into()); }
+    let mut wire_copy = NamedTempFile::new_in(scratch).map_err(err)?;
+    header.verify_payload(&mut input, wire_copy.as_file_mut())?;
+    wire_copy.as_file().sync_all().map_err(err)?;
+    let wire_copy = wire_copy.into_temp_path();
+    let target = scratch.join("data");
+    fs::create_dir(&target).map_err(err)?;
+    let storage = Storage::new(target)?;
+    let mut conn = storage.connect()?;
+    report_parts::migrate_v4(&mut conn)?;
+    // The target is newly initialized. Preserve the sender's IDs and labels.
+    conn.execute("DELETE FROM report_data_sources", []).map_err(err)?;
+    wire::import_tables(conn, &wire_copy, PART_TABLES, |tx| {
+        validate_parts(tx)?;
+        let mut reports = tx.prepare("SELECT report_id FROM composed_report_days").map_err(err)?;
+        let mut reports = reports.query([]).map_err(err)?;
+        while let Some(row) = reports.next().map_err(err)? {
+            let id: String = row.get(0).map_err(err)?;
+            if !analytics::index_analysis_report_in(tx, &id, || Ok(()))? {
+                return Err("Не удалось восстановить индекс отчёта F-32.".into());
+            }
+        }
+        Ok(())
+    })?;
+    Connection::open(storage.db_path()).map_err(err)
+}
+
+fn pending_path(folder: &Path, journal: &Path) -> PathBuf {
+    let hash = Sha256::digest(folder.to_string_lossy().as_bytes());
+    journal.join(format!("f32-{hash:x}.pending"))
+}
+
+struct PendingParts {
+    folder: PathBuf,
+    file: PathBuf,
+}
+
+impl PendingParts {
+    fn prepare_activation(
+        folder: &Path, journal: &Path, reviewed: Generation, backup: &Path,
+    ) -> Result<Self, String> {
+        let (folder, journal) = (directory(folder)?, directory(journal)?);
+        separate(&folder, &journal)?;
+        check_reviewed(&folder, reviewed)?;
+        if reviewed.format != Format::Legacy {
+            return Err("F-32 уже активирован.".into());
+        }
+        let scratch = tempfile::tempdir_in(&journal).map_err(err)?;
+        let checkout = Checkout::open(&folder, scratch.path())?;
+        if checkout.snapshot.generation() != reviewed.number
+            || checkout.snapshot.verified_digest() != Some(super::hex_digest(reviewed.digest))
+        {
+            return Err(RETRY.into());
+        }
+        checkout.storage.backup_sqlite_verified(backup)?;
+        let mut conn = checkout.storage.connect()?;
+        report_parts::migrate_v4(&mut conn)?;
+        Self::prepare(folder, &journal, reviewed, conn)
+    }
+
+    fn prepare_update(
+        folder: &Path, journal: &Path, reviewed: Generation,
+        mutate: impl FnOnce(&mut Connection) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let (folder, journal) = (directory(folder)?, directory(journal)?);
+        separate(&folder, &journal)?;
+        check_reviewed(&folder, reviewed)?;
+        if reviewed.format != Format::Parts {
+            return Err("Для записи частей активируйте формат F-32.".into());
+        }
+        let scratch = tempfile::tempdir_in(&journal).map_err(err)?;
+        let mut conn = restore_parts(&path(&folder, reviewed.number), reviewed, scratch.path())?;
+        mutate(&mut conn)?;
+        Self::prepare(folder, &journal, reviewed, conn)
+    }
+
+    fn prepare(folder: PathBuf, journal: &Path, reviewed: Generation, conn: Connection) -> Result<Self, String> {
+        let scratch = tempfile::tempdir_in(journal).map_err(err)?;
+        let wire_file = scratch.path().join("wire.sqlite3");
+        wire::export_tables(conn, &wire_file, PART_TABLES, validate_parts)?;
+        let mut payload = open_regular(&wire_file)?;
+        let mut header = PartsHeader { digest: [0; 32], base: reviewed.number, base_digest: reviewed.digest };
+        header.number()?;
+        let mut staging = NamedTempFile::new_in(journal).map_err(err)?;
+        header.write(staging.as_file_mut())?;
+        header.digest = header.copy_payload(&mut payload, staging.as_file_mut())?;
+        staging.as_file_mut().rewind().map_err(err)?;
+        header.write(staging.as_file_mut())?;
+        staging.as_file().sync_all().map_err(err)?;
+        let file = pending_path(&folder, journal);
+        staging.into_temp_path().persist_noclobber(&file).map_err(err)?;
+        #[cfg(unix)]
+        File::open(journal).and_then(|dir| dir.sync_all()).map_err(err)?;
+        Ok(Self { folder, file })
+    }
+
+    fn resume(folder: &Path, journal: &Path) -> Result<Self, String> {
+        let (folder, journal) = (directory(folder)?, directory(journal)?);
+        separate(&folder, &journal)?;
+        let file = pending_path(&folder, &journal);
+        let mut input = open_regular(&file)?;
+        PartsHeader::read(&mut input)?.verify_payload(&mut input, &mut io::sink())?;
+        Ok(Self { folder, file })
+    }
+
+    fn publish(&self) -> Result<Generation, String> {
+        let _lock = lock_publication(&self.folder)?;
+        let mut input = open_regular(&self.file)?;
+        let header = PartsHeader::read(&mut input)?;
+        let generation = header.generation()?;
+        let target = path(&self.folder, generation.number);
+        match fs::symlink_metadata(&target) {
+            Ok(_) => {
+                let mut file = open_regular(&target)?;
+                let existing = PartsHeader::read(&mut file).map_err(|_| RETRY.to_owned())?;
+                if existing.generation()? != generation {
+                    return Err(RETRY.into());
+                }
+                existing.verify_payload(&mut file, &mut io::sink())?;
+                return Ok(generation);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+            Err(error) => return Err(err(error)),
+        }
+        if !read_head(&self.folder)?.is_some_and(|head| head.number == header.base && head.digest == header.base_digest) {
+            return Err(RETRY.into());
+        }
+        let mut staged = NamedTempFile::new_in(&self.folder).map_err(err)?;
+        header.write(staged.as_file_mut())?;
+        header.verify_payload(&mut input, staged.as_file_mut())?;
+        staged.as_file().sync_all().map_err(err)?;
+        if !read_head(&self.folder)?.is_some_and(|head| head.number == header.base && head.digest == header.base_digest) {
+            return Err(RETRY.into());
+        }
+        staged.into_temp_path().persist_noclobber(&target).map_err(err)?;
+        #[cfg(unix)]
+        File::open(&self.folder).and_then(|dir| dir.sync_all()).map_err(err)?;
+        Ok(generation)
+    }
+}
+
+#[path = "report_parts_snapshot_tests.rs"]
+mod tests;

@@ -77,7 +77,12 @@ fn wire_has_group_tree(conn: &Connection) -> Result<bool, String> {
     ).map_err(err)
 }
 
+#[cfg(test)]
 pub(super) fn wire_schema(conn: &Connection) -> Result<(), String> {
+    wire_schema_with(conn, &[])
+}
+
+fn wire_schema_with(conn: &Connection, additional: &[(&str, &str)]) -> Result<(), String> {
     let count: i64 = conn
         .query_row("SELECT count(*) FROM wire.sqlite_schema", [], |r| r.get(0))
         .map_err(err)?;
@@ -87,10 +92,10 @@ pub(super) fn wire_schema(conn: &Connection) -> Result<(), String> {
          WHERE type='table' AND name=?1 AND tbl_name=?1 AND sql=?2)",
         rusqlite::params![TREE_FORMAT_TABLE, expected_tree], |row| row.get(0),
     ).map_err(err)?;
-    if count != TABLES.len() as i64 + i64::from(tree_marker) {
+    if count != (TABLES.len() + additional.len()) as i64 + i64::from(tree_marker) {
         return Err("Недопустимая структура общей базы.".into());
     }
-    for &(name, columns) in TABLES {
+    for &(name, columns) in TABLES.iter().chain(additional) {
         let expected = format!("CREATE TABLE {name}({columns})");
         let valid:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM wire.sqlite_schema WHERE type='table' AND name=?1 AND tbl_name=?1 AND sql=?2)",[name,expected.as_str()],|r|r.get(0)).map_err(err)?;
         if !valid {
@@ -132,10 +137,17 @@ pub(super) fn wire_schema(conn: &Connection) -> Result<(), String> {
 }
 
 pub(super) fn export_wire(storage: &Storage, wire: &Path) -> Result<(), String> {
-    let mut conn = storage.connect()?;
+    export_tables(storage.connect()?, wire, &[], |_| Ok(()))
+}
+
+pub(super) fn export_tables(
+    mut conn: Connection, wire: &Path, additional: &[(&str, &str)],
+    validate: impl FnOnce(&Connection) -> Result<(), String>,
+) -> Result<(), String> {
     attach_wire(&conn, wire, false)?;
     let tx = conn.transaction().map_err(err)?;
-    for &(name, columns) in TABLES {
+    validate(&tx)?;
+    for &(name, columns) in TABLES.iter().chain(additional) {
         tx.execute_batch(&format!("CREATE TABLE wire.{name}({columns})"))
             .map_err(err)?;
         let projection = match name {
@@ -157,18 +169,23 @@ pub(super) fn export_wire(storage: &Storage, wire: &Path) -> Result<(), String> 
             .map_err(err)?;
     }
     tx.commit().map_err(err)?;
-    wire_schema(&conn)?;
-    Ok(())
+    wire_schema_with(&conn, additional)
 }
 
 pub(super) fn import_wire(storage: &Storage, wire: &Path) -> Result<(), String> {
-    let mut conn = storage.connect()?;
+    import_tables(storage.connect()?, wire, &[], |_| Ok(()))
+}
+
+pub(super) fn import_tables(
+    mut conn: Connection, wire: &Path, additional: &[(&str, &str)],
+    validate: impl FnOnce(&Connection) -> Result<(), String>,
+) -> Result<(), String> {
     // 'wire' is a verified byte copy in this new private directory. Neither
     // its schema nor any statements from it are copied into the live database.
     attach_wire(&conn, wire, true)?;
     let tx = conn.transaction().map_err(err)?;
-    wire_schema(&tx)?;
-    for &(name, columns) in TABLES {
+    wire_schema_with(&tx, additional)?;
+    for &(name, columns) in TABLES.iter().chain(additional) {
         if matches!(
             name,
             "storage_revision" | "import_generation" | "metric_catalog_revision"
@@ -206,5 +223,6 @@ pub(super) fn import_wire(storage: &Storage, wire: &Path) -> Result<(), String> 
         SELECT id,source_name,'','manual' FROM main.reports WHERE source_name IS NOT NULL",
     )
     .map_err(err)?;
+    validate(&tx)?;
     tx.commit().map_err(err)
 }
