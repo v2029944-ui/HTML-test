@@ -13,7 +13,7 @@ fn check_personal_restore_version(path: &Path) -> Result<(), String> {
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
     if version > STORAGE_SCHEMA_VERSION {
-        return Err("Формат резервной копии пока не поддерживается для замены личной базы.".into());
+        return Err("Формат резервной копии пока не поддерживается для замены личной базы. Проверьте резерв, восстановив его в отдельный файл.".into());
     }
     Ok(())
 }

@@ -531,7 +531,7 @@ fn enabled_retention_keeps_three_snapshots_and_delayed_client_can_sync() {
     assert_eq!(snapshots(), 8);
     let enabled = writer.set_snapshot_retention(&team.workspace_token, true).unwrap();
     assert!(enabled.retention_enabled);
-    assert_eq!(enabled.retention_limit, 3);
+    assert_eq!(enabled.retention_limit, Some(3));
     assert_eq!(snapshots(), 3);
     write(9);
     assert_eq!(snapshots(), 3);

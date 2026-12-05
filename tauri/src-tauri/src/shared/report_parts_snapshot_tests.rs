@@ -27,13 +27,18 @@ fn directory_at(root: &Path, name: &str) -> PathBuf {
 fn fixture() -> (tempfile::TempDir, PathBuf, Generation) {
     let root = tempfile::tempdir().unwrap();
     let folder = directory_at(root.path(), "share");
-    let cache = directory_at(root.path(), "first");
-    let checkout = Checkout::open(&folder, &cache).unwrap();
+    let head = seed_legacy_share(root.path(), &folder);
+    (root, folder, head)
+}
+
+fn seed_legacy_share(root: &Path, folder: &Path) -> Generation {
+    let cache = directory_at(root, "first");
+    let checkout = Checkout::open(folder, &cache).unwrap();
     write_legacy(&checkout, 50);
     assert_eq!(checkout.snapshot.prepare_publication(&checkout.storage).unwrap().publish().unwrap(), 1);
-    let head = read_head(&folder).unwrap().unwrap();
+    let head = read_head(folder).unwrap().unwrap();
     assert_eq!(head.format, Format::Legacy);
-    (root, folder, head)
+    head
 }
 
 fn legacy_amount(conn: &Connection) -> i64 {
@@ -293,7 +298,7 @@ fn runtime_reads_parts_on_pull_connect_and_restart_and_guards_incompatible_actio
     assert!(runtime.execute::<()>(token, Access::Write, |_| {
         panic!("write action ran on a parts checkout");
     }).is_err());
-    assert!(runtime.preview_reset(&current.workspace_token).is_err());
+    assert_eq!(runtime.preview_reset(&current.workspace_token).unwrap().confirmed_generation, latest.number);
     assert!(runtime.set_snapshot_retention(&current.workspace_token, true).is_err());
     assert!(runtime.set_snapshot_retention(&current.workspace_token, false).is_err());
     for direction in [TransferDirection::ToPersonal, TransferDirection::ToShared] {
@@ -358,7 +363,7 @@ fn runtime_reads_parts_on_pull_connect_and_restart_and_guards_incompatible_actio
     let missing = Runtime::new(profile).unwrap();
     let status = missing.status().unwrap();
     assert!(!status.available);
-    assert!(missing.preview_reset(&status.workspace_token).unwrap_err().contains("только для чтения"));
+    assert!(missing.preview_reset(&status.workspace_token).is_err());
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
 }
 
@@ -420,7 +425,8 @@ fn runtime_restart_confirms_an_old_ack_then_pulls_the_later_parts_generation() {
     assert!(status.available && !status.pending);
     assert_eq!(status.generation, Some(latest.number));
     assert!(!journal.exists());
-    assert!(status.retention_enabled);
+    assert!(!status.retention_enabled);
+    assert!(retention::enabled(&folder).unwrap());
     assert!(path(&folder, 1).exists(), "the legacy policy did not prune a mixed-format share");
     runtime.execute(Some(&status.workspace_token), Access::Read, |store| {
         let reports = store.load()?;
@@ -654,7 +660,7 @@ fn runtime_activation_resumes_on_both_sides_of_the_first_snapshot_publication() 
     assert_eq!(runtime_part(&activator, &active, 1).unwrap(), PartChange::Published);
     let after = activator.status().unwrap();
     assert_composed(&activator, &after, 1, 130.);
-    assert!(activator.preview_reset(&after.workspace_token).is_err());
+    assert_eq!(activator.preview_reset(&after.workspace_token).unwrap().confirmed_generation, 3);
     assert!(activator.set_snapshot_retention(&after.workspace_token, true).is_err());
 
     // An incomplete restoration of the share cannot enable legacy access.
@@ -733,4 +739,155 @@ fn runtime_legacy_publication_can_win_before_the_marker_and_requires_reconfirmat
     assert_eq!(active.generation, Some(3));
     let data = activator.execute(Some(&active.workspace_token), Access::Read, |store| store.load()).unwrap();
     assert_eq!(data["reports"][0]["id"], "legacy-won");
+}
+
+fn source_registry(conn: &Connection) -> Vec<(String, String)> {
+    conn.prepare("SELECT id,name FROM report_data_sources ORDER BY slot").unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+        .collect::<Result<Vec<_>, _>>().unwrap()
+}
+
+pub(in crate::storage::shared_folder) fn check_parts_reset_on_share(root: &Path, folder: &Path) {
+    seed_legacy_share(root, folder);
+    let profile = root.join("reset-runtime");
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let legacy = connect_runtime(&runtime, folder);
+    assert!(runtime.set_snapshot_retention(&legacy.workspace_token, true).unwrap().retention_enabled);
+    let review = runtime.preview_parts_activation(&legacy.workspace_token).unwrap();
+    let active = runtime.activate_parts(&legacy.workspace_token, &review).unwrap();
+    assert_eq!(active.generation, Some(2));
+    assert!(!active.retention_enabled);
+    assert_eq!(active.retention_limit, None);
+    assert!(active.retention_warning.unwrap().contains("приостановлена"));
+    let marker = folder.join(super::super::FORMAT_FLOOR);
+    let original_marker = fs::read(&marker).unwrap();
+    let original_anchor = fs::read(path(folder, 2)).unwrap();
+
+    let active = runtime.status().unwrap();
+    assert_eq!(runtime_part(&runtime, &active, 1).unwrap(), PartChange::Published);
+    assert_eq!(runtime_part(&runtime, &active, 2).unwrap(), PartChange::Published);
+    let parts = runtime.status().unwrap();
+    assert_composed(&runtime, &parts, 2, 190.);
+    let token = Some(parts.workspace_token.as_str());
+    let registry = runtime.execute(token, Access::Read, |store| Ok(source_registry(&store.connect()?))).unwrap();
+    let schedule = serde_json::to_value(runtime.scheduled_backup(token, Some(true)).unwrap()).unwrap();
+    let scheduled = PathBuf::from(schedule["lastPath"].as_str().unwrap());
+    for direction in [TransferDirection::ToPersonal, TransferDirection::ToShared] {
+        assert!(runtime.preview_report_transfer(token, 0, direction, None).err().unwrap().contains("полный резерв"));
+        assert!(runtime.apply_report_transfer(token, 0, 0, vec!["legacy-day".into()], direction)
+            .unwrap_err().contains("полный резерв"));
+    }
+    assert!(!profile.join("private-workspace/transfer-backups").exists());
+
+    let review = runtime.preview_reset(&parts.workspace_token).unwrap();
+    assert_eq!(review.confirmed_generation, 4);
+    let previous_digest = super::super::generation_digest(folder, 4).unwrap().unwrap();
+    let intermediate = folder.join("temporarily-missing-generation.snapshot");
+    fs::rename(path(folder, 3), &intermediate).unwrap();
+    assert!(runtime.reset_shared(&parts.workspace_token, &review).unwrap_err().contains("Сброс не подтверждён"));
+    assert_eq!(head(folder).unwrap(), 4);
+    assert!(!path(folder, 5).exists());
+    drop(runtime);
+    fs::rename(intermediate, path(folder, 3)).unwrap();
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let reset = runtime.sync().unwrap();
+    assert_eq!(reset.generation, Some(5));
+    assert_eq!(read_head(folder).unwrap().unwrap().format, Format::Parts);
+    assert_eq!(fs::read(&marker).unwrap(), original_marker);
+    assert_eq!(fs::read(path(folder, 2)).unwrap(), original_anchor);
+    assert!(path(folder, 4).exists());
+    assert!(retention::enabled(folder).unwrap());
+    assert!(retention::maintain(folder, 5, None).is_err());
+    drop(runtime);
+
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let reopened = runtime.status().unwrap();
+    assert_eq!(reopened.generation, Some(5));
+    runtime.execute(Some(&reopened.workspace_token), Access::Read, |store| {
+        let conn = store.connect()?;
+        assert_eq!(source_registry(&conn), registry);
+        for table in ["reports", "composed_report_days", "daily_report_parts",
+            "daily_report_part_rows", "report_rows", "analysis_reports"] {
+            let count: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)).map_err(err)?;
+            assert_eq!(count, 0, "{table}");
+        }
+        Ok(())
+    }).unwrap();
+
+    let backups = profile.join("private-workspace/f32-reset-backups");
+    let before_reset = fs::read_dir(backups).unwrap().next().unwrap().unwrap().path().join("before-reset.sqlite3");
+    let personal = Storage::new(profile).unwrap();
+    for backup in [&before_reset, &scheduled] {
+        let conn = Connection::open(backup).unwrap();
+        assert_eq!(source_registry(&conn), registry);
+        let amount: f64 = conn.query_row("SELECT sum(amount) FROM daily_report_part_rows", [], |row| row.get(0)).unwrap();
+        assert_eq!(amount, 190.);
+    }
+    let verified = personal.restore_preview(&before_reset).unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(
+        &fs::read(before_reset.parent().unwrap().join("generation.json")).unwrap(),
+    ).unwrap();
+    assert_eq!(receipt["generation"], 4);
+    assert_eq!(receipt["snapshotSha256"], previous_digest);
+    assert_eq!(receipt["sqliteVerification"], verified.verification);
+    let recovered = root.join("recover-f32-separately.sqlite3");
+    assert_eq!(personal.restore_verified_copy(&before_reset, &verified.verification, &recovered).unwrap().verification,
+        verified.verification);
+    assert!(personal.schedule_restore(&before_reset, &verified.verification).unwrap_err().contains("отдельный файл"));
+    assert!(!personal.restore_is_pending().unwrap());
+    assert_eq!(head(folder).unwrap(), 5);
+}
+
+#[test]
+fn runtime_parts_reset_keeps_the_share_on_reserve_error_or_stale_confirmation() {
+    let (root, folder, first) = fixture();
+    activate_fixture(root.path(), &folder, first);
+    let profile = root.path().join("reset-race");
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let active = connect_runtime(&runtime, &folder);
+    assert_eq!(runtime_part(&runtime, &active, 1).unwrap(), PartChange::Published);
+    let current = runtime.status().unwrap();
+    let reviewed = runtime.preview_reset(&current.workspace_token).unwrap();
+    let reserve_root = profile.join("private-workspace/f32-reset-backups");
+    fs::write(&reserve_root, b"unavailable backup directory").unwrap();
+    assert!(runtime.reset_shared(&current.workspace_token, &reviewed).is_err());
+    assert!(!runtime.status().unwrap().pending);
+    assert_eq!(head(&folder).unwrap(), 3);
+    fs::remove_file(reserve_root).unwrap();
+
+    let lock = lock_publication(&folder).unwrap();
+    assert!(runtime.reset_shared(&current.workspace_token, &reviewed).unwrap_err().contains("Сброс не подтверждён"));
+    let pending = runtime_pending(&profile);
+    assert!(pending.join("working.sqlite3").exists());
+    let backup = pending.join("before-reset.sqlite3");
+    let original = root.path().join("preserved-before-reset.sqlite3");
+    fs::rename(&backup, &original).unwrap();
+    fs::copy(&original, &backup).unwrap();
+    {
+        let changed = Connection::open(&backup).unwrap();
+        changed.execute("UPDATE report_data_sources SET name='Changed' WHERE slot=1", []).unwrap();
+    }
+    drop(runtime);
+    drop(lock);
+    let runtime = Runtime::new(profile).unwrap();
+    let changed = runtime.sync().unwrap();
+    assert!(changed.pending && !changed.available);
+    assert!(changed.error.unwrap().contains("копия перед сбросом F-32 изменилась"));
+    assert_eq!(head(&folder).unwrap(), 3);
+    fs::remove_file(&backup).unwrap();
+    fs::rename(original, &backup).unwrap();
+
+    let peer = Runtime::new(root.path().join("reset-peer")).unwrap();
+    let preview = connect_runtime(&peer, &folder);
+    assert_eq!(runtime_part(&peer, &preview, 2).unwrap(), PartChange::Published);
+    let conflict = runtime.sync().unwrap();
+    assert!(conflict.pending && !conflict.available);
+    assert!(backup.exists() && pending.join("working.sqlite3").exists());
+    let current = peer.status().unwrap();
+    assert_eq!(current.generation, Some(4));
+    assert_composed(&peer, &current, 2, 190.);
+    assert!(runtime.discard_pending(Some(&conflict.workspace_token)).unwrap().available);
+    let current = runtime.status().unwrap();
+    assert!(runtime.reset_shared(&current.workspace_token, &reviewed).is_err());
+    assert_eq!(head(&folder).unwrap(), 4);
 }
