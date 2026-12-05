@@ -51,8 +51,10 @@ function init(showConfirmation){
   if(workspacePanel)workspacePanel.hidden=mode!=='import';
   return refreshUpload();
  }
- function openList(opener){
+ async function openList(opener){
   window.referenceDesktop.openPanel('upload',opener);
+  // Panel entry queues the default upload view. Apply the explicit destination after it.
+  await Promise.resolve();
   return openUploadView('list');
  }
  function closeReportRows(restoreFocus=true){
