@@ -11,6 +11,17 @@ pub(crate) async fn cancellable_read<T: Send + 'static>(
     workspace_token: Option<String>,
     action: impl FnOnce(&Storage, Option<&AnalysisReadControl>) -> Result<T, AnalysisReadError> + Send + 'static,
 ) -> Result<T, AnalysisReadError> {
+    cancellable_operation(app, webview, channel, workspace_token, true, action).await
+}
+
+pub(crate) async fn cancellable_operation<T: Send + 'static>(
+    app: AppHandle,
+    webview: Webview,
+    channel: Option<JavaScriptChannelId>,
+    workspace_token: Option<String>,
+    cancel_after_completion: bool,
+    action: impl FnOnce(&Storage, Option<&AnalysisReadControl>) -> Result<T, AnalysisReadError> + Send + 'static,
+) -> Result<T, AnalysisReadError> {
     let channel = channel.map(|id| id.channel_on::<_, String>(webview));
     tauri::async_runtime::spawn_blocking(move || {
         let runtime = app.state::<storage::shared_runtime::Runtime>();
@@ -26,7 +37,7 @@ pub(crate) async fn cancellable_read<T: Send + 'static>(
         let result = channel.send(event).map_err(|error| AnalysisReadError::Failed(error.to_string()))
             .and_then(|()| run(Some(&control)));
         app.unlisten(listener);
-        if control.is_cancelled() {
+        if cancel_after_completion && control.is_cancelled() {
             return Err(AnalysisReadError::Cancelled);
         }
         result

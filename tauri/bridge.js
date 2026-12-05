@@ -179,9 +179,9 @@
       return comparable;
     }finally{signal?.removeEventListener('abort',abort);}
   }
-  async function cancellableRead(command,args,signal){
+  async function cancellableRead(command,args,signal,kind='reads'){
     if(signal?.aborted)throw signal.reason;
-    if(!signal)return tracked(command,args,'reads');
+    if(!signal)return tracked(command,args,kind);
     /** @type {TauriIpcChannel<string>} */
     const control=new tauri.core.Channel();
     let eventName=null;
@@ -196,7 +196,7 @@
     };
     signal.addEventListener('abort',abort,{once:true});
     try{
-      return await tracked(command,{...args,control},'reads');
+      return await tracked(command,{...args,control},kind);
     }finally{
       signal.removeEventListener('abort',abort);
       control.onmessage=()=>{};
@@ -208,9 +208,10 @@
    * @param {IpcCommands[NoInfer<Command>]['args']} args
    * @param {AbortSignal} [signal]
    * @returns {Promise<IpcCommands[Command]['result']>}
+   * @param {'reads' | 'saves'} [kind]
    */
-  function checkedCancellableRead(command,args,signal){
-    return /** @type {Promise<IpcCommands[Command]['result']>} */ (cancellableRead(command,args,signal));
+  function checkedCancellableCall(command,args,signal,kind='reads'){
+    return /** @type {Promise<IpcCommands[Command]['result']>} */ (cancellableRead(command,args,signal,kind));
   }
   function workTimelines(revision,reportType,from,to,organizations,keys,grouping=null,selectedNames=null,signal){
     if(signal?.aborted)return Promise.resolve([]);
@@ -232,9 +233,16 @@
   window.desktopAPI=Object.freeze({
     referenceChangesPrint,
     /** @param {IpcCommands['native_daily_changes']['args']['request']} request @param {AbortSignal} [signal] */
-    nativeDailyChanges:(request,signal)=>checkedCancellableRead('native_daily_changes',{request},signal),
+    nativeDailyChanges:(request,signal)=>checkedCancellableCall('native_daily_changes',{request},signal),
     referenceChanges:(request,signal)=>cancellableRead('reference_changes',{request},signal),
     /** @param {ReferenceChangesRequest} request @param {string} destination */
+    /**
+     * @param {IpcCommands['native_daily_changes_csv']['args']['request']} request
+     * @param {string} destination
+     * @param {AbortSignal} [signal]
+     */
+    nativeDailyChangesCsv:(request,destination,signal)=>
+      checkedCancellableCall('native_daily_changes_csv',{request,destination},signal,'saves'),
     referenceChangesCsv:(request,destination)=>checkedCall('reference_changes_csv',{request,destination},'saves'),
     /** @param {ReferenceChangesRequest} request @param {string} destination */
     referenceSummaryCsv:(request,destination)=>checkedCall('reference_summary_csv',{request,destination},'saves'),
@@ -356,13 +364,13 @@
      * @param {AbortSignal} [signal]
      */
     nativeDailyAnalysisSummary:(request,selectedNames=null,signal)=>
-      checkedCancellableRead('native_daily_analysis_summary',{request,selectedNames},signal),
+      checkedCancellableCall('native_daily_analysis_summary',{request,selectedNames},signal),
     /** @param {IpcCommands['native_daily_analysis_compare']['args']} args @param {AbortSignal} [signal] */
-    nativeDailyAnalysisCompare:(args,signal)=>checkedCancellableRead('native_daily_analysis_compare',args,signal),
+    nativeDailyAnalysisCompare:(args,signal)=>checkedCancellableCall('native_daily_analysis_compare',args,signal),
     /** @param {IpcCommands['native_daily_analysis_compare_window']['args']} args @param {AbortSignal} [signal] */
-    nativeDailyAnalysisCompareWindow:(args,signal)=>checkedCancellableRead('native_daily_analysis_compare_window',args,signal),
+    nativeDailyAnalysisCompareWindow:(args,signal)=>checkedCancellableCall('native_daily_analysis_compare_window',args,signal),
     /** @param {IpcCommands['native_daily_analysis_trends']['args']} args @param {AbortSignal} [signal] */
-    nativeDailyAnalysisTrends:(args,signal)=>checkedCancellableRead('native_daily_analysis_trends',args,signal),
+    nativeDailyAnalysisTrends:(args,signal)=>checkedCancellableCall('native_daily_analysis_trends',args,signal),
     nativeAnalysisTimeline:(revision,reportType,from,to,organizations,selectedName=null,grouping=null,selectedNames=null)=>tracked(
       'native_analysis_timeline',{revision,reportType,from,to,organizations,selectedName,grouping,selectedNames},'reads'),
     nativeOrganizationTrends:(revision,reportType,from,to,organizations,selectedName=null,grouping=null,selectedNames=null)=>tracked(

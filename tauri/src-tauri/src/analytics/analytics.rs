@@ -154,14 +154,18 @@ impl Analytics<'_> {
         self.control.map_or(Ok(()), AnalysisReadControl::check)
     }
 
-    fn with_snapshot<T>(
+    fn with_snapshot<T, E: From<AnalysisReadError> + From<String>>(
         &self,
         revision: i64,
         scope: &AnalysisScope,
-        read: impl FnOnce(&Connection) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let mut connection = self.database.connect()?;
-        let transaction = connection.transaction().map_err(err)?;
+        read: impl FnOnce(&Connection) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut connection = self.database.connect_with_control(self.control)?;
+        let transaction = connection.transaction().map_err(AnalysisReadError::from)?;
+        if let Some(data) = self.daily_data {
+            super::read_model::check_analysis_revision(&transaction, revision)?;
+            data.install(&transaction)?;
+        }
         workspace(&transaction, revision, scope)?;
         read(&transaction)
     }

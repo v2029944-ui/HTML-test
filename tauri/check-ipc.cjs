@@ -127,6 +127,7 @@ const commands = [
   ['native_legacy_import_preview', importCommands, 'NativeLegacyImportPreviewArgs', 'NativeWideReview'],
   ['native_legacy_import_apply', importCommands, 'NativeLegacyImportApplyArgs', 'ImportReceipt'],
   ['native_daily_changes', referenceCommands, 'NativeDailyChangesArgs', 'ReferenceChangesPage', 'AnalysisReadError'],
+  ['native_daily_changes_csv', referenceCommands, 'NativeDailyChangesCsvArgs', '()', 'AnalysisReadError'],
   ['reference_changes_csv', referenceCommands, 'ReferenceChangesCsvArgs', '()'],
   ['reference_summary_csv', referenceCommands, 'ReferenceSummaryCsvArgs', '()']
 ];
