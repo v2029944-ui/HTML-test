@@ -1,5 +1,6 @@
 """Installed F-32 acceptance with ordinary XLSX and a disposable UNC workspace."""
 import csv
+import hashlib
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -9,7 +10,7 @@ from playwright.sync_api import expect
 from reference_data_smoke import apply_filter_edits, choose_calendar_date
 from reference_print_periods import _check_button, _csv_rows, _number
 from shared_period_controls import common_filters, common_period
-from windows_smoke import (api, assert_rejected, navigate, quality_evidence_xlsx,
+from windows_smoke import (api, assert_rejected, invoke, navigate, quality_evidence_xlsx,
                            save_legacy_folder_rule, set_calendar_field, set_folder,
                            wait_for_app_state, wait_for_text)
 
@@ -53,7 +54,7 @@ def confirm(client, button, prompt, *, accept=True):
 
 
 def import_book(client, path, native_select, *, kind, start, source=None, combined=None,
-                replace=False, changed=None, cancel=False):
+                replace=False, changed=None, cancel=False, record_publication=None):
     page = client.page
     navigate(page, 'upload')
     page.locator('#unifiedUploadImport').click()
@@ -67,6 +68,7 @@ def import_book(client, path, native_select, *, kind, start, source=None, combin
     if source:
         page.locator('#f32ImportSource').select_option(label=source)
     before = client.state()
+    generation = invoke(page, 'shared_workspace_status')['generation']
     page.locator('#inspectFile').click()
     wait_for_text(page, '#unifiedImportStatus', 'Проверка завершена', 90_000)
     assert client.state() == before, 'Preview changed the checkout'
@@ -85,11 +87,26 @@ def import_book(client, path, native_select, *, kind, start, source=None, combin
         assert client.state() == before, 'Cancelled Excel save changed the checkout'
     confirm(client, save, prompt)
     text = 'Сохранено отчётов: 1' if source is None else f'Источник «{source}». Изменено дней: {changed}.'
-    wait_for_text(page, '#unifiedImportStatus', text, 90_000)
-    assert 'Не удалось обновить отображение' not in page.locator('#unifiedImportStatus').inner_text()
+    try:
+        wait_for_text(page, '#unifiedImportStatus', text, 90_000)
+        assert 'Не удалось обновить отображение' not in page.locator('#unifiedImportStatus').inner_text()
+    except Exception as failure:
+        if record_publication:
+            try:
+                record_publication(client.state(), invoke(page, 'shared_workspace_status'))
+            except Exception as diagnostic_error:
+                failure.add_note(f'Weekly publication diagnostics: {diagnostic_error}')
+        raise
     finished = client.state()
-    assert finished['generation'] == before['generation'] + (changed != 0), (before, finished)
-    return finished
+    native = invoke(page, 'shared_workspace_status')
+    if record_publication:
+        record_publication(finished, native)
+    expected = generation + (changed != 0)
+    assert native['generation'] == expected and native['available'] and not native['pending'], (
+        generation, expected, finished, {key: native[key] for key in ('generation', 'available', 'pending', 'error')})
+    wait_for_app_state(page, f'window.sharedWorkspace.state.generation === {expected}'
+                       ' && !window.sharedWorkspace.state.pending',
+                       'Rendered workspace confirms the imported generation')
 
 
 def verify_output(client, directory, organization, note):
@@ -184,7 +201,7 @@ def check_saved_source_details(page):
     page.locator('#backBtn').click()
 
 
-def check_f32_share(client, folder, connect_shared, native_select, generations, note):
+def check_f32_share(client, folder, connect_shared, native_select, generations, note, observe_legacy):
     page, directory = client.page, client.root
     organizations = api(page, 'nativeSettingsBootstrap')['org_names']
     first, second = organizations[:2]
@@ -195,8 +212,38 @@ def check_f32_share(client, folder, connect_shared, native_select, generations, 
     expect(common_filters(page).locator('#referenceData')).to_have_text('Общий итог')
     expect(page.locator('#referenceData')).to_be_disabled()
 
+    before_weekly = invoke(page, 'shared_workspace_status')
+    before_files = generations(folder)
+    assert before_weekly['generation'] == 0 and not before_weekly['pending'] and before_files == {}, (
+        before_weekly['generation'], before_weekly['pending'], before_files)
+    snapshot = folder / 'analiz-generation-00000000000000000001.snapshot'
+
+    def record_weekly_publication(rendered, native):
+        files = generations(folder)
+        pending = [str(path.relative_to(client.data))
+                   for path in (client.data / 'shared-runtime' / 'shared-cache').rglob('pending')]
+        header, payload_sha256 = b'', None
+        if snapshot.name in files:
+            with snapshot.open('rb') as published:
+                header = published.read(40)
+                payload_sha256 = hashlib.file_digest(published, 'sha256').hexdigest()
+        note('f32-weekly-publication-on-save', rendered=rendered,
+             native={key: native[key] for key in ('folder', 'generation', 'available', 'pending', 'error')},
+             snapshot=str(snapshot), files=files, pendingJournals=pending,
+             importStatus=page.locator('#unifiedImportStatus').inner_text(),
+             magic=header[:8].hex(), advertisedSha256=header[8:].hex(), payloadSha256=payload_sha256)
+        assert set(files) == {snapshot.name}, files
+        assert native['folder'] == before_weekly['folder'], native['folder']
+        assert not pending, pending
+        assert header[:8] == b'ANALIZ02' and payload_sha256 == header[8:].hex(), (
+            header.hex(), payload_sha256)
+
     legacy = workbook(directory / 'f32-legacy-week.xlsx', first, [9000])
-    import_book(client, legacy, native_select, kind='week', start='2024-01-01')
+    import_book(client, legacy, native_select, kind='week', start='2024-01-01',
+                record_publication=record_weekly_publication)
+    published = generations(folder)
+    observe_legacy(client)
+    assert generations(folder) == published, 'The fresh observer changed the weekly snapshot'
     page.locator('.upload-outcome[data-kind="saved"]').get_by_role(
         'button', name='Открыть список отчётов', exact=True).click()
     expect(page.locator('#reports')).to_contain_text('9\u00a0000,00', timeout=90_000)
