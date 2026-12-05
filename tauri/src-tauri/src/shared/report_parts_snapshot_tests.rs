@@ -1,7 +1,7 @@
 use super::*;
 use crate::storage::{read_model, report_parts::{apply_day_part, rename_source, DayPart, PartRow}};
 use crate::storage::shared_folder::{retention, Publication};
-use crate::storage::shared_runtime::{Access, Runtime, WorkspaceStatus};
+use crate::storage::shared_runtime::{Access, PartChange, Runtime, WorkspaceStatus};
 use crate::storage::TransferDirection;
 use serde_json::json;
 use std::cell::Cell;
@@ -373,6 +373,10 @@ fn interrupted_legacy_write(runtime: &Runtime, folder: &Path, profile: &Path) ->
     assert!(error.contains("пока не подтверждены"), "{error}");
     drop(lock);
     assert!(runtime.status().unwrap().pending);
+    runtime_pending(profile)
+}
+
+fn runtime_pending(profile: &Path) -> PathBuf {
     let caches = profile.join("private-workspace/shared-cache");
     fs::read_dir(caches).unwrap().next().unwrap().unwrap().path().join("pending")
 }
@@ -425,4 +429,165 @@ fn runtime_restart_confirms_an_old_ack_then_pulls_the_later_parts_generation() {
         Ok(())
     }).unwrap();
     assert_eq!(read_head(&folder).unwrap(), Some(latest));
+}
+
+fn runtime_part(runtime: &Runtime, status: &WorkspaceStatus, slot: i64) -> Result<PartChange, String> {
+    let token = Some(status.workspace_token.as_str());
+    let (source_id, revision) = runtime.execute(token, Access::Read, |store| {
+        let source_id: String = store.connect()?.query_row(
+            "SELECT id FROM report_data_sources WHERE slot=?1", [slot], |row| row.get(0),
+        ).map_err(err)?;
+        Ok((source_id, store.revision()?))
+    })?;
+    let amount = if slot == 1 { 130. } else { 60. };
+    runtime.apply_shared_day_part(token, revision, &DayPart {
+        day: DAY, source_id: &source_id, file_sha256: [slot as u8; 32],
+        organizations: &["Север"],
+        rows: &[PartRow { organization: "Север", work: "Работа", count: 2., amount: Some(amount) }],
+    }, false)
+}
+
+fn assert_composed(runtime: &Runtime, status: &WorkspaceStatus, count: i64, amount: f64) {
+    runtime.execute(Some(&status.workspace_token), Access::Read, |store| {
+        let conn = store.connect()?;
+        let (parts, total, projections): (i64, f64, i64) = conn.query_row(
+            "SELECT (SELECT count(*) FROM daily_report_parts WHERE day=?1),
+                    json_extract(CAST(r.json AS TEXT),'$.amount'),
+                    (SELECT count(*) FROM reports d WHERE d.period_start=?1)
+             FROM composed_report_days c JOIN reports r ON r.id=c.report_id WHERE c.day=?1",
+            [DAY], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).map_err(err)?;
+        assert_eq!((parts, total, projections), (count, amount, 1));
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn runtime_parts_writer_preserves_both_conflicts_until_a_new_review() {
+    for winner in [1, 2] {
+        let (root, folder, first) = fixture();
+        let active = activate_fixture(root.path(), &folder, first);
+        let winner_profile = root.path().join("parts-winner");
+        let loser_profile = root.path().join("parts-loser");
+        let first_client = Runtime::new(winner_profile.clone()).unwrap();
+        let second_client = Runtime::new(loser_profile.clone()).unwrap();
+        let left = connect_runtime(&first_client, &folder);
+        let right = connect_runtime(&second_client, &folder);
+        let lock = lock_publication(&folder).unwrap();
+        for (client, status, slot) in [(&first_client, &left, winner), (&second_client, &right, 3 - winner)] {
+            let error = runtime_part(client, status, slot).unwrap_err();
+            assert!(error.contains("пока не подтверждены"), "{error}");
+        }
+        let loser_directory = runtime_pending(&loser_profile);
+        assert!(loser_directory.join("pending.snapshot").exists(), "{:?}", second_client.status().unwrap().error);
+        assert_eq!(read_head(&folder).unwrap(), Some(active));
+        drop(lock);
+        let confirmed = first_client.sync().unwrap();
+        assert!(confirmed.available && !confirmed.pending);
+        assert_eq!(confirmed.generation, Some(3));
+        assert_composed(&first_client, &confirmed, 1, if winner == 1 { 130. } else { 60. });
+        assert!(!runtime_pending(&winner_profile).exists());
+
+        drop(second_client);
+        let second_client = Runtime::new(loser_profile).unwrap();
+        let conflict = second_client.sync().unwrap();
+        assert!(!conflict.available && conflict.pending);
+        assert!(loser_directory.join("pending.snapshot").exists());
+        let working = Connection::open(loser_directory.join("working.sqlite3")).unwrap();
+        let amount: f64 = working.query_row(
+            "SELECT amount FROM daily_report_part_rows WHERE day=?1", [DAY], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(amount, if winner == 1 { 60. } else { 130. });
+        drop(working);
+        assert_eq!(head(&folder).unwrap(), 3);
+        let reconciled = second_client.discard_pending(Some(&conflict.workspace_token)).unwrap();
+        assert_eq!(runtime_part(&second_client, &reconciled, 3 - winner).unwrap(), PartChange::Published);
+        let current = second_client.status().unwrap();
+        assert_eq!(current.generation, Some(4));
+        assert_composed(&second_client, &current, 2, 190.);
+        assert_eq!(runtime_part(&second_client, &current, 3 - winner).unwrap(), PartChange::Unchanged);
+        assert_eq!(head(&folder).unwrap(), 4);
+    }
+}
+
+#[test]
+fn runtime_parts_writer_recovers_a_lost_ack_without_replacing_a_later_generation() {
+    let (root, folder, first) = fixture();
+    activate_fixture(root.path(), &folder, first);
+    let profile = root.path().join("parts-ack");
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let status = connect_runtime(&runtime, &folder);
+    let lock = lock_publication(&folder).unwrap();
+    assert!(runtime_part(&runtime, &status, 1).unwrap_err().contains("пока не подтверждены"));
+    let journal = runtime_pending(&profile);
+    assert!(journal.exists(), "{:?}", runtime.status().unwrap().error);
+    drop(runtime);
+    drop(lock);
+    // Deliver the published snapshot without delivering the result to the initiating runtime.
+    assert_eq!(Publication::resume(&folder, &journal).unwrap().publish().unwrap(), 3);
+    let other = Runtime::new(root.path().join("parts-other")).unwrap();
+    let current = connect_runtime(&other, &folder);
+    assert_eq!(runtime_part(&other, &current, 2).unwrap(), PartChange::Published);
+    let latest = read_head(&folder).unwrap().unwrap();
+    assert_eq!(latest.number, 4);
+
+    let restarted = Runtime::new(profile).unwrap();
+    let recovered = restarted.sync().unwrap();
+    assert!(recovered.available && !recovered.pending);
+    assert_eq!(recovered.generation, Some(latest.number));
+    assert!(!journal.exists());
+    assert_eq!(read_head(&folder).unwrap(), Some(latest));
+    assert_composed(&restarted, &recovered, 2, 190.);
+}
+
+#[test]
+fn runtime_parts_writer_blocks_legacy_and_detects_a_corrupt_pending_before_publication() {
+    let (root, folder, first) = fixture();
+    let profile = root.path().join("parts-corruption");
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let legacy = connect_runtime(&runtime, &folder);
+    assert!(runtime.apply_shared_day_part(Some(&legacy.workspace_token), 0, &DayPart {
+        day: DAY, source_id: "unavailable", file_sha256: [1; 32], organizations: &[], rows: &[],
+    }, false).unwrap_err().contains("уже активированная"));
+    assert!(!runtime_pending(&profile).exists());
+    assert_eq!(read_head(&folder).unwrap(), Some(first));
+    let active = activate_fixture(root.path(), &folder, first);
+    let status = runtime.sync().unwrap();
+    let lock = lock_publication(&folder).unwrap();
+    assert!(runtime_part(&runtime, &status, 1).unwrap_err().contains("пока не подтверждены"));
+    let journal = runtime_pending(&profile);
+    assert!(journal.exists(), "{:?}", runtime.status().unwrap().error);
+    drop(runtime);
+    drop(lock);
+    let pending = journal.join("pending.snapshot");
+    let original = fs::read(&pending).unwrap();
+    let header_size = u32::from_le_bytes(original[..4].try_into().unwrap()) as usize;
+    let journal_header: serde_json::Value = serde_json::from_slice(&original[4..4 + header_size]).unwrap();
+    assert_eq!(journal_header["format"], "ANALIZ03");
+    assert_eq!(journal_header["generation"], 3);
+    let mut damaged = original.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&pending, damaged).unwrap();
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let blocked = runtime.sync().unwrap();
+    assert!(!blocked.available && blocked.pending);
+    assert_eq!(read_head(&folder).unwrap(), Some(active));
+    assert!(journal.join("working.sqlite3").exists());
+    drop(runtime);
+    fs::write(pending, original).unwrap();
+    let runtime = Runtime::new(profile).unwrap();
+    let base_path = path(&folder, active.number);
+    let base = fs::read(&base_path).unwrap();
+    let mut damaged = base.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&base_path, damaged).unwrap();
+    let blocked = runtime.sync().unwrap();
+    assert!(blocked.pending && !blocked.available);
+    assert!(blocked.error.unwrap().contains("Контрольная сумма"));
+    assert_eq!(head(&folder).unwrap(), active.number);
+    fs::write(base_path, base).unwrap();
+    let recovered = runtime.sync().unwrap();
+    assert!(recovered.available && !recovered.pending);
+    assert_eq!(recovered.generation, Some(3));
+    assert_composed(&runtime, &recovered, 1, 130.);
 }
