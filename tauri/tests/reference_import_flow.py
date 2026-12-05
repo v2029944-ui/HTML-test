@@ -188,6 +188,8 @@ def check_reference_import_flow(page, temporary, confirmations, output):
     from test_daily_wide import wide_xlsx
     book.write_bytes(wide_xlsx(2024))
     navigate(page, 'upload')
+    page.locator('#unifiedUploadImport').click()
+    expect(page.locator('#unifiedUploadImport')).to_have_attribute('aria-pressed', 'true')
     page.locator('#uploadSourceFolder').click()
     page.locator('#sourceFolderRefresh').click()
     expect(page.locator('#sourceFolderRefresh')).to_be_enabled()

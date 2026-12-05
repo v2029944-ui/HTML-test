@@ -1259,6 +1259,51 @@ fn active_parts_retains_manual_week_and_month_without_allowing_legacy_day_overwr
     }).unwrap();
 }
 
+#[test]
+fn first_ordinary_weekly_import_publishes_before_returning_to_the_writer() {
+    use crate::storage::{ImportConfirmation, ImportJob};
+    use analiz_import_core::StageArea;
+
+    let root = tempfile::tempdir().unwrap();
+    let folder = directory_at(root.path(), "weekly-share");
+    let writer = Runtime::new(root.path().join("writer")).unwrap();
+    let workspace = connect_runtime(&writer, &folder);
+    assert_eq!(workspace.generation, Some(0));
+    assert!(read_head(&folder).unwrap().is_none());
+    let area = StageArea::open(root.path().join("weekly-stage")).unwrap();
+    let workbook = root.path().join("weekly.xlsx");
+    crate::storage::import_apply_tests::fixture(&workbook, 1);
+    let prepared = crate::storage::import_apply_tests::prepared(&area, &workbook, "week", "2024-01-01");
+    let token = Some(workspace.workspace_token.as_str());
+    writer.execute(token, Access::Read, |store| store.preview_import(&prepared)).unwrap();
+    assert!(read_head(&folder).unwrap().is_none());
+    let receipt = writer.execute(token, Access::ManualPeriodWrite, |store| {
+        let review = store.preview_import(&prepared)?;
+        store.apply_import(&prepared, &review, ImportConfirmation::default(), &ImportJob::new(), |_| {})
+    }).unwrap();
+    assert_eq!(receipt.reports, 1);
+
+    let published = writer.status().unwrap();
+    assert_eq!(published.generation, Some(1));
+    assert!(published.available && !published.pending);
+    let head = read_head(&folder).unwrap().unwrap();
+    assert_eq!((head.number, head.format), (1, Format::Legacy));
+    let reader = Runtime::new(root.path().join("fresh-reader")).unwrap();
+    let reopened = connect_runtime(&reader, &folder);
+    assert_eq!(reopened.generation, published.generation);
+    assert!(reopened.available && !reopened.pending);
+    reader.execute(Some(&reopened.workspace_token), Access::Read, |store| {
+        let saved = store.load()?;
+        assert_eq!(saved["reports"].as_array().unwrap().len(), 1);
+        assert_eq!(saved["reports"][0]["type"], "week");
+        assert_eq!(saved["reports"][0]["start"], "2024-01-01");
+        assert_eq!(saved["reports"][0]["end"], "2024-01-07");
+        assert_eq!(saved["reports"][0]["rows"][0]["amount"], 2.);
+        Ok(())
+    }).unwrap();
+    assert_eq!(read_head(&folder).unwrap(), Some(head));
+}
+
 fn daily_analysis_fixture() -> (tempfile::TempDir, PathBuf, Runtime, WorkspaceStatus) {
     daily_analysis_fixture_with_parts(|_| Ok(()))
 }
