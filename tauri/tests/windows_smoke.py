@@ -20,7 +20,7 @@ from reference_data_smoke import apply_filter_edits, check_reference_data, choos
 from reference_gallery import write_reference_gallery
 from reference_print_probe import probe_reference_print
 from reference_print_changes import check_print_all_changes
-from reference_print_periods import check_period_comparison_print
+from reference_print_periods import check_period_comparison_print, check_same_name_comparison
 from reference_file_dialogs import OwnedFileDialogs, check_reference_file_dialogs, check_reference_data_file_dialogs
 
 def diagnostics(error):
@@ -2507,10 +2507,28 @@ def run():
                 check_print_all_changes(page,tmp,output,pid,api,quality_evidence_xlsx,open_daily_overview)
                 report['checks'].append('Both native print previews contained all 13 filtered SQLite rows in order')
             period_fixture = tmp / 'period-print-fixture'
-            with independent('Print period comparison from both buttons'), installed_page(data_root=period_fixture) as (page,_,pid):
-                ready(page,0)
-                check_period_comparison_print(page, period_fixture, output, pid, api, quality_evidence_xlsx, navigate)
-                report['checks'].append('Both period comparison buttons opened native print preview with matching table and CSV values and closed via Cancel')
+            restart_report_count = None
+            with independent('Period comparison and normal WebView2 close'):
+                with installed_page(data_root=period_fixture) as (page,_,pid):
+                    ready(page,0)
+                    check_period_comparison_print(page, period_fixture, output, pid, api, quality_evidence_xlsx, navigate)
+                    report['checks'].append('Both period comparison buttons opened native print preview with matching table and CSV values and closed via Cancel')
+                    with independent('Same-name group and independent work in period comparison'):
+                        check_same_name_comparison(page, period_fixture, output, api, quality_evidence_xlsx)
+                        report['checks'].append('Installed SQL/IPC kept the same-name group (10) and work (70) separate, and selecting the group showed only 10')
+                    report_count = api(page, 'nativeSettingsBootstrap')['reports']
+                    navigate(page, 'storage')
+                    expect(page.locator('#refRoot')).to_have_attribute('data-filter-placement', 'top')
+                    page.locator('#appearanceFilterPlacement').check()
+                    expect(page.locator('#refRoot')).to_have_attribute('data-filter-placement', 'side')
+                restart_report_count = report_count
+            if restart_report_count is not None:
+                with independent('Restore filter placement after a normal installed restart'), installed_page(data_root=period_fixture) as (page,_,_):
+                    ready(page, restart_report_count)
+                    expect(page.locator('#refRoot')).to_have_attribute('data-filter-placement', 'side')
+                    navigate(page, 'storage')
+                    expect(page.locator('#appearanceFilterPlacement')).to_be_checked()
+                    report['checks'].append('Normal installed restart retained the sidebar filter placement in the same isolated WebView2 profile')
             fault_fixture=tmp/'folder-auto-write-failure'
             fault_folder=fault_fixture/'excel'
             fault_folder.mkdir(parents=True)
