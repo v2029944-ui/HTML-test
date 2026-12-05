@@ -1,16 +1,9 @@
 //! F-32 schema and projection for verified private checkouts.
-//! Updates stay test-only until all application writers can preserve the parts.
-use super::{err, management_tree, read_model};
-#[cfg(test)]
-use super::{analytics, default_settings, valid_date};
-use rusqlite::{params, Connection, TransactionBehavior};
-#[cfg(test)]
-use rusqlite::{OptionalExtension, Transaction};
-#[cfg(test)]
+//! Shared updates enter through the dedicated runtime command.
+use super::{analytics, default_settings, err, management_tree, read_model, valid_date};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
-#[cfg(test)]
 use sha2::{Digest, Sha256};
-#[cfg(test)]
 use std::collections::BTreeSet;
 
 pub(super) const PARTS_SCHEMA_VERSION: i64 = 5;
@@ -70,7 +63,6 @@ pub(super) fn migrate_v4(conn: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(err)
 }
 
-#[cfg(test)]
 fn begin_write(conn: &mut Connection, revision: i64) -> Result<Transaction<'_>, String> {
     // Foreign-key enforcement is connection-local, including after restart.
     conn.pragma_update(None, "foreign_keys", true).map_err(err)?;
@@ -112,33 +104,29 @@ pub(super) fn rename_source(conn: &mut Connection, revision: i64, source_id: &st
     tx.commit().map_err(err)
 }
 
-#[cfg(test)]
 #[derive(Serialize)]
-pub(super) struct PartRow<'a> {
-    pub(super) organization: &'a str,
-    pub(super) work: &'a str,
-    pub(super) count: f64,
-    pub(super) amount: Option<f64>,
+pub struct PartRow<'a> {
+    pub organization: &'a str,
+    pub work: &'a str,
+    pub count: f64,
+    pub amount: Option<f64>,
 }
 
-#[cfg(test)]
-pub(super) struct DayPart<'a> {
-    pub(super) day: &'a str,
-    pub(super) source_id: &'a str,
-    pub(super) file_sha256: [u8; 32],
+pub struct DayPart<'a> {
+    pub day: &'a str,
+    pub source_id: &'a str,
+    pub file_sha256: [u8; 32],
     // Only explicitly covered organizations, even when a covered organization has zero rows.
-    pub(super) organizations: &'a [&'a str],
-    pub(super) rows: &'a [PartRow<'a>],
+    pub organizations: &'a [&'a str],
+    pub rows: &'a [PartRow<'a>],
 }
 
-#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum PartChange {
+pub enum PartChange {
     Unchanged,
     Published,
 }
 
-#[cfg(test)]
 pub(super) fn apply_day_part(
     conn: &mut Connection, revision: i64, part: &DayPart<'_>, confirm_other_source: bool,
 ) -> Result<PartChange, String> {
@@ -237,7 +225,6 @@ pub(super) fn apply_day_part(
     Ok(PartChange::Published)
 }
 
-#[cfg(test)]
 fn rebuild_daily_report(tx: &Transaction<'_>, day: &str, report_id: &str) -> Result<(), String> {
     // Check both the full total and each covered organization's total for overflow.
     let mut totals = tx.prepare(

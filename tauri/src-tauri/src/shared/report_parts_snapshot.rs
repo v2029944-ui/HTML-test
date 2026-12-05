@@ -1,4 +1,4 @@
-//! F-32 snapshot reader. Publication and activation remain test fixtures.
+//! F-32 snapshot codec. Initial activation remains a test fixture.
 use super::{err, remaining, wire, Storage};
 #[cfg(test)]
 use super::{directory, head, lock_publication, open_regular, path, separate, snapshot_header, Checkout};
@@ -44,7 +44,7 @@ struct Generation {
     format: Format,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct PartsHeader {
     pub(super) digest: [u8; 32],
     base: u64,
@@ -52,6 +52,9 @@ pub(super) struct PartsHeader {
 }
 
 impl PartsHeader {
+    pub(super) fn new(base: u64, base_digest: [u8; 32], digest: [u8; 32]) -> Self {
+        Self { digest, base, base_digest }
+    }
     pub(super) fn number(self) -> Result<u64, String> {
         self.base.checked_add(1).filter(|_| self.base != 0)
             .ok_or_else(|| "Некорректное базовое поколение снимка F-32.".into())
@@ -82,15 +85,14 @@ impl PartsHeader {
         Ok(header)
     }
 
-    #[cfg(test)]
-    fn write(self, output: &mut File) -> Result<(), String> {
+    pub(super) fn write(self, output: &mut File) -> Result<(), String> {
         output.write_all(MAGIC).map_err(err)?;
         output.write_all(&self.digest).map_err(err)?;
         output.write_all(&self.base.to_le_bytes()).map_err(err)?;
         output.write_all(&self.base_digest).map_err(err)
     }
 
-    fn copy_payload(self, input: &mut File, output: &mut impl Write) -> Result<[u8; 32], String> {
+    pub(super) fn copy_payload(self, input: &mut File, output: &mut impl Write) -> Result<[u8; 32], String> {
         let mut hash = Sha256::new();
         hash.update(MAGIC);
         hash.update(self.base.to_le_bytes());
@@ -191,6 +193,13 @@ fn validate_parts(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn export_parts(conn: Connection, wire_file: &Path) -> Result<(), String> {
+    // The verified v5 checkout opens without SQLITE_OPEN_CREATE. SQLite's
+    // attached database inherits that restriction.
+    drop(File::options().write(true).create_new(true).open(wire_file).map_err(err)?);
+    wire::export_tables(conn, wire_file, PART_TABLES, validate_parts)
+}
+
 // Restores into a fresh private directory. Only the composed indexes are built
 // here. Ordinary reports follow the existing startup indexing path.
 pub(super) fn import_parts(storage: &mut Storage, wire_copy: &Path) -> Result<(), String> {
@@ -285,7 +294,7 @@ impl PendingParts {
     fn prepare(folder: PathBuf, journal: &Path, reviewed: Generation, conn: Connection) -> Result<Self, String> {
         let scratch = tempfile::tempdir_in(journal).map_err(err)?;
         let wire_file = scratch.path().join("wire.sqlite3");
-        wire::export_tables(conn, &wire_file, PART_TABLES, validate_parts)?;
+        export_parts(conn, &wire_file)?;
         let mut payload = open_regular(&wire_file)?;
         let mut header = PartsHeader { digest: [0; 32], base: reviewed.number, base_digest: reviewed.digest };
         header.number()?;

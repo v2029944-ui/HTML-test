@@ -1,5 +1,7 @@
 //! One checked-out data workspace per desktop process. Network files are transport only.
 use super::shared_folder::{self, Checkout, Publication};
+use super::report_parts;
+pub use super::report_parts::{DayPart, PartChange, PartRow};
 use super::{err, AnalysisReadControl, AnalysisReadError, Config, Storage, TransferDirection, TransferPeriod, TransferPreview, TransferReceipt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -640,11 +642,28 @@ impl Runtime {
                 .as_ref()
                 .ok_or("Рабочая копия публикации недоступна.")?;
             let publication = candidate.snapshot.prepare_publication(&candidate.storage)?;
-            fs::create_dir_all(&directory).map_err(err)?;
-            publication.persist(&directory)?;
+            if publication.is_parts() {
+                let parent = directory.parent().ok_or("Не найдена папка ожидающей публикации.")?;
+                let staging = tempfile::tempdir_in(parent).map_err(err)?;
+                candidate.storage.backup_sqlite_verified(&staging.path().join("working.sqlite3"))?;
+                publication.persist(staging.path())?;
+                fs::rename(staging.path(), &directory).map_err(err)?;
+            } else {
+                fs::create_dir_all(&directory).map_err(err)?;
+                publication.persist(&directory)?;
+            }
             pending.publication = Some(publication);
         }
-        let generation = pending.publication.as_ref().unwrap().publish()?;
+        let publication = pending.publication.as_ref().unwrap();
+        if publication.is_parts() != state.selection.parts_checkout {
+            return Err("Формат ожидающей публикации не соответствует подтверждённой общей базе.".into());
+        }
+        #[cfg(unix)]
+        if publication.is_parts() {
+            let parent = directory.parent().ok_or("Не найдена папка ожидающей публикации.")?;
+            fs::File::open(parent).and_then(|directory| directory.sync_all()).map_err(err)?;
+        }
+        let generation = publication.publish()?;
         if generation >= state.selection.highest_generation {
             state.selection.highest_generation = generation;
             state.selection.highest_digest = Some(pending.publication.as_ref().unwrap().digest());
@@ -784,20 +803,52 @@ impl Runtime {
             }
             return result;
         }
+        if checkout.storage.parts_checkout {
+            return Err(shared_folder::PARTS_READ_ONLY.into());
+        }
         let mut candidate = checkout.snapshot.fork(&checkout.storage, &self.cache_dir(&state)?)?;
         candidate.storage.inherit_folder_import(&checkout.storage);
         let value = action(&candidate.storage)?;
         state.selection.config = Some(candidate.storage.local_config()?);
         self.save_selection(&state.selection)?;
+        self.publish_candidate(&mut state, candidate)?;
+        Ok(value)
+    }
+
+    /// Apply a reviewed day part only to an already active shared F-32 checkout.
+    pub fn apply_shared_day_part(
+        &self,
+        workspace_token: Option<&str>,
+        revision: i64,
+        part: &DayPart<'_>,
+        confirm_other_source: bool,
+    ) -> Result<PartChange, String> {
+        let _action = WorkspaceAction::enter(self)?;
+        let mut state = self.state.write().map_err(err)?;
+        Self::checked_workspace(&state, workspace_token)?;
+        self.latest(&mut state)?;
+        let checkout = state.checkout.as_ref()
+            .filter(|checkout| state.available && checkout.storage.parts_checkout)
+            .ok_or("Для записи частей требуется уже активированная общая база F-32.")?;
+        let candidate = checkout.snapshot.fork(&checkout.storage, &self.cache_dir(&state)?)?;
+        let change = report_parts::apply_day_part(&mut candidate.storage.connect()?,
+            revision, part, confirm_other_source)?;
+        if change == PartChange::Published {
+            self.publish_candidate(&mut state, candidate)?;
+        }
+        Ok(change)
+    }
+
+    fn publish_candidate(&self, state: &mut State, candidate: Checkout) -> Result<(), String> {
         state.pending = Some(Pending {
             candidate: Some(candidate),
             publication: None,
         });
-        if let Err(error) = self.finish_pending(&mut state) {
-            Self::unavailable(&mut state, error.clone());
+        if let Err(error) = self.finish_pending(state) {
+            Self::unavailable(state, error.clone());
             return Err(format!("Изменения пока не подтверждены общей папкой: {error} Повторите синхронизацию; не повторяйте импорт."));
         }
-        Ok(value)
+        Ok(())
     }
     /// Keep the schedule and its verified snapshots local to this installation.
     pub fn scheduled_backup(
