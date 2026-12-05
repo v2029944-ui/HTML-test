@@ -1,4 +1,6 @@
 """Visual acceptance measurements shared by Chromium and the installed WebView2."""
+import re
+
 from playwright.sync_api import expect
 
 
@@ -64,14 +66,9 @@ def check_shell_layout(page, *, headings=False, chart=False, folded=False):
     return metrics
 
 
-def check_sidebar_shift_labels(page):
-    """The entire visible label, including its arrow, must remain in the button."""
-    group = page.locator('#refRoot[data-filter-sidebar] #reportShell .date-shifts')
-    expect(group).to_be_visible()
-    buttons = group.get_by_role('button')
-    expect(buttons).to_have_count(2)
-    for button in buttons.all():
-        expect(button).to_be_enabled()
+def check_filter_button_text(buttons):
+    failures = []
+    for button in buttons:
         measured = button.evaluate("""button => {
             const range = document.createRange();
             range.selectNodeContents(button);
@@ -81,9 +78,35 @@ def check_sidebar_shift_labels(page):
                 contained: lines.every(r => r.left >= rect.left - 0.5 && r.right <= rect.right + 0.5 &&
                     r.top >= rect.top - 0.5 && r.bottom <= rect.bottom + 0.5)};
         }""")
-        assert measured['lines'] and measured['contained'], measured
+        if not measured['lines'] or not measured['contained']:
+            failures.append(measured)
+    assert not failures, failures
+
+
+def check_sidebar_shift_labels(page):
+    """The entire visible label, including its arrow, must remain in the button."""
+    group = page.locator('#refRoot[data-filter-sidebar] #reportShell .date-shifts')
+    expect(group).to_be_visible()
+    buttons = group.get_by_role('button')
+    expect(buttons).to_have_count(2)
+    for button in buttons.all():
+        expect(button).to_be_enabled()
+    check_filter_button_text(buttons.all())
     assert group.evaluate("""group => [group, group.closest('.filter-content')].every(
         el => el.scrollWidth <= el.clientWidth + 1)""")
+
+
+def check_sidebar_date_labels(page):
+    content = page.locator('#refRoot[data-filter-sidebar] #reportShell .filter-content')
+    expect(content).to_be_visible()
+    dates = content.locator('.report-dates .date-field-trigger:visible')
+    expect(dates).to_have_text([re.compile(r'^\d{2}\.\d{2}\.\d{4}$')] * 4)
+    apply = content.get_by_role('button', name='Применить', exact=True)
+    reset = content.get_by_role('button', name='Сбросить', exact=True)
+    expect(apply).to_be_visible()
+    expect(reset).to_be_visible()
+    check_filter_button_text([*dates.all(), apply, reset])
+    assert content.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
 
 
 def check_filter_placement(page, record):
@@ -231,6 +254,15 @@ def check_filter_placement(page, record):
                     page.set_viewport_size({'width':width,'height':530})
                     page.evaluate(settle)
                     check_sidebar_shift_labels(page)
+                    period = fold.locator('[data-period-selection]')
+                    selection = period.input_value()
+                    if selection.endswith(':single'):
+                        period.select_option(selection.replace(':single', ':range'))
+                    try:
+                        check_sidebar_date_labels(page)
+                    finally:
+                        if selection.endswith(':single'):
+                            period.select_option(selection)
                     record(f'18-filter-shifts-{color}-{width}', fold.locator('.filter-shift-group'))
         finally:
             theme.select_option(initial_theme, force=True)

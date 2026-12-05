@@ -129,12 +129,19 @@
   #refRoot[data-filter-sidebar] #reportShell .filter-shortcuts {
     order:5;flex-direction:row;align-self:stretch;gap:var(--figma-gap-xs);margin-block-start:auto;
   }
+  #refRoot[data-filter-sidebar] #reportShell .filter-shortcuts :is(.filter-reset,.filter-confirm) {
+    min-inline-size:max-content;max-inline-size:none;white-space:nowrap;
+  }
   #refRoot[data-filter-sidebar] #reportShell .period-length-note {order:6}
   #refRoot[data-filter-sidebar] #reportShell .date-range-caption {display:none}
   #refRoot[data-filter-sidebar] #reportShell .filter-shift-note {margin:0;font-size:var(--figma-sidebar-note-size)}
   #refRoot[data-filter-sidebar] #reportShell .date-shifts {min-height:var(--figma-inline-control)}
   #refRoot[data-filter-sidebar] #reportShell .date-shifts .filter-shift {
     padding-inline:var(--figma-gap-xs);white-space:nowrap;
+  }
+  /* A column must fit the date together with its leading С/По label. */
+  #refRoot[data-filter-sidebar] #reportShell .report-date-values {
+    grid-template-columns:repeat(auto-fit,minmax(min(100%, 100px),1fr));
   }
   #refRoot[data-filter-sidebar] #reportShell .date-label-pair > .date-field-trigger {padding-inline:24px 2px;font-size:12px}
   #refRoot[data-filter-sidebar] #reportShell .date-label-pair > .date-section-label {left:5px;font-size:12px}
