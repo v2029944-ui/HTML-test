@@ -28,6 +28,9 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
   'src-tauri/src/analytics/analytics.rs',
   'src-tauri/src/analytics/daily_source.rs',
   'src-tauri/src/analytics/ranges.rs',
+  'src-tauri/src/analytics/trends.rs',
+  'src-tauri/src/analytics/comparison.rs',
+  'src-tauri/src/analytics/changes.rs',
   'src-tauri/src/analytics/presentation/unified_analytics.rs',
   'src-tauri/src/analytics/presentation/reference_changes.rs',
   'src-tauri/src/storage.rs',
@@ -151,6 +154,52 @@ test('daily summary sends both ranges with the same source and revision',async()
   {command:'native_daily_analysis_summary',args:{request,selectedNames}}
  ]);
  assert.equal(m.events.at(-1).detail.reads,0);
+});
+
+test('daily comparison and group page forward the same source, revision and windows',async()=>{
+ const request={
+  revision:17,data:{source_id:'source-a'},organizations:['Север'],
+  base:{from:'2024-01-01',to:'2024-01-07'},current:{from:'2024-01-08',to:'2024-01-14'}
+ };
+ const args={request,selectedNames:['Группа']};
+ const page={...args,organization:'Север',pageIndex:0,limit:50};
+ const {api,calls}=mount();
+ await api.nativeDailyAnalysisCompare(args);
+ await api.nativeDailyAnalysisCompareWindow(page);
+ assert.deepEqual(calls,[
+  {command:'native_daily_analysis_compare',args},
+  {command:'native_daily_analysis_compare_window',args:page}
+ ]);
+});
+
+test('daily trends cancel the superseded source and deliver the other request independently',async()=>{
+ const pending=[];
+ const sent=[];
+ const window={__TAURI__:{
+  core:{Channel:class{},invoke:(command,args)=>new Promise((resolve,reject)=>pending.push({command,args,resolve,reject}))},
+  dialog:{open:async()=>null},
+  event:{emit:async name=>sent.push(name)}
+ }};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../bridge.js'),'utf8'),{window});
+ const request={
+  revision:17,data:{source_id:'source-a'},organizations:['Север'],
+  range:{from:'2024-01-01',to:'2024-01-07'},grouping:'week',target:{kind:'works',keys:['group:g']}
+ };
+ const first=new AbortController();
+ const previous=window.desktopAPI.nativeDailyAnalysisTrends({request,selectedNames:['Группа']},first.signal);
+ first.abort();
+ const next={...request,data:{source_id:'source-b'}};
+ const current=window.desktopAPI.nativeDailyAnalysisTrends({request:next,selectedNames:['Группа']});
+ assert.deepEqual(pending.map(call=>[call.command,call.args.request]),[
+  ['native_daily_analysis_trends',request],['native_daily_analysis_trends',next]
+ ]);
+ pending[0].args.control.onmessage('cancel-daily-trends-source-a');
+ assert.deepEqual(sent,['cancel-daily-trends-source-a']);
+ const result={kind:'works',timelines:[{key:'group:g',points:[{available_total:{amount:60}}]}]};
+ pending[1].resolve(result);
+ assert.equal(await current,result);
+ pending[0].reject({code:'cancelled'});
+ await assert.rejects(previous,error=>error.code==='cancelled');
 });
 
 test('work timelines send the ordered keys and scope in one read',async()=>{

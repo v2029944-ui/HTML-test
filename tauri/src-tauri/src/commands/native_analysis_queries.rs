@@ -225,6 +225,59 @@ pub async fn native_daily_analysis_summary(
 }
 
 #[tauri::command]
+pub async fn native_daily_analysis_compare(
+    app: AppHandle,
+    webview: Webview,
+    request: storage::DailySummaryRequest,
+    selected_names: Option<native_name_selection::Selection>,
+    include_work_leaders: Option<bool>,
+    workspace_token: Option<String>,
+    control: Option<JavaScriptChannelId>,
+) -> Result<storage::ComparisonDashboard, AnalysisReadError> {
+    cancellable_read(app, webview, control, workspace_token, move |store, control| {
+        let (names, excluded) = native_name_selection::normalize_selection(None, selected_names)?;
+        store.analysis_daily_comparison(
+            &request, (&names, &excluded), include_work_leaders.unwrap_or(false), control,
+        )
+    }).await
+}
+
+#[tauri::command]
+pub async fn native_daily_analysis_compare_window(
+    app: AppHandle,
+    webview: Webview,
+    request: storage::DailySummaryRequest,
+    selected_names: Option<native_name_selection::Selection>,
+    organization: Option<String>,
+    page_index: usize,
+    limit: usize,
+    workspace_token: Option<String>,
+    control: Option<JavaScriptChannelId>,
+) -> Result<storage::SqlPage<storage::ComparisonValue>, AnalysisReadError> {
+    cancellable_read(app, webview, control, workspace_token, move |store, control| {
+        let (names, excluded) = native_name_selection::normalize_selection(None, selected_names)?;
+        store.analysis_daily_comparison_window(
+            &request, (&names, &excluded), organization.as_deref(), page_index, limit, control,
+        )
+    }).await
+}
+
+#[tauri::command]
+pub async fn native_daily_analysis_trends(
+    app: AppHandle,
+    webview: Webview,
+    request: storage::DailyTrendRequest,
+    selected_names: Option<native_name_selection::Selection>,
+    workspace_token: Option<String>,
+    control: Option<JavaScriptChannelId>,
+) -> Result<storage::DailyTrendResult, AnalysisReadError> {
+    cancellable_read(app, webview, control, workspace_token, move |store, control| {
+        let (names, excluded) = native_name_selection::normalize_selection(None, selected_names)?;
+        store.analysis_daily_trends(&request, (&names, &excluded), control)
+    }).await
+}
+
+#[tauri::command]
 pub async fn native_analysis_timeline(
     app: tauri::AppHandle,
     revision: i64,
@@ -269,7 +322,7 @@ pub async fn native_analysis_timeline(
                             scope,
                             &RangeQuery { from, to },
                             grouping.as_deref(),
-                        )
+                        ).map_err(Into::into)
                     },
                 )
             },
@@ -325,7 +378,7 @@ pub async fn native_analysis_organization_trends(
                             scope,
                             &RangeQuery { from, to },
                             grouping.as_deref(),
-                        )
+                        ).map_err(Into::into)
                     },
                 )
             },

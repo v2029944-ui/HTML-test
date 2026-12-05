@@ -202,6 +202,16 @@
       control.onmessage=()=>{};
     }
   }
+  /**
+   * @template {keyof IpcCommands} Command
+   * @param {Command} command
+   * @param {IpcCommands[NoInfer<Command>]['args']} args
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<IpcCommands[Command]['result']>}
+   */
+  function checkedCancellableRead(command,args,signal){
+    return /** @type {Promise<IpcCommands[Command]['result']>} */ (cancellableRead(command,args,signal));
+  }
   function workTimelines(revision,reportType,from,to,organizations,keys,grouping=null,selectedNames=null,signal){
     if(signal?.aborted)return Promise.resolve([]);
     return cancellableRead('native_analysis_work_timelines',
@@ -342,11 +352,15 @@
      * @param {IpcCommands['native_daily_analysis_summary']['args']['request']} request
      * @param {IpcCommands['native_daily_analysis_summary']['args']['selectedNames']} selectedNames
      * @param {AbortSignal} [signal]
-     * @returns {Promise<IpcCommands['native_daily_analysis_summary']['result']>}
      */
     nativeDailyAnalysisSummary:(request,selectedNames=null,signal)=>
-      /** @type {Promise<IpcCommands['native_daily_analysis_summary']['result']>} */ (
-        cancellableRead('native_daily_analysis_summary',{request,selectedNames},signal)),
+      checkedCancellableRead('native_daily_analysis_summary',{request,selectedNames},signal),
+    /** @param {IpcCommands['native_daily_analysis_compare']['args']} args @param {AbortSignal} [signal] */
+    nativeDailyAnalysisCompare:(args,signal)=>checkedCancellableRead('native_daily_analysis_compare',args,signal),
+    /** @param {IpcCommands['native_daily_analysis_compare_window']['args']} args @param {AbortSignal} [signal] */
+    nativeDailyAnalysisCompareWindow:(args,signal)=>checkedCancellableRead('native_daily_analysis_compare_window',args,signal),
+    /** @param {IpcCommands['native_daily_analysis_trends']['args']} args @param {AbortSignal} [signal] */
+    nativeDailyAnalysisTrends:(args,signal)=>checkedCancellableRead('native_daily_analysis_trends',args,signal),
     nativeAnalysisTimeline:(revision,reportType,from,to,organizations,selectedName=null,grouping=null,selectedNames=null)=>tracked(
       'native_analysis_timeline',{revision,reportType,from,to,organizations,selectedName,grouping,selectedNames},'reads'),
     nativeOrganizationTrends:(revision,reportType,from,to,organizations,selectedName=null,grouping=null,selectedNames=null)=>tracked(
