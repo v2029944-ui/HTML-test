@@ -505,13 +505,16 @@ def _wait_for_print_target(capture, attribute, before, source_id, label, timeout
         index += 1
 
 
-def probe_reference_print(page, output, app_pid, endpoint='http://127.0.0.1:9227', *, screen='#s1'):
+def probe_reference_print(page, output, app_pid, endpoint='http://127.0.0.1:9227', *, screen='#s1',
+                          trigger=None, artifact_prefix='reference-print'):
     """Return evidence; unsupported/error are diagnostic statuses, never Cancel passes."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     report = {'app_pid': app_pid, 'status': 'started', 'attempts': [], 'snapshots': [],
               'restrictions': 'No mocks, printer selection, print-to-file, OK, or unverified input; one foreground/UIA-guarded physical Escape.'}
-    path = output / 'reference-print-probe.json'
+    if trigger is not None:
+        report['restrictions'] = 'Explicit print button and verified Cancel only; no printer selection, print-to-file, OK or Escape.'
+    path = output / (artifact_prefix + '-probe.json')
     browser_session = None
 
     def save():
@@ -520,7 +523,7 @@ def probe_reference_print(page, output, app_pid, endpoint='http://127.0.0.1:9227
     def capture(label):
         snapshot = {'label': label}
         for key, read in [('targets', lambda: _targets(endpoint)),
-                          ('native', lambda: _native(app_pid, output / ('reference-print-' + label + '.png')))]:
+                          ('native', lambda: _native(app_pid, output / (artifact_prefix + '-' + label + '.png')))]:
             try:
                 snapshot[key] = read()
             except Exception as error:
@@ -544,10 +547,12 @@ def probe_reference_print(page, output, app_pid, endpoint='http://127.0.0.1:9227
         report['attempts'].append(attempt)
         save()
         try:
-            trigger = page.locator('#sharedHeader .main-nav button[aria-current="page"]')
-            # The source renderer can block on the native modal during key dispatch.
-            # Return to the external window probe even if the key event is still pending.
-            trigger.press('Control+p', timeout=5000, no_wait_after=True)
+            # The source renderer can block on the native modal during input dispatch.
+            if trigger is None:
+                page.locator('#sharedHeader .main-nav button[aria-current="page"]').press(
+                    'Control+p', timeout=5000, no_wait_after=True)
+            else:
+                trigger.click(timeout=5000, no_wait_after=True)
             attempt['click'] = 'completed'
         except PlaywrightError as error:
             # Modal print UI may block completion; still inspect the external native UI.
@@ -674,7 +679,7 @@ def probe_reference_print(page, output, app_pid, endpoint='http://127.0.0.1:9227
         report.pop('unavailable_reason', None)
         report.pop('candidate_count', None)
         report['confirmed_target'] = target
-        for action in ['cancel', 'escape']:
+        for action in ['cancel', 'escape'] if trigger is None else ['cancel']:
             if action == 'escape':
                 baseline = capture('before-reopen')
                 source_click('reopen-for-escape')
@@ -712,12 +717,17 @@ def probe_reference_print(page, output, app_pid, endpoint='http://127.0.0.1:9227
                 report['status'] = 'targeted-' + action + '-closure-not-confirmed'
                 return report
             try:
-                action_result['source_focus'] = page.locator('#sharedHeader .main-nav button[aria-current="page"]').evaluate(
+                focus_target = (page.locator('#sharedHeader .main-nav button[aria-current="page"]')
+                                if trigger is None else trigger)
+                action_result['source_focus'] = focus_target.evaluate(
                         '(node) => ({documentFocused:document.hasFocus(),buttonFocused:document.activeElement===node})',
                         timeout=3000)
             except PlaywrightError as error:
                 action_result['source_focus_error'] = type(error).__name__ + ': ' + str(error)
         report['cancel_observed'] = True
+        if trigger is not None:
+            report['status'] = 'observed-button-cancel'
+            return report
         report['escape_observed'] = True
         focus = [item.get('source_focus', {}) for item in report['attempts'] if item.get('action')]
         report['focus_restored'] = len(focus) == 2 and all(

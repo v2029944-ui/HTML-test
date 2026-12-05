@@ -20,6 +20,7 @@ from reference_data_smoke import apply_filter_edits, check_reference_data, choos
 from reference_gallery import write_reference_gallery
 from reference_print_probe import probe_reference_print
 from reference_print_changes import check_print_all_changes
+from reference_print_periods import check_period_comparison_print
 from reference_file_dialogs import OwnedFileDialogs, check_reference_file_dialogs, check_reference_data_file_dialogs
 
 def diagnostics(error):
@@ -2141,8 +2142,11 @@ def run():
         print('INSTALLER_AUTOSTART_INSTANCES='+str(len(owned)),flush=True)
         for pid in owned:subprocess.run(['taskkill','/PID',str(pid),'/T','/F'],check=True,capture_output=True)
         direct=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        def start():
-            process=subprocess.Popen([str(executables[0])],env=env)
+        def start(data_root):
+            run_env = env if data_root is None else dict(
+                env, ANALIZ_SMOKE_DATA_ROOT=str(data_root), ANALIZ_SMOKE_CDP_PORT='9227',
+                WEBVIEW2_USER_DATA_FOLDER=str(data_root / 'webview'))
+            process=subprocess.Popen([str(executables[0])],env=run_env)
             try:
                 deadline=time.monotonic()+90
                 while time.monotonic()<deadline:
@@ -2187,8 +2191,8 @@ def run():
                 raise RuntimeError(f'Application exited with status {exit_code} after the normal close request')
         with sync_playwright() as pw:
             @contextmanager
-            def installed_page(*, print_probe_phase=False):
-                process,engine=start();browser=page=None
+            def installed_page(*, print_probe_phase=False, data_root=None):
+                process,engine=start(data_root);browser=page=None
                 try:
                     browser=pw.chromium.connect_over_cdp('http://127.0.0.1:9227')
                     page=wait_for_webview_page(browser)
@@ -2395,6 +2399,11 @@ def run():
                 ready(page,0)
                 check_print_all_changes(page,tmp,output,pid,api,quality_evidence_xlsx,open_daily_overview)
                 report['checks'].append('Both native print previews contained all 13 filtered SQLite rows in order')
+            period_fixture = tmp / 'period-print-fixture'
+            with independent('Print period comparison from both buttons'), installed_page(data_root=period_fixture) as (page,_,pid):
+                ready(page,0)
+                check_period_comparison_print(page, period_fixture, output, pid, api, quality_evidence_xlsx, navigate)
+                report['checks'].append('Both period comparison buttons opened native print preview with matching table and CSV values and closed via Cancel')
             with installed_page() as (page,_,pid):
                 wait_for_app_state(page,'Boolean(window.unifiedUI?.snapshot)','Department name test')
                 confirmations=NativeConfirmations(pid,Path(api(page,'info')['dataFile']))
