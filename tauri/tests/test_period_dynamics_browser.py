@@ -15,7 +15,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from shared_period_controls import common_filters, common_period
 from reference_data_smoke import apply_filter_edits, choose_calendar_date, select_filter_period
-from reference_shell_layout import check_sidebar_shift_labels
+from reference_shell_layout import check_sidebar_date_labels, check_sidebar_shift_labels
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -106,6 +106,68 @@ class PeriodDynamics(unittest.TestCase):
                     back.click()
                     apply_filter_edits(page)
                     self.assertEqual(page.evaluate('referenceFilters.scope.from'), '2024-02-01')
+
+    def test_sidebar_date_labels_fit_and_applied_dates_survive_top_fallback(self):
+        page = self.page
+        page.locator('#refSettings').click()
+        page.locator('#appearanceFilterPlacement').check()
+        page.locator('#backBtn').click()
+
+        def committed_dates():
+            return page.evaluate("""() => {
+                const {from, to, baseFrom, baseTo} = referenceFilters.scope;
+                return [baseFrom, baseTo, from, to];
+            }""")
+
+        for theme, day in (('light', 5), ('dark', 7)):
+            page.locator('#appearanceTheme').select_option(theme, force=True)
+            expect(page.locator('#refRoot')).to_have_attribute('data-theme', theme)
+            for width, offset in ((2120, 0), (2600, 1)):
+                with self.subTest(theme=theme, width=width):
+                    page.set_viewport_size({'width': width, 'height': 530})
+                    fold = common_filters(page)
+                    self.assertAlmostEqual(fold.bounding_box()['width'], 206 if width == 2120 else 266, delta=1)
+                    check_sidebar_date_labels(page)
+                    start = fold.locator('[data-date="start"]')
+                    end = fold.locator('[data-date="end"]')
+                    start.focus()
+                    page.keyboard.press('Tab')
+                    expect(end).to_be_focused()
+                    page.keyboard.press('Enter')
+                    dialog = page.locator('dialog.period-calendar[open]')
+                    expect(dialog).to_be_visible()
+                    page.keyboard.press('Escape')
+                    expect(dialog).to_have_count(0)
+                    expect(end).to_be_focused()
+
+                    before = committed_dates()
+                    target = f'2024-02-0{day + offset}'
+                    choose_calendar_date(page, end, target)
+                    self.assertEqual(committed_dates(), before)
+                    apply = fold.get_by_role('button', name='Применить', exact=True)
+                    fold.get_by_role('button', name='Сбросить', exact=True).focus()
+                    page.keyboard.press('Tab')
+                    expect(apply).to_be_focused()
+                    expect(apply).to_be_enabled()
+                    check_sidebar_date_labels(page)
+                    if theme == 'light':
+                        apply.click()
+                    else:
+                        page.keyboard.press('Enter')
+                    self.assertEqual(committed_dates()[-1], target)
+
+        dates = committed_dates()
+        page.set_viewport_size({'width': 1920, 'height': 1080})
+        for scale in ('80', '90', 'standard'):
+            page.locator('#refSettings').click()
+            page.locator(f'input[name="appearanceSizeChoice"][value="{scale}"]').check()
+            expect(page.locator('#appearanceFilterPlacement')).to_be_checked()
+            page.locator('#backBtn').click()
+            fold = common_filters(page)
+            self.assertFalse(page.evaluate('referenceFilters.atSide()'))
+            expect(fold.locator('.report-dates .date-field-trigger')).to_have_text(
+                ['.'.join(reversed(value.split('-'))) for value in dates])
+            self.assertEqual(committed_dates(), dates)
 
     def test_comparison_paths_legends_csv_print_widths_and_return_to_totals(self):
         expect(self.totals).to_have_attribute('aria-pressed', 'true')
