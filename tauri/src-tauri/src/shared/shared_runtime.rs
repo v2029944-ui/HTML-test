@@ -2,7 +2,9 @@
 use super::shared_folder::{self, Checkout, Publication};
 use super::report_parts;
 pub use super::report_parts::{DayPart, PartChange, PartRow};
-use super::{err, AnalysisReadControl, AnalysisReadError, Config, Storage, TransferDirection, TransferPeriod, TransferPreview, TransferReceipt};
+use super::{err, AnalysisReadControl, AnalysisReadError, Config, GroupTreeEdit, ManagementJob,
+    ManagementReceipt, Storage, TransferDirection, TransferPeriod, TransferPreview, TransferReceipt,
+    UnifiedCatalogReceipt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -11,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex, RwLock,
+        Arc, Mutex, RwLock,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -36,6 +38,15 @@ pub enum Access {
     Local,
     PersonalOnly,
 }
+/// Only settings edits whose storage implementations leave report documents and
+/// source tables alone. There is no delete or work-assignment variant.
+pub enum ReportIndependentEdit {
+    CreateEmptyGroup { id: String, name: String },
+    CreateGroupUnder { id: String, name: String, parent: Option<i64> },
+    RenameGroup { handle: i64, name: String },
+    AddCatalogEntry { work: String, organization: Option<String> },
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct WorkspaceStatus {
     pub personal_database_path: String,
@@ -935,6 +946,68 @@ impl Runtime {
         access: Access,
         action: impl FnOnce(&Storage) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.execute_inner(workspace_token, access, false, action)
+    }
+
+    pub fn edit_report_independent_settings(
+        &self,
+        workspace_token: Option<&str>,
+        revision: i64,
+        edit: ReportIndependentEdit,
+    ) -> Result<ManagementReceipt, String> {
+        self.execute_inner(workspace_token, Access::Write, true, |store| {
+            use ReportIndependentEdit::*;
+            match edit {
+                CreateEmptyGroup { id, name } => store.unified_save_group(revision, None, &id, &name, &[]),
+                CreateGroupUnder { id, name, parent } => {
+                    store.unified_group_tree_edit(revision, GroupTreeEdit::Create { id, name, parent })
+                }
+                RenameGroup { handle, name } => {
+                    if name.trim().is_empty() || name.len() > 1024 {
+                        return Err("Group name must contain 1..1024 UTF-8 bytes".into());
+                    }
+                    let mut editor = store.management_begin_settings(
+                        revision, 256 * 1024 * 1024, Arc::new(ManagementJob::new()),
+                    )?;
+                    editor.rename_group(handle, &name)?;
+                    store.management_commit_settings(editor)
+                }
+                AddCatalogEntry { work, organization } => {
+                    if work.trim().is_empty() {
+                        return Err("Введите название.".into());
+                    }
+                    let mut editor = store.management_begin_settings(
+                        revision, 256 * 1024 * 1024, Arc::new(ManagementJob::new()),
+                    )?;
+                    editor.create_catalog(&work, organization.as_deref())?;
+                    store.management_commit_settings(editor)
+                }
+            }
+        })
+    }
+
+    pub fn add_catalog_from_workbook(
+        &self,
+        workspace_token: Option<&str>,
+        revision: i64,
+        source: &Path,
+        hash: &str,
+        confirmed: bool,
+    ) -> Result<UnifiedCatalogReceipt, String> {
+        self.execute_inner(workspace_token, Access::Write, true, |store| {
+            store.unified_catalog_apply(revision, source, hash, confirmed)
+        })
+    }
+
+    // The exception is private to the fixed operations above. Callers of
+    // execute cannot opt in, even if they already have a valid workspace token.
+    fn execute_inner<T>(
+        &self,
+        workspace_token: Option<&str>,
+        access: Access,
+        report_independent_edit: bool,
+        action: impl FnOnce(&Storage) -> Result<T, String>,
+    ) -> Result<T, String> {
         if access == Access::CachedRead {
             return self.execute_cached_read(workspace_token, None, |store| Ok(action(store)?))
                 .map_err(Into::into);
@@ -966,7 +1039,7 @@ impl Runtime {
             }
             return result;
         }
-        if checkout.storage.parts_checkout && access != Access::ManualPeriodWrite {
+        if checkout.storage.parts_checkout && access != Access::ManualPeriodWrite && !report_independent_edit {
             return Err(shared_folder::PARTS_READ_ONLY.into());
         }
         let mut candidate = checkout.snapshot.fork(&checkout.storage, &self.cache_dir(&state)?)?;
