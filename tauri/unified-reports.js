@@ -322,6 +322,26 @@ function init(showConfirmation){
    if(next!==cell){activate(next);next.focus();}
   });
  }
+ function renderReportSourceBreakdown(section,sources){
+  section.replaceChildren();
+  section.hidden=!sources?.length;
+  if(section.hidden)return;
+  const list=el('ul');
+  for(const source of sources){
+   const item=el('li');
+   item.append(el('strong',source.name));
+   if(!source.present)item.append(' — Часть отсутствует');
+   else {
+    const amount=source.known_amount;
+    const summary=source.rows===0?'Нет строк работ':amount===null?'Сумма неизвестна':
+     (source.rows_without_amount?'Известная сумма: ':'Сумма: ')+UI.fmt(amount,'amount');
+    item.append(' — '+summary+' · Подразделений с отчётом: '+source.organizations);
+    if(source.rows_without_amount)item.append(' · Строк без суммы: '+source.rows_without_amount);
+   }
+   list.append(item);
+  }
+  section.append(el('h3','Источники отчёта'),list);
+ }
  function reportRows(report, rev, current, remarks) {
   const section=el('section',undefined,'report-work-rows');
   const status=el('p','','muted'),body=el('div');
@@ -337,7 +357,8 @@ function init(showConfirmation){
   if(remarks)heading.append(remarks);
   const note=el('p','Тире в сумме означает, что значение отсутствует в исходном отчёте.','muted report-work-note');
   note.hidden=true;
-  section.append(heading,status,body,note,controls);
+  const breakdown=el('section',undefined,'report-source-breakdown');breakdown.hidden=true;
+  section.append(heading,breakdown,status,body,note,controls);
   controls.hidden=true;
   async function load(requested) {
    if(pending||requested<0||!current()||!section.isConnected)return;
@@ -347,8 +368,9 @@ function init(showConfirmation){
     const args=[rev,report.id,requested,LIMIT];
     if(requested===index+1&&Number.isSafeInteger(lastRow))args.push({after:lastRow});
     if(requested===index-1&&Number.isSafeInteger(firstRow))args.push({before:firstRow});
-    const {rows,total_rows:total}=await api.managementReportRowsWindow(...args);
+    const {rows,total_rows:total,source_breakdown:sources}=await api.managementReportRowsWindow(...args);
     if(!current()||!section.isConnected)return;
+    if(requested===0)renderReportSourceBreakdown(breakdown,sources);
     index=requested;
     firstRow=rows[0]?.row_index??null;
     lastRow=rows.at(-1)?.row_index??null;

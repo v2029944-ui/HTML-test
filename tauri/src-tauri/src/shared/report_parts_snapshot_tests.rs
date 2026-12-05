@@ -1359,6 +1359,91 @@ fn daily_analysis_fixture_with_parts(
 }
 
 #[test]
+fn saved_report_details_show_current_sources_and_preserve_missing_and_zero() {
+    let (root, folder, runtime, workspace) = daily_analysis_fixture_with_parts(|conn| {
+        for (slot, amount) in [(1, None), (2, Some(0.))] {
+            let source_id: String = conn.query_row(
+                "SELECT id FROM report_data_sources WHERE slot=?1", [slot], |row| row.get(0),
+            ).map_err(err)?;
+            apply_day_part(conn, read_model::revision(conn)?, &DayPart {
+                day: "2024-01-26", source_id: &source_id, file_sha256: [slot as u8 + 6; 32],
+                organizations: &["Север"],
+                rows: &[PartRow { organization: "Север", work: "Работа", count: 1., amount }],
+            }, false)?;
+        }
+        Ok(())
+    });
+    let token = Some(workspace.workspace_token.as_str());
+    let sources = runtime.parts_import_sources(&workspace.workspace_token).unwrap();
+    let head = read_head(&folder).unwrap().unwrap();
+    let (id, revision) = runtime.execute_cached_read(token, None, |store| {
+        let conn = store.connect()?;
+        let revision = store.revision()?;
+        let id = |day: &str| -> Result<String, String> {
+            conn.query_row("SELECT report_id FROM composed_report_days WHERE day=?1", [day],
+                |row| row.get(0)).map_err(err)
+        };
+        let combined_id = id(DAY)?;
+        let details = store.management_report_rows_details(revision, &combined_id, 0, 50, None)?;
+        assert_eq!(details.page.rows.iter().filter_map(|row| row.amount).sum::<f64>(), 190.);
+        assert_eq!(details.source_breakdown.len(), 2);
+        for (entry, (source, total)) in details.source_breakdown.iter()
+            .zip(sources.iter().zip([130., 60.])) {
+            assert_eq!((&entry.source_id, &entry.name), (&source.id, &source.name));
+            assert_eq!((entry.present, entry.organizations, entry.rows, entry.rows_without_amount,
+                entry.known_amount), (true, 1, 1, 0, Some(total)));
+        }
+        let partial_id = id("2024-01-22")?;
+        let partial = store.management_report_rows_details(revision, &partial_id, 0, 1, None)?;
+        let first = &partial.source_breakdown[0];
+        assert_eq!((first.present, first.organizations, first.rows, first.rows_without_amount,
+            first.known_amount), (true, 2, 3, 1, Some(20.)));
+        let missing = &partial.source_breakdown[1];
+        assert_eq!(missing.name, "Бригада");
+        assert_eq!((missing.present, missing.organizations, missing.rows, missing.rows_without_amount,
+            missing.known_amount), (false, 0, 0, 0, None));
+        assert!(store.management_report_rows_details(revision, &partial_id, 1, 1, None)?
+            .source_breakdown.is_empty());
+        let zero_or_unknown = store.management_report_rows_details(revision, &id("2024-01-26")?, 0, 50, None)?;
+        let unknown = &zero_or_unknown.source_breakdown[0];
+        assert_eq!((unknown.present, unknown.rows_without_amount, unknown.known_amount), (true, 1, None));
+        let zero = &zero_or_unknown.source_breakdown[1];
+        assert_eq!((zero.present, zero.rows_without_amount, zero.known_amount), (true, 0, Some(0.)));
+        let legacy = store.management_report_rows_details(revision, "legacy-day", 0, 50, None)?;
+        let json = serde_json::to_value(legacy).unwrap();
+        assert_eq!(json["total_rows"], 1);
+        assert_eq!(json["rows"][0]["amount"], 50.);
+        assert!(json.get("source_breakdown").is_none());
+        assert!(store.management_report_rows_details(revision - 1, &combined_id, 0, 50, None).is_err());
+        assert!(store.management_report_rows_details(revision, "unknown", 0, 50, None).is_err());
+        assert_eq!(read_head(&folder)?, Some(head));
+        Ok((combined_id, revision))
+    }).unwrap();
+
+    let renamed = runtime.rename_parts_source(
+        &workspace.workspace_token, workspace.generation.unwrap(), &sources[1].id, "Вечерняя смена",
+    ).unwrap();
+    assert_eq!(renamed.generation, Some(head.number + 1));
+    drop(runtime);
+    let restarted = Runtime::new(root.path().join("reader")).unwrap();
+    let workspace = connect_runtime(&restarted, &folder);
+    let token = Some(workspace.workspace_token.as_str());
+    restarted.execute_cached_read(token, None, |store| {
+        let current_revision = store.revision()?;
+        assert!(current_revision > revision);
+        let details = store.management_report_rows_details(current_revision, &id, 0, 50, None)?;
+        assert_eq!(details.page.rows.iter().filter_map(|row| row.amount).sum::<f64>(), 190.);
+        assert_eq!(details.source_breakdown[0].name, sources[0].name);
+        assert_eq!(details.source_breakdown[0].known_amount, Some(130.));
+        assert_eq!(details.source_breakdown[1].source_id, sources[1].id);
+        assert_eq!(details.source_breakdown[1].name, "Вечерняя смена");
+        assert_eq!(details.source_breakdown[1].known_amount, Some(60.));
+        assert_eq!(read_head(&folder)?.unwrap().number, head.number + 1);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn daily_source_summary_uses_one_revision_and_keeps_part_coverage_separate() {
     use crate::storage::{AnalysisReadControl, AnalysisReadError, DailySummaryRequest};
 

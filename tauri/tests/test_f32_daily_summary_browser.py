@@ -145,10 +145,23 @@ window.__TAURI__.core.invoke=async (name,args={})=>{
   return {summary:{before,after},divisions:[],amount_leaders:{up:[],down:[]},count_leaders:{up:[],down:[]}};
  }
  if(name==='native_analysis_organizations'&&mode!=='parts')return [report(value(null,{from:args.from,to:args.to}),'Север')];
- if(name==='unified_report_summary')return {reports:1,rows:1,amount:9000,latest:first};
- if(name==='unified_report_window')return {total_rows:1,rows:[{
-  id:'weekly-9000',report_type:'week',start:second,end:year+'-01-18',rows:1,amount:9000,count:1,warnings:0,organizations:['Север']
- }]};
+ if(name==='unified_report_summary')return {reports:f.savedDetailFixture?2:1,rows:f.savedDetailFixture?2:1,
+  amount:9000,latest:second};
+ if(name==='unified_report_window'){
+  const rows=[{id:'weekly-9000',report_type:'week',start:second,end:year+'-01-18',
+   rows:1,amount:9000,count:1,warnings:0,organizations:['Север']}];
+  if(f.savedDetailFixture)rows.unshift({id:'composed-detail',report_type:'day',start:first,end:first,
+   rows:1,amount:0,count:1,warnings:0,organizations:['Север']});
+  return {total_rows:rows.length,rows};
+ }
+ if(name==='unified_report_rows_window'&&f.savedDetailFixture){
+  const result={total_rows:1,rows:[{work:'Синтетическая работа',organization:'Север',count:1,amount:0}]};
+  if(args.id==='composed-detail')result.source_breakdown=[
+   {source_id:'a',name:f.a,present:true,organizations:1,rows:1,rows_without_amount:0,known_amount:0},
+   {source_id:'b',name:f.b,present:false,organizations:0,rows:0,rows_without_amount:0,known_amount:null}
+  ];
+  return result;
+ }
  return next(name,args);
 };
 """
@@ -202,8 +215,24 @@ def run():
         expect(metric).to_have_text('190,00')
         expect(page.locator('#s1 tfoot')).to_contain_text('190,00')
         expect(page.locator('#summaryWeeklyReports')).to_contain_text('В выбранном диапазоне есть недельные отчёты')
+        page.evaluate('dailyFixture.savedDetailFixture = true')
         page.locator('#summaryWeeklyReports button').click()
         expect(page.locator('#reports')).to_contain_text('9 000,00')
+        page.locator('#unifiedUploadList').click()
+        expect(page.locator('#unifiedSavedReports')).to_be_visible()
+        details = page.locator('#unifiedReportRows')
+        records = page.locator('#reports .report-record')
+        day = page.evaluate("dailyFixture.year + '-01-05'")
+        records.and_(page.locator(f'[data-start="{day}"]')).get_by_role('button', name='Открыть', exact=True).click()
+        expect(details.get_by_role('heading', name='Источники отчёта')).to_be_visible()
+        expect(details.get_by_role('listitem').filter(has_text=A_NAME)).to_contain_text('Сумма: 0,00')
+        expect(details.get_by_role('listitem').filter(has_text=B_NAME)).to_have_text(B_NAME + ' — Часть отсутствует')
+        page.locator('#backBtn').click()
+        records.filter(has_text='9 000,00').get_by_role('button', name='Открыть', exact=True).click()
+        expect(details.get_by_text('Синтетическая работа', exact=True)).to_be_visible()
+        expect(details.get_by_role('heading', name='Источники отчёта')).to_have_count(0)
+        page.locator('#backBtn').click()
+        page.evaluate('dailyFixture.savedDetailFixture = false')
         page.evaluate("referenceDesktop.navigate('s1')")
         assert page.locator('#referenceSource, #unifiedSource').count() == 0
         page.locator('#chartPanel button[data-chart="table"]').click()
@@ -368,7 +397,8 @@ def run():
                 note.get_by_role('button',name='Открыть список отчётов').click()
                 expect(page.locator('#reports')).to_contain_text('9 000,00')
             page.close()
-        print('Chromium passed: 190/130/60, stale summary and chart A, paired comparison and partial average, '
+        print('Chromium passed: 190/130/60, saved source details with zero and missing part, '
+              'stale summary and chart A, paired comparison and partial average, '
               'native CSV/print request parity, stale and cancelled saves, two dynamics print actions and CSV, '
               'missing reports, adjacent changes, separate 9000, scoped calendar and both legacy modes.')
 

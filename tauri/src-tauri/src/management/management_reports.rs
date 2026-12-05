@@ -2,6 +2,25 @@ use super::super::management_job::JobRead;
 use super::*;
 use rusqlite::{params_from_iter, types::Value as SqlValue};
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+#[derive(serde::Serialize)]
+pub struct ReportSourceBreakdown {
+    pub source_id: String,
+    pub name: String,
+    pub present: bool,
+    pub organizations: i64,
+    pub rows: i64,
+    pub rows_without_amount: i64,
+    pub known_amount: Option<f64>,
+}
+
+#[derive(serde::Serialize)]
+pub struct ReportRowsDetails {
+    #[serde(flatten)]
+    pub page: SqlPage<crate::storage::IndexedRow>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub source_breakdown: Vec<ReportSourceBreakdown>,
+}
+
 struct List<'a> {
     c: &'a Connection,
     organizations: bool,
@@ -576,6 +595,20 @@ impl Storage {
         &self, rev: i64, id: &str, page_index: usize, size: usize,
         cursor: Option<ManagementReportRowsCursor>,
     ) -> Result<SqlPage<crate::storage::IndexedRow>, String> {
+        self.report_rows_details(rev, id, page_index, size, cursor, false).map(|details| details.page)
+    }
+
+    pub(crate) fn management_report_rows_details(
+        &self, rev: i64, id: &str, page_index: usize, size: usize,
+        cursor: Option<ManagementReportRowsCursor>,
+    ) -> Result<ReportRowsDetails, String> {
+        self.report_rows_details(rev, id, page_index, size, cursor, page_index == 0)
+    }
+
+    fn report_rows_details(
+        &self, rev: i64, id: &str, page_index: usize, size: usize,
+        cursor: Option<ManagementReportRowsCursor>, include_sources: bool,
+    ) -> Result<ReportRowsDetails, String> {
         batch(size)?;
         label(id)?;
         let mut conn = self.management_read_connection()?;
@@ -613,7 +646,32 @@ impl Storage {
         if matches!(cursor, Some(ManagementReportRowsCursor::Before(_))) {
             rows.reverse();
         }
-        Ok(SqlPage { rows, total_rows })
+        let source_breakdown = if include_sources && self.parts_checkout {
+            let mut summary = tx.prepare(
+                "SELECT s.id,s.name,p.day IS NOT NULL,
+                    (SELECT count(*) FROM daily_report_part_organizations o
+                     WHERE o.day=p.day AND o.source_id=p.source_id),
+                    count(r.row_no),count(r.row_no)-count(r.amount),sum(r.amount)
+                 FROM composed_report_days d CROSS JOIN report_data_sources s
+                 LEFT JOIN daily_report_parts p ON p.day=d.day AND p.source_id=s.id
+                 LEFT JOIN daily_report_part_rows r ON r.day=p.day AND r.source_id=p.source_id
+                 WHERE d.report_id=?1
+                 GROUP BY s.slot,s.id,s.name,p.day,p.source_id ORDER BY s.slot",
+            ).map_err(err)?;
+            let sources = summary.query_map([id], |row| Ok(ReportSourceBreakdown {
+                source_id: row.get(0)?,
+                name: row.get(1)?,
+                present: row.get(2)?,
+                organizations: row.get(3)?,
+                rows: row.get(4)?,
+                rows_without_amount: row.get(5)?,
+                known_amount: row.get(6)?,
+            })).map_err(err)?;
+            sources.collect::<Result<Vec<_>, _>>().map_err(err)?
+        } else {
+            Vec::new()
+        };
+        Ok(ReportRowsDetails { page: SqlPage { rows, total_rows }, source_breakdown })
     }
 
     fn check_report_org_index(tx: &Transaction<'_>, id: &str) -> Result<(), String> {

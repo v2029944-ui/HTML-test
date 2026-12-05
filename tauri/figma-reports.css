@@ -369,6 +369,7 @@
 #refNative .report-work-heading h2 {font-size:22px;line-height:var(--figma-line);margin:0}
 #refNative .report-work-heading button {min-width:min(247px,100%);min-height:var(--figma-field-height)}
 #refNative .report-work-rows [role=status]:empty {display:none}
+#refNative .report-source-breakdown {overflow-wrap:anywhere}
 #refNative .report-work-rows .table-scroll {overflow:auto}
 #refNative #unifiedReportRows table {width:100%;min-width:650px;table-layout:fixed;border-collapse:collapse}
 #refNative .report-work-rows caption {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
