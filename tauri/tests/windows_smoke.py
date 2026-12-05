@@ -18,6 +18,10 @@ from reference_import_flow import check_reference_import_flow
 from reference_window_size import set_client_width
 from reference_data_smoke import apply_filter_edits, check_reference_data, choose_calendar_date, select_filter_period
 from reference_gallery import write_reference_gallery
+from reference_analytics_geometry import (
+    analytics_geometry, chart_line_settings, check_empty_chart_geometry, check_empty_changes_geometry,
+    check_populated_changes_controls, geometry_window, record_adjacent_change_geometry,
+)
 from reference_print_probe import probe_reference_print
 from reference_print_changes import check_print_all_changes
 from reference_print_periods import check_period_comparison_print
@@ -2348,6 +2352,12 @@ def run():
                     report.setdefault('failedWalkthroughs',{})[name]=str(error)
                     print('FAILED '+name+': '+str(error),flush=True)
 
+            with independent('Stable chart geometry on an empty database'), installed_page() as (page,_,_):
+                ready(page,0)
+                navigate(page,'chartPanel')
+                with analytics_geometry(page,output,'empty-store') as cases:
+                    check_empty_chart_geometry(page,cases,'database')
+                report['checks'].append('Empty chart detail retains its settled height and mode focus near the scroll limit')
             with independent('File dialogs on an empty database'), installed_page() as (page,_,pid):
                 ready(page,0)
                 confirmations=NativeConfirmations(pid,Path(api(page,'info')['dataFile']))
@@ -2401,6 +2411,27 @@ def run():
                 confirmations=NativeConfirmations(pid,Path(api(page,'info')['dataFile']))
                 check_cancelled_management_confirmations(page,confirmations)
                 report['checks'].append('Native management confirmation Cancel, available Close, and Escape preserve reports and drafts')
+            with independent('Analytics geometry on an isolated populated database'), installed_page() as (page,_,_):
+                ready(page,366)
+                with analytics_geometry(page,output,'populated') as cases:
+                    geometry_window(page,'light',1016,574)
+                    common_period(page,'День','2024-02-01','2024-02-04',base='2024-01-28')
+                    navigate(page,'chartPanel')
+                    saved=chart_line_settings(page,change=True)
+                    common_period(page,'День','2023-12-27','2023-12-30',base='2023-12-23')
+                    check_empty_chart_geometry(page,cases,'range')
+                    page.locator('#sharedHeader .main-nav button').nth(1).click()
+                    check_empty_changes_geometry(page,cases)
+                    navigate(page,'dashboard')
+                    common_period(page,'День','2024-02-01','2024-02-04',base='2024-01-28')
+                    navigate(page,'chartPanel')
+                    cases['restoredChartSettings']=chart_line_settings(page)
+                    assert cases['restoredChartSettings']==saved, cases['restoredChartSettings']
+                    page.locator('#sharedHeader .main-nav button').nth(1).click()
+                    check_populated_changes_controls(page)
+                    navigate(page,'changes')
+                    record_adjacent_change_geometry(page,cases)
+                report['checks'].append('Empty-range geometry, restored chart settings, available Changes controls, and an independent adjacent-result trace')
             with independent('System print preview'), installed_page(print_probe_phase=True) as (page,_,pid):
                 wait_for_app_state(page,'Boolean(window.appReady && window.unifiedUI?.snapshot?.reports)',
                                    'Print probe on the isolated populated SQLite database',90_000)
