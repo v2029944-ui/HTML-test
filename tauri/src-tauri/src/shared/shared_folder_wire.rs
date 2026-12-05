@@ -137,6 +137,9 @@ fn wire_schema_with(conn: &Connection, additional: &[(&str, &str)]) -> Result<()
 }
 
 pub(super) fn export_wire(storage: &Storage, wire: &Path) -> Result<(), String> {
+    if storage.parts_checkout {
+        return Err(super::PARTS_READ_ONLY.into());
+    }
     export_tables(storage.connect()?, wire, &[], |_| Ok(()))
 }
 

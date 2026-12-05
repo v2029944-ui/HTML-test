@@ -1,16 +1,26 @@
-//! Test-only F-32 transport. The application still routes through shared_folder.
-use super::{directory, err, head, lock_publication, open_regular, path, remaining, separate};
-use super::{snapshot_header, wire, Checkout, Storage};
+//! F-32 snapshot reader. Publication and activation remain test fixtures.
+use super::{err, remaining, wire, Storage};
+#[cfg(test)]
+use super::{directory, head, lock_publication, open_regular, path, separate, snapshot_header, Checkout};
 use crate::storage::{analytics, management_tree, report_parts, valid_date};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
-use std::fs::{self, File};
-use std::io::{self, Read, Seek, Write};
-use std::path::{Path, PathBuf};
+use std::fs::File;
+#[cfg(test)]
+use std::fs;
+use std::io::{Read, Write};
+#[cfg(test)]
+use std::io::{self, Seek};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
+#[cfg(test)]
 use tempfile::NamedTempFile;
 
-const MAGIC: &[u8; 8] = b"ANALIZ03";
+pub(super) const MAGIC: &[u8; 8] = b"ANALIZ03";
+#[cfg(test)]
 const RETRY: &str = "Поколение общей базы изменилось. Перечитайте его и повторите подтверждение.";
+pub(in crate::storage) const READ_ONLY: &str = "Общая база F-32 доступна только для чтения и резервного копирования.";
 const PART_TABLES: &[(&str, &str)] = &[
     ("report_data_sources", "id,slot,name,name_key"),
     ("composed_report_days", "day,report_id"),
@@ -20,12 +30,14 @@ const PART_TABLES: &[(&str, &str)] = &[
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(test)]
 enum Format {
     Legacy,
     Parts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(test)]
 struct Generation {
     number: u64,
     digest: [u8; 32],
@@ -33,28 +45,34 @@ struct Generation {
 }
 
 #[derive(Clone, Copy)]
-struct PartsHeader {
-    digest: [u8; 32],
+pub(super) struct PartsHeader {
+    pub(super) digest: [u8; 32],
     base: u64,
     base_digest: [u8; 32],
 }
 
 impl PartsHeader {
-    fn number(self) -> Result<u64, String> {
+    pub(super) fn number(self) -> Result<u64, String> {
         self.base.checked_add(1).filter(|_| self.base != 0)
             .ok_or_else(|| "Некорректное базовое поколение снимка F-32.".into())
     }
 
+    #[cfg(test)]
     fn generation(self) -> Result<Generation, String> {
         Ok(Generation { number: self.number()?, digest: self.digest, format: Format::Parts })
     }
 
+    #[cfg(test)]
     fn read(input: &mut File) -> Result<Self, String> {
         let mut magic = [0; 8];
         input.read_exact(&mut magic).map_err(err)?;
         if &magic != MAGIC {
             return Err("Ожидался снимок F-32.".into());
         }
+        Self::read_after_magic(input)
+    }
+
+    pub(super) fn read_after_magic(input: &mut File) -> Result<Self, String> {
         let (mut digest, mut base, mut base_digest) = ([0; 32], [0; 8], [0; 32]);
         input.read_exact(&mut digest).map_err(err)?;
         input.read_exact(&mut base).map_err(err)?;
@@ -64,6 +82,7 @@ impl PartsHeader {
         Ok(header)
     }
 
+    #[cfg(test)]
     fn write(self, output: &mut File) -> Result<(), String> {
         output.write_all(MAGIC).map_err(err)?;
         output.write_all(&self.digest).map_err(err)?;
@@ -93,7 +112,7 @@ impl PartsHeader {
         Ok(hash.finalize().into())
     }
 
-    fn verify_payload(self, input: &mut File, output: &mut impl Write) -> Result<(), String> {
+    pub(super) fn verify_payload(self, input: &mut File, output: &mut impl Write) -> Result<(), String> {
         if self.copy_payload(input, output)? != self.digest {
             return Err("Контрольная сумма снимка F-32 не совпала.".into());
         }
@@ -101,23 +120,20 @@ impl PartsHeader {
     }
 }
 
+#[cfg(test)]
 fn read_head(folder: &Path) -> Result<Option<Generation>, String> {
     let number = head(folder)?;
     if number == 0 { return Ok(None); }
     let mut input = open_regular(&path(folder, number))?;
-    let mut magic = [0; 8];
-    input.read_exact(&mut magic).map_err(err)?;
-    input.rewind().map_err(err)?;
-    if &magic == MAGIC {
-        let generation = PartsHeader::read(&mut input)?.generation()?;
-        if generation.number != number { return Err(RETRY.into()); }
-        Ok(Some(generation))
-    } else {
-        let (digest, _) = snapshot_header(&mut input, number)?;
-        Ok(Some(Generation { number, digest, format: Format::Legacy }))
-    }
+    let header = super::SharedHeader::read(&mut input, number)?;
+    let format = match header {
+        super::SharedHeader::Legacy { .. } => Format::Legacy,
+        super::SharedHeader::Parts(_) => Format::Parts,
+    };
+    Ok(Some(Generation { number, digest: header.digest(), format }))
 }
 
+#[cfg(test)]
 fn check_reviewed(folder: &Path, reviewed: Generation) -> Result<(), String> {
     if read_head(folder)? != Some(reviewed) {
         return Err(RETRY.into());
@@ -177,22 +193,12 @@ fn validate_parts(conn: &Connection) -> Result<(), String> {
 
 // Restores into a fresh private directory. Only the composed indexes are built
 // here. Ordinary reports follow the existing startup indexing path.
-fn restore_parts(input: &Path, expected: Generation, scratch: &Path) -> Result<Connection, String> {
-    let mut input = open_regular(input)?;
-    let header = PartsHeader::read(&mut input)?;
-    if header.generation()? != expected { return Err(RETRY.into()); }
-    let mut wire_copy = NamedTempFile::new_in(scratch).map_err(err)?;
-    header.verify_payload(&mut input, wire_copy.as_file_mut())?;
-    wire_copy.as_file().sync_all().map_err(err)?;
-    let wire_copy = wire_copy.into_temp_path();
-    let target = scratch.join("data");
-    fs::create_dir(&target).map_err(err)?;
-    let storage = Storage::new(target)?;
+pub(super) fn import_parts(storage: &mut Storage, wire_copy: &Path) -> Result<(), String> {
     let mut conn = storage.connect()?;
     report_parts::migrate_v4(&mut conn)?;
     // The target is newly initialized. Preserve the sender's IDs and labels.
     conn.execute("DELETE FROM report_data_sources", []).map_err(err)?;
-    wire::import_tables(conn, &wire_copy, PART_TABLES, |tx| {
+    wire::import_tables(conn, wire_copy, PART_TABLES, |tx| {
         validate_parts(tx)?;
         let mut reports = tx.prepare("SELECT report_id FROM composed_report_days").map_err(err)?;
         let mut reports = reports.query([]).map_err(err)?;
@@ -204,19 +210,39 @@ fn restore_parts(input: &Path, expected: Generation, scratch: &Path) -> Result<C
         }
         Ok(())
     })?;
+    storage.parts_checkout = true;
+    Ok(())
+}
+
+#[cfg(test)]
+fn restore_parts(input: &Path, expected: Generation, scratch: &Path) -> Result<Connection, String> {
+    let mut input = open_regular(input)?;
+    let header = PartsHeader::read(&mut input)?;
+    if header.generation()? != expected { return Err(RETRY.into()); }
+    let mut wire_copy = NamedTempFile::new_in(scratch).map_err(err)?;
+    header.verify_payload(&mut input, wire_copy.as_file_mut())?;
+    wire_copy.as_file().sync_all().map_err(err)?;
+    let wire_copy = wire_copy.into_temp_path();
+    let target = scratch.join("data");
+    fs::create_dir(&target).map_err(err)?;
+    let mut storage = Storage::new(target)?;
+    import_parts(&mut storage, &wire_copy)?;
     Connection::open(storage.db_path()).map_err(err)
 }
 
+#[cfg(test)]
 fn pending_path(folder: &Path, journal: &Path) -> PathBuf {
     let hash = Sha256::digest(folder.to_string_lossy().as_bytes());
     journal.join(format!("f32-{hash:x}.pending"))
 }
 
+#[cfg(test)]
 struct PendingParts {
     folder: PathBuf,
     file: PathBuf,
 }
 
+#[cfg(test)]
 impl PendingParts {
     fn prepare_activation(
         folder: &Path, journal: &Path, reviewed: Generation, backup: &Path,
@@ -321,5 +347,6 @@ impl PendingParts {
     }
 }
 
+#[cfg(test)]
 #[path = "report_parts_snapshot_tests.rs"]
 mod tests;

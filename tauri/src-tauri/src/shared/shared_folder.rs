@@ -23,9 +23,9 @@ mod blocks;
 #[path = "shared_folder_cache.rs"]
 mod cache;
 
-#[cfg(test)]
 #[path = "report_parts_snapshot.rs"]
 mod report_parts_snapshot;
+pub(super) use report_parts_snapshot::READ_ONLY as PARTS_READ_ONLY;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ResetAnchor {
@@ -189,13 +189,20 @@ fn transfer_snapshot(source: &mut File, output: &mut impl Write, reset: Option<R
 
 fn snapshot_header(file: &mut File, generation: u64) -> Result<([u8; 32], Option<ResetAnchor>), String> {
     let mut magic = [0; 8];
-    let mut digest = [0; 32];
     file.read_exact(&mut magic).map_err(err)?;
+    legacy_header(file, &magic, generation)
+}
+
+fn legacy_header(file: &mut File, magic: &[u8; 8], generation: u64) -> Result<([u8; 32], Option<ResetAnchor>), String> {
+    if magic == report_parts_snapshot::MAGIC {
+        return Err(PARTS_READ_ONLY.into());
+    }
+    let mut digest = [0; 32];
     file.read_exact(&mut digest).map_err(err)?;
-    if &magic == MAGIC {
+    if magic == MAGIC {
         return Ok((digest, None));
     }
-    if &magic != RESET_MAGIC {
+    if magic != RESET_MAGIC {
         return Err("Неизвестный или устаревший формат общей базы.".into());
     }
     let mut base = [0; 8];
@@ -207,6 +214,43 @@ fn snapshot_header(file: &mut File, generation: u64) -> Result<([u8; 32], Option
         return Err("Некорректное поколение сброса общей базы.".into());
     }
     Ok((digest, Some(ResetAnchor { generation: base, digest: prior_digest })))
+}
+
+enum SharedHeader {
+    Legacy { digest: [u8; 32], reset: Option<ResetAnchor> },
+    Parts(report_parts_snapshot::PartsHeader),
+}
+
+impl SharedHeader {
+    fn read(file: &mut File, generation: u64) -> Result<Self, String> {
+        let mut magic = [0; 8];
+        file.read_exact(&mut magic).map_err(err)?;
+        if &magic == report_parts_snapshot::MAGIC {
+            let header = report_parts_snapshot::PartsHeader::read_after_magic(file)?;
+            if header.number()? != generation {
+                return Err("Некорректное поколение снимка F-32.".into());
+            }
+            Ok(Self::Parts(header))
+        } else {
+            let (digest, reset) = legacy_header(file, &magic, generation)?;
+            Ok(Self::Legacy { digest, reset })
+        }
+    }
+
+    fn digest(&self) -> [u8; 32] {
+        match self {
+            Self::Legacy { digest, .. } => *digest,
+            Self::Parts(header) => header.digest,
+        }
+    }
+}
+
+pub(super) fn is_parts_head(folder: &Path, generation: u64) -> Result<bool, String> {
+    if generation == 0 {
+        return Ok(false);
+    }
+    let mut file = open_regular(&path(folder, generation))?;
+    Ok(matches!(SharedHeader::read(&mut file, generation)?, SharedHeader::Parts(_)))
 }
 
 fn hex_digest(digest: [u8; 32]) -> String {
@@ -226,7 +270,17 @@ fn advertised(folder: &Path, generation: u64) -> Result<Option<[u8; 32]>, String
 }
 
 pub fn generation_digest(folder: &Path, generation: u64) -> Result<Option<String>, String> {
-    Ok(confirmed_digest(&directory(folder)?, generation)?.map(hex_digest))
+    let folder = directory(folder)?;
+    if generation == 0 { return Ok(None); }
+    let target = path(&folder, generation);
+    match open_regular(&target) {
+        Ok(mut file) => Ok(Some(hex_digest(SharedHeader::read(&mut file, generation)?.digest()))),
+        Err(error) if fs::symlink_metadata(&target)
+            .is_err_and(|failure| failure.kind() == std::io::ErrorKind::NotFound) => {
+            retention::archived_digest(&folder, generation)?.map(|digest| Some(hex_digest(digest))).ok_or(error)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn confirmed_digest(folder: &Path, generation: u64) -> Result<Option<[u8; 32]>, String> {
@@ -293,8 +347,25 @@ impl Checkout {
             None
         } else {
             let mut input = open_regular(&path(&folder, generation))?;
-            let (digest, reset) = snapshot_header(&mut input, generation)?;
-            Some((input, digest, reset))
+            let header = SharedHeader::read(&mut input, generation)?;
+            match header {
+                SharedHeader::Legacy { digest, reset } => Some((input, digest, reset)),
+                SharedHeader::Parts(parts) => {
+                    let local = cache::LocalDirectory::new(&parent)?;
+                    let mut storage = Storage::new(local.path().to_owned())?;
+                    check_space(&parent, remaining(&mut input)?)?;
+                    let mut payload = NamedTempFile::new_in(local.path()).map_err(err)?;
+                    parts.verify_payload(&mut input, payload.as_file_mut())?;
+                    payload.as_file().sync_all().map_err(err)?;
+                    let payload = payload.into_temp_path();
+                    report_parts_snapshot::import_parts(&mut storage, &payload)?;
+                    storage.revision()?;
+                    return Ok(Self {
+                        storage,
+                        snapshot: LocalSnapshot { folder, local, generation, digest: Some(parts.digest), reset_missing: false },
+                    });
+                }
+            }
         };
         let digest = remote.as_ref().map(|(_, digest, _)| *digest);
         let previous = match cache::SavedCheckout::read(&parent, &folder) {
@@ -396,6 +467,9 @@ impl LocalSnapshot {
     }
     pub(super) fn fork(&self, source: &Storage, local_parent: &Path) -> Result<Checkout, String> {
         self.check_local_storage(source)?;
+        if source.parts_checkout {
+            return Err(PARTS_READ_ONLY.into());
+        }
         let parent = directory(local_parent)?;
         separate(&self.folder, &parent)?;
         let local = cache::LocalDirectory::new(&parent)?;
@@ -434,6 +508,9 @@ impl LocalSnapshot {
     }
     pub(super) fn prepare_publication(&self, storage: &Storage) -> Result<Publication, String> {
         self.check_local_storage(storage)?;
+        if storage.parts_checkout {
+            return Err(PARTS_READ_ONLY.into());
+        }
         let next = self
             .generation
             .checked_add(1)

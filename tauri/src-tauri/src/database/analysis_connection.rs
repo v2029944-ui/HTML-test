@@ -1,5 +1,5 @@
 //! A bounded SQLite session for analytics, reports and management reads.
-use super::{err, AnalysisReadError, Storage, STORAGE_SCHEMA_VERSION};
+use super::{err, AnalysisReadError, Storage};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use serde::Serialize;
 use std::{
@@ -367,12 +367,7 @@ impl Storage {
         let connection =
             Connection::open_with_flags(self.db_path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
                 ?;
-        let version: i64 = connection
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            ?;
-        if version > STORAGE_SCHEMA_VERSION {
-            return Err("Версия схемы SQLite новее поддерживаемой программой.".into());
-        }
+        self.check_schema_version(&connection)?;
         Ok(connection)
     }
 
