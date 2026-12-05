@@ -445,6 +445,10 @@ fn reset(connection: &Connection, keep_snapshot: bool) -> rusqlite::Result<()> {
         // aggregate tables remain cached by revision and filter fingerprint.
         connection.execute_batch(
             "DROP VIEW IF EXISTS temp.report_rows;
+            DROP VIEW IF EXISTS temp.analysis_orgs;
+            DROP VIEW IF EXISTS temp.reports;
+            DROP VIEW IF EXISTS temp.an_daily_rows;
+            DROP TABLE IF EXISTS temp.an_daily_source;
             DROP VIEW IF EXISTS temp.analysis_groups;
             DROP VIEW IF EXISTS temp.analysis_group_nodes;
             DROP VIEW IF EXISTS temp.analysis_group_ancestors;
