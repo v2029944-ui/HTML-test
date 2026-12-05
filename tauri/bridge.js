@@ -338,6 +338,15 @@
       'native_analysis_index_settings',{revision},'reads'),
     nativeAnalysisRange:(revision,reportType,from,to,organizations,selectedName=null,selectedNames=null,signal)=>cancellableRead(
       'native_analysis_range',{revision,reportType,from,to,organizations,selectedName,selectedNames},signal),
+    /**
+     * @param {IpcCommands['native_daily_analysis_summary']['args']['request']} request
+     * @param {IpcCommands['native_daily_analysis_summary']['args']['selectedNames']} selectedNames
+     * @param {AbortSignal} [signal]
+     * @returns {Promise<IpcCommands['native_daily_analysis_summary']['result']>}
+     */
+    nativeDailyAnalysisSummary:(request,selectedNames=null,signal)=>
+      /** @type {Promise<IpcCommands['native_daily_analysis_summary']['result']>} */ (
+        cancellableRead('native_daily_analysis_summary',{request,selectedNames},signal)),
     nativeAnalysisTimeline:(revision,reportType,from,to,organizations,selectedName=null,grouping=null,selectedNames=null)=>tracked(
       'native_analysis_timeline',{revision,reportType,from,to,organizations,selectedName,grouping,selectedNames},'reads'),
     nativeOrganizationTrends:(revision,reportType,from,to,organizations,selectedName=null,grouping=null,selectedNames=null)=>tracked(

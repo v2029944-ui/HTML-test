@@ -1155,3 +1155,179 @@ fn active_parts_retains_manual_week_and_month_without_allowing_legacy_day_overwr
         Ok(())
     }).unwrap();
 }
+
+#[test]
+fn daily_source_summary_uses_one_revision_and_keeps_part_coverage_separate() {
+    use crate::storage::{AnalysisReadControl, AnalysisReadError, DailySummaryRequest};
+
+    let root = tempfile::tempdir().unwrap();
+    let folder = directory_at(root.path(), "share");
+    {
+        let initial = Checkout::open(&folder, &directory_at(root.path(), "seed")).unwrap();
+        initial.storage.save(json!({
+            "settings":{"orgNames":["Север","Юг","Запад","Восток"],"catalog":[],
+                        "groups":[{"id":"g","name":"Группа","works":["Работа"]}]},
+            "reports":[
+                {"id":"legacy-day","type":"day","start":"2023-12-31","end":"2023-12-31",
+                 "rows":[{"organization":"Север","work":"Работа","count":1,"amount":50}]},
+                {"id":"legacy-week","type":"week","start":"2024-01-01","end":"2024-01-07",
+                 "rows":[{"organization":"Север","work":"Работа","count":1,"amount":9000}]},
+                {"id":"week-without-days","type":"week","start":"2024-01-08","end":"2024-01-14",
+                 "rows":[{"organization":"Север","work":"Работа","count":1,"amount":9000}]}
+            ]
+        })).unwrap();
+        let revision = initial.storage.revision().unwrap();
+        let request = serde_json::from_value(json!({
+            "revision":revision,"data":{},"organizations":["Север"],
+            "base":{"from":DAY,"to":DAY},"current":{"from":DAY,"to":DAY}
+        })).unwrap();
+        assert!(initial.storage.analysis_daily_summary(&request, &[], &[], None)
+            .unwrap_err().to_string().contains("после активации"));
+        initial.snapshot.prepare_publication(&initial.storage).unwrap().publish().unwrap();
+    }
+
+    let base = read_head(&folder).unwrap().unwrap();
+    let active = activate_fixture(root.path(), &folder, base);
+    PendingParts::prepare_update(&folder, &directory_at(root.path(), "daily-summary-parts"), active, |conn| {
+        part(conn, 1, Some(130.))?;
+        part(conn, 2, Some(60.))?;
+        let id: String = conn.query_row(
+            "SELECT id FROM report_data_sources WHERE slot=1", [], |row| row.get(0),
+        ).map_err(err)?;
+        let revision = read_model::revision(conn)?;
+        apply_day_part(conn, revision, &DayPart {
+            day: "2024-01-22", source_id: &id, file_sha256: [3; 32],
+            organizations: &["Север", "Юг"],
+            rows: &[
+                PartRow { organization:"Север", work:"Работа", count:2., amount:Some(20.) },
+                PartRow { organization:"Север", work:"Работа", count:3., amount:None },
+                PartRow { organization:"Юг", work:"Работа", count:1., amount:Some(0.) },
+            ],
+        }, false)?;
+        Ok(())
+    }).unwrap().publish().unwrap();
+    let runtime = Runtime::new(root.path().join("reader")).unwrap();
+    let workspace = connect_runtime(&runtime, &folder);
+    let token = Some(workspace.workspace_token.as_str());
+    runtime.execute(token, Access::CachedIndex, |store| {
+        let revision = store.revision()?;
+        for report_type in ["day", "week"] {
+            store.index_unified_startup_page(
+                revision, report_type.into(), None, 20, &crate::storage::ManagementJob::new(),
+            )?;
+        }
+        store.analysis_index_settings(revision)
+    }).unwrap();
+
+    runtime.execute_cached_read(token, None, |store| {
+        let before = read_head(&folder)?.unwrap();
+        let revision = store.revision()?;
+        let conn = store.connect()?;
+        let source = |slot| conn.query_row(
+            "SELECT id FROM report_data_sources WHERE slot=?1", [slot],
+            |row| row.get::<_, String>(0),
+        ).unwrap();
+        let first = source(1);
+        let second = source(2);
+        let mut request: DailySummaryRequest = serde_json::from_value(json!({
+            "revision":revision,"data":{"source_id":null},"organizations":["Север"],
+            "base":{"from":DAY,"to":DAY},"current":{"from":"2024-01-22","to":"2024-01-22"}
+        })).unwrap();
+
+        // Alternate source IDs and return to the aggregate on the same snapshot connection.
+        for (source_id, baseline, rows, present) in [
+            (None, 190., 2, true),
+            (Some(first.clone()), 130., 1, true),
+            (Some(second.clone()), 60., 1, false),
+            (None, 190., 2, true),
+        ] {
+            request.data.source_id = source_id;
+            let summary = store.analysis_daily_summary(&request, &[], &[], None)?;
+            assert_eq!(summary.revision, revision);
+            assert_eq!(summary.data, request.data);
+            assert_eq!(summary.base.total.amount, Some(baseline));
+            assert_eq!(summary.base.available_reports, 1);
+            assert_eq!(summary.base.report_rows, rows);
+            assert_eq!(summary.current.available_reports, i64::from(present));
+            if present {
+                assert_eq!(summary.current.total.count, Some(5.));
+                assert!(summary.current.amount_missing_rows);
+                assert_eq!(summary.current.total.amount, None);
+                assert_eq!(summary.current.available_total.amount, Some(20.));
+                assert_eq!(summary.current.available_total.average, Some(10.));
+                assert_eq!(summary.current.available_total.partial_average_quantity, Some(2.));
+            } else {
+                assert_eq!(summary.current.single_missing.unwrap().start, "2024-01-22");
+                assert_eq!(summary.current.available_total.count, None);
+                assert_eq!(summary.current.available_total.amount, None);
+            }
+            let mut week_span = request.clone();
+            week_span.base = crate::storage::RangeQuery {
+                from: "2024-01-01".into(),
+                to: "2024-01-07".into(),
+            };
+            let week_summary = store.analysis_daily_summary(&week_span, &[], &[], None)?;
+            assert_eq!(week_summary.base.periods, 7);
+            assert_eq!(week_summary.base.missing, 6);
+            assert_eq!(week_summary.base.available_total.amount, Some(baseline));
+        }
+
+        // Identical requests can reuse preparation. Work/group predicates still
+        // apply to the selected source rows, not to coverage.
+        request.data.source_id = Some(first.clone());
+        let group = ["Группа".into()];
+        assert_eq!(store.analysis_daily_summary(&request, &group, &[], None)?.base.total.amount, Some(130.));
+        let hits = json!(store.analysis_cache_diagnostics())["snapshot"]["hits"].as_u64().unwrap();
+        assert_eq!(store.analysis_daily_summary(&request, &group, &[], None)?.base.total.amount, Some(130.));
+        assert_eq!(json!(store.analysis_cache_diagnostics())["snapshot"]["hits"].as_u64().unwrap(), hits + 1);
+        let excluded = store.analysis_daily_summary(&request, &[], &["group:g".into()], None)?;
+        assert_eq!(excluded.base.available_reports, 1);
+        assert_eq!(excluded.base.report_rows, 0);
+
+        request.organizations = vec!["Юг".into()];
+        let zero = store.analysis_daily_summary(&request, &[], &[], None)?;
+        assert_eq!(zero.current.total.amount, Some(0.));
+        assert_eq!(zero.current.available_total.average, Some(0.));
+        assert!(!zero.current.amount_missing_rows);
+        assert_eq!(zero.base.available_total.amount, None);
+
+        request.organizations = vec!["Север".into()];
+        request.base = serde_json::from_value(json!({"from":"2023-12-31","to":"2023-12-31"})).unwrap();
+        request.current = serde_json::from_value(json!({"from":"2024-01-08","to":"2024-01-14"})).unwrap();
+        let source_only = store.analysis_daily_summary(&request, &[], &[], None)?;
+        assert_eq!(source_only.base.available_reports, 0);
+        request.data.source_id = None;
+        let combined = store.analysis_daily_summary(&request, &[], &[], None)?;
+        assert_eq!(combined.base.total.amount, Some(50.));
+        assert_eq!(combined.current.periods, 7);
+        assert_eq!(combined.current.missing, 7);
+        assert_eq!(combined.current.available_total.amount, None);
+
+        // Legacy IPC/range SQL can still read the actual week after source queries.
+        let week = crate::storage::RangeQuery { from:"2024-01-01".into(),to:"2024-01-01".into() };
+        let legacy = store.with_temporary_analysis_scope(revision, "week", &request.organizations, &[],
+            |analysis, scope| analysis.analysis_range_summary(revision, scope, &week))?;
+        assert_eq!(legacy.total.amount, Some(9000.));
+        let reader = store.connect_analysis_snapshot(None)?;
+        assert!(reader.is_readonly("main").unwrap());
+        assert!(!reader.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_temp_schema WHERE name IN
+              ('reports', 'analysis_orgs', 'report_rows', 'an_daily_rows', 'an_daily_source'))",
+            [], |row| row.get::<_, bool>(0),
+        ).unwrap());
+        drop(reader);
+
+        request.data.source_id = Some("Подрядчик".into());
+        assert!(store.analysis_daily_summary(&request, &[], &[], None)
+            .unwrap_err().to_string().contains("не найден"));
+        request.data.source_id = Some(first);
+        request.revision -= 1;
+        assert_eq!(store.analysis_daily_summary(&request, &[], &[], None).unwrap_err(), AnalysisReadError::StaleRevision);
+        let control = AnalysisReadControl::default();
+        control.cancel();
+        assert_eq!(store.analysis_daily_summary(&request, &[], &[], Some(&control)).unwrap_err(), AnalysisReadError::Cancelled);
+        assert_eq!(read_head(&folder)?, Some(before));
+        assert_eq!(store.revision()?, revision);
+        Ok(())
+    }).unwrap();
+}

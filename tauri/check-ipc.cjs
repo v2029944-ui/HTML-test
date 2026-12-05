@@ -15,10 +15,20 @@ const wideImport = '../../import-core/src/wide.rs';
 const legacyImport = '../../import-core/src/legacy_layout.rs';
 const referenceCommands = 'commands/native_reference_changes.rs';
 const groupCommands = 'commands/unified_management.rs';
+const dailySource = 'analytics/daily_source.rs';
+const analytics = 'analytics/analytics.rs';
+const ranges = 'analytics/ranges.rs';
 
 const partsImport = "shared/shared_parts_import.rs";
 
 const structures = [
+  ['DailyDataScope', dailySource, 'Serialize, Deserialize'],
+  ['DailySummaryRequest', dailySource, 'Deserialize'],
+  ['DailySummary', dailySource],
+  ['RangeQuery', analytics, 'Serialize, Deserialize'],
+  ['RangeSummary', ranges],
+  ['MissingPeriod', ranges],
+  ['AnalysisTotals', analytics],
   ['PartsSource', partsImport],
   ['PartsDayReview', partsImport],
   ['PartsImportReview', partsImport],
@@ -57,6 +67,7 @@ const taggedUnions = [
   ['GroupTreeAction', groupCommands, 'tag="kind",rename_all="snake_case"']
 ];
 const commands = [
+  ['native_daily_analysis_summary', analysisCommands, 'NativeDailyAnalysisSummaryArgs', 'storage::DailySummary', 'AnalysisReadError'],
   ['native_parts_import_sources', importCommands, 'NativePartsImportSourcesArgs', 'Vec<PartsSource>'],
   ['native_parts_import_preview', importCommands, 'NativePartsImportPreviewArgs', 'PartsImportReview'],
   ['native_parts_import_apply', importCommands, 'NativePartsImportApplyArgs', 'PartsImportReview'],
@@ -111,6 +122,9 @@ const qualifiedTypes = {
   'crate::storage::UnifiedReportDeletion': 'UnifiedReportDeletion',
   'storage::RestorePreview': 'RestorePreview',
   'storage::ScheduledRestore': 'ScheduledRestore',
+  'storage::DailySummary': 'DailySummary',
+  'storage::DailySummaryRequest': 'DailySummaryRequest',
+  'native_name_selection::Selection': 'string[] | { excludeGroups: string[] }',
   JavaScriptChannelId: 'TauriIpcChannel<ImportProgress>',
   'serde_json::Value': 'unknown'
 };
@@ -218,9 +232,9 @@ function taggedUnionDeclaration(name, file, serde) {
   return `export type ${name} =\n${variants.join('\n')};`;
 }
 
-function commandDeclaration(command, file, args, result) {
+function commandDeclaration(command, file, args, result, error = 'String') {
   const signature = new RegExp(
-    `^#\\[tauri::command\\]\\n(?:pub )?async fn ${command}\\(([^)]*)\\) -> Result<([^,\\n]+), String> \\{`,
+    `^#\\[tauri::command\\]\\n(?:pub )?async fn ${command}\\(([^)]*)\\) -> Result<([^,\\n]+), ${error}> \\{`,
     'm'
   ).exec(readRust(file));
   if (!signature || signature[2] !== result) {
@@ -231,7 +245,11 @@ function commandDeclaration(command, file, args, result) {
     const field = /^(\w+): (.+?)(?:,)?$/.exec(line);
     if (!field) throw new Error(`Unsupported ${command} argument: ${line}`);
     if (/^(?:tauri::)?(?:AppHandle|Webview|WebviewWindow)$/.test(field[2])) continue;
-    fields.push(property(camelCase(field[1]), field[2], {optional: field[2].startsWith('Option<')}));
+    if (error === 'AnalysisReadError' && field[2] === 'Option<JavaScriptChannelId>') {
+      fields.push('  control?: TauriIpcChannel<string> | null;');
+    } else {
+      fields.push(property(camelCase(field[1]), field[2], {optional: field[2].startsWith('Option<')}));
+    }
   }
   return interfaceDeclaration(args, fields);
 }

@@ -25,6 +25,9 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
   'src-tauri/src/commands/unified_commands.rs',
   'src-tauri/src/commands/native_management.rs',
   'src-tauri/src/commands/native_reference_changes.rs',
+  'src-tauri/src/analytics/analytics.rs',
+  'src-tauri/src/analytics/daily_source.rs',
+  'src-tauri/src/analytics/ranges.rs',
   'src-tauri/src/analytics/presentation/unified_analytics.rs',
   'src-tauri/src/analytics/presentation/reference_changes.rs',
   'src-tauri/src/storage.rs',
@@ -132,6 +135,21 @@ test('cache diagnostics read native counters and preserve a cancellation code',a
  });
  assert.equal(await m.api.analysisCacheDiagnostics(),counters);
  await assert.rejects(m.api.referenceChanges({revision:7}),error=>error.code==='cancelled');
+ assert.equal(m.events.at(-1).detail.reads,0);
+});
+
+test('daily summary sends both ranges with the same source and revision',async()=>{
+ const request={
+  revision:17,data:{source_id:'source-a'},organizations:['Север'],
+  base:{from:'2024-01-01',to:'2024-01-07'},current:{from:'2024-01-08',to:'2024-01-14'}
+ };
+ const selectedNames={excludeGroups:['group:g']};
+ const response={revision:17,data:request.data,base:{total:{amount:130}},current:{available_reports:0}};
+ const m=mount(async()=>response);
+ assert.equal(await m.api.nativeDailyAnalysisSummary(request,selectedNames),response);
+ assert.deepEqual(JSON.parse(JSON.stringify(m.calls)),[
+  {command:'native_daily_analysis_summary',args:{request,selectedNames}}
+ ]);
  assert.equal(m.events.at(-1).detail.reads,0);
 });
 

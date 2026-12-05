@@ -1,5 +1,12 @@
 // Generated from Rust by npm run generate:ipc.
 
+export interface NativeDailyAnalysisSummaryArgs {
+  request: DailySummaryRequest;
+  selectedNames?: string[] | { excludeGroups: string[] } | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
 export interface NativePartsImportSourcesArgs {
   workspaceToken: string;
 }
@@ -204,6 +211,61 @@ export interface ReferenceSummaryCsvArgs {
   request: ReferenceChangesRequest;
   destination: string;
   workspaceToken?: string | null;
+}
+
+export interface DailyDataScope {
+  source_id: string | null;
+}
+
+export interface DailySummaryRequest {
+  revision: number;
+  data: DailyDataScope;
+  organizations: Array<string>;
+  base: RangeQuery;
+  current: RangeQuery;
+}
+
+export interface DailySummary {
+  revision: number;
+  data: DailyDataScope;
+  base: RangeSummary;
+  current: RangeSummary;
+}
+
+export interface RangeQuery {
+  from: string;
+  to: string;
+}
+
+export interface RangeSummary {
+  single_missing: MissingPeriod | null;
+  complete: boolean;
+  periods: number;
+  organizations: number;
+  missing: number;
+  values: number;
+  total: AnalysisTotals;
+  available_reports: number;
+  available_total: AnalysisTotals;
+  amount_missing_rows: boolean;
+  report_rows: number;
+  priced_rows: number;
+  invalid_reports: number;
+  duplicate_issues: number;
+  overlap_issues: number;
+  import_warning_reports: number;
+}
+
+export interface MissingPeriod {
+  org: string;
+  start: string;
+}
+
+export interface AnalysisTotals {
+  count: number | null;
+  amount: number | null;
+  average: number | null;
+  partial_average_quantity?: number;
 }
 
 export interface PartsSource {
@@ -478,6 +540,7 @@ export type GroupTreeAction =
   | { kind: 'delete'; group: string; delete_descendants: boolean; confirmed: boolean; backup?: string | null };
 
 export interface IpcCommands {
+  native_daily_analysis_summary: { args: NativeDailyAnalysisSummaryArgs; result: DailySummary };
   native_parts_import_sources: { args: NativePartsImportSourcesArgs; result: Array<PartsSource> };
   native_parts_import_preview: { args: NativePartsImportPreviewArgs; result: PartsImportReview };
   native_parts_import_apply: { args: NativePartsImportApplyArgs; result: PartsImportReview };

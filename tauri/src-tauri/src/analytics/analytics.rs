@@ -61,6 +61,9 @@ mod snapshot_cache;
 mod snapshot_cache_tests;
 #[path = "temporary_filters.rs"]
 mod temporary_filters;
+#[path = "daily_source.rs"]
+mod daily_source;
+pub use daily_source::{DailyDataScope, DailySummary, DailySummaryRequest};
 #[path = "ranges.rs"]
 mod ranges;
 #[path = "trends.rs"]
@@ -114,6 +117,7 @@ pub struct AnalysisTotals {
 pub(crate) struct Analytics<'a> {
     database: &'a dyn AnalysisDatabase,
     control: Option<&'a AnalysisReadControl>,
+    daily_data: Option<&'a DailyDataScope>,
 }
 
 trait AnalysisDatabase {
@@ -137,13 +141,13 @@ impl AnalysisDatabase for Storage {
 
 impl Storage {
     fn analysis(&self) -> Analytics<'_> {
-        Analytics { database: self, control: None }
+        Analytics { database: self, control: None, daily_data: None }
     }
 }
 
 impl Analytics<'_> {
     pub(crate) fn with_read_control<'a>(&'a self, control: Option<&'a AnalysisReadControl>) -> Analytics<'a> {
-        Analytics { database: self.database, control }
+        Analytics { database: self.database, control, daily_data: self.daily_data }
     }
 
     fn check_read_control(&self) -> Result<(), AnalysisReadError> {

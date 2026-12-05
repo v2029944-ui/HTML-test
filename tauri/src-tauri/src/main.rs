@@ -902,6 +902,7 @@ fn main() {
             native_analysis_index_settings,
             native_analysis_name_options,
             native_analysis_range,
+            native_daily_analysis_summary,
             native_analysis_timeline,
             native_analysis_ranking,
             native_analysis_organization_trends,
