@@ -32,6 +32,77 @@ def restore_viewport(page, viewport, native_size):
             session.detach()
 
 
+def check_group_action_spacing(page, group, output):
+    """Measure the expanded group header and its real action buttons."""
+    theme = page.locator('#appearanceTheme')
+    size = page.locator('#appearanceSize')
+    original_theme, original_size = theme.input_value(), size.input_value()
+    original_viewport = page.viewport_size
+    native_size = page.evaluate('({width:innerWidth,height:innerHeight})')
+    summary = group.locator(':scope > summary')
+    actions = group.locator(':scope > .group-heading-actions')
+    buttons = actions.get_by_role('button')
+    expect(buttons).to_have_text([
+        'Изменить состав', 'Создать подгруппу', 'Переименовать', 'Переместить', 'Удалить',
+    ])
+    cases = []
+    try:
+        for color in ('light', 'dark'):
+            theme.select_option(color, force=True)
+            expect(page.locator('#refRoot')).to_have_attribute('data-theme', color)
+            for scale in ('80', '90', 'standard'):
+                size.select_option(scale, force=True)
+                expect(page.locator('#refRoot')).to_have_attribute('data-ui-size', scale)
+                for width, height in ((1016, 574), (720, 530)):
+                    page.set_viewport_size({'width': width, 'height': height})
+                    page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+                    group.evaluate("el => el.scrollIntoView({block:'center',behavior:'instant'})")
+                    summary.focus()
+                    for button in buttons.all():
+                        page.keyboard.press('Tab')
+                        expect(button).to_be_focused()
+                        assert button.evaluate('''el => {
+                            const style = getComputedStyle(el);
+                            return el.matches(':focus-visible') &&
+                                ((style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0) ||
+                                 style.boxShadow !== 'none');
+                        }'''), button.inner_text()
+                    metrics = actions.evaluate('''panel => {
+                        const bounds = panel.getBoundingClientRect();
+                        const bottom = panel.previousElementSibling.getBoundingClientRect().bottom;
+                        const token = parseFloat(getComputedStyle(panel).getPropertyValue('--figma-gap-xs'));
+                        const labels = [...panel.querySelectorAll('button')];
+                        const boxes = labels.map(button => button.getBoundingClientRect());
+                        const visible = boxes.every(({left, right, top, bottom}, i) =>
+                            left >= Math.max(0, bounds.left) - .5 &&
+                            right <= Math.min(innerWidth, bounds.right) + .5 &&
+                            top >= 0 && bottom <= innerHeight &&
+                            labels[i].contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2)));
+                        const overlap = boxes.some((a, i) => boxes.slice(i + 1).some(b =>
+                            a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+                        return {gap: Math.min(...boxes.map(box => box.top)) - bottom,
+                            expectedGap: token * panel.currentCSSZoom, visible, overlap,
+                            rows: boxes.reduce((rows, box) => {
+                                const y = Math.round(box.top);
+                                rows[y] = (rows[y] || 0) + 1;
+                                return rows;
+                            }, {}), buttons: boxes.map(({width,height}) => [width,height])};
+                    }''')
+                    metrics['rows'] = list(metrics['rows'].values())
+                    cases.append(dict(theme=color, scale=scale, viewport=[width, height], **metrics))
+                    page.screenshot(path=str(output / f'reference-group-actions-{color}-{scale}-{width}.png'))
+    finally:
+        theme.select_option(original_theme, force=True)
+        size.select_option(original_size, force=True)
+        restore_viewport(page, original_viewport, native_size)
+    (output / 'reference-group-actions-layout.json').write_text(json.dumps(cases, indent=2), encoding='utf-8')
+    for case in cases:
+        assert abs(case['gap'] - case['expectedGap']) <= 1, case
+        assert case['visible'] and not case['overlap'], case
+        if case['viewport'][0] == 720 and case['scale'] == 'standard':
+            assert len(case['rows']) > 1, case
+
+
 def check_group_audit_scroll(page, output, prefix):
     """Measure the real audit table in the installed renderer, without writing SQLite."""
     table = page.locator('#groupAuditResults .audit-table')
