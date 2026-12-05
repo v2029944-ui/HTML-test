@@ -182,8 +182,18 @@ pub(super) fn prepare_changes(
     q: &ChangeQuery,
     grouping: Option<&str>,
 ) -> Result<(), String> {
+    prepare_calendar_changes(c, s, q, grouping, false)
+}
+
+pub(super) fn prepare_calendar_changes(
+    c: &Connection,
+    s: &AnalysisScope,
+    q: &ChangeQuery,
+    grouping: Option<&str>,
+    source_scoped: bool,
+) -> Result<(), String> {
     let calendar = Calendar::new(s, q, grouping)?;
-    if grouping.is_none() || grouping == Some("day") {
+    if !source_scoped && (grouping.is_none() || grouping == Some("day")) {
         return fill_changes(c, s, q);
     }
     calendar.prepare_change_facts(c, s, q)?;
@@ -198,7 +208,7 @@ pub(super) fn prepare_changes(
         FROM an_currents p CROSS JOIN analysis_filter_items f LEFT JOIN adv_coverage b ON b.label=p.base AND b.org=f.item
         LEFT JOIN adv_coverage v ON v.label=p.start AND v.org=f.item WHERE f.id=?1",[&s.organizations]).map_err(err)?;
     c.execute_batch("INSERT INTO an_period_values SELECT label,org,key,name,kind,count,amount,known_amount,paired_count,source_work FROM adv_facts WHERE label IN (SELECT start FROM an_currents UNION SELECT base FROM an_currents)").map_err(err)?;
-    finish_changes(c)
+    finish_changes(c, source_scoped)
 }
 
 impl Analytics<'_> {
