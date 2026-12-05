@@ -241,8 +241,7 @@
   #refRoot #s2 .changes-heading { display: flex; flex-flow: row wrap; align-items: baseline; gap: var(--figma-gap-xs) }
   #refRoot #s2 .changes-heading :is(h2,.change-metric-context) { margin: 0; color: var(--text); font-size: var(--figma-heading-size); font-weight: 600; }
   #refRoot #s2 .change-metric-context::before { content: "· "; }
-  #refRoot #s2 .change-controls,
-  #refRoot #s2 .change-directions {
+  #refRoot #s2 .change-controls {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -250,7 +249,7 @@
   }
   #refRoot #s2 .change-controls { column-gap: var(--figma-panel-inset) }
   #refRoot #s2 .change-controls .filter-sensitivity { margin: 0; color: var(--muted) }
-  #refRoot #s2 .change-controls :is(.btn,.filter-threshold) {
+  #refRoot #s2 .change-controls .filter-threshold {
     min-height: var(--figma-inline-control);
     padding: 0 var(--figma-gap-sm);
     border: 0;
@@ -259,7 +258,6 @@
     color: var(--muted);
     font-size: var(--figma-label-size);
   }
-  #refRoot #s2 .change-directions .btn[aria-pressed="true"] { background: var(--selected); color: var(--accent) }
   #refRoot #s2 .table-tools {
     display: grid;
     grid-template-columns: minmax(0, 570fr) minmax(0, 734fr);
