@@ -382,6 +382,12 @@
     /** @param {string} source @param {WideOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] */
     nativeWideImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
       'native_wide_import_apply',{source,options,reviewToken,confirmation},onProgress),
+    /** @param {string} workspaceToken */
+    nativePartsImportSources:workspaceToken=>checkedCall('native_parts_import_sources',{workspaceToken}),
+    /** @param {IpcCommands['native_parts_import_preview']['args']} args */
+    nativePartsImportPreview:args=>checkedCall('native_parts_import_preview',args),
+    /** @param {IpcCommands['native_parts_import_apply']['args']} args */
+    nativePartsImportApply:args=>checkedCall('native_parts_import_apply',args,'saves'),
     nativeLegacyImportSheets:source=>tracked(
       'native_legacy_import_sheets',{source},'reads'),
     nativeImportFolderContext:source=>tracked('native_import_folder_context',{source},'reads'),

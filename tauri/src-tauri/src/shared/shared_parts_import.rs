@@ -222,6 +222,29 @@ impl Runtime {
         })
     }
 
+    pub fn rename_parts_source(&self, workspace: &str, generation: u64,
+        source_id: &str, name: &str) -> Result<WorkspaceStatus, String> {
+        let _action = WorkspaceAction::enter(self)?;
+        let mut state = self.state.write().map_err(err)?;
+        Self::checked_workspace(&state, Some(workspace))?;
+        self.latest(&mut state)?;
+        let checkout = Self::active_parts_checkout(&state)?;
+        if checkout.snapshot.generation() != generation {
+            return Err("Снимок изменился. Обновите список источников.".into());
+        }
+        let candidate = checkout.snapshot.fork(&checkout.storage, &self.cache_dir(&state)?)?;
+        let mut conn = candidate.storage.connect()?;
+        let revision = super::super::read_model::revision(&conn)?;
+        report_parts::rename_source(&mut conn, revision, source_id, name)?;
+        let changed = super::super::read_model::revision(&conn)? != revision;
+        drop(conn);
+        if changed {
+            self.publish_candidate(&mut state, candidate)?;
+            state.token = token();
+        }
+        Ok(Self::snapshot(&state))
+    }
+
     pub fn preview_parts_import(&self, workspace: &str, source: &str, options: &PartsWorkbook,
         selected_id: &str) -> Result<PartsImportReview, String> {
         self.review_parts_import(workspace, source, options, selected_id, None)

@@ -246,6 +246,11 @@ fn stream_import_progress(
     }
 }
 
+fn manual_import_access(kind: &str) -> crate::storage::shared_runtime::Access {
+    use crate::storage::shared_runtime::Access;
+    if matches!(kind, "week" | "month") { Access::ManualPeriodWrite } else { Access::Write }
+}
+
 #[tauri::command]
 pub async fn native_wide_import_apply(
     app: tauri::AppHandle,
@@ -258,7 +263,8 @@ pub async fn native_wide_import_apply(
     progress: Option<JavaScriptChannelId>,
 ) -> Result<ImportReceipt, String> {
     let progress = stream_import_progress(webview, progress);
-    tauri::async_runtime::spawn_blocking(move || { crate::native_shared_runtime::execute(&app, workspace_token.as_deref(), crate::storage::shared_runtime::Access::Write, |routed_storage| {
+    let access = manual_import_access(&options.kind);
+    tauri::async_runtime::spawn_blocking(move || { crate::native_shared_runtime::execute(&app, workspace_token.as_deref(), access, |routed_storage| {
         if review_token.len()!=64||!review_token.bytes().all(|b|b.is_ascii_hexdigit()) {
             return Err("Invalid import review token".into());
         }
@@ -494,7 +500,8 @@ pub async fn native_legacy_import_apply(
     progress: Option<JavaScriptChannelId>,
 ) -> Result<ImportReceipt, String> {
     let progress = stream_import_progress(webview, progress);
-    tauri::async_runtime::spawn_blocking(move || { crate::native_shared_runtime::execute(&app, workspace_token.as_deref(), crate::storage::shared_runtime::Access::Write, |routed_storage| {
+    let access = manual_import_access(&options.kind);
+    tauri::async_runtime::spawn_blocking(move || { crate::native_shared_runtime::execute(&app, workspace_token.as_deref(), access, |routed_storage| {
         if review_token.len()!=64 || !review_token.bytes().all(|b|b.is_ascii_hexdigit()) {
             return Err("Invalid import review token".into());
         }

@@ -1079,3 +1079,79 @@ fn manual_excel_parts_accept_the_wide_daily_converter_and_keep_exact_work_labels
         Ok(())
     }).unwrap();
 }
+
+#[test]
+fn shared_parts_source_rename_preserves_identity_data_and_invalidates_stale_reviews() {
+    let (root, folder, first) = fixture();
+    activate_fixture(root.path(), &folder, first);
+    let profile = root.path().join("rename-client");
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let current = connect_runtime(&runtime, &folder);
+    runtime_part(&runtime, &current, 1).unwrap();
+    let current = runtime.status().unwrap();
+    let token = &current.workspace_token;
+    let generation = current.generation.unwrap();
+    let original = runtime.parts_import_sources(token).unwrap();
+    let a = &original[0].id;
+    assert!(runtime.rename_parts_source(token, generation, a, "   ").is_err());
+    assert!(runtime.rename_parts_source(token, generation, a, &original[1].name).is_err());
+    assert!(runtime.rename_parts_source(token, generation - 1, a, "База A").is_err());
+    assert_eq!(head(&folder).unwrap(), generation);
+    let renamed = runtime.rename_parts_source(token, generation, a, "База A").unwrap();
+    assert_eq!(renamed.generation, Some(generation + 1));
+    assert_composed(&runtime, &renamed, 1, 130.);
+    drop(runtime);
+    let runtime = Runtime::new(profile).unwrap();
+    let reopened = runtime.status().unwrap();
+    let sources = runtime.parts_import_sources(&reopened.workspace_token).unwrap();
+    assert_eq!((&sources[0].id, sources[0].name.as_str()), (a, "База A"));
+    assert_eq!((&sources[1].id, &sources[1].name), (&original[1].id, &original[1].name));
+    assert_composed(&runtime, &reopened, 1, 130.);
+}
+
+#[test]
+fn active_parts_retains_manual_week_and_month_without_allowing_legacy_day_overwrite() {
+    use crate::storage::{ImportConfirmation, ImportJob};
+    use analiz_import_core::StageArea;
+    let root = tempfile::tempdir().unwrap();
+    let folder = directory_at(root.path(), "period-share");
+    Checkout::open(&folder, &directory_at(root.path(), "period-seed")).unwrap().commit().unwrap();
+    let first = read_head(&folder).unwrap().unwrap();
+    activate_fixture(root.path(), &folder, first);
+    let runtime = Runtime::new(root.path().join("period-client")).unwrap();
+    let active = connect_runtime(&runtime, &folder);
+    let sources = runtime.parts_import_sources(&active.workspace_token).unwrap();
+    let day_file = root.path().join("day.xlsx");
+    manual_workbook(&day_file, "СМУ16", &[("Работа", Some(190))]);
+    let mut options = manual_options(&[DAY]);
+    if let crate::storage::shared_runtime::PartsWorkbook::Legacy { options } = &mut options {
+        options.organizations = analiz_import_core::WideOptions::default().organizations;
+    }
+    let token = &active.workspace_token;
+    let source = &sources[0].id;
+    let preview = runtime.preview_parts_import(token, day_file.to_str().unwrap(), &options, source).unwrap();
+    runtime.apply_parts_import(token, day_file.to_str().unwrap(), &options, source, &preview.review_token,
+        &crate::storage::shared_runtime::PartsImportConfirmation {
+            replace_part: false, accept_other_source: false, accept_quality: true,
+        }).unwrap();
+    let area = StageArea::open(root.path().join("period-stage")).unwrap();
+    let workbook = root.path().join("ordinary.xlsx");
+    crate::storage::import_apply_tests::fixture(&workbook, 1);
+    for kind in ["week", "month", "day"] {
+        let staged = crate::storage::import_apply_tests::prepared(&area, &workbook, kind, "2024-01-01");
+        let result = runtime.execute(Some(token), Access::ManualPeriodWrite, |store| {
+            let review = store.preview_import(&staged)?;
+            store.apply_import(&staged, &review, ImportConfirmation { accept_cross_type: true, accept_quality: true,
+                ..ImportConfirmation::default() }, &ImportJob::new(), |_| {})
+        });
+        assert_eq!(result.is_ok(), kind != "day", "{kind}: {:?}", result.err());
+    }
+    let after = runtime.status().unwrap();
+    assert_composed(&runtime, &after, 1, 190.);
+    runtime.execute(Some(token), Access::Read, |store| {
+        let conn = store.connect()?;
+        let count: i64 = conn.query_row("SELECT count(*) FROM reports WHERE report_type IN ('week','month')", [], |row| row.get(0)).map_err(err)?;
+        assert_eq!(count, 2);
+        Ok(())
+    }).unwrap();
+}

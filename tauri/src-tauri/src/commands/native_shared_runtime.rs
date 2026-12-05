@@ -168,3 +168,16 @@ pub async fn shared_workspace_transfer_apply(
     .await
     .map_err(|e| e.to_string())?
 }
+
+#[tauri::command]
+pub async fn shared_workspace_rename_parts_source(
+    app: tauri::AppHandle,
+    workspace_token: String,
+    generation: u64,
+    source_id: String,
+    name: String,
+) -> Result<WorkspaceStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Runtime>().rename_parts_source(
+        &workspace_token, generation, &source_id, &name,
+    )).await.map_err(|error| error.to_string())?
+}

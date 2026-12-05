@@ -76,7 +76,6 @@ fn begin_write(conn: &mut Connection, revision: i64) -> Result<Transaction<'_>, 
     Ok(tx)
 }
 
-#[cfg(test)]
 pub(super) fn rename_source(conn: &mut Connection, revision: i64, source_id: &str, name: &str) -> Result<(), String> {
     let name = name.trim();
     let key = management_tree::unified_normalized(name);

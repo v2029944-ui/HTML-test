@@ -1343,3 +1343,37 @@ test('report details seek from the last or first row of the visible neighboring 
   [1,'r1',1,50,{before:200}],[1,'r1',0,50,{before:100}]
  ]);
 });
+
+test('daily F-32 uses the reviewed source and ordinary weeks keep their existing command',async()=>{
+ const calls=[];let conflict=false;
+ const ui=mount({chooseWideXlsx:async()=>'/tmp/parts.xlsx',
+  nativePartsImportSources:async()=>[{id:'a',name:'Подрядчик'},{id:'b',name:'Собственные работы'}],
+  nativePartsImportPreview:async args=>{
+   if(conflict)throw Error('2024-01-01: дневной отчёт без источника');
+   calls.push(['preview',args]);
+   return {reviewToken:'c'.repeat(128),source:{id:args.sourceId,name:'Подрядчик'},reportCount:1,
+    replacementCount:1,changedCount:1,otherSourceCount:1,quality:{},
+    sampleDays:[{day:'2024-01-01',replaces:true,previousAmount:100,sourceAmount:130,combinedAmount:190}]};
+  },nativePartsImportApply:async args=>{calls.push(['apply',args]);return {source:{id:'a',name:'Подрядчик'},changedCount:1};},
+  nativeLegacyImportPreview:async (source,options)=>{calls.push(['ordinary',options.kind]);return {reviewToken:'a'.repeat(64),reportCount:1,rowCount:2};}});
+ ui.window.sharedWorkspace={state:{mode:'shared',folder:'/tmp/shared',available:true,pending:false,report_parts:true,workspace_token:'parts',generation:2}};
+ ui.snapshot();
+ await ui.nodes.excelFile.click();ui.nodes.importFormat.value='legacy';await ui.nodes.importFormat.fire('change');await flush();
+ ui.nodes.importType.value='day';await ui.nodes.importType.fire('change');ui.nodes.importWeek.value='2024-01-01';
+ const source=ui.nodes.f32ImportSource;
+ assert.deepEqual(source.children.map(child=>child.textContent),['Выберите источник','Подрядчик','Собственные работы']);
+ source.value='a';await source.fire('change');
+ conflict=true;await ui.nodes.inspectFile.click();
+ assert.match(ui.nodes.unifiedImportStatus.textContent,/без источника/);assert.equal(ui.nodes.saveImport.disabled,true);
+ conflict=false;await ui.nodes.inspectFile.click();
+ assert.match(text(ui.nodes.importPreview),/100.*130.*190/);
+ source.value='b';await source.fire('change');assert.equal(ui.nodes.saveImport.disabled,true);
+ source.value='a';await source.fire('change');await ui.nodes.inspectFile.click();
+ ui.nodes.replaceExisting.checked=true;await ui.nodes.saveImport.click();assert.equal(calls.filter(([kind])=>kind==='apply').length,0);
+ ui.nodes.f32ImportOtherSource.checked=true;await ui.nodes.saveImport.click();
+ const applied=calls.find(([kind])=>kind==='apply')[1];
+ assert.equal(applied.sourceId,'a');assert.equal(applied.reviewToken,'c'.repeat(128));
+ assert.equal(applied.confirmation.replacePart,true);assert.equal(applied.confirmation.acceptOtherSource,true);
+ ui.nodes.importType.value='week';await ui.nodes.importType.fire('change');await ui.nodes.inspectFile.click();
+ assert.deepEqual(calls.at(-1),['ordinary','week']);assert.equal(source.parentElement.hidden,true);
+});
