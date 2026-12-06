@@ -1,6 +1,5 @@
 //! Offline transition between two reviewed, standalone personal snapshots.
-//! The file swap uses closed, sealed snapshots. The internal WAL startup
-//! adapter is exercised on isolated profiles and has no application caller.
+//! The file swap uses closed, sealed snapshots, including on startup.
 use super::*;
 use tempfile::NamedTempFile;
 
@@ -245,7 +244,7 @@ fn finish(root: &Path, request: &Request, boundary: impl Fn(Boundary)) -> Result
 }
 
 #[path = "personal_wal_start.rs"]
-mod wal_start;
+pub(super) mod wal_start;
 
 #[cfg(test)]
 #[path = "personal_switch_tests.rs"]

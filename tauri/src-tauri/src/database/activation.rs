@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-// The personal switch protocol is internal until startup and UI integration.
+// Only startup can consume a confirmed personal switch. No IPC arms it.
 #[allow(dead_code)]
 #[path = "personal_switch.rs"]
 mod personal_switch;
@@ -38,7 +38,17 @@ impl AppRestoreLock {
     /// The caller retains the one startup lease for the application's lifetime.
     pub fn acquire_for_startup(root: &Path) -> Result<(Self, Option<RestoreLaunchResult>), String> {
         let lease = Self::acquire(root)?;
-        let restored = apply_pending_restore_or_open_original(root)?;
+        let restored = match personal_switch::wal_start::apply_reviewed_switch(root, &lease)? {
+            Some(5) => Some(RestoreLaunchResult {
+                restored: true,
+                message: "Проверенная личная база v5 открыта. Резерв v4 сохранён.".into(),
+            }),
+            Some(_) => Some(RestoreLaunchResult {
+                restored: true,
+                message: "Личная база v4 возвращена. Текущая v5 сохранена отдельно.".into(),
+            }),
+            None => apply_pending_restore_or_open_original(root)?,
+        };
         Ok((lease, restored))
     }
 
