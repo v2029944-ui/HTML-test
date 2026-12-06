@@ -81,13 +81,23 @@ def check_personal_period_preview(page, profile, database, confirmations, previo
         expect(details).to_contain_text(formatted)
         page.get_by_role('button', name='К списку отчётов', exact=True).click()
 
-        summary = api(page, 'nativeDailyAnalysisSummary', {
+        request = {
             'revision': revision, 'data': {}, 'organizations': [orgs[0]],
             'base': {'from': '2024-01-06', 'to': '2024-01-06'},
             'current': {'from': start, 'to': end},
-        })
-        assert (summary['base']['available_reports'], summary['base']['total']['amount']) == (1, 190)
-        assert (summary['current']['available_reports'], summary['current']['total']['amount']) == (0, None)
+        }
+        summary = api(page, 'nativeDailyAnalysisSummary', request)
+        base, current = summary['base'], summary['current']
+        # A lacks one amount and B lacks a quantity. Their known cells still
+        # contribute to the combined day while the complete totals are unknown.
+        assert summary['data']['source_id'] is None, (request, summary)
+        assert (base['available_reports'], base['available_total']['amount'], base['available_total']['count'],
+                base['total']['amount'], base['total']['count'],
+                base['amount_missing_rows'], base['quantity_missing_rows']) == (
+                    1, 190, 15, None, None, True, True), (request, base)
+        assert (current['available_reports'], current['available_total']['amount'], current['available_total']['count'],
+                current['total']['amount'], current['total']['count']) == (
+                    0, None, None, None, None), (request, current)
 
     baseline = database_fingerprint(database)
     week, month = period_workbooks(profile, orgs)
