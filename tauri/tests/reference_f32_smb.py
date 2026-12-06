@@ -633,7 +633,9 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
     check_installed_group_move(client, observer, folder, generations, note)
     before_restart = client.state()
     preserved = generations(folder)
-    client.restart(4, 9242)
+    # One weekly report, the warning fixture and three composed daily reports.
+    assert before_restart['reports'] == 5, before_restart
+    client.restart(before_restart['reports'], 9242)
     page = client.page
     assert client.state()['generation'] == before_restart['generation']
     assert generations(folder) == preserved
