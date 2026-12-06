@@ -446,6 +446,8 @@
     nativePartsImportPreview:args=>checkedCall('native_parts_import_preview',args),
     /** @param {IpcCommands['native_parts_import_apply']['args']} args */
     nativePartsImportApply:args=>checkedCall('native_parts_import_apply',args,'saves'),
+    /** @param {IpcCommands['shared_workspace_rename_parts_source']['args']} args */
+    sharedWorkspaceRenamePartsSource:args=>checkedCall('shared_workspace_rename_parts_source',args,'saves'),
     nativeLegacyImportSheets:source=>tracked(
       'native_legacy_import_sheets',{source},'reads'),
     nativeImportFolderContext:source=>tracked('native_import_folder_context',{source},'reads'),

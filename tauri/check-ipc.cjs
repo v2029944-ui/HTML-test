@@ -125,6 +125,7 @@ const taggedUnions = [
 ];
 const commands = [
   ['shared_workspace_status', sharedCommands, 'SharedWorkspaceStatusArgs', 'WorkspaceStatus'],
+  ['shared_workspace_rename_parts_source', sharedCommands, 'SharedWorkspaceRenamePartsSourceArgs', 'WorkspaceStatus'],
   ['shared_workspace_parts_activation_preview', sharedCommands, 'PartsActivationPreviewArgs', 'PartsActivationPreview'],
   ['shared_workspace_parts_activation_apply', sharedCommands, 'PartsActivationApplyArgs', 'PartsActivationReceipt'],
   ['native_daily_filter_context', analysisCommands, 'NativeDailyFilterContextArgs', 'storage::DailyFilterContext', 'AnalysisReadError'],

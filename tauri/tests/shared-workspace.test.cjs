@@ -62,6 +62,9 @@ function fixture(initial=personal) {
       scenario.server={...scenario.server,generation:1};
       return {imported:args.selectedIds.length,revision:4,backupPath:'C:/local/transfer-backups/snapshot.sqlite3'};
     }
+    if(name==='native_parts_import_sources')return scenario.sources;
+    if(name==='shared_workspace_rename_parts_source')return scenario.rename(args);
+    if(name==='updater_configured')return true;
     if(name==='native_read_revision'){if(scenario.readError)throw scenario.readError;return scenario.read||7;}
     throw Error('Unexpected IPC '+name);
   }},dialog:{open:async options=>{scenario.chooseCalls.push(options);return scenario.selected;}}},
@@ -73,17 +76,25 @@ function fixture(initial=personal) {
       forgetWorkspaceSession:preserve=>{scenario.revocations++;scenario.preserveLastImport=preserve;},
       setPartsMode:enabled=>{scenario.partsMode=enabled;}
     }};
-  const context={window,document:{getElementById:node,createElement:tag=>({
+  const document={getElementById:node,querySelector:()=>node('refRoot'),body:{},createElement:tag=>({
       tagName:tag.toUpperCase(),children:[],listeners:{},dataset:{},
+      set id(value){nodes.set(value,this);},
+      setAttribute(name,value){this[name]=value;},
+      getAttribute(name){return this[name];},
+      focus(){document.activeElement=this;},
+      getClientRects(){return [{}];},
+      isConnected:true,
       addEventListener(name,fn){this.listeners[name]=fn;},
       append(...children){this.children.push(...children);},
+      prepend(...children){this.children.unshift(...children);},
       replaceChildren(...children){this.children=children;},
-    })},setTimeout:fn=>{const id=++timerIds.value;timers.set(id,fn);return id;},
+    })};
+  const context={window,document,setTimeout:fn=>{const id=++timerIds.value;timers.set(id,fn);return id;},
     clearTimeout:id=>timers.delete(id)};
   vm.runInNewContext(script('shared-workspace'),context);vm.runInNewContext(script('bridge'),context);
   const click=id=>handlers.get(id+'-click')();
   async function tick(){const next=timers.entries().next().value;assert.ok(next,'poll scheduled');timers.delete(next[0]);await next[1]();}
-  return {window,calls,refreshes,notices,scenario,node,click,tick,timers,handlers};
+  return {window,context,calls,refreshes,notices,scenario,node,click,tick,timers,handlers};
 }
 
 test('startup and normal SQL share one workspace identity; cancelled selection keeps personal data',async()=>{
@@ -504,3 +515,100 @@ for(const syncFails of [false,true]){
   assert.equal(f.calls.at(-1).args.workspaceToken,'team-2');
  });
 }
+
+
+function deferred(){
+  let resolve,reject;
+  const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});
+  return {promise,resolve,reject};
+}
+
+async function renameAndUpdater(){
+  const f=fixture({...team,generation:2,workspace_token:'parts-2',report_parts:true});
+  f.scenario.sources=[{id:'source-a',name:'База A'},{id:'source-b',name:'База B'}];
+  const pendingInstall=deferred();
+  let installs=0;
+  Object.assign(f.context,{
+    state:{},confirm:async()=>true,localStorage:{getItem:()=>null},
+    elem:(tag,text)=>Object.assign(f.context.document.createElement(tag),{textContent:text})
+  });
+  f.context.elem('main').id='refRoot';
+  f.context.elem('button').id='refSettings';
+  f.window.appReady=Promise.resolve();
+  f.window.__TAURI__.updater={check:async()=>({
+    version:'0.2.0',downloadAndInstall:async()=>{installs++;await pendingInstall.promise;}
+  })};
+  await f.window.sharedWorkspace.init();
+  await vm.runInNewContext(script('updates'),f.context);
+  const form=()=>f.node('reportPartsNames').children.map(row=>({
+    input:row.children[0].children[0],save:row.children[1]
+  }));
+  const edit=(index,name)=>{
+    const {input,save}=form()[index];
+    input.value=name;input.listeners.input();save.focus();
+    return {input,save};
+  };
+  return {...f,form,edit,pendingInstall,installs:()=>installs,
+    install:()=>f.node('installAppUpdate').listeners.click()};
+}
+
+test('an in-flight source rename blocks installation through publication and refresh',async()=>{
+  const f=await renameAndUpdater(),write=deferred(),refresh=deferred();
+  f.scenario.rename=args=>{
+    assert.deepEqual(JSON.parse(JSON.stringify(args)),{
+      workspaceToken:'parts-2',generation:2,sourceId:'source-a',name:'Новое название'
+    });
+    return write.promise;
+  };
+  f.window.unifiedUI.refreshWorkspace=()=>refresh.promise;
+  const rename=f.edit(0,'Новое название').save.listeners.click();
+  // The fake installer can finish immediately if the guard is missing.
+  f.pendingInstall.resolve();
+  await f.install();
+  assert.equal(f.installs(),0,'updater entered during source publication');
+  assert.equal(f.window.tauriOperations.saves,1);
+  f.scenario.sources[0].name='Новое название';
+  write.resolve({...f.scenario.server,generation:3,workspace_token:'parts-3'});
+  await new Promise(resolve=>setImmediate(resolve));
+  await f.install();
+  assert.equal(f.installs(),0,'updater entered while the new workspace was being applied');
+  refresh.resolve();await rename;
+  assert.equal(f.window.tauriOperations.saves,0);
+  assert.equal(f.window.sharedWorkspace.busy,false);
+  assert.equal(f.window.sharedWorkspace.state.workspace_token,'parts-3');
+  assert.deepEqual(f.form().map(row=>row.input.value),['Новое название','База B']);
+  assert.equal(f.calls.filter(c=>c.name==='shared_workspace_rename_parts_source').length,1);
+  await f.install();
+  assert.equal(f.installs(),1);
+});
+
+test('installation blocks a new rename and a rejected rename keeps the old workspace usable',async()=>{
+  const f=await renameAndUpdater(),write=deferred();
+  f.context.confirm=async()=>false;
+  await f.install();
+  assert.equal(f.installs(),0);
+  assert.equal(f.window.tauriOperations.updating,false);
+  f.context.confirm=async()=>true;
+  const install=f.install();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.window.tauriOperations.updating,true);
+  const {input,save}=f.edit(1,'Переименование B');
+  await save.listeners.click();
+  assert.equal(f.calls.filter(c=>c.name==='shared_workspace_rename_parts_source').length,0);
+  f.pendingInstall.resolve();await install;
+  f.scenario.rename=()=>write.promise;
+  const rename=save.listeners.click();
+  assert.equal(f.window.tauriOperations.saves,1);
+  f.context.document.activeElement=f.context.document.body;
+  write.reject(Error('Запись отклонена'));await rename;
+  assert.equal(f.window.tauriOperations.saves,0);
+  assert.equal(f.window.sharedWorkspace.busy,false);
+  assert.equal(f.window.sharedWorkspace.state.workspace_token,'parts-2');
+  assert.equal(f.refreshes.length,0);
+  assert.deepEqual(f.scenario.sources,[{id:'source-a',name:'База A'},{id:'source-b',name:'База B'}]);
+  assert.match(f.node('reportPartsSettingsStatus').textContent,/Запись отклонена/);
+  assert.equal(f.context.document.activeElement,input);
+  assert.equal(save.disabled,false);
+  assert.equal(f.timers.size,1);
+  assert.equal(f.installs(),1,'failure did not trigger another installation');
+});
