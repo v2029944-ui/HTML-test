@@ -68,7 +68,7 @@ async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,c
       if(id==='b'&&ui.hold)await ui.hold;
       if(id==='b'&&ui.fail)throw Error('fixture');
       const last=id==='b'?'2025-02-01':'2026-11-29';
-      return {revision:scope.revision,data:scope.data,sources:[{id:'a',name:'Первый'},{id:'b',name:'Второй'}],
+      return {revision:scope.revision,data:scope.data,sources:ui.sources||[{id:'a',name:'Первый'},{id:'b',name:'Второй'}],
         first_day:id==='b'?'2024-12-01':'2024-01-03',last_day:last};
     },
     async unifiedNameOptions() { calls.push('catalog');return {total_rows:choices.length}; },
@@ -874,4 +874,26 @@ test('work picker offers reopening after a snapshot change and discards the old 
   await findInDialog('Повторить загрузку').onclick();
   assert.ok(findInDialog('Новая работа'));
   assert.equal(findInDialog('Применить').disabled,false);
+});
+
+test('same personal source survives rename, while switching to scoped shared clears the source',async()=>{
+  const f=await fixture();
+  f.window.sharedWorkspace={state:{mode:'personal',daily_source_filters:true,workspace_token:'personal'}};
+  await f.ui.configure({revision:1,org_names:['A']});
+  await f.source('Первый');
+  assert.equal(f.controls.scope.data.source_id,'a');
+  f.ui.sources=[{id:'a',name:'Новое имя'},{id:'b',name:'Второй'}];
+  f.ui.revision=null;
+  f.ui.configure(null);
+  f.ui.revision=2;
+  await f.ui.configure({revision:2,org_names:['A']});
+  assert.equal(f.controls.scope.data.source_id,'a');
+  assert.equal(f.controls.scope.dataLabel,'Новое имя');
+  f.window.sharedWorkspace.state={mode:'shared',folder:'/fixture/shared',daily_source_filters:true,workspace_token:'shared'};
+  f.ui.sources=[{id:'other',name:'Общий источник'}];
+  f.ui.configure(null);
+  assert.equal(f.one('#referenceData').textContent,'Общий итог');
+  await f.ui.configure({revision:2,org_names:['A']});
+  assert.equal(f.controls.scope.data.source_id,null);
+  assert.equal(f.controls.scope.dataLabel,'Общий итог');
 });

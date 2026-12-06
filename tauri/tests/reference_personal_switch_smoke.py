@@ -8,6 +8,7 @@ from hashlib import sha256
 
 from playwright.sync_api import expect
 from reference_personal_excel import check_personal_excel, confirm_excel, review_excel, saved_parts
+from reference_personal_source_rename import NAME, check_personal_source_rename
 from reference_personal_updater import (
     PACKAGE_PATH, PENDING_ERROR, assert_package_received, finish_installer,
     invoke_installer, start_installer, updater_fixture, updater_resource,
@@ -71,8 +72,8 @@ def stored_period_rows(path, profile):
 
 
 def set_fixture_label(profile, initial_orgs, schema, label):
-    # This runs only after the fixture application exits. There is no IPC
-    # allowing v6 writes. The existing SQLite triggers handle this test edit.
+    # This settings edit runs only after the disposable application exits.
+    # The existing SQLite triggers handle it.
     path = require_fixture_file(profile / 'reports.sqlite3', profile)
     actual_schema, revision, settings = snapshot(path, profile)
     assert actual_schema == schema
@@ -127,7 +128,7 @@ def confirm_in_card(page, confirmations, pending, prompt, accept):
 def check_personal_v2_installed(workspace, installed_page, ready, navigate, api, confirmations_type):
     from reference_personal_period_apply import NEW_PERIODS, check_personal_period_apply, check_reopened_personal_periods
     from reference_personal_period_preview import ARCHIVES, check_personal_period_preview, seed_period_archives
-    from windows_smoke import assert_rejected
+    from windows_smoke import assert_rejected, invoke
 
     profile = workspace / 'personal-v2'
     profile.mkdir()
@@ -257,11 +258,15 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         confirmations = confirmations_type(pid, database)
         periods = check_personal_period_preview(page, profile, database, confirmations, previous_token)
         period_apply, cancelled_rollback = check_personal_period_apply(page, profile, database, confirmations, pending)
+        previous_sources = sources
+        sources = check_personal_source_rename(page, profile, database, confirmations, sources)
+        assert verified_sources(database, profile) == sources
 
     cancelled_candidate, cancelled_reserve = reviewed_rollback_files(profile, cancelled_rollback, 0)
     original_v4 = require_fixture_file(profile / activation['retained_file'], profile)
     assert snapshot(cancelled_candidate, profile) == snapshot(original_v4, profile) == before
     assert snapshot(cancelled_reserve, profile) == reopened
+    assert verified_sources(cancelled_reserve, profile) == previous_sources
     preserved_files = {path: sha256(path.read_bytes()).digest()
                        for path in (cancelled_candidate, cancelled_reserve, original_v4)}
     settings_v6 = set_fixture_label(profile, orgs, 6, V6_LABEL)
@@ -269,6 +274,9 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         open_card(page, reports=3)
         updated = snapshot(database, profile)
         assert updated[0] == 6 and updated[2] == settings_v6
+        assert verified_sources(database, profile) == sources
+        navigate(page, 'storage')
+        expect(page.locator('#reportPartsNames').get_by_role('textbox').first).to_have_value(NAME)
         confirmations = confirmations_type(pid, database)
         period_apply.update(check_reopened_personal_periods(page, database, confirmations, (a_id, b_id), imported))
         navigate(page, 'databases')
@@ -291,7 +299,11 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         assert stored_period_rows(candidate, profile) == list(ARCHIVES)
         assert stored_period_rows(reserve, profile) == [*ARCHIVES, *NEW_PERIODS]
         assert saved_parts(reserve, a_id, b_id) == imported
+        assert verified_sources(reserve, profile) == sources
         marker_bytes = pending.read_bytes()
+        assert_rejected(lambda: invoke(page, 'smoke_personal_rename_source', {
+            'revision': updated[1], 'sourceId': a_id, 'name': 'Заблокированное имя'}),
+            'Personal rename accepted a confirmed rollback', 'подтверждённое переключение')
         confirm_excel(page, confirmations, pending_excel, accept=True,
                       expected_error='подтверждённое переключение личной базы')
         assert pending.read_bytes() == marker_bytes and snapshot(database, profile) == updated
@@ -302,7 +314,13 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         current = snapshot(database, profile)
         assert current[0] == 4 and current[2] == settings_v4 and not pending.exists()
         status = page.evaluate("window.__TAURI__.core.invoke('shared_workspace_status')")
-        assert not status.get('diagnostic_personal_excel')
+        assert not status.get('diagnostic_personal_excel') and not status['daily_source_filters']
+        assert_rejected(lambda: invoke(page, 'smoke_personal_rename_source', {
+            'revision': current[1], 'sourceId': a_id, 'name': 'Заблокированное имя'}),
+            'Personal rename accepted a restored v4 workspace', 'недоступна вне подтверждённого временного профиля')
+        navigate(page, 'storage')
+        expect(page.locator('#reportPartsSettings')).to_be_hidden()
+        navigate(page, 'databases')
         retained = profile / rollback['retained_file']
         archived = snapshot(retained, profile)
         assert archived == updated
@@ -329,4 +347,6 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
                 'archivedRevision': archived[1], 'archivedSetting': archived[2]['orgNames'][1],
                 'periodPreview': periods, 'periodApply': period_apply,
                 'rollbackCollision': {'occupiedDestinationRefused': True, 'freeDestinationUsed': True,
-                                      'earlierCopiesPreserved': True, 'v4AndV6PeriodsPreserved': True}}
+                                      'earlierCopiesPreserved': True, 'v4AndV6PeriodsPreserved': True},
+                'personalSourceRename': {'name': NAME, 'id': a_id, 'afterRestart': True,
+                                         'partsUnchanged': True, 'pendingDenied': True, 'v4Denied': True}}

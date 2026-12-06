@@ -678,13 +678,6 @@ function configure(snap){
  ++dateTicket;
  boundsAbort?.abort();boundsOptions=null;
  if(!scopedWorkspace()){sourceId=null;sources=[];}
- ++lastTicket;++workCountTicket;nameMetadata=null;workCounts=null;workCountNotice='';boundsFailed=false;
- if(!snap){
-  snapshot=null;revision=null;scope=null;setBoundsPending(false);
-  window.unifiedReports?.refreshCalendarScope?.(null);
-  window.referenceResults.refresh(null);
-  return;
- }
  // A new shared generation can keep the same catalog. A different database can
  // reuse a group key for unrelated work even when the numeric revisions match.
  const workspace=window.sharedWorkspace?.state;
@@ -693,6 +686,13 @@ function configure(snap){
   sourceId=null;sources=[];allNames=true;nameRows.clear();excludedGroups.clear();allOrgs=true;chartGroupDetails=false;
  }
  workspaceKey=key;
+ ++lastTicket;++workCountTicket;nameMetadata=null;workCounts=null;workCountNotice='';boundsFailed=false;
+ if(!snap){
+  snapshot=null;revision=null;scope=null;setBoundsPending(false);
+  window.unifiedReports?.refreshCalendarScope?.(null);
+  window.referenceResults.refresh(null);
+  return;
+ }
  snapshot=snap;revision=snap.revision;
  orgNames=snap.org_names.slice();orgs=new Set(allOrgs?orgNames:[...orgs].filter(x=>orgNames.includes(x)));
  return readBounds(snap);

@@ -30,6 +30,7 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
   'src-tauri/src/analytics/daily_source.rs',
   'src-tauri/src/analytics/daily_filter_context.rs',
   'src-tauri/src/commands/native_shared_runtime.rs',
+  'src-tauri/src/commands/personal_switch_smoke.rs',
   'src-tauri/src/shared/shared_runtime.rs',
   'src-tauri/src/analytics/ranges.rs',
   'src-tauri/src/analytics/trends.rs',

@@ -448,6 +448,8 @@
     nativePartsImportPreview:(args,signal)=>checkedCancellableCall('native_parts_import_preview',args,signal),
     /** @param {IpcCommands['native_parts_import_apply']['args']} args */
     nativePartsImportApply:(args,signal)=>checkedCancellableCall('native_parts_import_apply',args,signal,'saves'),
+    /** @param {IpcCommands['smoke_personal_rename_source']['args']} args */
+    smokePersonalRenameSource:args=>checkedCall('smoke_personal_rename_source',args,'saves'),
     /** @param {IpcCommands['shared_workspace_rename_parts_source']['args']} args */
     sharedWorkspaceRenamePartsSource:args=>checkedCall('shared_workspace_rename_parts_source',args,'saves'),
     nativeLegacyImportSheets:source=>tracked(

@@ -63,7 +63,7 @@ function fixture(initial=personal) {
       return {imported:args.selectedIds.length,revision:4,backupPath:'C:/local/transfer-backups/snapshot.sqlite3'};
     }
     if(name==='native_parts_import_sources')return scenario.sources;
-    if(name==='shared_workspace_rename_parts_source')return scenario.rename(args);
+    if(name==='shared_workspace_rename_parts_source'||name==='smoke_personal_rename_source')return scenario.rename(args);
     if(name==='updater_configured')return true;
     if(name==='native_read_revision'){if(scenario.readError)throw scenario.readError;return scenario.read||7;}
     throw Error('Unexpected IPC '+name);
@@ -611,4 +611,37 @@ test('installation blocks a new rename and a rejected rename keeps the old works
   assert.equal(save.disabled,false);
   assert.equal(f.timers.size,1);
   assert.equal(f.installs(),1,'failure did not trigger another installation');
+});
+
+test('diagnostic personal source settings use a local revision and hide on database switch',async()=>{
+  const f=fixture({...personal,diagnostic_personal_excel:true,daily_source_filters:true});
+  f.window.unifiedUI.revision=7;
+  f.scenario.sources=[{id:'a',name:'Первый'},{id:'b',name:'Второй'}];
+  f.window.unifiedUI.refreshWorkspace=async()=>{
+    f.refreshes.push(f.window.sharedWorkspace.state);
+    f.window.unifiedUI.revision=8;
+    return {revision:8};
+  };
+  f.scenario.rename=async args=>{
+    assert.deepEqual({...args},{workspaceToken:'private',revision:7,sourceId:'a',name:'Новый'});
+    f.scenario.sources=[{id:'a',name:'Новый'},{id:'b',name:'Второй'}];
+    return {revision:8,sources:f.scenario.sources};
+  };
+  await f.window.sharedWorkspace.init();
+  await new Promise(resolve=>setImmediate(resolve));
+  const fields=f.node('reportPartsNames');
+  let [label,save]=fields.children[0].children;
+  const input=label.children[0];
+  assert.equal(input.value,'Первый');
+  input.value='Новый';
+  input.listeners.input();
+  await save.listeners.click();
+  assert.deepEqual(fields.children.map(row=>row.children[0].children[0].value),['Новый','Второй']);
+  assert.equal(f.node('reportPartsSettingsStatus').textContent,'Название источника сохранено.');
+  assert.equal(f.calls.filter(c=>c.name==='smoke_personal_rename_source').length,1);
+  assert.equal(f.calls.filter(c=>c.name==='shared_workspace_rename_parts_source').length,0);
+  f.scenario.selected=team.folder;
+  await f.click('sharedWorkspaceConnect');
+  assert.equal(f.node('reportPartsSettings').hidden,true);
+  assert.equal(fields.children.length,0);
 });

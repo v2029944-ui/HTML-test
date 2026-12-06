@@ -103,13 +103,30 @@ fn begin_write(conn: &mut Connection, revision: i64) -> Result<Transaction<'_>, 
 }
 
 pub(super) fn rename_source(conn: &mut Connection, revision: i64, source_id: &str, name: &str) -> Result<(), String> {
+    let (name, key) = source_name(name)?;
+    let tx = begin_write(conn, revision)?;
+    update_source_name(&tx, source_id, name, &key)?;
+    tx.commit().map_err(err)
+}
+
+#[cfg(any(test, feature = "ci-webview2"))]
+pub(super) fn rename_source_in(tx: &Transaction<'_>, revision: i64, source_id: &str, name: &str) -> Result<(), String> {
+    read_model::check_revision(tx, revision)?;
+    let (name, key) = source_name(name)?;
+    update_source_name(tx, source_id, name, &key)
+}
+
+fn source_name(name: &str) -> Result<(&str, String), String> {
     let name = name.trim();
     let key = management_tree::unified_normalized(name);
     if key.is_empty() || name.chars().any(char::is_control) {
         return Err("Введите непустое название источника отчётов.".into());
     }
     management_tree::label(name)?;
-    let tx = begin_write(conn, revision)?;
+    Ok((name, key))
+}
+
+fn update_source_name(tx: &Transaction<'_>, source_id: &str, name: &str, key: &str) -> Result<(), String> {
     let current: String = tx.query_row(
         "SELECT name FROM report_data_sources WHERE id=?1", [source_id], |row| row.get(0),
     ).optional().map_err(err)?.ok_or("Источник отчётов не найден.")?;
@@ -126,7 +143,7 @@ pub(super) fn rename_source(conn: &mut Connection, revision: i64, source_id: &st
         tx.execute("UPDATE storage_revision SET revision=revision+1 WHERE singleton=1", [])
             .map_err(err)?;
     }
-    tx.commit().map_err(err)
+    Ok(())
 }
 
 #[derive(Clone, Copy, Serialize)]

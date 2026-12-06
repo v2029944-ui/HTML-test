@@ -1081,19 +1081,29 @@ function init(showConfirmation){
  const personalPeriodPreviewOnly=()=>personalPeriodReview()&&
   (review.reportCount!==1||review.conflicts?.new_reports!==1||review.conflicts?.replacements!==0);
  function listPartSources(){
-  const state=workspaceState(),key=state?.workspace_token+':'+(personalParts()?'personal':state?.generation);
-  partsField.hidden=!partsMode();partsSelect.disabled=importBusy||!workspaceReady();
-  if(!partsMode()||!workspaceReady())return Promise.resolve([]);
+  const state=workspaceState(),personal=personalParts(),revision=UI.revision;
+  const key=state?.workspace_token+':'+(personal?revision:state?.generation);
+  const ready=workspaceReady()&&(!personal||Number.isSafeInteger(revision));
+  partsField.hidden=!partsMode();partsSelect.disabled=importBusy||!ready;
+  if(partsWorkspace!==state?.workspace_token){
+   partsWorkspace=state?.workspace_token;partsListKey=null;
+   partsSelect.replaceChildren();partsSelect.value='';
+  }
+  if(!partsMode()||!ready){
+   if(personal&&!ready)partsListKey=null;
+   return Promise.resolve([]);
+  }
   if(partsListKey===key)return partsListRequest;
-  const selection=partsWorkspace===state.workspace_token?partsSelect.value:'';
-  partsWorkspace=state.workspace_token;partsListKey=key;
+  const selection=partsSelect.value;
+  partsListKey=key;
   const placeholder=el('option','Выберите источник');placeholder.value='';partsSelect.replaceChildren(placeholder);partsSelect.value='';
   partsListRequest=api.nativePartsImportSources(state.workspace_token).then(sources=>{
-   if(partsListKey!==key)return [];
+   if(partsListKey!==key||workspaceState()?.workspace_token!==state.workspace_token||
+      (personal&&UI.revision!==revision))return [];
    for(const source of sources){const option=el('option',source.name);option.value=source.id;partsSelect.append(option);}
    if(sources.some(item=>item.id===selection)&&!partsSelect.value)partsSelect.value=selection;
    return sources;
-  },error=>{if(partsListKey===key)partsListKey=null;throw error;});
+  },error=>{if(partsListKey!==key)return [];partsListKey=null;throw error;});
   return partsListRequest;
  }
  const showPartSources=()=>{void listPartSources().catch(error=>status('unifiedImportStatus','Не удалось загрузить источники: '+String(error.message||error)));};

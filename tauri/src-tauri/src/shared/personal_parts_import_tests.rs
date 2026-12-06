@@ -386,3 +386,89 @@ fn personal_excel_transaction_and_updater_install_exclude_each_other() {
     lease.install_update(|| Ok(())).unwrap();
     assert_eq!(revision(&runtime, &workspace), committed);
 }
+
+#[test]
+fn personal_source_rename_preserves_parts_and_rejects_old_context() {
+    let (root, profile, lease, runtime, sources) = fixture();
+    let token = runtime.status().unwrap().workspace_token;
+    let a = &sources[0].id;
+    let b = &sources[1].id;
+    for (index, (id, count, amount)) in [(a, "1", "130"), (b, "", "60")].into_iter().enumerate() {
+        let file = profile.join(format!("rename-{index}.xlsx"));
+        workbook(&file, &[&[[ORG, "1", amount], ["Монтаж", count, amount]]]);
+        let preview = invoke(&runtime, &lease, &token, &file, &[DAY], id, None).unwrap();
+        invoke(&runtime, &lease, &token, &file, &[DAY], id, Some((&preview.review_token, &CONFIRM))).unwrap();
+    }
+    let read_parts = |runtime: &Runtime, token: &str| runtime.execute(Some(token), Access::PersonalOnly, |store| {
+        store.connect()?.query_row(
+            "SELECT
+                (SELECT sum(amount) FROM daily_report_part_rows WHERE source_id=?1),
+                (SELECT sum(amount) FROM daily_report_part_rows WHERE source_id=?2),
+                (SELECT sum(amount) FROM report_rows),
+                (SELECT json_group_array(json_array(day,source_id,hex(file_sha256),hex(content_sha256)))
+                 FROM (SELECT * FROM daily_report_parts ORDER BY day,source_id)),
+                (SELECT json_group_array(json_array(day,source_id,organization))
+                 FROM (SELECT * FROM daily_report_part_organizations ORDER BY day,source_id,organization)),
+                (SELECT json_group_array(json_array(day,source_id,issues))
+                 FROM (SELECT * FROM daily_report_part_quality ORDER BY day,source_id))",
+            [a, b],
+            |r| Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?,
+                r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)),
+        ).map_err(err)
+    }).unwrap();
+    let before = read_parts(&runtime, &token);
+    assert_eq!((before.0, before.1, before.2), (130., 60., 190.));
+    let old_revision = revision(&runtime, &token);
+    let rename = |workspace: &str, rev: i64, id: &str, name: &str| {
+        runtime.diagnostic_personal_rename_source(&lease, workspace, rev, id, name, |_| Ok(()))
+    };
+    for (workspace, rev, id, name) in [
+        ("stale", old_revision, a.as_str(), "Тест"),
+        (token.as_str(), old_revision - 1, a.as_str(), "Тест"),
+        (token.as_str(), old_revision, "unknown", "Тест"),
+        (token.as_str(), old_revision, a.as_str(), "  "),
+        (token.as_str(), old_revision, a.as_str(), sources[1].name.as_str()),
+    ] {
+        assert!(rename(workspace, rev, id, name).is_err());
+        assert_eq!(revision(&runtime, &token), old_revision);
+    }
+    lease.install_update(|| {
+        assert!(rename(&token, old_revision, a, "Тест").unwrap_err().contains("установки обновления"));
+        Ok(())
+    }).unwrap();
+    let marker = profile.join(".analiz-restore-pending.json");
+    fs::write(&marker, b"invalid synthetic marker").unwrap();
+    assert!(rename(&token, old_revision, a, "Тест").unwrap_err().contains("запрос восстановления"));
+    fs::remove_file(marker).unwrap();
+
+    let receipt = rename(&token, old_revision, a, "  Подрядчик  ").unwrap();
+    assert_eq!(receipt.revision, old_revision + 1);
+    assert_eq!((receipt.sources[0].id.as_str(), receipt.sources[0].name.as_str()), (a.as_str(), "Подрядчик"));
+    assert_eq!((receipt.sources[1].id.as_str(), receipt.sources[1].name.as_str()),
+        (b.as_str(), sources[1].name.as_str()));
+    assert_eq!(rename(&token, receipt.revision, a, "Подрядчик").unwrap().revision, receipt.revision);
+    assert_eq!(read_parts(&runtime, &token), before);
+
+    let shared = root.path().join("share");
+    fs::create_dir(&shared).unwrap();
+    runtime.grant(shared.clone()).unwrap();
+    let connected = runtime.connect(&shared).unwrap();
+    assert_ne!(connected.workspace_token, token);
+    assert!(rename(&connected.workspace_token, receipt.revision, a, "Тест").is_err());
+    assert!(rename(&token, receipt.revision, a, "Тест").is_err());
+    let returned = runtime.disconnect(Some(&connected.workspace_token)).unwrap();
+    assert_ne!(returned.workspace_token, token);
+    assert_eq!(read_parts(&runtime, &returned.workspace_token), before);
+    drop(runtime);
+    drop(lease);
+
+    let (_lease, _) = AppRestoreLock::acquire_for_startup(&profile).unwrap();
+    let reopened = Runtime::new(profile).unwrap();
+    let token = reopened.status().unwrap().workspace_token;
+    assert_eq!(read_parts(&reopened, &token), before);
+    reopened.execute(Some(&token), Access::PersonalOnly, |store| {
+        let sources = PartsSource::list(&store.connect()?).map_err(err)?;
+        assert_eq!((sources[0].id.as_str(), sources[0].name.as_str()), (a.as_str(), "Подрядчик"));
+        Ok(())
+    }).unwrap();
+}

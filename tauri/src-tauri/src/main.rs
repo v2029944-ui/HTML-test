@@ -824,6 +824,8 @@ fn main() {
             personal_switch_smoke::smoke_personal_update_resource,
             #[cfg(feature = "ci-webview2")]
             personal_switch_smoke::smoke_personal_excel,
+            #[cfg(feature = "ci-webview2")]
+            personal_switch_smoke::smoke_personal_rename_source,
             set_window_caption,
             shared_workspace_status,
             native_shared_runtime::open_database_folder,

@@ -31,6 +31,7 @@ const trends = 'analytics/trends.rs';
 const partsImport = "shared/shared_parts_import.rs";
 
 const structures = [
+  ['PersonalSourceRenameReceipt', sharedRuntime, 'Serialize', '#[cfg(any(test, feature = "ci-webview2"))]'],
   ['DailyDataScope', dailySource, 'Serialize, Deserialize'],
   ['DailySummaryRequest', dailySource, 'Deserialize'],
   ['DailySummary', dailySource],
@@ -128,6 +129,8 @@ const taggedUnions = [
 ];
 const commands = [
   ['shared_workspace_status', sharedCommands, 'SharedWorkspaceStatusArgs', 'WorkspaceStatus'],
+  ['smoke_personal_rename_source', 'commands/personal_switch_smoke.rs', 'SmokePersonalRenameSourceArgs',
+    'PersonalSourceRenameReceipt', 'String', '#[cfg(feature = "ci-webview2")] personal_switch_smoke::'],
   ['shared_workspace_rename_parts_source', sharedCommands, 'SharedWorkspaceRenamePartsSourceArgs', 'WorkspaceStatus'],
   ['shared_workspace_parts_activation_preview', sharedCommands, 'PartsActivationPreviewArgs', 'PartsActivationPreview'],
   ['shared_workspace_parts_activation_apply', sharedCommands, 'PartsActivationApplyArgs', 'PartsActivationReceipt'],
@@ -243,7 +246,7 @@ function interfaceDeclaration(name, fields) {
 }
 
 // Read only the Rust/serde forms used by these contracts. Unknown attributes fail the check.
-function structDeclaration(name, file, direction = 'Serialize') {
+function structDeclaration(name, file, direction = 'Serialize', configuration) {
   const definition = new RegExp(
     `^((?:#\\[[^\\n]+\\]\\n)+)(?:pub(?:\\(crate\\))? )?struct ${name} \\{([^}]+)\\n\\}`,
     'm'
@@ -254,7 +257,8 @@ function structDeclaration(name, file, direction = 'Serialize') {
   if (!direction.split(', ').every(trait => derives.some(derive => derive.replace(/^serde::/, '') === trait))) {
     throw new Error(`Missing expected ${direction} definition for ${name}`);
   }
-  const serdeAttributes = attributes.filter(attribute => !attribute.startsWith('#[derive('));
+  if (configuration && !attributes.includes(configuration)) throw new Error(`Missing configuration for ${name}`);
+  const serdeAttributes = attributes.filter(attribute => attribute !== configuration && !attribute.startsWith('#[derive('));
   if (serdeAttributes.length > 1 || serdeAttributes.some(attribute =>
     !/^#\[serde\((?:rename_all="camelCase"(?:,deny_unknown_fields)?|deny_unknown_fields|default)\)\]$/.test(compactAttribute(attribute)))) {
     throw new Error(`Unsupported serde declaration for ${name}: ${serdeAttributes.join(' ')}`);
@@ -355,9 +359,9 @@ function commandDeclaration(command, file, args, result, error = 'String') {
 }
 
 const handler = /\.invoke_handler\(tauri::generate_handler!\[([^]+?)\]\)/.exec(readRust('main.rs'));
-const registered = new Set(handler?.[1].split(',').map(name => name.trim()));
-for (const [command] of commands) {
-  if (!registered.has(command)) throw new Error(`IPC command is not registered: ${command}`);
+const registered = new Set(handler?.[1].split(',').map(name => name.trim().replace(/\s+/g, ' ')));
+for (const [command, , , , , registration = ''] of commands) {
+  if (!registered.has(registration + command)) throw new Error(`IPC command is not registered: ${command}`);
 }
 
 const declarations = [

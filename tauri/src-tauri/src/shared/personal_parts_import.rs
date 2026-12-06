@@ -15,6 +15,16 @@ impl Runtime {
         })
     }
 
+    pub(crate) fn diagnostic_personal_rename_source(
+        &self, lease: &AppRestoreLock, workspace: &str, revision: i64, source_id: &str, name: &str,
+        validate: impl FnOnce(&Storage) -> Result<(), String>,
+    ) -> Result<PersonalSourceRenameReceipt, String> {
+        self.execute(Some(workspace), Access::PersonalOnly, |store| {
+            validate(store)?;
+            lease.rename_personal_source(store, revision, source_id, name)
+        })
+    }
+
     /// Only the two short workspace checks and the actual SQLite operation
     /// pin Runtime state. No SQLite handle crosses the staging phase.
     pub(crate) fn smoke_personal_excel(

@@ -36,13 +36,42 @@ impl AppRestoreLock {
         &self, store: &Storage, commit: bool, job: &crate::storage::ImportJob,
         run: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.with_personal_write_transaction(store, "Для записи Excel нужна подтверждённая личная v6.", |tx| {
+            let value = run(&tx)?;
+            if commit {
+                job.commit(tx)?;
+            } else {
+                tx.rollback().map_err(err)?;
+            }
+            Ok(value)
+        })
+    }
+
+    #[cfg(any(test, feature = "ci-webview2"))]
+    pub(in crate::storage) fn rename_personal_source(
+        &self, store: &Storage, revision: i64, source_id: &str, name: &str,
+    ) -> Result<shared_runtime::PersonalSourceRenameReceipt, String> {
+        self.with_personal_write_transaction(store, "Для переименования источника нужна подтверждённая личная v6.", |tx| {
+            report_parts::rename_source_in(&tx, revision, source_id, name)?;
+            let receipt = shared_runtime::PersonalSourceRenameReceipt {
+                revision: read_model::revision(&tx)?,
+                sources: shared_runtime::PartsSource::list(&tx).map_err(err)?,
+            };
+            tx.commit().map_err(err)?;
+            Ok(receipt)
+        })
+    }
+
+    #[cfg(any(test, feature = "ci-webview2"))]
+    fn with_personal_write_transaction<T>(
+        &self, store: &Storage, unavailable: &str,
+        run: impl FnOnce(rusqlite::Transaction<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
         if store.parts_checkout || !store.personal_parts_read_only
             || fs::canonicalize(store.root()).map_err(err)? != self.root
         {
-            return Err("Для записи Excel нужна подтверждённая личная v6.".into());
+            return Err(unavailable.into());
         }
-        // This is the transaction boundary. Workbook preparation still runs
-        // without the workspace lock or the install interlock.
         let _operation = self.lock_install_or_restore()?;
         let intent = self.personal_confirmation.lock().map_err(err)?;
         if intent.is_some() {
@@ -59,13 +88,7 @@ impl AppRestoreLock {
             .map_err(err)?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
         store.check_schema_version(&tx)?;
-        let value = run(&tx)?;
-        if commit {
-            job.commit(tx)?;
-        } else {
-            tx.rollback().map_err(err)?;
-        }
-        Ok(value)
+        run(tx)
     }
 
     #[cfg(feature = "ci-webview2")]

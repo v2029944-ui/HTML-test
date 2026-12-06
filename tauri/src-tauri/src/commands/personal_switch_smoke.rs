@@ -1,5 +1,5 @@
 //! Installed WebView2 fixture adapter. No public command or path input.
-use crate::storage::{shared_runtime::{Access, PartsImportConfirmation, PartsImportReview, PartsWorkbook, Runtime},
+use crate::storage::{shared_runtime::{Access, PartsImportConfirmation, PartsImportReview, PartsWorkbook, PersonalSourceRenameReceipt, Runtime},
     AppRestoreLock, ImportJob, PersonalSwitchReview, Storage};
 use serde::Deserialize;
 use std::{fs, path::{Path, PathBuf}, sync::{atomic::{AtomicU32, AtomicU64, Ordering}, Arc, Mutex}};
@@ -286,6 +286,22 @@ pub(crate) fn excel_profile(app: &AppHandle) -> Result<Option<State<'_, Profile>
     }
     profile.verify()?;
     Ok(Some(profile))
+}
+
+#[tauri::command]
+pub async fn smoke_personal_rename_source(
+    app: AppHandle, workspace_token: String, revision: i64, source_id: String, name: String,
+) -> Result<PersonalSourceRenameReceipt, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile = excel_profile(&app)?.ok_or(UNAVAILABLE)?;
+        app.state::<Runtime>().diagnostic_personal_rename_source(
+            &app.state::<AppRestoreLock>(), &workspace_token, revision, &source_id, &name,
+            |store| {
+                profile.verify()?;
+                profile.require_store(store)
+            },
+        )
+    }).await.map_err(|error| error.to_string())?
 }
 
 impl Profile {

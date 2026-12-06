@@ -59,7 +59,7 @@ pub struct WorkspaceStatus {
     pub error: Option<String>,
     pub pending: bool,
     pub report_parts: bool,
-    /// Use the F-32 filter reads only for a verified and available parts checkout.
+    /// Source filters require a verified shared checkout or a diagnostic personal v6.
     /// In either legacy mode, keep using the existing daily reads.
     pub daily_source_filters: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,6 +71,13 @@ pub struct WorkspaceStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub startup: Option<SharedStartupTimings>,
 }
+#[cfg(any(test, feature = "ci-webview2"))]
+#[derive(Debug, Serialize)]
+pub struct PersonalSourceRenameReceipt {
+    pub revision: i64,
+    pub sources: Vec<PartsSource>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct SharedStartupTimings {
     /// Two explicit trust checks around checkout activation.
@@ -409,6 +416,11 @@ impl Runtime {
         let parts = state.selection.parts_checkout;
         let retention = state.selection.folder.as_deref().filter(|_| state.available && !parts)
             .map(shared_folder::retention::enabled).transpose();
+        #[cfg(feature = "ci-webview2")]
+        let diagnostic_personal = state.diagnostic_personal_excel
+            && state.selection.folder.is_none() && state.personal.personal_parts_read_only;
+        #[cfg(not(feature = "ci-webview2"))]
+        let diagnostic_personal = false;
         WorkspaceStatus {
             personal_database_path: state.personal.db_path().to_string_lossy().into_owned(),
             mode: if state.selection.folder.is_some() {
@@ -427,13 +439,10 @@ impl Runtime {
             error: state.error.clone(),
             pending: state.pending.is_some(),
             report_parts: parts,
-            daily_source_filters: state.available && state.pending.is_none() && state.selection.folder.is_some()
-                && state.checkout.as_ref().is_some_and(|checkout| checkout.storage.parts_checkout),
-            #[cfg(feature = "ci-webview2")]
-            diagnostic_personal_excel: (state.diagnostic_personal_excel
-                && state.selection.folder.is_none() && state.personal.personal_parts_read_only).then_some(true),
-            #[cfg(not(feature = "ci-webview2"))]
-            diagnostic_personal_excel: None,
+            daily_source_filters: state.available && state.pending.is_none()
+                && (diagnostic_personal || (state.selection.folder.is_some()
+                    && state.checkout.as_ref().is_some_and(|checkout| checkout.storage.parts_checkout))),
+            diagnostic_personal_excel: diagnostic_personal.then_some(true),
             workspace_token: state.token.clone(),
             retention_enabled: retention.as_ref().is_ok_and(|value| *value == Some(true)),
             retention_limit: (!parts).then_some(shared_folder::retention::SNAPSHOTS),

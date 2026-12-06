@@ -1618,3 +1618,50 @@ test('the isolated personal capability enables cancellable daily Excel only',asy
  assert.equal(source.parentElement.hidden,true);
  assert.deepEqual(calls,['personal','week','month','day']);
 });
+
+test('personal import refreshes names for the same ID at a new revision and drops replies from the prior workspace',async()=>{
+ let sources=[{id:'a',name:'Первый'},{id:'b',name:'Второй'}], delayed, defer=false;
+ const ui=mount({
+  chooseWideXlsx:async()=>'/tmp/personal.xlsx',
+  nativePartsImportSources:async token=>defer&&token==='personal'
+   ?new Promise(resolve=>{delayed=resolve;})
+   :sources,
+  nativePartsImportPreview:async args=>({
+   reviewToken:'c'.repeat(128),source:{id:args.sourceId,name:'Первый'},reportCount:1,quality:{},sampleDays:[]
+  })
+ });
+ const person={mode:'personal',workspace_token:'personal',available:true,pending:false,diagnostic_personal_excel:true};
+ ui.window.sharedWorkspace={state:person};
+ ui.nodes.importType.value='day';
+ ui.snapshot();
+ await ui.nodes.excelFile.click();
+ ui.nodes.importFormat.value='legacy';
+ await ui.nodes.importFormat.fire('change');
+ ui.nodes.importWeek.value='2024-01-06';
+ await flush();
+ const select=ui.nodes.f32ImportSource;
+ select.value='a';
+ await select.fire('change');
+ await ui.nodes.inspectFile.click();
+ assert.equal(ui.nodes.saveImport.disabled,false);
+
+ sources=[{id:'a',name:'Новый'},{id:'b',name:'Второй'}];
+ await ui.window.unifiedUI.refresh();
+ await flush();
+ assert.equal(select.value,'a');
+ assert.deepEqual(select.children.map(node=>node.textContent),['Выберите источник','Новый','Второй']);
+ assert.equal(ui.nodes.saveImport.disabled,true);
+ assert.equal(text(ui.nodes.importPreview),'');
+ defer=true;
+ await ui.window.unifiedUI.refresh();
+ await flush();
+ assert.equal(typeof delayed,'function');
+ ui.window.sharedWorkspace.state={mode:'shared',folder:'/tmp/shared',workspace_token:'shared',available:true,pending:false,report_parts:true,generation:1};
+ sources=[{id:'shared-a',name:'Общая А'},{id:'shared-b',name:'Общая Б'}];
+ ui.snapshot();
+ await flush();
+ delayed([{id:'a',name:'Поздний личный ответ'}]);
+ await flush();
+ assert.equal(select.value,'');
+ assert.deepEqual(select.children.map(node=>node.textContent),['Выберите источник','Общая А','Общая Б']);
+});

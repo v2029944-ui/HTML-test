@@ -4,6 +4,13 @@ export interface SharedWorkspaceStatusArgs {
 
 }
 
+export interface SmokePersonalRenameSourceArgs {
+  workspaceToken: string;
+  revision: number;
+  sourceId: string;
+  name: string;
+}
+
 export interface SharedWorkspaceRenamePartsSourceArgs {
   workspaceToken: string;
   generation: number;
@@ -343,6 +350,11 @@ export interface ReferenceSummaryCsvArgs {
   request: ReferenceChangesRequest;
   destination: string;
   workspaceToken?: string | null;
+}
+
+export interface PersonalSourceRenameReceipt {
+  revision: number;
+  sources: Array<PartsSource>;
 }
 
 export interface DailyDataScope {
@@ -1119,6 +1131,7 @@ export type GroupTreeAction =
 
 export interface IpcCommands {
   shared_workspace_status: { args: SharedWorkspaceStatusArgs; result: WorkspaceStatus };
+  smoke_personal_rename_source: { args: SmokePersonalRenameSourceArgs; result: PersonalSourceRenameReceipt };
   shared_workspace_rename_parts_source: { args: SharedWorkspaceRenamePartsSourceArgs; result: WorkspaceStatus };
   shared_workspace_parts_activation_preview: { args: PartsActivationPreviewArgs; result: PartsActivationPreview };
   shared_workspace_parts_activation_apply: { args: PartsActivationApplyArgs; result: PartsActivationReceipt };

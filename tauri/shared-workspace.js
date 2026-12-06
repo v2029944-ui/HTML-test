@@ -59,21 +59,25 @@
     const panel = node('reportPartsSettings');
     if (!panel) return;
     const selected = state;
-    panel.hidden = !selected?.report_parts;
+    const personal = selected?.mode === 'personal' && selected.diagnostic_personal_excel === true;
+    const revision = personal ? window.unifiedUI?.revision : null;
+    panel.hidden = !selected?.report_parts && !personal;
     const fields = node('reportPartsNames'), message = node('reportPartsSettingsStatus');
-    if (panel.hidden || !selected.available || selected.pending) {
+    if (panel.hidden || !selected.available || selected.pending || (personal && !Number.isSafeInteger(revision))) {
       partsSettingsKey = null;
       fields.replaceChildren();
-      message.textContent = panel.hidden ? '' : 'Общая база недоступна.';
+      message.textContent = panel.hidden ? '' : personal ? 'Загрузка источников…' : 'Общая база недоступна.';
       return;
     }
-    const key = selected.workspace_token + ':' + selected.generation;
+    const key = selected.workspace_token + ':' + (personal ? revision : selected.generation);
+    const current = () => state?.workspace_token === selected.workspace_token &&
+      (personal ? window.unifiedUI?.revision === revision : state.generation === selected.generation);
     if (partsSettingsKey === key) return;
     partsSettingsKey = key;
     fields.replaceChildren();message.textContent = 'Загрузка источников…';
     try {
       const sources = await invoke('native_parts_import_sources', {});
-      if (partsSettingsKey !== key) return;
+      if (partsSettingsKey !== key || !current()) return;
       sources.forEach((source, index) => {
         const row = document.createElement('div'), label = document.createElement('label');
         const input = document.createElement('input'), save = document.createElement('button');
@@ -85,8 +89,8 @@
         save.addEventListener('click', async () => {
           const name = input.value.trim();
           if (!name) {message.textContent = 'Введите непустое название источника.';input.focus();return;}
-          if (state?.workspace_token !== selected.workspace_token || state.generation !== selected.generation) {
-            message.textContent = 'Общая база обновилась. Проверьте названия источников.';return;
+          if (!current()) {
+            message.textContent = (personal ? 'Личная' : 'Общая') + ' база обновилась. Проверьте названия источников.';return;
           }
           if (busy || saveInProgress()) return;
           const restoreFocus = document.activeElement === save;
@@ -94,16 +98,28 @@
           input.disabled = save.disabled = true;
           let failed = false;
           try {
-            const result = await window.desktopAPI.sharedWorkspaceRenamePartsSource({
-              workspaceToken:selected.workspace_token,generation:selected.generation,sourceId:source.id,name
-            });
-            if (state?.workspace_token !== selected.workspace_token) return;
-            // Reload the labels and invalidate any review pinned to the earlier generation.
-            await apply(result, true);
-            if (state?.workspace_token === result.workspace_token) message.textContent = 'Название источника сохранено.';
+            if (personal) {
+              const result = await window.desktopAPI.smokePersonalRenameSource({
+                workspaceToken:selected.workspace_token,revision,sourceId:source.id,name
+              });
+              if (!current()) return;
+              const snapshot = await window.unifiedUI.refreshWorkspace();
+              if (state?.workspace_token === selected.workspace_token && snapshot?.revision === result.revision) {
+                await renderPartsSettings();
+                if (state?.workspace_token === selected.workspace_token && window.unifiedUI.revision === result.revision)
+                  message.textContent = 'Название источника сохранено.';
+              }
+            } else {
+              const result = await window.desktopAPI.sharedWorkspaceRenamePartsSource({
+                workspaceToken:selected.workspace_token,generation:selected.generation,sourceId:source.id,name
+              });
+              if (state?.workspace_token !== selected.workspace_token) return;
+              await apply(result, true);
+              if (state?.workspace_token === result.workspace_token) message.textContent = 'Название источника сохранено.';
+            }
           } catch (error) {
             failed = true;
-            message.textContent = statusMessage(error);
+            if (current()) message.textContent = statusMessage(error);
           } finally {
             busy = false;
             input.disabled = false;
@@ -585,6 +601,9 @@
     node('personalTransferApply')?.addEventListener('click',applyTransfer);
     window.addEventListener('pagehide', () => { ready = false; clearTimeout(timer); }, {once:true});
     window.unifiedUI?.onView?.('storage', renderPartsSettings);
+    window.unifiedUI?.onSnapshot?.(() => {
+      if (state?.diagnostic_personal_excel === true) return renderPartsSettings();
+    });
     try {
       await initial();
       window.nativeFolderAutoImport?.setPartsMode?.(Boolean(state.report_parts));
