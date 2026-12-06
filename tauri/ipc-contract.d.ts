@@ -4,6 +4,13 @@ export interface SharedWorkspaceStatusArgs {
 
 }
 
+export interface SharedWorkspaceRenamePartsSourceArgs {
+  workspaceToken: string;
+  generation: number;
+  sourceId: string;
+  name: string;
+}
+
 export interface PartsActivationPreviewArgs {
   workspaceToken: string;
 }
@@ -1084,6 +1091,7 @@ export type GroupTreeAction =
 
 export interface IpcCommands {
   shared_workspace_status: { args: SharedWorkspaceStatusArgs; result: WorkspaceStatus };
+  shared_workspace_rename_parts_source: { args: SharedWorkspaceRenamePartsSourceArgs; result: WorkspaceStatus };
   shared_workspace_parts_activation_preview: { args: PartsActivationPreviewArgs; result: PartsActivationPreview };
   shared_workspace_parts_activation_apply: { args: PartsActivationApplyArgs; result: PartsActivationReceipt };
   native_daily_filter_context: { args: NativeDailyFilterContextArgs; result: DailyFilterContext };
