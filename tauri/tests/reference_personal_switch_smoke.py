@@ -105,6 +105,7 @@ def confirm_in_card(page, confirmations, pending, prompt, accept):
 
 
 def check_personal_v2_installed(workspace, installed_page, ready, navigate, api, confirmations_type):
+    from reference_personal_period_apply import check_personal_period_apply, check_reopened_personal_periods
     from reference_personal_period_preview import check_personal_period_preview, seed_period_archives
 
     profile = workspace / 'personal-v2'
@@ -232,15 +233,18 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         assert [(item['id'], item['name']) for item in observed_sources] == [
             (source_id, name) for _, source_id, name in sources]
         assert snapshot(database, profile) == reopened
-        periods = check_personal_period_preview(
-            page, profile, database, confirmations_type(pid, database), previous_token)
+        confirmations = confirmations_type(pid, database)
+        periods = check_personal_period_preview(page, profile, database, confirmations, previous_token)
+        period_apply = check_personal_period_apply(page, profile, database, confirmations, pending)
 
     settings_v6 = set_fixture_label(profile, orgs, 6, V6_LABEL)
     with installed_page(data_root=profile, personal_v2_token=token) as (page, _, pid):
-        open_card(page, reports=1)
+        open_card(page, reports=3)
         updated = snapshot(database, profile)
         assert updated[0] == 6 and updated[2] == settings_v6
         confirmations = confirmations_type(pid, database)
+        period_apply.update(check_reopened_personal_periods(page, database, confirmations, (a_id, b_id), imported))
+        navigate(page, 'databases')
         # Restoring the first A file would really change 130 back to 100.
         pending_excel = review_excel(page, confirmations, 'a.xlsx', a_id, orgs)
         assert ipc(page, 'review_rollback') is True
@@ -280,4 +284,4 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
                                     'bWarningRetained': True, 'confirmedPendingDenied': True},
                 'restoredSchema': current[0], 'archivedSchema': archived[0],
                 'archivedRevision': archived[1], 'archivedSetting': archived[2]['orgNames'][1],
-                'periodPreview': periods}
+                'periodPreview': periods, 'periodApply': period_apply}

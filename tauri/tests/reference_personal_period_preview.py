@@ -62,17 +62,12 @@ def database_fingerprint(database):
     return tuple(sha256(path.read_bytes()).hexdigest() if path.exists() else None for path in (database, wal))
 
 
-def check_personal_period_preview(page, profile, database, confirmations, previous_token):
-    from reference_file_dialogs import OwnedFileDialogs
-    from windows_smoke import api, assert_rejected, invoke, navigate, set_calendar_field, wait_for_text
+def check_period_reports_and_daily_totals(page, revision, organization, periods):
+    from windows_smoke import api, navigate
 
-    status = invoke(page, 'shared_workspace_status')
-    assert status['diagnostic_personal_excel'] and status['workspace_token'] != previous_token
-    revision = confirmations.revision()
-    orgs = api(page, 'nativeSettingsBootstrap')['org_names']
     navigate(page, 'upload')
     page.locator('#unifiedUploadList').click()
-    for _, start, end, amount, work in ARCHIVES:
+    for _, start, end, amount, work in periods:
         record = page.locator(f'#reports .report-record[data-start="{start}"][data-end="{end}"]')
         formatted = page.evaluate('amount => window.unifiedUI.fmt(amount,"amount")', amount)
         expect(record).to_contain_text(formatted)
@@ -82,7 +77,7 @@ def check_personal_period_preview(page, profile, database, confirmations, previo
         page.get_by_role('button', name='К списку отчётов', exact=True).click()
 
         request = {
-            'revision': revision, 'data': {}, 'organizations': [orgs[0]],
+            'revision': revision, 'data': {}, 'organizations': [organization],
             'base': {'from': '2024-01-06', 'to': '2024-01-06'},
             'current': {'from': start, 'to': end},
         }
@@ -98,6 +93,17 @@ def check_personal_period_preview(page, profile, database, confirmations, previo
         assert (current['available_reports'], current['available_total']['amount'], current['available_total']['count'],
                 current['total']['amount'], current['total']['count']) == (
                     0, None, None, None, None), (request, current)
+
+
+def check_personal_period_preview(page, profile, database, confirmations, previous_token):
+    from reference_file_dialogs import OwnedFileDialogs
+    from windows_smoke import api, assert_rejected, invoke, set_calendar_field, wait_for_text
+
+    status = invoke(page, 'shared_workspace_status')
+    assert status['diagnostic_personal_excel'] and status['workspace_token'] != previous_token
+    revision = confirmations.revision()
+    orgs = api(page, 'nativeSettingsBootstrap')['org_names']
+    check_period_reports_and_daily_totals(page, revision, orgs[0], ARCHIVES)
 
     baseline = database_fingerprint(database)
     week, month = period_workbooks(profile, orgs)
@@ -116,7 +122,7 @@ def check_personal_period_preview(page, profile, database, confirmations, previo
         page.locator(f'#importLayoutChoices [data-layout="{layout}"]').click()
         set_calendar_field(page, field, date)
 
-    def inspect(start, end, reports, rows):
+    def inspect(start, end, reports, rows, replacements):
         page.locator('#inspectFile').click()
         wait_for_text(page, '#unifiedImportStatus', 'Проверка завершена. Отчёты не изменены.', 90_000)
         preview = page.locator('#importPreview')
@@ -124,7 +130,7 @@ def check_personal_period_preview(page, profile, database, confirmations, previo
         cards = preview.locator('.kpi strong')
         expect(cards.nth(0)).to_have_text(str(reports))
         expect(cards.nth(1)).to_have_text(str(rows))
-        expect(cards.nth(4)).to_have_text('1')  # Exact archived period is a detected conflict.
+        expect(cards.nth(4)).to_have_text(str(replacements))
         expect(save).to_be_visible()
         expect(save).to_have_text('Только предпросмотр')
         expect(save).to_be_disabled()
@@ -136,12 +142,15 @@ def check_personal_period_preview(page, profile, database, confirmations, previo
     expect(sheet.locator('option')).to_have_count(2)
     sheet.select_option(label='Second')
     expect(sheet).to_have_value('xl/worksheets/sheet2.xml')
-    inspect('2024-01-08', '2024-01-14', 6, 12)
+    inspect('2024-01-08', '2024-01-14', 6, 12, replacements=1)
+    # A multi-period workbook stays read-only even without an archived match.
+    set_calendar_field(page, 'importWeek', '2024-05-06')
+    inspect('2024-05-06', '2024-05-12', 6, 12, replacements=0)
 
     choose(month, 'month', 'daily-wide', 'importMonth', '2024-02')
     page.locator('#unifiedWideSheetMode').select_option('selected')
     page.locator('#unifiedWideSheet0').check()
-    inspect('2024-02-01', '2024-02-29', 1, 1)
+    inspect('2024-02-01', '2024-02-29', 1, 1, replacements=1)
 
     picker.click()
     hwnd, owner = dialogs.find(PICKER)
@@ -164,4 +173,5 @@ def check_personal_period_preview(page, profile, database, confirmations, previo
     assert confirmations.revision() == revision and database_fingerprint(database) == baseline
     return {'archivesOpened': ['week', 'month'], 'dailyFallback': False,
             'previewFormats': ['legacy', 'period-pairs'], 'cancelPreservedPreview': True,
-            'staleWorkspaceDenied': True, 'applyDenied': True, 'sqliteUnchanged': True}
+            'staleWorkspaceDenied': True, 'applyDenied': True, 'sqliteUnchanged': True,
+            'multiPeriodWithoutConflictsReadOnly': True}
