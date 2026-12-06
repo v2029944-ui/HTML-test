@@ -79,6 +79,17 @@ function captions(s,roots=['#s1','#s2']){
   else caption.textContent='Выберите периоды и подразделения';
  }
 }
+const summaryAverageBasis='По доступным данным';
+function summaryAverage(values){
+ const {amount,count}=values??{};
+ if(!Number.isFinite(amount)||!Number.isFinite(count)||count===0)return null;
+ const average=amount/count;
+ return Number.isFinite(average)?average:null;
+}
+function labeledSummaryAverage(values){
+ const average=summaryAverage(values);
+ return Number.isFinite(average)?fmt(average,'average')+' '+summaryAverageBasis:'—';
+}
 const hasReports=period=>period?.complete||period?.available_reports>0;
 const canCompare=summary=>hasReports(summary?.before)&&hasReports(summary?.after);
 const partialComparison=summary=>canCompare(summary)&&!(summary.before.complete&&summary.after.complete);
@@ -90,7 +101,10 @@ function averageDisplay(values){
 }
 function summaryCards(values,comparison,comparable,totalOrganizations){
  const cards=all('#s1 .metric-card');for(const [i,metric]of ['amount','count','average'].entries()){
-  const card=cards[i];if(!card)continue;card.querySelector('.metric-name').textContent=titles[metric];card.querySelector('.metric-value').textContent=metric==='average'&&comparison?averageDisplay(values):overviewValue(values?.[metric],metric);
+  const card=cards[i];if(!card)continue;
+  const value=metric==='average'?summaryAverage(values):values?.[metric];
+  card.querySelector('.metric-name').textContent=titles[metric];
+  card.querySelector('.metric-value').textContent=overviewValue(value,metric);
   const delta=card.querySelector('.metric-delta');delta.replaceChildren();const m=comparison?.summary?.[metric];
   if(Number.isFinite(m?.delta)){
    const change=window.analysisSummary.displayedChange(m.delta,metric,overviewValue);
@@ -113,7 +127,7 @@ function summaryCards(values,comparison,comparable,totalOrganizations){
     const note=periods.map((period,i)=>{const text=window.analysisSummary.averageNote(period);return text?(i?'Текущий период: ':'База: ')+text:'';}).filter(Boolean).join(' ');
     if(note||!Number.isFinite(m?.delta)){
      const details=el('details',null,'metric-average-details');
-     details.append(el('summary','Данные для расчёта среднего'),el('p',note||'Для сравнения нужны сопоставимые строки с суммой и положительным количеством в обоих интервалах.','mut'));
+     details.append(el('summary','Данные для сравнения средних'),el('p',note||'Для сравнения нужны сопоставимые строки с суммой и положительным количеством в обоих интервалах.','mut'));
      delta.append(details);
     }
    }
@@ -122,10 +136,11 @@ function summaryCards(values,comparison,comparable,totalOrganizations){
    const label=partialComparison(comparison.summary)?'По доступным отчётам':comparable?'по '+comparable+' из '+totalOrganizations:'Почему недоступно?';
    delta.append(button(label,e=>openSample(e.target),'metric-sample sample-link'));
   }
+  if(metric==='average'&&Number.isFinite(value))delta.append(el('span',summaryAverageBasis,'mut'));
   const note=el('p',null,'metric-info');
   const icon=el('span',null,'metric-info-icon');
   icon.setAttribute('aria-hidden','true');
-  note.append(icon,metric==='average'?'По строкам, где заполнены сумма и количество':'Единица измерения не задана');
+  note.append(icon,metric==='average'?'Известная сумма / всё известное количество':'Единица измерения не задана');
   card.querySelector('.metric-info')?.remove();
   card.append(note);
  }
@@ -249,7 +264,7 @@ function drawDivisions(data,restoreFocus=false){
  let foot=table.querySelector('tfoot');if(!foot){foot=el('tfoot');table.append(foot);}
  foot.replaceChildren();
  const change=displayedChange(result.summary[metric]?.delta,metric);
- appendTableRow(foot,['Итого',fmt(total?.amount),overviewValue(total?.count,'count'),Number.isFinite(shareOf(total?.amount,total?.amount))?'100,0%':'—',averageDisplay(total),el('span',change.value,change.direction)]);
+ appendTableRow(foot,['Итого',fmt(total?.amount),overviewValue(total?.count,'count'),Number.isFinite(shareOf(total?.amount,total?.amount))?'100,0%':'—',labeledSummaryAverage(total),el('span',change.value,change.direction)]);
  table.querySelectorAll('th').forEach((th,i)=>{
   const key=keys[i],active=key===orgSort;
   const sort=button(headers[i],()=>{
@@ -601,8 +616,8 @@ async function printScreen(event){
   if(tab==='s1'){
    root.append(el('h1','Сводка выполненных работ'));printContext(root,s,data.comparable,data.result);
    root.append(el('h2','Наблюдаемые итоги за анализируемый период'));
-   const after=data.result.summary.after,totals=observed(after);
-   printTable(root,['Показатель','Наблюдаемое значение'],['amount','count','average'].map(metric=>[titles[metric],overviewValue(after.available_reports===0?null:totals?.[metric],metric)]),'print-observed');
+   const after=data.result.summary.after,totals=after.available_reports===0?null:observed(after);
+   printTable(root,['Показатель','Наблюдаемое значение'],['amount','count','average'].map(metric=>[titles[metric],metric==='average'?labeledSummaryAverage(totals):overviewValue(totals?.[metric],metric)]),'print-observed');
    printTable(root,divisionHeaders(s.metric),[...all('#s1 table tbody tr'),...all('#s1 table tfoot tr')].map(row=>[...row.children].map(cell=>cell.textContent)),'print-organizations');
    if(!$('#selectedWorkSummary').hidden){
     root.append(el('h2',$('#selectedWorkSummaryTitle').textContent));

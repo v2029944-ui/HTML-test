@@ -176,7 +176,7 @@ test('summary keeps quantities and reports unavailable amounts in complete perio
  f.api.nativeAnalysisOrganizations=async()=>[{org:'A',complete:true,missing:0,total}];
  f.window.referenceResults.init();
  await f.window.referenceResults.refresh({...f.scope,metric:'count'});
- assert.deepEqual(f.s1.querySelectorAll('.metric-value').map(n=>n.textContent),['—','17','Нет сопоставимых строк']);
+ assert.deepEqual(f.s1.querySelectorAll('.metric-value').map(n=>n.textContent),['—','17','—']);
  assert.match(f.s1.querySelector('.quality-counters').textContent,/Есть строки без суммы/);
  const details=f.s1.querySelector('.quality-details');
  assert.match(details.textContent,/За отчётный период количество учтено, а сумма недоступна/);
@@ -264,7 +264,7 @@ test('summary orders observed amounts with null last and warns for either missin
  await sortButtons()[1].click();await sortButtons()[1].click();
  assert.deepEqual(f.s1.querySelectorAll('tbody tr').map(row=>row.children[0].textContent),['D','A','B','C Нет данных']);
  assert.equal(sortButtons()[1].parentElement.getAttribute('aria-sort'),'ascending');
- assert.equal(f.s1.querySelector('tfoot tr').children[4].textContent,'10,00');
+ assert.match(f.s1.querySelector('tfoot tr').children[4].textContent,/^10,00 По доступным данным$/);
  const warnings=f.s1.querySelectorAll('.org-warning');assert.equal(warnings.length,1);assert.match(warnings[0].getAttribute('aria-label'),/^B/);await warnings[0].click();assert.match(f.document.getElementById('sheet').textContent,/неполный базовый интервал/);assert.match(f.document.getElementById('sheet').textContent,/Сравнить только подразделения с полными отчётами/);await f.document.getElementById('sheet').close();assert.equal(warnings[0].focused,true);await warnings[0].click();await f.window.referenceResults.refresh(null);assert.equal(f.document.getElementById('sheet').open,false,'stale sample modal must close on refresh');
 });
 test('KPI direction follows the displayed precision and preserves measurable differences',async()=>{
@@ -571,9 +571,9 @@ test('missing baseline explains an unavailable comparison while preserving an ob
  assert.deepEqual(totals,['Сумма','—','0,00','—','—']);
 });
 
-test('summary displays shares of known amounts and average for covered values',async()=>{
- const f=fixture(),known={amount:60,count:4,average:15},partial={amount:40,count:5,average:null};
- const current={...f.full,amount_missing_rows:true,available_total:{amount:100,count:9,average:null}};
+test('summary uses all known amounts and counts only in the overall average',async()=>{
+ const f=fixture(),known={amount:100,count:10,average:10},partial={amount:60,count:5,average:null};
+ const current={...f.full,amount_missing_rows:true,available_total:{amount:160,count:15,average:10,partial_average_quantity:10}};
  f.api.nativeAnalysisCompare=async()=>({summary:{before:f.full,after:current},divisions:[],top_amount:[],top_count:[]});
  f.api.nativeAnalysisOrganizations=async()=>[
   {org:'A',complete:false,missing:1,available_total:known},
@@ -583,11 +583,22 @@ test('summary displays shares of known amounts and average for covered values',a
  f.window.referenceResults.init();
  await f.window.referenceResults.refresh(f.scope);
  const rows=f.s1.querySelectorAll('tbody tr');
- assert.deepEqual(rows.map(row=>row.children.slice(3).map(cell=>cell.textContent)),[['60,0%','15,00','—'],['40,0%','Нет сопоставимых строк','—']]);
+ assert.deepEqual(rows.map(row=>row.children.slice(3).map(cell=>cell.textContent)),[['62,5%','10,00','—'],['37,5%','Нет сопоставимых строк','—']]);
  assert.match(f.s1.querySelector('.quality-notice').textContent,/Доли рассчитаны по заполненным суммам/);
- assert.equal(rows[0].querySelector('.bar i').style.width,'60%');
- assert.equal(f.s1.querySelector('tfoot tr').children[4].textContent,'Нет сопоставимых строк');
- current.available_total={amount:0,count:9,average:0};await f.window.referenceResults.refresh(f.scope);
+ assert.equal(rows[0].querySelector('.bar i').style.width,'62.5%');
+ const card=f.s1.querySelectorAll('.metric-card')[2];
+ assert.deepEqual(f.s1.querySelectorAll('.metric-value').map(node=>node.textContent),['160,00','15','10,67']);
+ assert.match(card.querySelector('.metric-delta').textContent,/По доступным данным/);
+ assert.equal(f.s1.querySelector('tfoot tr').children[4].textContent,'10,67 По доступным данным');
+ let printed;
+ f.window.print=()=>{printed=f.document.getElementById('referencePrintDocument').querySelector('.print-observed').textContent;};
+ await f.s1.querySelectorAll('button').find(button=>button.textContent==='Печать / PDF').click();
+ assert.match(printed,/10,67 По доступным данным/);
+ for(const [amount,count,text] of [[0,9,'0,00'],[7,0,'—'],[null,5,'—'],[60,null,'—'],[null,null,'—']]){
+  current.available_total={amount,count,average:null};
+  await f.window.referenceResults.refresh(f.scope);
+  assert.equal(card.querySelector('.metric-value').textContent,text);
+ }
  assert.equal(f.s1.querySelector('tbody tr').children[3].textContent,'—');
  assert.equal(f.s1.querySelector('.bar'),null);
 });

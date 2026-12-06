@@ -663,6 +663,21 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
     quantity = page.locator('#s1 .metrics-grid .metric-value').nth(1)
     expect(quantity).to_be_visible()
     expect(quantity).to_have_text('1')
+
+    page.evaluate('orgs => referenceFilters.setOrganizations(orgs)', [first, second])
+    common_period(page, 'День', FIRST_DAY, end=THIRD_DAY, base=FIRST_DAY)
+    metrics = page.locator('#s1 .metrics-grid .metric-value')
+    for name, amount, count, average in [
+        (SOURCE_A, '130,00', '3', '43,33'),
+        (SOURCE_B, '60,00', '2', '30,00'),
+        ('Общий итог', '190,00', '5', '38,00'),
+    ]:
+        choose_data(page, name)
+        expect(metrics).to_have_text([amount, count, average], timeout=90_000)
+        expect(page.locator('#s1 .metric-card').nth(2).get_by_text('По доступным данным', exact=True)).to_be_visible()
+        expect(page.locator('#s1 tfoot tr td').nth(4)).to_have_text(average + ' По доступным данным')
+    note('f32-installed-overall-average-by-source', values=[43.33, 30, 38])
+
     navigate(page, 'upload')
     page.locator('#unifiedUploadImport').click()
     page.locator('#uploadSourceFolder').click()
