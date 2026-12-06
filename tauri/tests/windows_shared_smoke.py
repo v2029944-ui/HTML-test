@@ -780,24 +780,24 @@ def run():
                 parts_folder.mkdir()
 
                 def observe_legacy(writer):
-                    with InstalledClient(playwright, executables[0], root / 'f32-observer',
-                                         'f32-observer', 9243, output) as observer:
-                        assert observer.process.pid != writer.process.pid and observer.data != writer.data
-                        connect_shared(observer, parts_folder, reports=1)
-                        state = observer.state()
-                        assert state['generation'] == 1 and not state['pending'], state
-                        reports = api(observer.page, 'managementReportWindow', state['revision'],
-                                      {'report_type': 'week'}, 0, 50)
-                        assert reports['total_rows'] == 1, reports
-                        report = reports['rows'][0]
-                        assert (report['start'], report['end'], report['amount']) == (
-                            '2024-01-01', '2024-01-07', 9000), report
-                        note('f32-weekly-generation-visible-to-fresh-observer', state=state,
-                             period=[report['start'], report['end']], amount=report['amount'])
+                    assert observer.process.pid != writer.process.pid and observer.data != writer.data
+                    connect_shared(observer, parts_folder, reports=1)
+                    state = observer.state()
+                    assert state['generation'] == 1 and not state['pending'], state
+                    reports = api(observer.page, 'managementReportWindow', state['revision'],
+                                  {'report_type': 'week'}, 0, 50)
+                    assert reports['total_rows'] == 1, reports
+                    report = reports['rows'][0]
+                    assert (report['start'], report['end'], report['amount']) == (
+                        '2024-01-01', '2024-01-07', 9000), report
+                    note('f32-weekly-generation-visible-to-fresh-observer', state=state,
+                         period=[report['start'], report['end']], amount=report['amount'])
 
-                with InstalledClient(playwright, executables[0], root / 'f32-client',
-                                     'f32', 9241, output) as client:
-                    check_f32_share(client, parts_folder, connect_shared, native_select, generations, note,
+                with (InstalledClient(playwright, executables[0], root / 'f32-client',
+                                      'f32', 9241, output) as client,
+                      InstalledClient(playwright, executables[0], root / 'f32-observer',
+                                      'f32-observer', 9243, output) as observer):
+                    check_f32_share(client, observer, parts_folder, connect_shared, native_select, generations, note,
                                     observe_legacy)
         # windows_test_workspace has now released its profile-specific workers.
         for port in (9231, 9232, 9234, 9235, 9236, 9237, 9238, 9239, 9241, 9242, 9243):

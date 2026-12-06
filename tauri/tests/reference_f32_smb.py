@@ -19,6 +19,9 @@ SECOND_DAY = '2024-01-07'
 THIRD_DAY = '2024-01-08'
 SOURCE_A = 'Приёмка — собственные работы'
 SOURCE_B = 'Приёмка — подрядчик'
+MOVED_GROUP = 'f32-move-work'
+PARENT_GROUP = 'f32-move-parent'
+PARENT_NAME = 'Родитель F-32'
 
 
 def workbook(path, organization, amounts):
@@ -264,7 +267,106 @@ def check_saved_source_details(page):
     page.locator('#backBtn').click()
 
 
-def check_f32_share(client, folder, connect_shared, native_select, generations, note, observe_legacy):
+def seed_move_groups(page):
+    revision = read_workspace_context(page)['revision']
+    works = api(page, 'unifiedManagementPage', revision, 'works', 'Монтаж', None, 0, 50)['rows']
+    assert len(works) == 1, works
+    saved = api(page, 'unifiedGroupSave', revision, None, MOVED_GROUP, 'Работы F-32', [works[0]['name']])
+    api(page, 'unifiedGroupTreeEdit', saved['revision'],
+        {'kind': 'create', 'id': PARENT_GROUP, 'name': PARENT_NAME, 'parent': None})
+    page.evaluate('window.unifiedUI.refresh()')
+    read_workspace_context(page)
+
+
+def stored_report_parts(client):
+    path = Path(api(client.page, 'info')['dataFile']).resolve()
+    assert path.is_relative_to(client.data.resolve()) and path.is_file(), path
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as database:
+        return tuple(database.execute(query).fetchall() for query in (
+            'SELECT * FROM reports ORDER BY id',
+            'SELECT * FROM report_data_sources ORDER BY slot',
+            'SELECT * FROM composed_report_days ORDER BY day',
+            'SELECT * FROM daily_report_parts ORDER BY day,source_id',
+            'SELECT * FROM daily_report_part_organizations ORDER BY day,source_id,organization',
+            'SELECT * FROM daily_report_part_rows ORDER BY day,source_id,row_no',
+        ))
+
+
+def expect_first_day_totals(page):
+    open_summary(page)
+    common_period(page, 'День', FIRST_DAY, base=FIRST_DAY)
+    for name, amount in [(SOURCE_A, '130,00'), (SOURCE_B, '60,00'), ('Общий итог', '190,00')]:
+        choose_data(page, name)
+        scope = page.evaluate('analysisSummary.dailyPair(referenceFilters.scope)')
+        exact_day = {'from': FIRST_DAY, 'to': FIRST_DAY}
+        assert scope['current'] == scope['base'] == exact_day, scope
+        expect_amount(page, amount)
+
+
+def check_installed_group_move(writer, observer, folder, generations, note):
+    page = writer.page
+    expect_first_day_totals(page)
+    navigate(page, 'groups')
+    before = read_workspace_context(page)
+    generation = before['generation']
+
+    def observe(number):
+        wait_for_app_state(observer.page,
+            f'window.sharedWorkspace.state.generation === {number} && !window.sharedWorkspace.busy'
+            ' && window.unifiedUI.snapshot?.groups === 2',
+            'Independent profile observes the F-32 group generation', 90_000)
+        current = read_workspace_context(observer.page)
+        assert current['folder'] == before['folder'] and current['generation'] == number, current
+        return current
+
+    observer_before = observe(generation)
+    reports_before = stored_report_parts(observer)
+    published_before = generations(folder)
+    roots = api(page, 'unifiedManagementPage', before['revision'], 'group_tree', '', None, 0, 50)['rows']
+    assert {row['id'] for row in roots} == {MOVED_GROUP, PARENT_GROUP}, roots
+    moved = next(row for row in roots if row['id'] == MOVED_GROUP)
+    parent = next(row for row in roots if row['id'] == PARENT_GROUP)
+    assert moved['members'] == 1 and moved['group'] is None and parent['children'] == 0, roots
+
+    group = page.locator(f'#groupList details[data-group-id="{MOVED_GROUP}"]')
+    group.locator(':scope > summary').click()
+    group.locator(':scope > .group-heading-actions').get_by_role('button', name='Переместить', exact=True).click()
+    picker = page.get_by_role('dialog', name='Переместить группу')
+    expect(picker).to_be_visible()
+    picker.get_by_role('button', name=PARENT_NAME, exact=True).click()
+    expect(picker).to_be_hidden()
+
+    expected = {'folder': before['folder'], 'generation': generation + 1,
+                'revision': before['revision'] + 1}
+    wait_for_workspace(page, expected)
+    writer_after = read_workspace_context(page)
+    assert {key: writer_after[key] for key in expected} == expected, writer_after
+    observer_after = observe(generation + 1)
+    assert observer_after['revision'] > observer_before['revision'], (observer_before, observer_after)
+    children = api(observer.page, 'unifiedManagementPage', observer_after['revision'],
+                   'group_tree', '', parent['handle'], 0, 50)['rows']
+    assert len(children) == 1, children
+    child = children[0]
+    assert (child['id'], child['name'], child['members'], child['group']) == (
+        moved['id'], moved['name'], moved['members'], parent['handle']), child
+
+    parent_ui = page.locator(f'#groupList details[data-group-id="{PARENT_GROUP}"]')
+    expect(parent_ui.locator(':scope > summary')).to_contain_text('Подгрупп: 1')
+    if not parent_ui.evaluate('node => node.open'):
+        parent_ui.locator(':scope > summary').click()
+    expect(parent_ui.locator(f'.group-children details[data-group-id="{MOVED_GROUP}"] > summary')).to_be_visible()
+    assert stored_report_parts(observer) == reports_before, 'The move changed report or source data'
+    expect_first_day_totals(observer.page)
+    published_after = generations(folder)
+    added = f'analiz-generation-{generation + 1:020d}.snapshot'
+    assert set(published_after) - set(published_before) == {added}, (published_before, published_after)
+    assert all(published_after.get(name) == facts for name, facts in published_before.items())
+    note('f32-group-move-published-once-and-observed', generation=generation + 1,
+         snapshot=published_after[added], child=child['id'], parent=parent['id'],
+         date=FIRST_DAY, totals=[190, 130, 60])
+
+
+def check_f32_share(client, observer, folder, connect_shared, native_select, generations, note, observe_legacy):
     page, directory = client.page, client.root
     organizations = api(page, 'nativeSettingsBootstrap')['org_names']
     first, second = organizations[:2]
@@ -313,6 +415,7 @@ def check_f32_share(client, folder, connect_shared, native_select, generations, 
     open_summary(page)
     expect_amount(page, '—')
     open_old_reports_from_summary(page, 'Дневных отчётов пока нет')
+    seed_move_groups(page)
 
     auto_dir = directory / 'f32-auto'
     auto_dir.mkdir()
@@ -380,6 +483,7 @@ def check_f32_share(client, folder, connect_shared, native_select, generations, 
         open_summary(page)
         expect_amount(page, '190,00')
 
+    check_installed_group_move(client, observer, folder, generations, note)
     before_restart = client.state()
     preserved = generations(folder)
     client.restart(4, 9242)
