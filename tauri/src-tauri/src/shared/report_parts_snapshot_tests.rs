@@ -1181,14 +1181,27 @@ fn manual_excel_parts_distinguish_null_zero_and_fail_atomically_on_a_legacy_day(
     manual_workbook(&a_file, "Север", &[("Монтаж, м", None), ("Монтаж, шт.", Some(0))]);
     let a = a_file.to_str().unwrap();
     let conflict = manual_options(&["2024-01-04", "2024-01-05"]);
-    assert!(runtime.preview_parts_import(ws, a, &conflict, &sources[0].id).err().unwrap().contains("без источника"));
-    assert_eq!(head(&folder).unwrap(), 2);
+    let shared_before = read_head(&folder).unwrap();
+    let read_legacy = || runtime.execute(Some(ws), Access::Read, |store| {
+        let db = store.connect()?;
+        let json: Vec<u8> = db.query_row("SELECT CAST(json AS BLOB) FROM reports WHERE id='legacy-day'", [], |r| r.get(0)).map_err(err)?;
+        let parts: i64 = db.query_row("SELECT count(*) FROM daily_report_parts", [], |r| r.get(0)).map_err(err)?;
+        Ok((read_model::revision(&db)?, json, parts))
+    }).unwrap();
+    let legacy_before = read_legacy();
+    for source in &sources {
+        assert_eq!(runtime.preview_parts_import(ws, a, &conflict, &source.id).err().unwrap(),
+            "2024-01-05: За эту дату уже есть дневной отчёт без источника.");
+        assert_eq!(read_head(&folder).unwrap(), shared_before);
+        assert_eq!(read_legacy(), legacy_before);
+    }
     let options = manual_options(&["2024-01-04", "2024-01-06"]);
     let review = runtime.preview_parts_import(ws, a, &options, &sources[0].id).unwrap();
     assert_eq!(review.sample_days[0].source_amount, None);
     assert_eq!(review.sample_days[1].source_amount, Some(0.));
     assert!(runtime.apply_parts_import(ws, a, &conflict, &sources[0].id, &review.review_token, &confirmation).is_err());
-    assert_eq!(head(&folder).unwrap(), 2);
+    assert_eq!(read_head(&folder).unwrap(), shared_before);
+    assert_eq!(read_legacy(), legacy_before);
     // The review succeeded. Inject an I/O-equivalent SQL failure on day two
     // in the private checkout, which the runtime will fork for this apply.
     runtime.execute(Some(ws), Access::Read, |store| {
@@ -1222,16 +1235,32 @@ fn manual_excel_parts_accept_the_wide_daily_converter_and_keep_exact_work_labels
     use crate::storage::shared_runtime::{PartsImportConfirmation, PartsWorkbook};
     let root = tempfile::tempdir().unwrap();
     let folder = directory_at(root.path(), "wide-share");
-    Checkout::open(&folder, &directory_at(root.path(), "wide-seed")).unwrap().commit().unwrap();
+    let seed = Checkout::open(&folder, &directory_at(root.path(), "wide-seed")).unwrap();
+    seed.storage.save(json!({
+        "settings":{"orgNames":analiz_import_core::WideOptions::default().organizations,"groups":[],"catalog":[]},
+        "reports":[{"id":"legacy-day","type":"day","start":"2024-01-05","end":"2024-01-05",
+            "rows":[{"organization":"СМУ16","work":"Работа","count":1,"amount":50}]}]
+    })).unwrap();
+    seed.commit().unwrap();
     let first = read_head(&folder).unwrap().unwrap();
     activate_fixture(root.path(), &folder, first);
     let runtime = Runtime::new(root.path().join("wide-client")).unwrap();
     let active = connect_runtime(&runtime, &folder);
     let ws = &active.workspace_token;
     let sources = runtime.parts_import_sources(ws).unwrap();
+    let options = PartsWorkbook::Wide { options: Default::default() };
+    let conflict_file = root.path().join("wide-conflict.xlsx");
+    crate::storage::import_wide_apply_tests::fixture_at(&conflict_file, 2, false, false, false, "2024-01-04", "Работа");
+    let shared_before = read_head(&folder).unwrap();
+    let revision_before = runtime.execute(Some(ws), Access::Read, |store| store.revision()).unwrap();
+    for source in &sources {
+        assert_eq!(runtime.preview_parts_import(ws, conflict_file.to_str().unwrap(), &options, &source.id).err().unwrap(),
+            "2024-01-05: За эту дату уже есть дневной отчёт без источника.");
+        assert_eq!(read_head(&folder).unwrap(), shared_before);
+        assert_eq!(runtime.execute(Some(ws), Access::Read, |store| store.revision()).unwrap(), revision_before);
+    }
     let file = root.path().join("wide.xlsx");
     crate::storage::import_wide_apply_tests::fixture_at(&file, 1, false, false, false, DAY, "Работа");
-    let options = PartsWorkbook::Wide { options: Default::default() };
     let file = file.to_str().unwrap();
     let review = runtime.preview_parts_import(ws, file, &options, &sources[0].id).unwrap();
     assert_eq!(review.sample_days[0].source_amount, Some(2.));
@@ -1253,6 +1282,7 @@ fn manual_excel_parts_accept_the_wide_daily_converter_and_keep_exact_work_labels
         let conn = store.connect()?;
         let distinct: i64 = conn.query_row("SELECT count(DISTINCT work) FROM daily_report_part_rows", [], |r| r.get(0)).map_err(err)?;
         assert_eq!(distinct, 2);
+        assert_eq!(legacy_amount(&conn), 50);
         Ok(())
     }).unwrap();
 }
