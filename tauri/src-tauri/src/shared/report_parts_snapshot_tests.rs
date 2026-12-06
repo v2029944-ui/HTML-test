@@ -3614,3 +3614,123 @@ fn legacy_replacement_cannot_remove_a_surviving_diagnostics_anchor() {
         Ok(())
     }).unwrap();
 }
+
+#[test]
+fn shared_group_members_baseline_blocks_the_user_save() {
+    let (_root, folder, runtime, workspace) = daily_analysis_fixture();
+    prepare_management_settings(&runtime, &workspace);
+    let token = Some(workspace.workspace_token.as_str());
+    let (revision, handle) = runtime.execute(token, Access::Read, |store| {
+        let handle = store.connect()?.query_row("SELECT handle FROM management_groups WHERE id='g'", [], |row| row.get(0)).map_err(err)?;
+        Ok((store.revision()?, handle))
+    }).unwrap();
+    let before = read_head(&folder).unwrap();
+    let error = runtime.execute(token, Access::Write, |store| {
+        store.unified_save_group(revision, Some(handle), "g", "Группа", &["Объём".into()])
+    }).unwrap_err();
+    println!("legacy group save on ANALIZ04: {error}");
+    assert!(error.contains("только для чтения"));
+    assert_eq!(read_head(&folder).unwrap(), before);
+}
+
+#[test]
+fn shared_group_members_publish_narrowly_and_refuse_pruning() {
+    use crate::storage::shared_runtime::ReportIndependentEdit::*;
+    let (root, folder, runtime, workspace) = daily_analysis_fixture_with_parts(|conn| {
+        let id: String = conn.query_row("SELECT id FROM report_data_sources WHERE slot=1", [], |r| r.get(0)).map_err(err)?;
+        let part = DayPart { day: DAY, source_id: &id, file_sha256: [1; 32], organizations: &["Север"], rows: &[] };
+        report_parts::apply_day_part_with_rows(conn, read_model::revision(conn)?, &part, true,
+            Some(r#"[{"kind":"mismatch","reason":"Тестовое замечание источника"}]"#), None,
+            |visit| visit(PartRow { organization: "Север", work: "Работа", count: Some(2.), amount: Some(130.) })).map(|_| ())
+    });
+    let token = Some(workspace.workspace_token.as_str());
+    prepare_management_settings(&runtime, &workspace);
+    let revision = || runtime.execute(token, Access::Read, |store| store.revision()).unwrap();
+    let handle = |id: &str| runtime.execute(token, Access::Read, |store| store.connect()?.query_row(
+        "SELECT handle FROM management_groups WHERE id=?1", [id], |r| r.get::<_, i64>(0),
+    ).map_err(err)).unwrap();
+    let read = |client: &Runtime, token: Option<&str>| client.execute(token, Access::Read, |store| {
+        let conn = store.connect()?;
+        let quality: String = conn.query_row(
+            "SELECT issues FROM daily_report_part_quality WHERE day=?1", [DAY], |r| r.get(0),
+        ).map_err(err)?;
+        Ok((store.load()?["settings"].clone(), stored_parts_and_reports(&conn)?, quality))
+    }).unwrap();
+    let save = |client: &Runtime, token: Option<&str>, rev, group, id: &str, name: &str, works: &[&str]|
+        client.edit_report_independent_settings(token, rev, SaveGroupMembers {
+            handle: group, id: id.into(), name: name.into(), works: works.iter().map(|work| (*work).into()).collect(),
+        });
+
+    runtime.edit_report_independent_settings(token, revision(), CreateEmptyGroup {
+        id: "donor".into(), name: "Группа-источник".into(),
+    }).unwrap();
+    save(&runtime, token, revision(), handle("donor"), "donor", "Группа-источник", &["Распил"]).unwrap();
+    runtime.edit_report_independent_settings(token, revision(), AddCatalogEntry {
+        work: "Услуга из справочника".into(), organization: Some("Север".into()),
+    }).unwrap();
+    let group = handle("g");
+    let before = read(&runtime, token);
+    let published = read_head(&folder).unwrap();
+    let rev = revision();
+    assert!(save(&runtime, Some("stale"), rev, group, "g", "Группа", &["Работа"]).unwrap_err().contains("Выбранная база изменилась"));
+    assert!(save(&runtime, token, rev-1, group, "g", "Группа", &["Работа"]).unwrap_err().contains("Stale storage revision"));
+    assert!(save(&runtime, token, rev, group, "g", "Группа", &["Работа", "Распил"]).unwrap_err().contains("удалению другой группы"));
+    assert_eq!(revision(), rev);
+    assert_eq!(read_head(&folder).unwrap(), published);
+    assert_eq!(read(&runtime, token), before);
+    assert!(!runtime.status().unwrap().pending);
+
+    save(&runtime, token, rev, group, "g", "Группа", &["Работа", "Услуга из справочника"]).unwrap();
+    assert_eq!(read_head(&folder).unwrap().unwrap().number, published.unwrap().number + 1);
+    let (mut settings, reports, quality) = before;
+    let groups = settings["groups"].as_array_mut().unwrap();
+    groups.iter_mut().find(|item| item["id"] == "g").unwrap()["works"] = json!(["Работа", "Услуга из справочника"]);
+    assert_eq!(read(&runtime, token), (settings, reports, quality));
+
+    runtime.edit_report_independent_settings(token, revision(), CreateGroupUnder {
+        id: "child".into(), name: "Подгруппа".into(), parent: Some(group),
+    }).unwrap();
+    let child = handle("child");
+    let before = read(&runtime, token);
+    let published = read_head(&folder).unwrap();
+    let edited = save(&runtime, token, revision(), child, "child", "Подгруппа", &["Объём"]).unwrap();
+    let after = read_head(&folder).unwrap();
+    assert_eq!(after.unwrap().number, published.unwrap().number + 1);
+    let (mut settings, reports, quality) = before;
+    settings["groups"].as_array_mut().unwrap().iter_mut().find(|item| item["id"] == "child").unwrap()["works"] = json!(["Объём"]);
+    let expected = (settings, reports, quality);
+    assert_eq!(read(&runtime, token), expected);
+
+    let peer = Runtime::new(root.path().join("group-members-peer")).unwrap();
+    let observer = connect_runtime(&peer, &folder);
+    assert_eq!(read(&peer, Some(&observer.workspace_token)), expected);
+    assert_composed(&peer, &observer, 2, 190.);
+
+    let lock = lock_publication(&folder).unwrap();
+    assert!(save(&runtime, token, edited.revision, child, "child", "Подгруппа", &[])
+        .unwrap_err().contains("пока не подтверждены"));
+    assert!(runtime.status().unwrap().pending);
+    assert_eq!(read_head(&folder).unwrap(), after);
+    assert_eq!(read(&peer, Some(&observer.workspace_token)), expected);
+    drop(lock);
+    let pending = runtime.status().unwrap();
+    let restored = runtime.discard_pending(Some(&pending.workspace_token)).unwrap();
+    assert!(restored.available && !restored.pending);
+    assert_eq!(read_head(&folder).unwrap(), after);
+    assert_eq!(read(&runtime, Some(&restored.workspace_token)), expected);
+
+    let peer_token = Some(observer.workspace_token.as_str());
+    prepare_management_settings(&peer, &observer);
+    let (peer_revision, peer_child) = peer.execute(peer_token, Access::Read, |store| {
+        let handle = store.connect()?.query_row("SELECT handle FROM management_groups WHERE id='child'",
+            [], |r| r.get(0)).map_err(err)?;
+        Ok((store.revision()?, handle))
+    }).unwrap();
+    peer.edit_report_independent_settings(peer_token, peer_revision, RenameGroup {
+        handle: peer_child, name: "Обновлена вторым клиентом".into(),
+    }).unwrap();
+    let winner = read_head(&folder).unwrap();
+    assert!(save(&runtime, Some(&restored.workspace_token), edited.revision, child, "child", "Подгруппа", &[])
+        .unwrap_err().contains("Общая база обновилась"));
+    assert_eq!(read_head(&folder).unwrap(), winner);
+}

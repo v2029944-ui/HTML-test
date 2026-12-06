@@ -305,6 +305,7 @@ test('closing an existing group editor returns focus to its edit button',async()
  assert.equal(m.nodes.groupEditor.hidden,false);
  m.nodes.groupEditor.open=false;await m.nodes.groupEditor.fire('toggle');
  assert.equal(edit.focused,true);
+ assert.deepEqual(m.writes,[]);
 });
 test('the editor loads a large group selection once and shows progress before it arrives',async()=>{
  const m=mount(),names=Array.from({length:10000},(_,i)=>'Работа '+i),calls=[];
