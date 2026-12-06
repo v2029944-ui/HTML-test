@@ -35,6 +35,13 @@ pub struct AppRestoreLock {
     _file: fs::File,
 }
 impl AppRestoreLock {
+    /// The caller retains the one startup lease for the application's lifetime.
+    pub fn acquire_for_startup(root: &Path) -> Result<(Self, Option<RestoreLaunchResult>), String> {
+        let lease = Self::acquire(root)?;
+        let restored = apply_pending_restore_or_open_original(root)?;
+        Ok((lease, restored))
+    }
+
     pub fn acquire(root: &Path) -> Result<Self, String> {
         fs::create_dir_all(root).map_err(err)?;
         let path = root.join(".analiz-app-running.lock");
@@ -165,6 +172,7 @@ impl Storage {
         digest: &str,
         write_request: impl FnOnce(&mut dyn Write, &RestoreRequest) -> Result<(), String>,
     ) -> Result<ScheduledRestore, String> {
+        self.ensure_personal_writable()?;
         let root = fs::canonicalize(&self.root).map_err(err)?;
         if fs::symlink_metadata(request_file(&root)).is_ok() {
             return Err("Восстановление уже запланировано. Перезапустите программу перед новым запросом.".into());

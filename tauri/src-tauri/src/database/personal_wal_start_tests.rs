@@ -63,6 +63,7 @@ fn run_child(root: &Path, action: &str, code: i32) {
 fn child_action() {
     let Some(root) = env::var_os(CHILD_ROOT).map(PathBuf::from) else { return };
     let action = env::var(CHILD_ACTION).unwrap();
+    reopen_tests::startup_child_action(&root, &action);
     if action == "leave-ordinary-wal" {
         save(&root, payload(100, "Авто"));
         let live = root.join(LIVE);
@@ -252,3 +253,6 @@ fn missing_reviewed_reserve_or_live_file_leaves_v2_pending() {
     assert!(request_file(root).exists());
     assert_eq!(fs::read(root.join("displaced-live.sqlite3")).unwrap(), before);
 }
+
+#[path = "personal_reopen_tests.rs"]
+mod reopen_tests;

@@ -283,14 +283,7 @@ async fn native_settings_bootstrap(
             &app,
             workspace_token.as_deref(),
             crate::storage::shared_runtime::Access::Read,
-            |routed_storage| {
-                let store = routed_storage;
-                let revision = store.revision()?;
-                let job = ManagementJob::new();
-                // A bounded, streaming settings index, never the full reports JSON.
-                store.management_index_settings(revision, &job)?;
-                store.management_bootstrap(revision)
-            },
+            storage::Storage::prepare_management_bootstrap,
         )
     })
     .await
@@ -749,8 +742,7 @@ fn main() {
             }
             // Hold one exclusive lock for the entire application lifetime.
             // Offline recovery runs before ANY native SQLite connection opens.
-            let lease = storage::AppRestoreLock::acquire(&root).map_err(std::io::Error::other)?;
-            let restored = storage::apply_pending_restore_or_open_original(&root)
+            let (lease, restored) = storage::AppRestoreLock::acquire_for_startup(&root)
                 .map_err(std::io::Error::other)?;
             let private_root = app.path().app_local_data_dir()?.join("shared-runtime");
             #[cfg(feature = "ci-webview2")]

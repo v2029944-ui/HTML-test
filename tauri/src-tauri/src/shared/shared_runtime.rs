@@ -210,7 +210,7 @@ impl Runtime {
         fs::create_dir_all(&root).map_err(err)?;
         check_local_cache(&root)?;
         fs::create_dir_all(root.join("shared-cache")).map_err(err)?;
-        let personal = Storage::new(personal_root)?;
+        let personal = Storage::new_personal(personal_root)?;
         let selection = match fs::read(root.join("shared-workspace.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(err)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Selection::default(),
@@ -1029,6 +1029,9 @@ impl Runtime {
                 .unwrap_or_else(|| "База недоступна.".into()));
         }
         if state.selection.folder.is_none() {
+            if matches!(access, Access::Write | Access::ManualPeriodWrite | Access::Local) {
+                state.personal.ensure_personal_writable()?;
+            }
             return action(&state.personal);
         }
         if access == Access::PersonalOnly {
@@ -1123,7 +1126,7 @@ impl Runtime {
         }
         self.latest(&mut state)?;
         let shared = state.checkout.as_ref().ok_or("Общая база недоступна.")?;
-        if shared.storage.parts_checkout {
+        if shared.storage.parts_checkout || state.personal.personal_parts_read_only {
             return Err(PARTS_TRANSFER.into());
         }
         action(&state.personal, &shared.storage)
@@ -1171,7 +1174,7 @@ impl Runtime {
             if state.selection.folder.is_none() {
                 return Err("Перенос доступен только при подключённой общей базе.".into());
             }
-            if state.selection.parts_checkout {
+            if state.selection.parts_checkout || state.personal.personal_parts_read_only {
                 return Err(PARTS_TRANSFER.into());
             }
             state.personal.root.clone()
