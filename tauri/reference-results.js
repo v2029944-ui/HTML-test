@@ -82,7 +82,7 @@ function captions(s,roots=['#s1','#s2']){
 const summaryAverageBasis='По доступным данным';
 function summaryAverage(values){
  const {amount,count}=values??{};
- if(!Number.isFinite(amount)||!Number.isFinite(count)||count===0)return null;
+ if(!Number.isFinite(amount)||!Number.isFinite(count)||count<=0)return null;
  const average=amount/count;
  return Number.isFinite(average)?average:null;
 }
@@ -111,7 +111,8 @@ function summaryCards(values,comparison,comparable,totalOrganizations){
    const percentText=Number.isFinite(m.percent)?' ('+pct(m.percent,true)+')':'';
    const compactValue=Number.isFinite(m.percent)?
     (change.direction==='up'?'▲ ':change.direction==='down'?'▼ ':'')+pct(m.percent,true):change.label;
-   const full=el('span',change.label+percentText,change.direction),compact=el('span',compactValue,change.direction);
+   const basis=metric==='average'?'По сопоставимым строкам · ':'';
+   const full=el('span',basis+change.label+percentText,change.direction),compact=el('span',basis+compactValue,change.direction);
    full.dataset.metricVariant='full';
    compact.dataset.metricVariant='compact';
    delta.append(full,compact);
@@ -119,7 +120,8 @@ function summaryCards(values,comparison,comparable,totalOrganizations){
   else if(!comparison)delta.append(el('span','Загрузка…','mut'));
   if(comparison?.summary?.before){
    const summary=comparison.summary,base=observed(summary.before)?.[metric];
-   delta.append(el('span','Было '+overviewValue(base,metric),'mut metric-base'));
+   const label=metric==='average'?'Было по сопоставимым строкам ':'Было ';
+   delta.append(el('span',label+overviewValue(base,metric),'mut metric-base'));
    const periods=[summary.before,summary.after];
    if(metric==='amount'&&canCompare(summary)&&periods.some(period=>period?.amount_missing_rows||observed(period)?.amount==null))
     delta.append(el('span',Number.isFinite(m?.delta)?'Учтены строки с указанной суммой.':'Для сравнения нужна указанная сумма в каждом интервале.','mut'));

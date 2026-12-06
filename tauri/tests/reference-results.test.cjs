@@ -275,10 +275,10 @@ test('KPI direction follows the displayed precision and preserves measurable dif
  f.window.referenceResults.init();
  Object.assign(summary,{amount:{delta:0,percent:0},count:{delta:0.00049,percent:1},average:{delta:-0.004,percent:-0.0002}});
  await f.window.referenceResults.refresh(f.scope);
- assert.deepEqual(marks(),[['Без изменений (0,0%)','neutral'],['≈ без изменений (+1,0%)','neutral'],['≈ без изменений (< 0,1%)','neutral']]);
+ assert.deepEqual(marks(),[['Без изменений (0,0%)','neutral'],['≈ без изменений (+1,0%)','neutral'],['По сопоставимым строкам · ≈ без изменений (< 0,1%)','neutral']]);
  Object.assign(summary,{amount:{delta:-0.005,percent:-0.01},count:{delta:0.0005,percent:0.05},average:{delta:-1e-10,percent:-1e-9}});
  await f.window.referenceResults.refresh(f.scope);
- assert.deepEqual(marks(),[['▼ −0,01 (< 0,1%)','down'],['▲ +0,001 (+0,1%)','up'],['Без изменений (< 0,1%)','neutral']]);
+ assert.deepEqual(marks(),[['▼ −0,01 (< 0,1%)','down'],['▲ +0,001 (+0,1%)','up'],['По сопоставимым строкам · Без изменений (< 0,1%)','neutral']]);
 });
 test('changes table and leader display subprecision values without a signed zero',async()=>{
  const row={name:'Work',org:'A',before:100,after:99.996,delta:-0.004,percent:-0.004};
@@ -574,7 +574,8 @@ test('missing baseline explains an unavailable comparison while preserving an ob
 test('summary uses all known amounts and counts only in the overall average',async()=>{
  const f=fixture(),known={amount:100,count:10,average:10},partial={amount:60,count:5,average:null};
  const current={...f.full,amount_missing_rows:true,available_total:{amount:160,count:15,average:10,partial_average_quantity:10}};
- f.api.nativeAnalysisCompare=async()=>({summary:{before:f.full,after:current},divisions:[],top_amount:[],top_count:[]});
+ const baseline={...f.full,available_total:{amount:64,count:8,average:8}};
+ f.api.nativeAnalysisCompare=async()=>({summary:{before:baseline,after:current,average:{delta:2,percent:25}},divisions:[],top_amount:[],top_count:[]});
  f.api.nativeAnalysisOrganizations=async()=>[
   {org:'A',complete:false,missing:1,available_total:known},
   {org:'B',complete:false,missing:1,available_total:partial}
@@ -588,16 +589,23 @@ test('summary uses all known amounts and counts only in the overall average',asy
  assert.equal(rows[0].querySelector('.bar i').style.width,'62.5%');
  const card=f.s1.querySelectorAll('.metric-card')[2];
  assert.deepEqual(f.s1.querySelectorAll('.metric-value').map(node=>node.textContent),['160,00','15','10,67']);
- assert.match(card.querySelector('.metric-delta').textContent,/По доступным данным/);
+ const comparison=card.querySelector('.metric-delta');
+ assert.match(comparison.textContent,/По доступным данным/);
+ assert.equal(comparison.children.find(node=>node.dataset.metricVariant==='full').textContent,
+  'По сопоставимым строкам · ▲ +2,00 (+25,0%)');
+ assert.equal(comparison.children.find(node=>node.dataset.metricVariant==='compact').textContent,
+  'По сопоставимым строкам · ▲ +25,0%');
+ assert.equal(comparison.querySelector('.metric-base').textContent,'Было по сопоставимым строкам 8,00');
  assert.equal(f.s1.querySelector('tfoot tr').children[4].textContent,'10,67 По доступным данным');
  let printed;
  f.window.print=()=>{printed=f.document.getElementById('referencePrintDocument').querySelector('.print-observed').textContent;};
  await f.s1.querySelectorAll('button').find(button=>button.textContent==='Печать / PDF').click();
  assert.match(printed,/10,67 По доступным данным/);
- for(const [amount,count,text] of [[0,9,'0,00'],[7,0,'—'],[null,5,'—'],[60,null,'—'],[null,null,'—']]){
+ for(const [amount,count,text] of [[0,9,'0,00'],[7,0,'—'],[7,-2,'—'],[null,5,'—'],[60,null,'—'],[null,null,'—']]){
   current.available_total={amount,count,average:null};
   await f.window.referenceResults.refresh(f.scope);
   assert.equal(card.querySelector('.metric-value').textContent,text);
+  if(text==='—')assert.equal(f.s1.querySelector('tfoot tr').children[4].textContent,'—');
  }
  assert.equal(f.s1.querySelector('tbody tr').children[3].textContent,'—');
  assert.equal(f.s1.querySelector('.bar'),null);
