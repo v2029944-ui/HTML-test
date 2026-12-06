@@ -309,3 +309,49 @@ fn personal_excel_cancellation_rolls_back_both_days_and_late_cancel_keeps_commit
     assert_eq!(amount(), Some(20.));
     assert_eq!(conn.query_row("SELECT count(*) FROM daily_report_parts", [], |r| r.get::<_,i64>(0)).unwrap(), 2);
 }
+
+#[test]
+fn personal_excel_transaction_and_updater_install_exclude_each_other() {
+    let (_root, profile, lease, runtime, sources) = fixture();
+    let workspace = runtime.status().unwrap().workspace_token;
+    let file = profile.join("update-race.xlsx");
+    workbook(&file, &[&[[ORG, "1", "20"], ["Монтаж", "1", "20"]]]);
+    let source = &sources[0].id;
+    let revision_before = revision(&runtime, &workspace);
+    let preview = invoke(&runtime, &lease, &workspace, &file, &[DAY], source, None).unwrap();
+    let expected = Some((preview.review_token.as_str(), &CONFIRM));
+
+    // A worker may reach the transaction after installation acquired the
+    // gate. It must return while the fake installer still holds the gate.
+    lease.install_update(|| {
+        std::thread::scope(|threads| {
+            let apply = threads.spawn(|| invoke(&runtime, &lease, &workspace, &file, &[DAY], source, expected));
+            let refusal = apply.join().unwrap().err().unwrap();
+            assert!(refusal.contains("установки обновления"), "{refusal}");
+        });
+        Ok(())
+    }).unwrap();
+    assert_eq!(revision(&runtime, &workspace), revision_before);
+
+    // In the opposite order, try the updater while Excel has provisionally
+    // written the report and is performing the final check before commit.
+    let job = ImportJob::new();
+    let checks = std::cell::Cell::new(0);
+    let receipt = runtime.smoke_personal_excel(&lease, &workspace, file.to_str().unwrap(), &options(&[DAY]),
+        source, expected, &job, |_| {
+            checks.set(checks.get() + 1);
+            if checks.get() == 4 {
+                let refusal = lease.install_update::<()>(|| panic!("installer reached with an active Excel transaction"))
+                    .unwrap_err();
+                assert!(refusal.contains("установки обновления"), "{refusal}");
+            }
+            Ok(())
+        }).unwrap();
+    assert_eq!(checks.get(), 4);
+    assert_eq!(receipt.changed_count, 1);
+    assert!(!job.cancel());
+    let committed = revision(&runtime, &workspace);
+    assert!(committed > revision_before);
+    lease.install_update(|| Ok(())).unwrap();
+    assert_eq!(revision(&runtime, &workspace), committed);
+}

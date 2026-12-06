@@ -41,6 +41,9 @@ impl AppRestoreLock {
         {
             return Err("Для записи Excel нужна подтверждённая личная v6.".into());
         }
+        // This is the transaction boundary. Workbook preparation still runs
+        // without the workspace lock or the install interlock.
+        let _operation = self.lock_install_or_restore()?;
         let intent = self.personal_confirmation.lock().map_err(err)?;
         if intent.is_some() {
             return Err("Завершите или отмените подтверждённое переключение личной базы.".into());
