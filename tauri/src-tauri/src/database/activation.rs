@@ -44,14 +44,15 @@ impl AppRestoreLock {
     pub fn acquire_for_startup(root: &Path) -> Result<(Self, Option<RestoreLaunchResult>), String> {
         let lease = Self::acquire(root)?;
         let restored = match personal_switch::wal_start::apply_reviewed_switch(root, &lease)? {
-            Some(5) => Some(RestoreLaunchResult {
+            Some(version @ (5 | 6)) => Some(RestoreLaunchResult {
                 restored: true,
-                message: "Проверенная личная база v5 открыта. Резерв v4 сохранён.".into(),
+                message: format!("Проверенная личная база v{version} открыта. Прежняя база сохранена отдельно."),
             }),
-            Some(_) => Some(RestoreLaunchResult {
+            Some(4) => Some(RestoreLaunchResult {
                 restored: true,
-                message: "Личная база v4 возвращена. Текущая v5 сохранена отдельно.".into(),
+                message: "Личная база v4 возвращена. Составная база сохранена отдельно.".into(),
             }),
+            Some(_) => return Err("Неподдерживаемая версия личной базы.".into()),
             None => apply_pending_restore_or_open_original(root)?,
         };
         Ok((lease, restored))

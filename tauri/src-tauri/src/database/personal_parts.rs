@@ -1,4 +1,4 @@
-//! Prepare an independent database from a reviewed personal v4 reserve.
+//! Prepare an independent v6 database from a reviewed personal reserve.
 use super::*;
 use rusqlite::{backup::{Backup, StepResult}, OpenFlags};
 use std::{io::Read, time::Duration};
@@ -37,7 +37,7 @@ pub(super) fn open_sealed_snapshot(path: &Path) -> Result<Connection, String> {
 
 impl Storage {
     /// Copy the reviewed, sealed reserve into private staging. Publish the new
-    /// v5 file only after migration and verification. This creates no restore
+    /// v6 file only after migration and verification. This creates no restore
     /// request and never opens the live personal database.
     pub fn prepare_personal_parts_candidate(
         &self, source: &Path, expected: &str, destination: &Path,
@@ -46,7 +46,7 @@ impl Storage {
             return Err("Подготовка личной копии не применяется к общей базе.".into());
         }
         if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("Повторите проверку выбранного резерва v4.".into());
+            return Err("Повторите проверку выбранного личного резерва.".into());
         }
         if !destination.is_absolute() || !destination.extension().and_then(|s| s.to_str())
             .is_some_and(|s| s.eq_ignore_ascii_case("sqlite3")) {
@@ -63,21 +63,23 @@ impl Storage {
 
         let source_conn = open_sealed_snapshot(&source)?;
         let version: i64 = source_conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
-        if version != 4 {
-            return Err("Для подготовки личной базы F-32 нужна проверенная копия v4.".into());
+        if !matches!(version, 4 | 5) {
+            return Err("Для подготовки личной базы F-32 нужна проверенная копия v4 или v5.".into());
         }
         let reviewed = recovery::check_snapshot_in_transaction(&source_conn, true)?;
         if reviewed.verification != expected {
             return Err("Резервная копия изменилась после проверки. Проверьте её заново.".into());
         }
-        if fs2::available_space(&parent).map_err(err)? < reviewed.bytes.saturating_add(16 * 1024 * 1024) {
+        let source_revision = read_model::revision(&source_conn)?;
+        let required = reviewed.bytes.saturating_mul(2).saturating_add(16 * 1024 * 1024);
+        if fs2::available_space(&parent).map_err(err)? < required {
             return Err("Недостаточно свободного места для подготовки кандидата F-32.".into());
         }
         let staging = tempfile::Builder::new().prefix(".analiz-personal-parts-")
             .tempdir_in(&parent).map_err(err)?;
-        let candidate = staging.path().join("candidate.sqlite3");
+        let source_copy = staging.path().join("reviewed.sqlite3");
         {
-            let mut target = Connection::open(&candidate).map_err(err)?;
+            let mut target = Connection::open(&source_copy).map_err(err)?;
             // Pin the same SQLite snapshot for the digest and the Online Backup.
             let copy = Backup::new(&source_conn, &mut target).map_err(err)?;
             loop {
@@ -88,13 +90,17 @@ impl Storage {
                 }
             }
         }
-        let copied = recovery::check_snapshot(&candidate)?;
+        let copied = recovery::check_snapshot(&source_copy)?;
         if copied.verification != reviewed.verification {
-            return Err("Подготовленная копия расходится с проверенным резервом v4.".into());
+            return Err("Подготовленная копия расходится с проверенным резервом.".into());
         }
-        {
-            let mut target = Connection::open_with_flags(&candidate, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(err)?;
-            report_parts::migrate_v4(&mut target)?;
+        drop(source_conn);
+        // Convert the private copy of the pinned snapshot. The v6 helper
+        // verifies integrity, source parts, and the resulting revision.
+        let candidate = staging.path().join("candidate.sqlite3");
+        let revision = Self::prepare_report_parts_v6_copy(&source_copy, &candidate)?;
+        if revision != source_revision {
+            return Err("Кандидат v6 расходится с ревизией проверенного резерва.".into());
         }
         let verified = recovery::check_snapshot(&candidate)?;
         require_no_journal(&candidate)?;

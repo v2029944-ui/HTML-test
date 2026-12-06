@@ -14,7 +14,7 @@ struct Request {
     version: u8,
     incoming_file: String,
     retained_file: String,
-    // For activation, the outgoing witness belongs to the v4 reserve used
+    // For activation, the outgoing witness belongs to the reserve used
     // to prepare the candidate, never to a new inspection of the live path.
     outgoing: Witness,
     incoming: Witness,
@@ -41,7 +41,10 @@ enum Boundary {
 
 impl Request {
     fn paths(&self, root: &Path) -> Result<(PathBuf, PathBuf), String> {
-        if self.version != VERSION || !matches!((self.outgoing.schema, self.incoming.schema), (4, 5) | (5, 4))
+        // Keep recovery of previously published v5 intents. New reviews only
+        // prepare v6 or a return from v6 to the reviewed v4.
+        if self.version != VERSION || !matches!((self.outgoing.schema, self.incoming.schema),
+            (4, 5) | (5, 4) | (4 | 5, 6) | (6, 4))
             || [&self.outgoing, &self.incoming].iter().any(|snapshot| {
                 snapshot.digest.len() != 64 || !snapshot.digest.bytes().all(|b| b.is_ascii_hexdigit())
             })

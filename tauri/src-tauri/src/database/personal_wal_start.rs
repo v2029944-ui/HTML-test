@@ -73,23 +73,23 @@ impl AppRestoreLock {
     pub(crate) fn review_personal_activation(
         &self, confirmation: &str, reviewed_digest: &str,
     ) -> Result<PersonalSwitchReview, String> {
-        self.review_personal_switch(confirmation, 4, reviewed_digest, |root, reserve, incoming| {
+        self.review_personal_switch(confirmation, &[4, 5], reviewed_digest, |root, reserve, incoming| {
             let storage = Storage::new(root.to_path_buf())?;
             let prepared = storage.prepare_personal_parts_candidate(reserve, reviewed_digest, incoming)?;
             let snapshot = inspect(incoming)?;
-            if snapshot.schema != 5 || snapshot.digest != prepared.verification {
-                return Err("Кандидат личной v5 изменился до записи запроса.".into());
+            if snapshot.schema != report_parts::PARTS_SCHEMA_VERSION || snapshot.digest != prepared.verification {
+                return Err("Кандидат личной v6 изменился до записи запроса.".into());
             }
             Ok(snapshot)
         })
     }
 
-    /// Review the earlier v4 and a separate reserve of the current v5. Startup
-    /// will also retain the current live v5 before replacing it.
+    /// Review the earlier v4 and a separate reserve of the current v6. Startup
+    /// will also retain the current live v6 before replacing it.
     pub(crate) fn review_personal_rollback(
-        &self, confirmation: &str, reviewed_v5: &str, retained_v4: &str, reviewed_v4: &str,
+        &self, confirmation: &str, reviewed_v6: &str, retained_v4: &str, reviewed_v4: &str,
     ) -> Result<PersonalSwitchReview, String> {
-        self.review_personal_switch(confirmation, 5, reviewed_v5, |root, _, incoming| {
+        self.review_personal_switch(confirmation, &[report_parts::PARTS_SCHEMA_VERSION], reviewed_v6, |root, _, incoming| {
             let prefix = format!("{RETAINED_PREFIX}{}", profile_prefix(root));
             let previous = leaf(root, retained_v4, &prefix)?;
             let snapshot = inspect(&previous)?;
@@ -102,7 +102,7 @@ impl AppRestoreLock {
     }
 
     fn review_personal_switch(
-        &self, confirmation: &str, outgoing_schema: i64, reviewed_digest: &str,
+        &self, confirmation: &str, outgoing_schemas: &[i64], reviewed_digest: &str,
         prepare: impl FnOnce(&Path, &Path, &Path) -> Result<Witness, String>,
     ) -> Result<PersonalSwitchReview, String> {
         let root = &self.root;
@@ -118,7 +118,7 @@ impl AppRestoreLock {
         let suffix = format!("{}{confirmation}.sqlite3", profile_prefix(root));
         let reserve = root.join(format!("{RESERVE_PREFIX}{suffix}"));
         let outgoing = inspect(&reserve)?;
-        if outgoing.schema != outgoing_schema || outgoing.digest != reviewed_digest {
+        if !outgoing_schemas.contains(&outgoing.schema) || outgoing.digest != reviewed_digest {
             return Err("Проверенный резерв личной базы изменился. Повторите подтверждение.".into());
         }
         let incoming_file = format!("{CANDIDATE_PREFIX}{suffix}");
@@ -246,9 +246,9 @@ fn arm_activation(root: &Path, confirmation: &str, reviewed_digest: &str) -> Res
 }
 
 #[cfg(test)]
-fn arm_rollback(root: &Path, confirmation: &str, reviewed_v5: &str, retained_v4: &str, reviewed_v4: &str) -> Result<(), String> {
+fn arm_rollback(root: &Path, confirmation: &str, reviewed_v6: &str, retained_v4: &str, reviewed_v4: &str) -> Result<(), String> {
     let lease = AppRestoreLock::acquire(root)?;
-    let review = lease.review_personal_rollback(confirmation, reviewed_v5, retained_v4, reviewed_v4)?;
+    let review = lease.review_personal_rollback(confirmation, reviewed_v6, retained_v4, reviewed_v4)?;
     publish_request(&lease.root, &review.0)
 }
 

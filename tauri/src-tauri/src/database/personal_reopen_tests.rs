@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn startup_child_action(root: &Path, action: &str) {
     use shared_runtime::Access;
 
-    if matches!(action, "ordinary-v5" | "ordinary-v5-clean" | "ordinary-v4") {
+    if matches!(action, "ordinary-v6" | "ordinary-v6-clean" | "ordinary-v4") {
         assert_ordinary_start(root, action);
         process::exit(75);
     }
@@ -20,7 +20,7 @@ pub(super) fn startup_child_action(root: &Path, action: &str) {
     }
 }
 
-fn v5_with_compound_day(root: &Path) {
+fn v6_with_compound_day(root: &Path) {
     save(root, payload(100, "Исходное имя"));
     // Ordinary v4 can prepare its indexes before the reviewed snapshot.
     let legacy = Storage::new(root.into()).unwrap();
@@ -30,7 +30,7 @@ fn v5_with_compound_day(root: &Path) {
     drop(legacy);
     arm_from_live(root);
     let (lease, outcome) = startup(root).unwrap();
-    assert!(matches!(outcome, Startup::PersonalReady(5)));
+    assert!(matches!(outcome, Startup::PersonalReady(6)));
     assert!(!request_file(root).exists());
     let mut conn = Connection::open(root.join(LIVE)).unwrap();
     let source = |slot| conn.query_row(
@@ -44,7 +44,7 @@ fn v5_with_compound_day(root: &Path) {
             source_id: id,
             file_sha256: [file; 32],
             organizations: &["СМУ16"],
-            rows: &[report_parts::PartRow {organization: "СМУ16", work: "Ремонт", count: 1., amount: Some(amount)}],
+            rows: &[report_parts::PartRow {organization: "СМУ16", work: "Ремонт", count: Some(1.), amount: Some(amount)}],
         };
         assert_eq!(report_parts::apply_day_part(&mut conn, revision, &part, false).unwrap(),
             report_parts::PartChange::Published);
@@ -69,7 +69,7 @@ fn ordinary_runtime(root: &Path) -> (AppRestoreLock, Option<RestoreLaunchResult>
 fn assert_ordinary_start(root: &Path, action: &str) {
     use shared_runtime::Access;
 
-    let v5 = action != "ordinary-v4";
+    let v6 = action != "ordinary-v4";
     let (_lease, restored, runtime) = ordinary_runtime(root);
     assert!(restored.is_none());
     assert!(AppRestoreLock::acquire(root).is_err());
@@ -84,16 +84,16 @@ fn assert_ordinary_start(root: &Path, action: &str) {
         assert_eq!(data["reports"][0], expected["reports"][0]);
         assert_eq!(data["settings"], expected["settings"]);
         let conn = store.connect()?;
-        assert_eq!(read_schema_version(&conn)?, if v5 { 5 } else { 4 });
-        assert_eq!(conn.is_readonly("main").map_err(err)?, v5);
+        assert_eq!(read_schema_version(&conn)?, if v6 { 6 } else { 4 });
+        assert_eq!(conn.is_readonly("main").map_err(err)?, v6);
         Ok(())
     }).unwrap();
     let (_, indexed) = prepare_like_frontend(&runtime);
-    if !v5 {
+    if !v6 {
         return;
     }
-    assert_eq!(indexed, usize::from(action == "ordinary-v5"));
-    assert_eq!(personal_projection::writer_opens(), if action == "ordinary-v5" { [1, 0, 1] } else { [0; 3] });
+    assert_eq!(indexed, usize::from(action == "ordinary-v6"));
+    assert_eq!(personal_projection::writer_opens(), if action == "ordinary-v6" { [1, 0, 1] } else { [0; 3] });
 
     runtime.execute(token, Access::CachedRead, |store| {
         let revision = store.revision()?;
@@ -117,7 +117,7 @@ fn assert_ordinary_start(root: &Path, action: &str) {
     }).unwrap();
 
     for operation in [Access::Write, Access::Local, Access::ManualPeriodWrite] {
-        assert!(runtime.execute::<()>(token, operation, |_| panic!("personal v5 must not dispatch writes"))
+        assert!(runtime.execute::<()>(token, operation, |_| panic!("personal v6 must not dispatch writes"))
             .unwrap_err().contains("только для чтения"));
     }
     assert!(runtime.execute(token, Access::CachedIndex, |store| {
@@ -128,16 +128,16 @@ fn assert_ordinary_start(root: &Path, action: &str) {
 }
 
 #[test]
-fn prepared_personal_v5_reads_twice_through_runtime_after_v2() {
+fn prepared_personal_v6_reads_twice_through_runtime_after_v2() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    v5_with_compound_day(root);
+    v6_with_compound_day(root);
     let live = root.join(LIVE);
     let confirmed = protected_rows(&live);
-    run_child(root, "ordinary-v5", 75);
+    run_child(root, "ordinary-v6", 75);
     assert_eq!(protected_rows(&live), confirmed);
     let file = fs::read(&live).unwrap();
-    run_child(root, "ordinary-v5-clean", 75);
+    run_child(root, "ordinary-v6-clean", 75);
     assert_eq!(fs::read(&live).unwrap(), file);
     assert_eq!(protected_rows(&live), confirmed);
 
@@ -147,7 +147,7 @@ fn prepared_personal_v5_reads_twice_through_runtime_after_v2() {
     let revision = read_model::revision(&writer).unwrap();
     let part = report_parts::DayPart {
         day: "2024-01-02", source_id: &source, file_sha256: [3; 32], organizations: &["СМУ16"],
-        rows: &[report_parts::PartRow {organization: "СМУ16", work: "Ремонт", count: 1., amount: Some(140.)}],
+        rows: &[report_parts::PartRow {organization: "СМУ16", work: "Ремонт", count: Some(1.), amount: Some(140.)}],
     };
     assert_eq!(report_parts::apply_day_part(&mut writer, revision, &part, false).unwrap(), report_parts::PartChange::Published);
     drop(writer);
@@ -158,10 +158,10 @@ fn prepared_personal_v5_reads_twice_through_runtime_after_v2() {
 }
 
 #[test]
-fn ordinary_personal_v4_reopens_after_rollback_and_b_remains_in_archived_v5() {
+fn ordinary_personal_v4_reopens_after_rollback_and_b_remains_in_archived_v6() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    v5_with_compound_day(root);
+    v6_with_compound_day(root);
     let suffix = format!("{}confirmation.sqlite3", profile_prefix(&fs::canonicalize(root).unwrap()));
     let reserve = root.join(format!("{RESERVE_PREFIX}{suffix}"));
     let incoming_file = format!("{CANDIDATE_PREFIX}rollback-test.sqlite3");
@@ -176,7 +176,7 @@ fn ordinary_personal_v4_reopens_after_rollback_and_b_remains_in_archived_v5() {
     }
     let archived = root.join(retained_file);
     let conn = personal_parts::open_sealed_snapshot(&archived).unwrap();
-    assert_eq!(read_schema_version(&conn).unwrap(), 5);
+    assert_eq!(read_schema_version(&conn).unwrap(), 6);
     let part_b: f64 = conn.query_row(
         "SELECT sum(x.amount) FROM daily_report_part_rows x
          JOIN report_data_sources s ON s.id=x.source_id WHERE s.slot=2", [], |r| r.get(0),
@@ -222,12 +222,12 @@ fn ordinary_entry_preserves_v1_empty_profiles_and_fail_closed_v2() {
 }
 
 #[test]
-fn personal_v5_does_not_change_the_shared_checkout() {
+fn personal_v6_does_not_change_the_shared_checkout() {
     use shared_runtime::Access;
 
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    v5_with_compound_day(root);
+    v6_with_compound_day(root);
     let (_lease, _, runtime) = ordinary_runtime(root);
     let team = tempfile::tempdir().unwrap();
     runtime.grant(team.path().to_owned()).unwrap();
@@ -242,7 +242,7 @@ fn personal_v5_does_not_change_the_shared_checkout() {
     let personal = runtime.disconnect(token).unwrap();
     let token = Some(personal.workspace_token.as_str());
     runtime.execute(token, Access::Read, |store| {
-        assert_eq!(read_schema_version(&store.connect()?)?, 5);
+        assert_eq!(read_schema_version(&store.connect()?)?, 6);
         Ok(())
     }).unwrap();
 }
@@ -311,7 +311,7 @@ fn seed_reports(root: &Path, days: usize) {
     }).collect());
     save(root, data);
     arm_from_live(root);
-    assert!(matches!(startup(root).unwrap().1, Startup::PersonalReady(5)));
+    assert!(matches!(startup(root).unwrap().1, Startup::PersonalReady(6)));
 }
 
 #[test]

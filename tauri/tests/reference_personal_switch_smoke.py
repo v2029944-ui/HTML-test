@@ -9,10 +9,10 @@ from playwright.sync_api import expect
 
 
 MARKER = '.analiz-ci-personal-v2'
-ACTIVATE = 'Подтвердить диагностический переход личной базы на v5?'
+ACTIVATE = 'Подтвердить диагностический переход личной базы на v6?'
 ROLLBACK = 'Подтвердить диагностический возврат личной базы к v4?'
 V4_LABEL = 'Синтетическая личная v4'
-V5_LABEL = 'Изменённые настройки личной v5'
+V6_LABEL = 'Изменённые настройки личной v6'
 
 
 def require_fixture_file(path, profile):
@@ -37,7 +37,7 @@ def snapshot(path, profile):
 
 def set_fixture_label(profile, initial_orgs, schema, label):
     # This runs only after the fixture application exits. There is no IPC
-    # allowing v5 writes. The existing SQLite triggers handle this test edit.
+    # allowing v6 writes. The existing SQLite triggers handle this test edit.
     path = require_fixture_file(profile / 'reports.sqlite3', profile)
     actual_schema, revision, settings = snapshot(path, profile)
     assert actual_schema == schema
@@ -132,7 +132,7 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         assert request['version'] == 2 and snapshot(database, profile) == before
         assert ipc(page, 'cancel') is True
         assert not pending.exists() and snapshot(database, profile) == before
-        assert snapshot(profile / request['incoming_file'], profile)[0] == 5
+        assert snapshot(profile / request['incoming_file'], profile)[0] == 6
 
         assert ipc(page, 'review_activation') is True
         confirm_in_card(page, confirmations, pending, ACTIVATE, accept=True)
@@ -140,21 +140,21 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
 
     with installed_page(data_root=profile, personal_v2_token=token) as (page, _, _):
         open_card(page)
-        assert snapshot(database, profile)[0] == 5 and not pending.exists()
+        assert snapshot(database, profile)[0] == 6 and not pending.exists()
         assert snapshot(database, profile)[2] == settings_v4
-        assert 'v5 открыта' in api(page, 'nativeRestoreLaunchInfo')['message']
-        expect(page.locator('#databaseRestoreStatus')).to_contain_text('v5 открыта')
+        assert 'v6 открыта' in api(page, 'nativeRestoreLaunchInfo')['message']
+        expect(page.locator('#databaseRestoreStatus')).to_contain_text('v6 открыта')
 
     with installed_page(data_root=profile, personal_v2_token=token) as (page, _, _):
         open_card(page)
-        assert snapshot(database, profile)[0] == 5 and not pending.exists()
+        assert snapshot(database, profile)[0] == 6 and not pending.exists()
         assert api(page, 'nativeRestoreLaunchInfo') is None
 
-    settings_v5 = set_fixture_label(profile, orgs, 5, V5_LABEL)
+    settings_v6 = set_fixture_label(profile, orgs, 6, V6_LABEL)
     with installed_page(data_root=profile, personal_v2_token=token) as (page, _, pid):
         open_card(page)
         updated = snapshot(database, profile)
-        assert updated[0] == 5 and updated[2] == settings_v5
+        assert updated[0] == 6 and updated[2] == settings_v6
         assert ipc(page, 'review_rollback') is True
         confirm_in_card(page, confirmations_type(pid, database), pending, ROLLBACK, accept=True)
         rollback = json.loads(require_fixture_file(pending, profile).read_text(encoding='utf-8'))
@@ -170,6 +170,6 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         assert 'v4 возвращена' in api(page, 'nativeRestoreLaunchInfo')['message']
         expect(page.locator('#databaseRestoreStatus')).to_contain_text('v4 возвращена')
         return {'unconfirmedProfileDenied': True, 'nativeCancellationVerified': True,
-                'pendingCancellationVerified': True, 'v5Starts': 2,
+                'pendingCancellationVerified': True, 'v6Starts': 2,
                 'restoredSchema': current[0], 'archivedSchema': archived[0],
                 'archivedRevision': archived[1], 'archivedSetting': archived[2]['orgNames'][1]}

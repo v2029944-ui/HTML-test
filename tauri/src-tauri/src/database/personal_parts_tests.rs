@@ -44,7 +44,7 @@ fn legacy_facts(db: &Connection) -> LegacyFacts {
 }
 
 #[test]
-fn prepares_independent_v5_from_reviewed_v4_while_leaving_live_wal_intact() {
+fn prepares_independent_v6_from_reviewed_v4_while_leaving_live_wal_intact() {
     let root = tempfile::tempdir().unwrap();
     let store = Storage::new(root.path().join("live")).unwrap();
     let writer = store.connect().unwrap();
@@ -81,10 +81,10 @@ fn prepares_independent_v5_from_reviewed_v4_while_leaving_live_wal_intact() {
     assert_eq!(expected.amounts, (Some(0.), None));
     let (reserve, reviewed) = sealed_reserve(&store, root.path());
     let backup_before = fs::read(&reserve).unwrap();
-    let target = root.path().join("personal-v5.sqlite3");
+    let target = root.path().join("personal-v6.sqlite3");
     let receipt = store.prepare_personal_parts_candidate(&reserve, &reviewed.verification, &target).unwrap();
     let db = Connection::open_with_flags(&target, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    assert_eq!(version(&db), 5);
+    assert_eq!(version(&db), 6);
     assert_eq!(receipt.verification, recovery::check_snapshot(&target).unwrap().verification);
     assert_eq!(legacy_facts(&db), expected);
     assert_eq!(read_model::revision(&db).unwrap(), read_model::revision(&writer).unwrap());

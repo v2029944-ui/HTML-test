@@ -24,7 +24,7 @@ fn new_fixture(root: &Path, rollback: bool) -> Request {
     let v4 = inspect(&live).unwrap();
     store.prepare_personal_parts_candidate(&live_reserve(root, &live), &v4.digest, &incoming).unwrap();
     if rollback {
-        // Prepare a later v5 with independently stored parts A and B.
+        // Prepare a later v6 with independently stored parts A and B.
         let v4_copy = root.join("before-v4.sqlite3");
         fs::copy(&live, &v4_copy).unwrap();
         fs::rename(&incoming, &live).unwrap();
@@ -38,13 +38,13 @@ fn new_fixture(root: &Path, rollback: bool) -> Request {
                 source_id: &id,
                 file_sha256: [slot as u8; 32],
                 organizations: &["Север"],
-                rows: &[report_parts::PartRow {organization: "Север", work: "Контроль", count: 1., amount: Some(amount)}],
+                rows: &[report_parts::PartRow {organization: "Север", work: "Контроль", count: Some(1.), amount: Some(amount)}],
             }, false).unwrap();
         }
     }
     let outgoing = inspect(&live).unwrap();
     let incoming = inspect(&incoming).unwrap();
-    assert_eq!((outgoing.schema, incoming.schema), if rollback { (5, 4) } else { (4, 5) });
+    assert_eq!((outgoing.schema, incoming.schema), if rollback { (6, 4) } else { (4, 6) });
     Request { version: 2, incoming_file: STAGE.into(), retained_file: SAVED.into(), outgoing, incoming }
 }
 
@@ -194,7 +194,7 @@ fn rejects_wrong_version_even_with_matching_digest_and_no_fallback_on_missing_li
     assert_eq!(recovery::check_snapshot(&candidate).unwrap().verification, review.incoming.digest);
     assert!(begin(root, &review).unwrap_err().contains("версии"));
     assert!(!request_file(root).exists());
-    Connection::open(&candidate).unwrap().pragma_update(None, "user_version", 5).unwrap();
+    Connection::open(&candidate).unwrap().pragma_update(None, "user_version", 6).unwrap();
 
     let stopped = start_then_interrupt(root, &review, Boundary::OutgoingSaved);
     assert_eq!(stopped.status.code(), Some(73), "{stopped:?}");
@@ -254,7 +254,7 @@ fn wrong_archived_schema_after_replacement_keeps_both_databases_and_the_marker()
     assert_eq!(fs::read(&live).unwrap(), before);
     assert_eq!(fs::read(&retained).unwrap(), retained_before);
 
-    Connection::open(&retained).unwrap().pragma_update(None, "user_version", 5).unwrap();
+    Connection::open(&retained).unwrap().pragma_update(None, "user_version", 6).unwrap();
     assert!(resume(root).unwrap());
     assert_eq!(inspect(&live).unwrap(), request.incoming);
     assert_eq!(inspect(&retained).unwrap(), request.outgoing);

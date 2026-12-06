@@ -171,7 +171,7 @@ pub(crate) async fn smoke_personal_v2(
                 runtime.execute(token, Access::PersonalOnly, |store| profile.require_store(store))?;
                 let (prepared, rollback) = review.take().ok_or("Сначала проверьте исходную и целевую копии.")?;
                 let prompt = if rollback { "Подтвердить диагностический возврат личной базы к v4?" }
-                    else { "Подтвердить диагностический переход личной базы на v5?" };
+                    else { "Подтвердить диагностический переход личной базы на v6?" };
                 let accepted = app.dialog().message(prompt).parent(&window)
                     .buttons(MessageDialogButtons::OkCancel).blocking_show();
                 if !accepted {

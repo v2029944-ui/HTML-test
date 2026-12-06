@@ -102,7 +102,7 @@ fn sealed_switch_can_start_with_a_closed_ordinary_wal_database() {
     assert_old_refuses(root);
 
     let (lease, result) = startup(root).unwrap();
-    assert!(matches!(result, Startup::PersonalReady(5)));
+    assert!(matches!(result, Startup::PersonalReady(6)));
     assert_eq!(inspect(&live).unwrap(), request.incoming);
     assert_data(&root.join(request.retained_file), &outgoing, 100., "Авто");
     assert!(!request_file(root).exists());
@@ -110,6 +110,71 @@ fn sealed_switch_can_start_with_a_closed_ordinary_wal_database() {
     assert!(!root.join("reports.sqlite3-shm").exists());
     assert!(AppRestoreLock::acquire(root).is_err());
     drop(lease);
+}
+
+#[test]
+fn confirmed_upgrade_from_experimental_v5_keeps_source_ids_and_the_previous_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let live = root.join(LIVE);
+    save(root, payload(100, "Исходная настройка"));
+    arm_from_live(root);
+    drop(AppRestoreLock::acquire_for_startup(root).unwrap());
+
+    // Reconstruct the unreleased v5 shape in the isolated fixture only.
+    // The v6 copy helper owns the real migration and integrity checks.
+    let mut fixture = Connection::open(&live).unwrap();
+    let source_id: String = fixture.query_row("SELECT id FROM report_data_sources WHERE slot=2", [], |r| r.get(0)).unwrap();
+    let revision = read_model::revision(&fixture).unwrap();
+    report_parts::apply_day_part(&mut fixture, revision, &report_parts::DayPart {
+        day: "2024-01-02", source_id: &source_id, file_sha256: [2; 32], organizations: &["СМУ16"],
+        rows: &[report_parts::PartRow { organization: "СМУ16", work: "Ремонт", count: Some(1.), amount: None }],
+    }, false).unwrap();
+    let rows_schema: String = fixture.query_row(
+        "SELECT sql FROM sqlite_schema WHERE name='daily_report_part_rows'", [], |r| r.get(0),
+    ).unwrap();
+    fixture.execute_batch(&format!("BEGIN;
+        DROP TABLE daily_report_part_quality;
+        ALTER TABLE daily_report_part_rows RENAME TO fixture_nullable_rows;
+        {};
+        INSERT INTO daily_report_part_rows SELECT * FROM fixture_nullable_rows;
+        DROP TABLE fixture_nullable_rows;
+        PRAGMA user_version=5; COMMIT;",
+        rows_schema.replace("count REAL,", "count REAL NOT NULL,"))).unwrap();
+    read_model::allow_missing_amount(&fixture).unwrap();
+    read_model::initialize(&fixture).unwrap();
+    let mode: String = fixture.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0)).unwrap();
+    assert_eq!(mode, "delete");
+    drop(fixture);
+
+    let profile = fs::canonicalize(root).unwrap();
+    let reserve = profile.join(format!("{RESERVE_PREFIX}{}upgrade.sqlite3", profile_prefix(&profile)));
+    fs::copy(&live, &reserve).unwrap();
+    let previous = inspect(&reserve).unwrap();
+    assert_eq!(previous.schema, 5);
+    let original_bytes = fs::read(&reserve).unwrap();
+    let lease = AppRestoreLock::acquire(root).unwrap();
+    let review = lease.review_personal_activation("upgrade", &previous.digest).unwrap();
+    assert!(!request_file(root).exists());
+    assert_eq!(fs::read(&live).unwrap(), original_bytes);
+    lease.confirm_personal_switch(&review).unwrap();
+    let request = read_request(root).unwrap().unwrap();
+    assert_eq!(request.outgoing, previous);
+    assert_eq!((request.incoming.schema, request.incoming.revision), (6, previous.revision));
+    drop(lease);
+
+    let (_lease, result) = AppRestoreLock::acquire_for_startup(root).unwrap();
+    assert!(result.unwrap().message.contains("v6 открыта"));
+    assert!(!request_file(root).exists());
+    assert_eq!(inspect(&root.join(request.retained_file)).unwrap(), previous);
+    assert_eq!(fs::read(&reserve).unwrap(), original_bytes);
+    assert_eq!(inspect(&live).unwrap(), request.incoming);
+    let upgraded = Storage::new_personal(root.into()).unwrap().connect().unwrap();
+    let part: (String, Option<f64>, Option<f64>) = upgraded.query_row(
+        "SELECT source_id,count,amount FROM daily_report_part_rows", [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).unwrap();
+    assert_eq!(part, (source_id, Some(1.), None));
 }
 
 #[test]
@@ -127,7 +192,7 @@ fn confirmed_activation_and_rollback_use_the_app_startup_and_keep_both_versions(
     assert_old_refuses(root);
 
     let (lease, result) = AppRestoreLock::acquire_for_startup(root).unwrap();
-    assert!(result.unwrap().message.contains("v5 открыта"));
+    assert!(result.unwrap().message.contains("v6 открыта"));
     assert_eq!(inspect(&root.join(LIVE)).unwrap(), activation.incoming);
     assert_data(&root.join(&activation.retained_file), &outgoing, 100., "Исходная настройка");
     assert!(AppRestoreLock::acquire(root).is_err());
@@ -142,26 +207,26 @@ fn confirmed_activation_and_rollback_use_the_app_startup_and_keep_both_versions(
     assert!(result.is_none());
     let local = Storage::new_personal(root.into()).unwrap();
     assert_eq!(local.load().unwrap(), original_data);
-    // Only the disposable test profile has v5 edits. The application still
-    // keeps the native personal v5 write gate closed.
+    // Only the disposable test profile has v6 edits. The application still
+    // keeps the native personal v6 write gate closed.
     let mut fixture = Connection::open(root.join(LIVE)).unwrap();
     let source_b: String = fixture.query_row("SELECT id FROM report_data_sources WHERE slot=2", [], |row| row.get(0)).unwrap();
     let revision = read_model::revision(&fixture).unwrap();
     report_parts::apply_day_part(&mut fixture, revision, &report_parts::DayPart {
         day: "2024-01-02", source_id: &source_b, file_sha256: [2; 32], organizations: &["СМУ16"],
-        rows: &[report_parts::PartRow { organization: "СМУ16", work: "Ремонт", count: 1., amount: Some(60.) }],
+        rows: &[report_parts::PartRow { organization: "СМУ16", work: "Ремонт", count: None, amount: Some(60.) }],
     }, false).unwrap();
-    fixture.execute("UPDATE kv SET json=?1 WHERE name='settings'", [payload(0, "Настройка v5")["settings"].to_string()]).unwrap();
+    fixture.execute("UPDATE kv SET json=?1 WHERE name='settings'", [payload(0, "Настройка v6")["settings"].to_string()]).unwrap();
     drop(fixture);
     drop(local);
     drop(lease);
 
-    let reviewed_v5 = make_reviewed_reserve(root, "rollback");
+    let reviewed_v6 = make_reviewed_reserve(root, "rollback");
     assert!(arm_rollback(root, "rollback", &outgoing.digest, &activation.retained_file, &outgoing.digest).is_err());
-    assert!(arm_rollback(root, "rollback", &reviewed_v5.digest, &activation.retained_file, &reviewed_v5.digest).is_err());
+    assert!(arm_rollback(root, "rollback", &reviewed_v6.digest, &activation.retained_file, &reviewed_v6.digest).is_err());
     assert!(!request_file(root).exists());
     let lease = AppRestoreLock::acquire(root).unwrap();
-    let review = lease.review_personal_rollback("rollback", &reviewed_v5.digest, &activation.retained_file, &outgoing.digest).unwrap();
+    let review = lease.review_personal_rollback("rollback", &reviewed_v6.digest, &activation.retained_file, &outgoing.digest).unwrap();
     lease.confirm_personal_switch(&review).unwrap();
     let second = Connection::open(root.join(LIVE)).unwrap();
     second.busy_timeout(Duration::ZERO).unwrap();
@@ -174,25 +239,28 @@ fn confirmed_activation_and_rollback_use_the_app_startup_and_keep_both_versions(
     let marker = fs::read(request_file(root)).unwrap();
     assert!(cancel_reviewed_switch(root).unwrap_err().contains("Переключение уже началось"));
     assert_eq!(fs::read(request_file(root)).unwrap(), marker);
-    assert_eq!(inspect(&root.join(LIVE)).unwrap(), reviewed_v5);
-    assert_eq!(inspect(&root.join(&rollback.retained_file)).unwrap(), reviewed_v5);
+    assert_eq!(inspect(&root.join(LIVE)).unwrap(), reviewed_v6);
+    assert_eq!(inspect(&root.join(&rollback.retained_file)).unwrap(), reviewed_v6);
     let (lease, result) = AppRestoreLock::acquire_for_startup(root).unwrap();
     assert!(result.unwrap().message.contains("v4 возвращена"));
     assert_eq!(inspect(&root.join(LIVE)).unwrap(), outgoing);
     let archive = root.join(&rollback.retained_file);
-    assert_eq!(inspect(&archive).unwrap(), reviewed_v5);
+    assert_eq!(inspect(&archive).unwrap(), reviewed_v6);
     let archived = personal_parts::open_sealed_snapshot(&archive).unwrap();
-    let amount: f64 = archived.query_row("SELECT amount FROM daily_report_part_rows WHERE source_id=?1", [&source_b], |row| row.get(0)).unwrap();
+    let part: (Option<f64>, f64) = archived.query_row(
+        "SELECT count,amount FROM daily_report_part_rows WHERE source_id=?1", [&source_b],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
     let setting: String = archived.query_row("SELECT json FROM kv WHERE name='settings'", [], |row| row.get(0)).unwrap();
-    assert_eq!(amount, 60.);
-    assert_eq!(serde_json::from_str::<Value>(&setting).unwrap()["orgNames"][1], "Настройка v5");
+    assert_eq!(part, (None, 60.));
+    assert_eq!(serde_json::from_str::<Value>(&setting).unwrap()["orgNames"][1], "Настройка v6");
     drop(archived);
     drop(lease);
 
     let (_lease, result) = AppRestoreLock::acquire_for_startup(root).unwrap();
     assert!(result.is_none());
     assert_eq!(Storage::new_personal(root.into()).unwrap().load().unwrap(), original_data);
-    assert_eq!(inspect(&archive).unwrap(), reviewed_v5);
+    assert_eq!(inspect(&archive).unwrap(), reviewed_v6);
     assert_data(&root.join(&activation.retained_file), &outgoing, 100., "Исходная настройка");
 }
 
@@ -214,7 +282,7 @@ fn personal_restore_card_backend_stays_on_v1_and_refuses_v2() {
     let reserve = reserve_for(&root, &review.0).unwrap();
 
     // The existing card can inspect the copy, but its scheduling operation
-    // is the v1 path and may not activate the reviewed v5.
+    // is the v1 path and may not activate the reviewed v6.
     let preview = runtime.execute(token, Access::Read, |store| store.restore_preview(&candidate)).unwrap();
     assert_eq!(preview.verification, review.0.incoming.digest);
     let rejected = runtime.execute(token, Access::PersonalOnly, |store| {
@@ -473,7 +541,7 @@ fn committed_wal_survives_process_exit_and_repeated_startup() {
         assert!(request_file(root).is_file());
         assert_old_refuses(root);
         let (_lease, result) = startup(root).unwrap();
-        assert!(matches!(result, Startup::PersonalReady(5)));
+        assert!(matches!(result, Startup::PersonalReady(6)));
         assert_data(&root.join(LIVE), &request.incoming, 124., "Авто из WAL");
         assert_data(&root.join(request.retained_file), &request.outgoing, 124., "Авто из WAL");
         assert!(!request_file(root).exists());
@@ -520,7 +588,7 @@ fn rejects_an_active_lease_and_an_independent_sqlite_reader() {
     assert!(request_file(root).exists());
     drop(reader);
 
-    assert!(matches!(startup(root).unwrap().1, Startup::PersonalReady(5)));
+    assert!(matches!(startup(root).unwrap().1, Startup::PersonalReady(6)));
 }
 
 #[test]
