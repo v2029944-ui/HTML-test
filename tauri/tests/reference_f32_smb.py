@@ -347,6 +347,35 @@ def check_installed_deviations(page, note):
          source_b_zero=SECOND_DAY, source_b_missing=THIRD_DAY)
 
 
+def check_installed_frequency(page, note):
+    open_summary(page)
+    page.locator('#toolsPage .tool-tabs [data-section="regularityPanel"]').click()
+    common_period(page, 'День', FIRST_DAY, THIRD_DAY, base=FIRST_DAY)
+    result = page.locator('#regularityResults')
+    group = page.get_by_role('button', name='Работы F-32 (группа)', exact=True)
+    row = result.locator('tbody tr').filter(has=group)
+    coverage = page.locator('#regularityCoverage')
+    for name, observed in [('Общий итог', 3), (SOURCE_A, 3), (SOURCE_B, 2)]:
+        choose_data(page, name)
+        expect(row.locator('td').nth(1)).to_have_text(str(observed), timeout=90_000)
+        expect(row.locator('td').nth(2)).to_have_text('100,0%')
+        expect(coverage).to_contain_text(f'Периодов с отчётами: {observed} из 3.')
+    expect(coverage).to_contain_text('Анализируемый интервал неполон')
+    expect(result.get_by_role('button', name='Скачать CSV', exact=True)).not_to_be_visible()
+    expect(result.get_by_role('button', name='Печать текущей страницы', exact=True)).not_to_be_visible()
+
+    common_period(page, 'День', SECOND_DAY, base=FIRST_DAY)
+    expect(row.locator('td').nth(1)).to_have_text('1', timeout=90_000)
+    expect(row.locator('td').nth(2)).to_have_text('100,0%')  # Amount 0 with confirmed work.
+    common_period(page, 'День', THIRD_DAY, base=FIRST_DAY)
+    expect(row.locator('td').nth(1)).to_have_text('—', timeout=90_000)
+    expect(row.locator('td').nth(2)).to_have_text('—')
+    expect(coverage).to_contain_text('Периодов с отчётами: 0 из 1.')
+    choose_data(page, 'Общий итог')
+    note('f32-installed-frequency-by-source', dates=[FIRST_DAY, SECOND_DAY, THIRD_DAY],
+         report_days=[3, 3, 2], source_b_zero_amount=SECOND_DAY, source_b_missing=THIRD_DAY)
+
+
 def check_installed_group_move(writer, observer, folder, generations, note):
     page = writer.page
     expect_first_day_totals(page)
@@ -539,6 +568,7 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
 
     check_installed_structure(page, note)
     check_installed_deviations(page, note)
+    check_installed_frequency(page, note)
     check_installed_group_move(client, observer, folder, generations, note)
     before_restart = client.state()
     preserved = generations(folder)

@@ -432,6 +432,41 @@ test('reference regularity retains incomplete organizations and matches the chos
  assert.match(f.nodes.get('regularityCoverage').textContent,/Анализируемый интервал неполон/);
 });
 
+test('frequency applies both exact ranges to the named source and discards a late result',async()=>{
+ const pending=deferred(),reads=[];
+ const result=(name,used,frequency)=>({total_rows:1,used,expected:2,previous_used:1,current_complete:false,
+  baseline_from:'2023-12-28',baseline_to:'2024-01-03',rows:[{key:'group:g',name,kind:'group',
+   hits:frequency?1:0,frequency,previousHits:1,previousFrequency:100,statuses:[]}]});
+ const f=fixture({unifiedPatternPageAtPage:async()=>result('Объединённые работы',2,50),
+  unifiedDailyFrequencyPage:async(args,signal)=>{
+   reads.push({args,signal});
+   return args.dailyData.source_id==='a'?pending.promise:result('Группа B',1,0);
+  }});
+ f.window.referenceDetail={active:'regularityPanel'};
+ f.nodes.get('advancedAnalytics').open=true;
+ f.publish({from:'2024-01-08',to:'2024-01-21',displayType:'week',baseFrom:'2023-12-28',baseTo:'2024-01-03',
+  selectedNames:['Группа'],selectedKeys:['group:g']});await settle();
+ const rows=f.nodes.get('regularityResults'),coverage=f.nodes.get('regularityCoverage');
+ assert.match(rows.textContent,/Объединённые работы/);
+ f.publish({data:{source_id:'a'}});await settle();
+ assert.equal(rows.textContent,'');
+ assert.equal(coverage.textContent,'');
+ f.publish({data:{source_id:'b'}});await settle();
+ assert.equal(reads[0].signal.aborted,true);
+ const {args}=reads[1];
+ assert.equal(args.dailyData.source_id,'b');
+ assert.equal(args.request.displayType,'week');
+ assert.deepEqual([args.request.query.from,args.request.query.to],['2024-01-08','2024-01-21']);
+ assert.deepEqual({...args.options.baseline},{from:'2023-12-28',to:'2024-01-03'});
+ assert.deepEqual(Array.from(args.request.selectedNames),['Группа']);
+ assert.match(rows.textContent,/Группа B \(группа\)\|0\|0,0%/);
+ assert.match(coverage.textContent,/Периодов с отчётами: 1 из 2/);
+ pending.resolve(result('Опоздавшая группа A',2,100));await settle();
+ assert.doesNotMatch(rows.textContent,/Опоздавшая|Объединённые/);
+ assert.match(coverage.textContent,/Периодов с отчётами: 1 из 2/);
+ assert.equal(f.tables.at(-1).options.csvContext.unavailable,true);
+});
+
 test('reference comparison and its CSV keep four organizations and calculate differences on available totals',async()=>{
  for(const [missingBefore,missingAfter,zeroBase]of [[false,true,false],[true,false,false],[true,true,false],[false,true,true]]){
   const selected=['A','B','C','D'],exports=[],calls=[];

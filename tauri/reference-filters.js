@@ -176,7 +176,6 @@ function syncDetails(){
  // Revisiting a tool keeps its local choices until a shared filter actually changes.
  if(current===appliedDetailScope)return;
  appliedDetailScope=current;
- window.referenceDetail?.updateDataAvailability?.(current);
  return window.unifiedAnalytics.applyReferenceScope(current);
 }
 let draftStart=null,draftReset=false;
@@ -605,7 +604,6 @@ async function readBounds(snap,forceClear=false){
  setBoundsPending(true);
  if(forceClear){
   window.unifiedReports?.refreshCalendarScope?.(null);
-  window.referenceDetail?.updateDataAvailability?.({data:scopedData(sourceId)});
   appliedDetailScope=null;
   window.unifiedAnalytics?.applyReferenceScope(null);
  }

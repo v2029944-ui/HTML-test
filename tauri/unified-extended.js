@@ -700,14 +700,11 @@ async function structure(){
 }
 async function patterns(mode,index=0,paging=false){
  const sourceId=scope?.data?.source_id??null;
- if(sourceId&&mode!=='usual')return;
  if(emptyDatabase(mode+'Panel'))return;
  const name=mode==='usual'?'usual':'regularity',ids=[name+'Results',name+'Coverage'];
- if(mode==='usual'){
-  const state=slot(name);
-  if((state.sourceId??null)!==sourceId)for(const id of ids)clear(id);
-  state.sourceId=sourceId;
- }
+ const state=slot(name);
+ if((state.sourceId??null)!==sourceId)for(const id of ids)clear(id);
+ state.sourceId=sourceId;
  const task=loading(name,ids,paging);
  try{if(!scope||!selected()){if(scope&&window.referenceDetail?.setEmpty?.(name+'Panel','selection','Отметьте работы или группы в общих фильтрах.'))return;throw Error('Отметьте услуги или группы в списке работ.');}const normal=referencePanel(mode==='usual'?'usualPanel':'regularityPanel'),range=mode==='usual'&&!normal?fieldsRange('usualPeriod'):scope,s=scopeFor(range),windowSize=Number(value(mode==='usual'?'usualWindow':'regularityGap'));
   const opts={search:mode==='usual'?'':value('regularitySearch'),status:mode==='usual'?'all':value('regularityStatus')};
@@ -717,7 +714,8 @@ async function patterns(mode,index=0,paging=false){
    else if(($('regularityUseBaseline')?.checked??true)&&scope.baseFrom&&scope.baseTo)opts.baseline={from:scope.baseFrom,to:scope.baseTo};
   }
   const req=request(s,{method:'range',percent:mode==='usual'?number('usualPercent'):0,min_count:0,min_amount:0});
-  const page=sourceId?await api.unifiedDailyDeviationsPage({request:req,windowSize,options:opts,pageIndex:index,dailyData:s.data},task.signal):
+  const readNamedPage=mode==='usual'?api.unifiedDailyDeviationsPage:api.unifiedDailyFrequencyPage;
+  const page=sourceId?await readNamedPage({request:req,windowSize,options:opts,pageIndex:index,dailyData:s.data},task.signal):
    await api.unifiedPatternPageAtPage(req,mode,windowSize,opts,index,task.signal);
   if(!task.valid())return;clear(name+'Results','',false);clear(name+'Coverage','',false);
   const coverage=$(name+'Coverage');
@@ -736,6 +734,7 @@ async function patterns(mode,index=0,paging=false){
    if(usualMetrics.has('amount')||usualMetrics.has('average'))$(name+'Coverage').append(UI.el('p','Среднее рассчитано по строкам с суммой и сопоставимым количеством. При нулевой базе процент недоступен.','muted small'));
   }else if(normal){
    $(name+'Coverage').append(UI.el('p','Для частоты учитываются календарные периоды, в которых есть отчёты выбранных подразделений в пределах соответствующего диапазона.','muted small'));
+   if(sourceId)coverage.append(UI.el('p','Строка с неизвестной суммой учитывается как признак активности. При нулевом количестве и нулевой сумме активность не учитывается.','muted small'));
   }
   const root=$(name+'Results');
   if(!page.rows.length&&window.referenceDetail?.setEmpty?.(name+'Panel',page.used?'filtered':'range',page.used?'Попробуйте изменить условия отбора или выбор работ.':undefined)){pager(name,page,index);return;}
@@ -763,8 +762,8 @@ async function patterns(mode,index=0,paging=false){
     'Число периодов подряд без активности в доступных отчётах к концу диапазона. Период совсем без отчётов прерывает подсчёт.',
     null
    ],
-   csvContext:fullExport(task,req,'regularity','count',{options:opts,window:windowSize})});
-   UI.addTablePrint?.(root,'Частота выполнения работ',caption(s)+' · '+coverage.textContent,headers,rows,task.valid);
+   csvContext:sourceId?{unavailable:true}:fullExport(task,req,'regularity','count',{options:opts,window:windowSize})});
+   if(!sourceId)UI.addTablePrint?.(root,'Частота выполнения работ',caption(s)+' · '+coverage.textContent,headers,rows,task.valid);
   }
   pager(name,page,index);
  }catch(error){task.error(error);}finally{task.done();}

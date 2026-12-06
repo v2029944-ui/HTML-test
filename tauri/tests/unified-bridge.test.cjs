@@ -301,6 +301,9 @@ test('direct pages carry absolute indices and exact server filters without inven
  const args={request,options:{search:'',status:'all',range_window:true},windowSize:4,pageIndex:3,dailyData:{source_id:'b'}};
  await m.api.unifiedDailyDeviationsPage(args);
  assert.deepEqual(JSON.parse(JSON.stringify(m.calls.at(-1))),{command:'unified_pattern_page',args:{...args,mode:'usual'}});
+ const frequency={...args,options:{search:'Группа',status:'all',baseline:before}};
+ await m.api.unifiedDailyFrequencyPage(frequency);
+ assert.deepEqual(JSON.parse(JSON.stringify(m.calls.at(-1))),{command:'unified_pattern_page',args:{...frequency,mode:'regularity'}});
  assert.equal(m.calls[2].args.dailyData,undefined);
 });
 test('report detail cursor is optional and leaves the requested page and revision intact',async()=>{

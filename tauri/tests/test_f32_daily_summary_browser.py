@@ -136,6 +136,25 @@ window.__TAURI__.core.invoke=async (name,args={})=>{
    current_complete:total!==null&&id!=='b',current_amount_incomplete:id==='a',
    baseline_from:addDay(query.from,-args.windowSize*days),baseline_to:addDay(query.from,-1)};
  }
+ if(name==='unified_pattern_page'&&args.mode==='regularity'){
+  const id=args.dailyData?.source_id, {query}=args.request,{baseline}=args.options;
+  if(id==='a'&&f.holdFrequency){
+   f.holdFrequency=false;
+   await new Promise(resolve=>{f.heldFrequency=resolve;});
+  }
+  const days=[[first,id!=='a'],[second,id!=='b'],[addDay(second,1),id!=='b']];
+  const covered=days.filter(([day])=>day!==addDay(second,1)||id!=='b');
+  const selected=period=>covered.filter(([day])=>period.from<=day&&day<=period.to);
+  const historical=baseline??{from:addDay(query.from,-args.windowSize),to:addDay(query.from,-1)};
+  const current=selected(query), prior=selected(historical);
+  const hits=current.filter(([,active])=>active).length, previousHits=prior.filter(([,active])=>active).length;
+  const expected=1+(Date.parse(query.to)-Date.parse(query.from))/86400000;
+  const row={...work,name:'Работа с длинным названием для монтажа оборудования и проверки единиц, м',hits,previousHits,
+   frequency:current.length?100*hits/current.length:null,previousFrequency:prior.length?100*previousHits/prior.length:null,
+   first:first,last:second,trailing:current.length?0:null,statuses:[current.length?'occasional':'unknown']};
+  return {rows:[row],total_rows:1,used:current.length,expected,previous_used:prior.length,
+   current_complete:current.length===expected,baseline_from:historical.from,baseline_to:historical.to};
+ }
  if(name==='native_daily_analysis_trends'){
   const req=args.request,t=series(req),kind=req.target.kind;
   if(req.data.source_id==='a'&&f.holdTrendA){
@@ -527,6 +546,50 @@ def run():
         expect(amount_table).to_contain_text('Недостаточно данных')
         pick(page, 'Общий итог')
         expect(current).to_have_text('190,00')
+
+        page.locator('#toolsPage .tool-tabs [data-section="regularityPanel"]').click()
+        common_period(page, 'День', second, base=first)
+        frequency = page.locator('#regularityResults')
+        coverage = page.locator('#regularityCoverage')
+        row = frequency.locator('tbody tr')
+        expect(row.locator('td').nth(2)).to_have_text('100,0%')
+        expect(row.locator('td').nth(4)).to_have_text('100,0%')
+        pick(page, A_NAME)
+        expect(row.locator('td').nth(2)).to_have_text('100,0%')
+        expect(row.locator('td').nth(4)).to_have_text('0,0%')
+        pick(page, 'Общий итог')
+        expect(row.locator('td').nth(4)).to_have_text('100,0%')
+        page.evaluate('dailyFixture.holdFrequency=true')
+        pick(page, A_NAME)
+        page.wait_for_function('typeof dailyFixture.heldFrequency === "function"')
+        expect(frequency).not_to_contain_text('100,0%')
+        expect(coverage).not_to_contain_text('Периодов с отчётами:')
+        pick(page, RENAMED)
+        expect(row.locator('td').nth(1)).to_have_text('0')
+        expect(row.locator('td').nth(2)).to_have_text('0,0%')
+        expect(row.locator('td').nth(4)).to_have_text('100,0%')
+        page.evaluate('dailyFixture.heldFrequency()')
+        expect(row.locator('td').nth(2)).to_have_text('0,0%')
+        request = page.evaluate('dailyFixture.calls.findLast(c=>c.name==="unified_pattern_page"&&c.args.mode==="regularity").args')
+        assert request['dailyData'] == {'source_id': 'b'} and request['request']['revision'] == 7, request
+        assert request['options']['baseline'] == {'from': first, 'to': first}, request
+        assert request['request']['query']['from'] == request['request']['query']['to'] == second, request
+        expect(coverage).to_contain_text('Строка с неизвестной суммой')
+        expect(frequency.get_by_role('button', name='Скачать CSV', exact=True)).to_have_count(0)
+        expect(frequency.get_by_role('button', name='Печать текущей страницы', exact=True)).to_have_count(0)
+        row.get_by_role('button', name='Работа с длинным названием для монтажа оборудования и проверки единиц, м', exact=True).click()
+        expect(page.locator('#analyticsDetailContent')).to_contain_text('Динамика за')
+        trend = page.evaluate('dailyFixture.calls.findLast(c=>c.name==="native_daily_analysis_trends").args.request')
+        assert trend['data'] == {'source_id': 'b'} and trend['range'] == {'from': first, 'to': second}, trend
+        page.locator('#closeAnalyticsDetails').click()
+        following = page.evaluate("dailyFixture.year+'-01-13'")
+        common_period(page, 'День', following, base=first)
+        expect(row.locator('td').nth(1)).to_have_text('—')
+        expect(row.locator('td').nth(2)).to_have_text('—')
+        expect(coverage).to_contain_text('Периодов с отчётами: 0 из 1')
+        expect(coverage).to_contain_text('Анализируемый интервал неполон')
+        pick(page, 'Общий итог')
+        expect(row.locator('td').nth(2)).to_have_text('100,0%')
         page.close()
 
         for mode in ('personal', 'legacy', 'empty'):
@@ -542,6 +605,9 @@ def run():
                 page.locator('#toolsPage .tool-tabs [data-section="usualPanel"]').click()
                 expect(page.locator('#usualResults')).to_contain_text('190,00')
                 assert page.evaluate("dailyFixture.calls.some(c=>c.name==='unified_pattern_page'&&!c.args.dailyData)")
+                page.locator('#toolsPage .tool-tabs [data-section="regularityPanel"]').click()
+                expect(page.locator('#regularityResults tbody tr').locator('td').nth(2)).to_have_text('100,0%')
+                assert page.evaluate("dailyFixture.calls.some(c=>c.name==='unified_pattern_page'&&c.args.mode==='regularity'&&!c.args.dailyData)")
             if mode=='empty':
                 note=page.locator('#summaryWeeklyReports')
                 expect(note).to_contain_text('Дневных отчётов пока нет')
@@ -564,7 +630,7 @@ def run():
               'stale summary and chart A, paired comparison and partial average, '
               'native CSV/print request parity, stale and cancelled saves, two dynamics print actions and CSV, '
               'missing reports, adjacent changes, separate 9000, scoped calendar and both legacy modes, '
-              'source-specific composition and deviations, late A, missing B, unknown baseline, and work history.')
+              'source-specific composition, deviations and frequency, late A, missing B, unknown baseline, and work history.')
 
 
 if __name__ == '__main__':

@@ -1780,6 +1780,96 @@ fn daily_deviations_share_source_history_current_and_coverage() {
 }
 
 #[test]
+fn daily_frequency_uses_source_coverage_and_clips_both_calendar_boundaries() {
+    use crate::storage::{DailyDataScope, RangeQuery, UnifiedPatternOptions};
+
+    let (_root, folder, runtime, workspace) = daily_analysis_fixture_with_parts(|conn| {
+        for (slot, days) in [
+            (1, vec![("2024-01-04", 91, 1.), ("2024-01-05", 92, 0.), ("2024-01-07", 93, 0.),
+                     ("2024-03-02", 94, 1.)]),
+            (2, vec![("2024-01-04", 95, 0.), ("2024-01-08", 96, 0.), ("2024-02-28", 97, 0.),
+                     ("2024-02-29", 98, 1.), ("2024-03-01", 99, 0.)]),
+        ] {
+            let id: String = conn.query_row(
+                "SELECT id FROM report_data_sources WHERE slot=?1", [slot], |row| row.get(0),
+            ).map_err(err)?;
+            for (day, marker, count) in days {
+                let mut rows = vec![PartRow { organization: "Север", work: "Работа", count, amount: Some(0.) }];
+                if day == "2024-01-07" {
+                    rows.extend([
+                        PartRow { organization: "Север", work: "Выемка, м", count: 0., amount: Some(0.) },
+                        PartRow { organization: "Север", work: "Выемка, шт", count: 0., amount: None },
+                    ]);
+                }
+                apply_day_part(conn, read_model::revision(conn)?, &DayPart {
+                    day, source_id: &id, file_sha256: [marker; 32], organizations: &["Север"], rows: &rows,
+                }, false)?;
+            }
+        }
+        Ok(())
+    });
+
+    let sources = runtime.parts_import_sources(&workspace.workspace_token).unwrap();
+    runtime.execute_cached_read(Some(&workspace.workspace_token), None, |store| {
+        let head = read_head(&folder)?;
+        let revision = store.revision()?;
+        let orgs = ["Север".into()];
+        let group = ["Группа".into()];
+        let range = |(from, to): (&str, &str)| RangeQuery { from: from.into(), to: to.into() };
+        let read = |source: Option<usize>, current, base, grouping, names: &[String]| {
+            let (current, base) = (range(current), range(base));
+            let query = serde_json::from_value(json!({"method":"range","from":current.from,
+                "to":current.to,"percent":0,"min_count":0,"min_amount":0})).unwrap();
+            let options = UnifiedPatternOptions { range_window: false, baseline: Some(base.clone()),
+                search: String::new(), status: "all".into() };
+            let data = DailyDataScope { source_id: source.map(|index| sources[index].id.clone()) };
+            store.with_daily_analysis_scope(revision, &data, &orgs, &[&current, &base], (names, &[]), None,
+                |analysis, scope| Ok(analysis.unified_pattern_page_at_page(
+                    revision, scope, &query, Some(grouping), "regularity", 4, &options, 0,
+                )?),
+            )
+        };
+        let (current, base) = ((DAY, "2024-01-08"), ("2024-01-04", "2024-01-05"));
+        for (source, current_days, base_days, base_frequency) in [(Some(0), 2, 2, 50.), (Some(1), 2, 1, 0.), (None, 3, 2, 50.)] {
+            let page = read(source, current, base, "day", &group)?;
+            assert_eq!((page.used, page.expected, page.previous_used), (current_days, 3, base_days));
+            assert_eq!(page.current_complete, source.is_none());
+            assert_eq!(page.rows.len(), 1);
+            let row = &page.rows[0];
+            assert_eq!(row["key"], "group:g");
+            assert_eq!(row["hits"], 1);
+            assert!((row["frequency"].as_f64().unwrap() - 100. / current_days as f64).abs() < 1e-10);
+            assert_eq!(row["previousFrequency"], base_frequency);
+        }
+        let seventh = ("2024-01-07", "2024-01-07");
+        let zero = read(Some(0), seventh, base, "day", &[])?;
+        assert!(zero.current_complete);
+        assert_eq!(zero.rows.iter().find(|row| row["name"] == "Выемка, м").unwrap()["frequency"], 0.);
+        assert_eq!(zero.rows.iter().find(|row| row["name"] == "Выемка, шт").unwrap()["frequency"], 100.);
+        let missing = read(Some(1), seventh, base, "day", &group)?;
+        assert_eq!(missing.used, 0);
+        assert!(missing.rows[0]["frequency"].is_null());
+
+        let week = read(Some(1), ("2024-01-08", "2024-01-14"), ("2024-01-07", "2024-01-08"), "week", &group)?;
+        assert_eq!((week.used, week.previous_used, week.current_complete), (1, 1, false));
+        assert_eq!((week.baseline_from.as_str(), week.baseline_to.as_str()), ("2024-01-07", "2024-01-08"));
+        assert_eq!(week.rows[0]["previousFrequency"], 0.);
+        assert_eq!(week.rows[0]["frequency"], 0.);
+
+        let march = ("2024-03-01", "2024-03-31");
+        for (last, frequency) in [("2024-02-28", 0.), ("2024-02-29", 100.)] {
+            let month = read(Some(1), march, ("2024-02-28", last), "month", &group)?;
+            assert_eq!((month.used, month.previous_used, month.current_complete), (1, 1, false));
+            assert_eq!(month.baseline_to, last);
+            assert_eq!(month.rows[0]["previousFrequency"], frequency);
+            assert_eq!(month.rows[0]["frequency"], 0.);
+        }
+        assert_eq!(read_head(&folder)?, head);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn daily_source_comparison_and_trends_share_scope_and_legacy_reads_still_use_week_reports() {
     use crate::storage::{
         AnalysisReadControl, AnalysisReadError, DailySummaryRequest, DailyTrendRequest,
