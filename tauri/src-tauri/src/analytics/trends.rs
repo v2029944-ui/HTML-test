@@ -12,6 +12,8 @@ pub struct DailyRollupPoint {
     pub available_total: AnalysisTotals,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_quality: Option<String>,
+    pub quantity_missing_rows: bool,
+    pub amount_missing_rows: bool,
 }
 #[derive(Debug, Serialize)]
 pub struct DailyRollupPage {
@@ -139,7 +141,7 @@ pub(super) const TIMELINE_BUCKET_TOTALS: &str = concat!(r#"
                 FROM temp.an_missing WHERE slot=1 GROUP BY label
             ), values_by_bucket AS (
                 SELECT "#, sql_timeline_bucket!("p.start"), r#" AS label,
-                       SUM(x.count) AS count, CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END AS amount, MAX(x.count<>0 OR x.amount IS NULL OR x.amount<>0) AS active, SUM(x.amount) AS known_amount, CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL) THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count
+                       SUM(x.count) AS count, CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END AS amount, MAX(x.count IS NULL OR x.count<>0 OR x.amount IS NULL OR x.amount<>0) AS active, SUM(x.amount) AS known_amount, CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL) THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count, SUM(x.amount) FILTER (WHERE x.count IS NOT NULL) AS paired_amount, COUNT(x.count)<COUNT(*) AS quantity_incomplete
                 FROM temp.an_periods p
                 JOIN temp.an_valid v ON v.start=p.start
                 JOIN analysis_filter_items f ON f.id=?2 AND f.item=v.org
@@ -151,7 +153,7 @@ pub(super) const TIMELINE_BUCKET_TOTALS: &str = concat!(r#"
                 GROUP BY label
             )
             SELECT b.label,b.periods,COALESCE(m.missing,0),
-                   COALESCE(v.count,0),CASE WHEN v.count IS NULL THEN 0 ELSE v.amount END, COALESCE(v.active,0), b.first_start, b.last_start, v.known_amount, v.paired_count
+                   CASE WHEN v.label IS NULL THEN 0.0 ELSE v.count END,CASE WHEN v.label IS NULL THEN 0 ELSE v.amount END, COALESCE(v.active,0), b.first_start, b.last_start, v.known_amount, v.paired_count, v.paired_amount,COALESCE(v.quantity_incomplete,0)
             FROM buckets b
             LEFT JOIN missing m ON m.label=b.label
             LEFT JOIN values_by_bucket v ON v.label=b.label
@@ -242,9 +244,9 @@ impl Analytics<'_> {
                     start: row.get(0)?,
                     periods: row.get(1)?,
                     missing,
-                    total: totals(row.get(3)?, row.get(4)?, missing == 0)?,
-                    available_total: paired_observed_totals(row.get(3)?, row.get(4)?,
-                        row.get(8)?, row.get(9)?, missing < periods * organizations)?,
+                    total: totals(if row.get::<_,bool>(11)? {None} else {row.get(3)?},row.get(4)?,missing==0)?,
+                    available_total: paired_quantity_totals(row.get(3)?,row.get(4)?,row.get(8)?,
+                        (row.get(9)?,row.get(10)?),row.get(11)?,missing < periods * organizations)?,
                 });
             }
             let zero_buckets_with_nonzero_works = zero_buckets_with_nonzero_works(&tx, mode, s, &points)?;
@@ -314,7 +316,9 @@ impl Analytics<'_> {
             ), values_by_bucket AS (
                 SELECT v.org,
                        "#, sql_timeline_bucket!("p.start"), r#" AS label,
-                       SUM(x.count) AS count,CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END AS amount, MAX(x.count<>0 OR x.amount IS NULL OR x.amount<>0) AS active, SUM(x.amount) AS known_amount, CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL) THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count,
+                       SUM(x.count) AS count,CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END AS amount, MAX(x.count IS NULL OR x.count<>0 OR x.amount IS NULL OR x.amount<>0) AS active, SUM(x.amount) AS known_amount, CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL) THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count,
+                       SUM(x.amount) FILTER (WHERE x.count IS NOT NULL) AS paired_amount,
+                       COUNT(x.count)<COUNT(*) AS quantity_incomplete,
                        TOTAL(ABS(x.count)) AS absolute_count, TOTAL(ABS(x.amount)) AS absolute_amount
                 FROM temp.an_periods p
                 JOIN temp.an_valid v ON v.start=p.start
@@ -327,8 +331,8 @@ impl Analytics<'_> {
                 GROUP BY v.org,label
             )
             SELECT s.org,b.label,b.periods,COALESCE(m.missing,0),
-                   COALESCE(v.count,0),CASE WHEN v.count IS NULL THEN 0 ELSE v.amount END, COALESCE(v.active,0), b.first_start, b.last_start, v.known_amount, v.paired_count,
-                   COALESCE(v.absolute_count,0),COALESCE(v.absolute_amount,0)
+                   CASE WHEN v.label IS NULL THEN 0.0 ELSE v.count END,CASE WHEN v.label IS NULL THEN 0 ELSE v.amount END, COALESCE(v.active,0), b.first_start, b.last_start, v.known_amount, v.paired_count,
+                   COALESCE(v.absolute_count,0),COALESCE(v.absolute_amount,0),v.paired_amount,COALESCE(v.quantity_incomplete,0)
             FROM selected s CROSS JOIN buckets b
             LEFT JOIN missing m ON m.org=s.org AND m.label=b.label
             LEFT JOIN values_by_bucket v ON v.org=s.org AND v.label=b.label
@@ -363,9 +367,9 @@ impl Analytics<'_> {
                 start:row.get(1)?,
                 periods:row.get(2)?,
                 missing,
-                total:totals(row.get(4)?,row.get(5)?,missing==0)?,
-                available_total: paired_observed_totals(row.get(4)?,row.get(5)?,
-                    row.get(9)?,row.get(10)?,missing < periods)?,
+                total:totals(if row.get::<_,bool>(14)? {None} else {row.get(4)?},row.get(5)?,missing==0)?,
+                available_total: paired_quantity_totals(row.get(4)?,row.get(5)?,row.get(9)?,
+                    (row.get(10)?,row.get(13)?),row.get(14)?,missing < periods)?,
             });
         }
         drop(rows);
@@ -448,11 +452,13 @@ impl Analytics<'_> {
                     GROUP BY label
                 ), sums AS (
                     SELECT {bucket_valid} AS label,
-                           COALESCE(SUM(x.count),0) AS total_count,
+                           CASE WHEN COUNT(x.row_index)=0 THEN 0.0 ELSE SUM(x.count) END AS total_count,
                            CASE WHEN COUNT(x.row_index)=0 THEN 0 WHEN COUNT(x.amount)=COUNT(x.row_index) THEN SUM(x.amount) END AS total_amount,
                            SUM(x.amount) AS known_amount,
-                           CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL)
-                                THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count
+                           CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL)
+                                THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count,
+                           SUM(x.amount) FILTER (WHERE x.count IS NOT NULL) AS paired_amount,
+                           COUNT(x.count)<COUNT(x.row_index) AS quantity_incomplete
                     FROM temp.an_valid v
                     JOIN temp.an_periods p ON p.slot=1 AND p.start=v.start
                     LEFT JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org
@@ -464,8 +470,9 @@ impl Analytics<'_> {
                     GROUP BY label
                 )
                 SELECT b.label,b.days,COALESCE(m.absent,0),COALESCE(o.reports,0),
-                       COALESCE(t.total_count,0),CASE WHEN t.label IS NULL THEN 0 ELSE t.total_amount END,t.known_amount,t.paired_count,
-                       {source_quality}
+                       CASE WHEN t.label IS NULL THEN 0.0 ELSE t.total_count END,
+                       CASE WHEN t.label IS NULL THEN 0 ELSE t.total_amount END,t.known_amount,t.paired_count,
+                       {source_quality},t.paired_amount,COALESCE(t.quantity_incomplete,0)
                 FROM buckets b
                 LEFT JOIN missing m ON m.label=b.label
                 LEFT JOIN observed o ON o.label=b.label
@@ -481,17 +488,20 @@ impl Analytics<'_> {
                 let missing:i64=row.get(2)?;
                 let available_reports:i64=row.get(3)?;
                 let amount:Option<f64>=row.get(5)?;
-                let count:f64=row.get(4)?;
+                let count:Option<f64>=row.get(4)?;
+                let quantity_incomplete:bool=row.get(10)?;
                 points.push(DailyRollupPoint {
                     start:row.get(0)?,
                     days:row.get(1)?,
                     missing,
                     available_reports,
                     complete:missing==0 && available_reports>0,
-                    total:totals(count,amount,missing==0 && available_reports>0)?,
-                    available_total:paired_observed_totals(count,amount,row.get(6)?,
-                        row.get(7)?,available_reports>0)?,
+                    total:totals(if quantity_incomplete {None} else {count},amount,missing==0 && available_reports>0)?,
+                    available_total:paired_quantity_totals(count,amount,row.get(6)?,
+                        (row.get(7)?,row.get(9)?),quantity_incomplete,available_reports>0)?,
                     source_quality: row.get(8)?,
+                    quantity_missing_rows: quantity_incomplete,
+                    amount_missing_rows: available_reports > 0 && amount.is_none(),
                 });
             }
             let next_cursor=if points.len()>page_size {
@@ -663,7 +673,7 @@ impl WorkTimelineQuery<'_> {
                 WHERE slot=1 AND (?2 IS NULL OR org=?2) GROUP BY label
             ), aggregates AS (
                 SELECT "#, sql_timeline_bucket!("p.start"), r#" AS label,
-                       SUM(x.count) AS count,CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END AS amount, MAX(x.count<>0 OR x.amount IS NULL OR x.amount<>0) AS active, SUM(x.amount) AS known_amount, SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) AS paired_count
+                       SUM(x.count) AS count,CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END AS amount, MAX(x.count IS NULL OR x.count<>0 OR x.amount IS NULL OR x.amount<>0) AS active, SUM(x.amount) AS known_amount, SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) AS paired_count, SUM(x.amount) FILTER (WHERE x.count IS NOT NULL) AS paired_amount, COUNT(x.count)<COUNT(*) AS quantity_incomplete
                 FROM temp.an_periods p
                 JOIN temp.an_valid v ON v.start=p.start
                 JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org
@@ -679,7 +689,7 @@ impl WorkTimelineQuery<'_> {
                 GROUP BY label
             )
             SELECT b.label,b.periods,COALESCE(m.missing,0),
-                   COALESCE(a.count,0),CASE WHEN a.count IS NULL THEN 0 ELSE a.amount END, COALESCE(a.active,0), b.first_start, b.last_start, a.known_amount, a.paired_count
+                   CASE WHEN a.label IS NULL THEN 0.0 ELSE a.count END,CASE WHEN a.label IS NULL THEN 0 ELSE a.amount END, COALESCE(a.active,0), b.first_start, b.last_start, a.known_amount, a.paired_count,a.paired_amount,COALESCE(a.quantity_incomplete,0)
             FROM buckets b
             LEFT JOIN missing m ON m.label=b.label
             LEFT JOIN aggregates a ON a.label=b.label
@@ -699,9 +709,9 @@ impl WorkTimelineQuery<'_> {
                 start:row.get(0)?,
                 periods:row.get(1)?,
                 missing,
-                total:totals(row.get(3)?,row.get(4)?,missing==0)?,
-                available_total:paired_observed_totals(row.get(3)?,row.get(4)?,
-                    row.get(8)?,row.get(9)?,missing < periods * organizations)?,
+                total:totals(if row.get::<_,bool>(11)? {None} else {row.get(3)?},row.get(4)?,missing==0)?,
+                available_total:paired_quantity_totals(row.get(3)?,row.get(4)?,row.get(8)?,
+                    (row.get(9)?,row.get(10)?),row.get(11)?,missing < periods * organizations)?,
             });
         }
         Ok(WorkTrendSummary {

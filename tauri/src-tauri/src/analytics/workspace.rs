@@ -78,9 +78,9 @@ pub(super) fn workspace(c: &Connection, expected: i64, s: &AnalysisScope) -> Res
  CREATE TEMP TABLE an_issues(report_id TEXT,org TEXT,kind TEXT,other_report_id TEXT,PRIMARY KEY(report_id,org,kind,other_report_id)) WITHOUT ROWID;
  CREATE TEMP TABLE an_valid(org TEXT,start TEXT,end TEXT,report_id TEXT,warned INTEGER,PRIMARY KEY(org,start)) WITHOUT ROWID;
  CREATE TEMP TABLE an_periods(slot INTEGER,start TEXT,PRIMARY KEY(slot,start)) WITHOUT ROWID;
- CREATE TEMP TABLE an_values(slot INTEGER,org TEXT,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,active INTEGER,known_amount REAL,paired_count REAL,source_work TEXT,report_rows INTEGER,priced_rows INTEGER,PRIMARY KEY(slot,org,key)) WITHOUT ROWID;
+ CREATE TEMP TABLE an_values(slot INTEGER,org TEXT,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,active INTEGER,known_amount REAL,paired_count REAL,source_work TEXT,report_rows INTEGER,priced_rows INTEGER,quantified_rows INTEGER,paired_amount REAL,PRIMARY KEY(slot,org,key)) WITHOUT ROWID;
  CREATE TEMP TABLE an_missing(slot INTEGER,org TEXT,start TEXT,PRIMARY KEY(slot,org,start)) WITHOUT ROWID;
- CREATE TEMP TABLE an_combined(slot INTEGER,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,active INTEGER,known_amount REAL,paired_count REAL,source_work TEXT,report_rows INTEGER,priced_rows INTEGER,PRIMARY KEY(slot,key)) WITHOUT ROWID;").map_err(err)?;
+ CREATE TEMP TABLE an_combined(slot INTEGER,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,active INTEGER,known_amount REAL,paired_count REAL,source_work TEXT,report_rows INTEGER,priced_rows INTEGER,quantified_rows INTEGER,paired_amount REAL,PRIMARY KEY(slot,key)) WITHOUT ROWID;").map_err(err)?;
     c.execute("INSERT INTO temp.an_candidates SELECT o.org,r.period_start,r.period_end,r.id,a.warned FROM reports r JOIN analysis_reports a ON a.report_id=r.id AND a.valid=1 JOIN analysis_orgs o ON o.report_id=r.id JOIN analysis_filter_items f ON f.id=?1 AND f.item=o.org WHERE r.report_type=?2",params![s.organizations,s.report_type]).map_err(err)?;
     c.execute("INSERT INTO temp.an_issues SELECT r.id,'','invalid','' FROM reports r JOIN analysis_reports a ON a.report_id=r.id WHERE r.report_type=?1 AND a.valid=0",[&s.report_type]).map_err(err)?;
     // A valid day/month can overlap only the same start; a seven-day window
@@ -104,12 +104,13 @@ const RANGE_VALUES_SQL: &str = "
     SELECT ?1,v.org,COALESCE(g.key,'work:'||x.work),COALESCE(g.name,x.work),
            CASE WHEN g.key IS NULL THEN 'work' ELSE 'group' END,
            SUM(x.count),CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END,
-           MAX(x.count<>0 OR x.amount IS NULL OR x.amount<>0),
-           SUM(x.amount),SUM(x.count) FILTER (WHERE x.amount IS NOT NULL),
-           CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)
-                     =MAX(x.work) FILTER (WHERE x.amount IS NOT NULL)
-                THEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL) END,
-           COUNT(*),COUNT(x.amount)
+           MAX(x.count IS NULL OR x.count<>0 OR x.amount IS NULL OR x.amount<>0),
+           SUM(x.amount),SUM(x.count) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL),
+           CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL)
+                     =MAX(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL)
+                THEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL) END,
+           COUNT(*),COUNT(x.amount),COUNT(x.count),
+           SUM(x.amount) FILTER (WHERE x.count IS NOT NULL)
     FROM (
         SELECT DISTINCT v.report_id,v.start
         FROM temp.an_valid v
@@ -149,7 +150,7 @@ pub(super) fn fill_range(c: &Connection, s: &AnalysisScope, q: &RangeQuery, slot
 
 pub(super) fn fill_range_values(c: &Connection, s: &AnalysisScope, slot: i64) -> Result<(), String> {
     c.execute(RANGE_VALUES_SQL, params![slot, s.names]).map_err(err)?;
-    c.execute("INSERT INTO temp.an_combined SELECT slot,key,name,kind,SUM(count),CASE WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,MAX(active),SUM(known_amount),SUM(paired_count),CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END,SUM(report_rows),SUM(priced_rows) FROM temp.an_values WHERE slot=?1 GROUP BY key",[slot]).map_err(err)?;
+    c.execute("INSERT INTO temp.an_combined SELECT slot,key,name,kind,SUM(count),CASE WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,MAX(active),SUM(known_amount),SUM(paired_count),CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END,SUM(report_rows),SUM(priced_rows),SUM(quantified_rows),SUM(paired_amount) FROM temp.an_values WHERE slot=?1 GROUP BY key",[slot]).map_err(err)?;
     validate_numbers(c, "SELECT count,amount FROM temp.an_combined")?;
     validate_numbers(c, "SELECT count,amount FROM temp.an_values")?;
     validate_numbers(
@@ -166,7 +167,7 @@ pub(super) fn validate_numbers(c: &Connection, sql: &str) -> Result<(), String> 
     let mut stmt = c.prepare(sql).map_err(err)?;
     let mut rows = stmt.query([]).map_err(err)?;
     while let Some(r) = rows.next().map_err(err)? {
-        finite(r.get(0).map_err(err)?)?;
+        r.get::<_, Option<f64>>(0).map_err(err)?.map(finite).transpose()?;
         r.get::<_, Option<f64>>(1).map_err(err)?.map(finite).transpose()?;
     }
     Ok(())

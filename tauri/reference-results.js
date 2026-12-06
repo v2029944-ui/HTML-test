@@ -172,16 +172,18 @@ function notice(root,s,comparable,summary){
  const missingAmounts=[[current,'отчётный'],[baseline,'базовый']].filter(([period])=>
   period?.available_reports>0&&(period.amount_missing_rows===true||(period.amount_missing_rows==null&&period.available_total?.amount==null)));
  const missingAmount=missingAmounts.length>0;
+ const quantityPartial=[current,baseline].some(period=>period?.quantity_missing_rows);
+ const quantityNotice=quantityPartial?' В исходных строках есть суммы без количества.':'';
  const averageNotice=window.analysisSummary.averageNote(current);
  const amountNotice=missingAmounts.map(([period,label])=>
   ' За '+label+' период количество учтено, а сумма '+(Number.isFinite(observed(period)?.amount)?
    'рассчитана по заполненным ячейкам.':'недоступна, поскольку не указана ни в одной строке.')).join('')+
-  (missingAmount&&averageNotice?' '+averageNotice:'');
+  ((missingAmount||quantityPartial)&&averageNotice?' '+averageNotice:'')+quantityNotice;
  const shareNotice=root==='#s1'&&current?.amount_missing_rows&&observed(current)?.amount>0?' Доли рассчитаны по заполненным суммам.':'';
  const gap=current?.missing===1&&baseline?.missing===0?current.single_missing:baseline?.missing===1&&current?.missing===0?baseline.single_missing:null;
  const detail=excluded.length===1&&gap?.org===excluded[0]&&date(gap.start)!=='—'?' · '+date(gap.start)+': нет пригодного отчёта':'';
  const partial=excluded.length>0||current?.complete===false||baseline?.complete===false;
- n.hidden=!partial&&current?.complete===true&&baseline?.complete===true&&!warnings&&!missingAmount;
+ n.hidden=!partial&&current?.complete===true&&baseline?.complete===true&&!warnings&&!missingAmount&&!quantityPartial;
  if(n.hidden){span.replaceChildren();return;}
  const knownMissing=[baseline,current].every(period=>Number.isSafeInteger(period?.missing)&&period.missing>=0);
  const missing=knownMissing?baseline.missing+current.missing:'—';
@@ -598,6 +600,7 @@ function printContext(root,s,comparable,overview){
  if(history)root.append(el('p',history));
  const averageNotice=window.analysisSummary.averageNote(summary?.after);
  if(averageNotice)root.append(el('p',averageNotice));
+ if(summary?.after?.quantity_missing_rows)root.append(el('p','В исходных строках есть суммы без количества.'));
  if(hasReports(summary?.before)||hasReports(summary?.after)){
   root.append(el('h2',canCompare(summary)?'Сравнение по доступным отчётам':'Доступные итоги по периодам'));
   printTable(root,['Показатель','Было','Стало','Изменение','Изменение, %'],['amount','count','average'].map(metric=>[titles[metric],fmt(observed(summary.before)?.[metric],metric),fmt(observed(summary.after)?.[metric],metric),displayedChange(summary[metric]?.delta,metric).value,pct(summary[metric]?.percent)]),'print-comparison');

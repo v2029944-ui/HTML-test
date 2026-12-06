@@ -357,7 +357,7 @@ function init(showConfirmation){
   const title=el('h2','Выполненные работы');title.id='reportWorkHeading';
   heading.append(title);
   if(remarks)heading.append(remarks);
-  const note=el('p','Тире в сумме означает, что значение отсутствует в исходном отчёте.','muted report-work-note');
+  const note=el('p','Тире означает, что значение отсутствует в исходном отчёте.','muted report-work-note');
   note.hidden=true;
   const breakdown=el('section',undefined,'report-source-breakdown');breakdown.hidden=true;
   section.append(heading,breakdown,status,body,note,controls);
@@ -381,14 +381,15 @@ function init(showConfirmation){
      const {wrap:scroll,body:tableBody}=page(body,'Работы выбранного отчёта',['Работа','Подразделение','Количество','Сумма','Статус'],
       rows.map(row=>[
        workLabel(row.work),row.organization,UI.fmt(row.count,'count'),UI.fmt(row.amount,'amount'),
-       row.amount===null?el('span','Сумма отсутствует','warn'):'—',
+       row.count===null?el('span','Количество отсутствует','warn'):
+        row.amount===null?el('span','Сумма отсутствует','warn'):'—',
       ]));
      scroll.setAttribute('role','region');
      scroll.setAttribute('aria-labelledby',title.id);
      scroll.setAttribute('aria-description','Стрелки перемещают фокус по ячейкам. Home и End переходят к началу и концу строки.');
      enableReportCellNavigation(tableBody);
      status.textContent=total>LIMIT?'Строки '+(index*LIMIT+1)+'–'+(index*LIMIT+rows.length)+' из '+total:'';
-     note.hidden=!rows.some(row=>row.amount===null);
+     note.hidden=!rows.some(row=>row.count===null||row.amount===null);
     }else status.textContent='В отчёте нет строк работ.';
     controls.hidden=total<=LIMIT;
     previous.disabled=index===0;next.disabled=(index+1)*LIMIT>=total;
@@ -675,7 +676,7 @@ function init(showConfirmation){
     }))};
    calendarData=headers;monthPoints=monthly;dayPoints=new Map(daily.map(p=>[p.start,p]));
    const y=annual[0],exists=y?.available_reports>0;
-   const total=exists?(y.complete?'Дневные итоги: ':'Дневные, доступная часть: ')+UI.fmt((y.complete?y.total:y.available_total)?.amount,'amount'):
+   const total=exists?(y.complete&&!y.quantity_missing_rows&&!y.amount_missing_rows?'Дневные итоги: ':'Дневные, доступная часть: ')+UI.fmt((y.available_total??y.total)?.amount,'amount'):
     scoped?'Нет дневных отчётов за выбранный год.':'';
    const knownQuality=daily.some(p=>p.source_quality==='warned'||p.source_quality==='reviewed');
    const quality=combined?'Качество — по всем подразделениям базы':
@@ -707,8 +708,8 @@ function init(showConfirmation){
      details.push('Дней: '+loaded+' · Пропусков: '+show(p?.missing));
      if(!scoped)details.push('Источники: '+(sources.join(', ')||'нет'));
      if(p?.available_reports){
-      const totals=complete?p.total:p.available_total;
-      details.push((complete?'Дневные итоги: ':'Дневные, доступная часть: ')+UI.fmt(totals?.count,'count')+' · '+UI.fmt(totals?.amount,'amount'));
+      const totals=p.available_total??p.total;
+      details.push((complete&&!p.quantity_missing_rows&&!p.amount_missing_rows?'Дневные итоги: ':'Дневные, доступная часть: ')+UI.fmt(totals?.count,'count')+' · '+UI.fmt(totals?.amount,'amount'));
      }
     }
     b.append(el('small',unknownQuality&&(hasWarnings||hasError)?label+' · Качество части отчётов не подтверждено':label));
@@ -770,7 +771,7 @@ function init(showConfirmation){
   for(let i=0;i<(new Date(from+'T12:00:00Z').getUTCDay()+6)%7;i++)grid.append(el('span'));
   for(let d=1;d<=Number(to.slice(8));d++){
    const date=from.slice(0,8)+String(d).padStart(2,'0'),point=dayPoints.get(date),header=calendarData.days.find(h=>h.date===date),exists=point?.available_reports>0;
-   const stored=exists||header?.day_reports>0,complete=point?.complete===true,totals=complete?point.total:point?.available_total;
+   const stored=exists||header?.day_reports>0,complete=point?.complete===true,totals=point?.available_total??point?.total;
    const warned=header?.day_warned??(header?.warnings>0);
    const error=combined?header?.day_invalid_reports>0:!scoped&&calendarDayError(header,point);
    const outsideSelection=scoped&&stored&&!exists;

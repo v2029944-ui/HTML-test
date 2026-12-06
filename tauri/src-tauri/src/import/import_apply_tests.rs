@@ -126,7 +126,7 @@ fn confirmed_reimport_recovers_pre_fix_count_without_inventing_an_amount() {
     let revision = store.revision().unwrap();
     store.index_report("before-fix", revision).unwrap();
     let before = store.aggregate(revision, &filter).unwrap();
-    assert_eq!((before.rows, before.count, before.amount), (1, 2.0, Some(0.0)));
+    assert_eq!((before.rows, before.count, before.amount), (1, Some(2.0), Some(0.0)));
     let preview = store.preview_import(&input).unwrap();
     assert_eq!(
         (preview.counts().new_reports, preview.counts().replacements),
@@ -164,7 +164,7 @@ fn confirmed_reimport_recovers_pre_fix_count_without_inventing_an_amount() {
 
     let verify = |store: &Storage, revision| {
         let sum = store.aggregate(revision, &filter).unwrap();
-        assert_eq!((sum.rows, sum.count, sum.amount, sum.weighted_average), (2, 9.0, None, None));
+        assert_eq!((sum.rows, sum.count, sum.amount, sum.weighted_average), (2, Some(9.0), None, None));
     };
     verify(&store, receipt.revision);
     store.analysis_index_report(id, receipt.revision).unwrap();

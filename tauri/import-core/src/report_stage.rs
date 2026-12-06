@@ -22,7 +22,7 @@ pub struct ReportInfo {
     pub end: String,
     pub kind: String,
     pub row_count: u64,
-    pub count: f64,
+    pub count: Option<f64>,
     pub amount: Option<f64>,
     pub has_mismatch: bool,
 }
@@ -31,7 +31,7 @@ pub struct ReportRow {
     pub row_index: u64,
     pub organization: String,
     pub work: String,
-    pub count: f64,
+    pub count: Option<f64>,
     pub amount: Option<f64>,
     pub source_row: u32,
     pub work_cell: String,
@@ -170,7 +170,7 @@ impl Serialize for ReportTotal {
 #[derive(Debug, Serialize)]
 pub struct ReportOrganization {
     pub organization: String,
-    pub count: f64,
+    pub count: Option<f64>,
     pub amount: Option<f64>,
 }
 pub(crate) const SCHEMA:&str="CREATE TABLE IF NOT EXISTS converted_reports(ordinal INTEGER PRIMARY KEY,id TEXT UNIQUE,sheet TEXT,kind TEXT,start TEXT,end TEXT,row_count INTEGER,count REAL,amount REAL,has_mismatch INTEGER,header_row INTEGER,work_col INTEGER,count_col INTEGER,amount_col INTEGER);
@@ -370,6 +370,10 @@ impl Stage<'_> {
                     active: None,
                     by_org: [(0., 0.); 4],
                     amount_missing: [false; 4],
+                    quantified: [0; 4],
+                    quantity_missing_by_org: [false; 4],
+                    missing_quantity: false,
+                    retain_amount_without_quantity: self.retain_amount_without_quantity && cfg.kind == "day",
                     present: [0; 4],
                     present_count: 0,
                     rows: 0,
@@ -443,18 +447,18 @@ impl Stage<'_> {
                         false,
                     )?;
                 }
-                for (j, (q, a)) in context.by_org.iter().enumerate() {
+                for (j, (_, a)) in context.by_org.iter().enumerate() {
                     if context.present[j] != 0 {
                         context.db.execute(
                             "INSERT INTO converted_organizations VALUES(?1,?2,?3,?4,?5)",
-                            params![id, context.present[j], cfg.organizations[j], q, (!context.amount_missing[j]).then_some(a)],
+                            params![id, context.present[j], cfg.organizations[j], context.organization_count(j), (!context.amount_missing[j]).then_some(a)],
                         )?;
                     }
                 }
                 if !round(context.sum.0, 6).is_finite() || !round(context.sum.1, 2).is_finite() {
                     return Err(fail("Итог не помещается в числовой диапазон."));
                 }
-                context.db.execute("UPDATE converted_reports SET row_count=?2,count=?3,amount=?4,has_mismatch=?5 WHERE id=?1",params![id,context.rows,round(context.sum.0,6),context.amount().map(|amount| round(amount,2)),context.mismatch])?;
+                context.db.execute("UPDATE converted_reports SET row_count=?2,count=?3,amount=?4,has_mismatch=?5 WHERE id=?1",params![id,context.rows,context.count(),context.amount().map(|amount| round(amount,2)),context.mismatch])?;
                 summary.reports += 1;
                 summary.rows += context.rows;
                 summary.issues += context.issues;
@@ -626,6 +630,7 @@ struct Active {
     amount: Option<f64>,
     row: u32,
     unchecked: bool,
+    missing_quantity: bool,
     amount_missing: bool,
     actual: (f64, f64),
 }
@@ -637,6 +642,10 @@ struct Context<'a> {
     active: Option<Active>,
     by_org: [(f64, f64); 4],
     amount_missing: [bool; 4],
+    quantified: [u64; 4],
+    quantity_missing_by_org: [bool; 4],
+    missing_quantity: bool,
+    retain_amount_without_quantity: bool,
     present: [u64; 4],
     present_count: u64,
     rows: u64,
@@ -648,6 +657,14 @@ struct Context<'a> {
     daily: bool,
 }
 impl Context<'_> {
+    fn count(&self) -> Option<f64> {
+        (self.rows == 0 || self.quantified.iter().any(|n| *n > 0)).then_some(round(self.sum.0, 6))
+    }
+
+    fn organization_count(&self, index: usize) -> Option<f64> {
+        (self.quantified[index] != 0 || !self.quantity_missing_by_org[index]).then_some(self.by_org[index].0)
+    }
+
     fn amount(&self) -> Option<f64> {
         (!self.amount_missing.contains(&true)).then_some(self.sum.1)
     }
@@ -691,7 +708,7 @@ impl Context<'_> {
                 return Ok(());
             }
             let actual = a.actual;
-            if (actual.0 - a.count).abs() > 0.001
+            if (!a.missing_quantity && (actual.0 - a.count).abs() > 0.001)
                 || (!a.amount_missing && a.amount.is_some_and(|amount| (actual.1 - amount).abs() > 0.03))
             {
                 self.mismatch = true;
@@ -719,17 +736,24 @@ impl Context<'_> {
             self.present[org] = self.present_count;
         }
     }
-    fn add(&mut self, row: u32, work: &str, q: f64, a: Option<f64>) -> Result<()> {
+    fn add(&mut self, row: u32, work: &str, q: Option<f64>, a: Option<f64>) -> Result<()> {
         let active = self.active.as_mut().ok_or_else(|| fail("No active organization"))?;
-        active.actual.0 += q;
+        active.missing_quantity |= q.is_none();
+        if let Some(quantity) = q { active.actual.0 += quantity; }
         active.amount_missing |= a.is_none();
         active.actual.1 += a.unwrap_or_default();
         let org = active.org;
         let block = active.actual;
         self.rows += 1;
-        self.sum.0 += q;
+        if let Some(quantity) = q {
+            self.sum.0 += quantity;
+            self.by_org[org].0 += quantity;
+            self.quantified[org] += 1;
+        } else {
+            self.missing_quantity = true;
+            self.quantity_missing_by_org[org] = true;
+        }
         self.sum.1 += a.unwrap_or_default();
-        self.by_org[org].0 += q;
         self.by_org[org].1 += a.unwrap_or_default();
         self.amount_missing[org] |= a.is_none();
         self.mark_present(org);
@@ -761,6 +785,10 @@ impl Context<'_> {
                 cell(self.m.amount_col, row)
             ],
         )?;
+        if q.is_none() {
+            self.issue("warning", "Количество не указано: сумма учтена", Some(row), Some(org),
+                (None, Some(cell(self.m.count_col, row)), None), None, None, false)?;
+        }
         if a.is_none() {
             self.issue(
                 "warning",
@@ -802,7 +830,7 @@ impl Context<'_> {
         let usable_count = q.filter(|_| a.is_some() || !raw_present(2));
         if work.is_empty() {
             if let (Some(q), Some(a), Some(_)) = (q, a, active) {
-                self.add(row, &format!("[Без названия — строка {row}]"), q, Some(a))?;
+                self.add(row, &format!("[Без названия — строка {row}]"), Some(q), Some(a))?;
                 self.issue(
                     "empty-name",
                     "Название работы пустое; строка включена с временным названием",
@@ -867,7 +895,7 @@ impl Context<'_> {
                         None,
                         false,
                     )?;
-                } else if (self.sum.0 - q.unwrap()).abs() > 0.001
+                } else if (!self.missing_quantity && (self.sum.0 - q.unwrap()).abs() > 0.001)
                     || self.amount().is_some_and(|sum| (sum - a.unwrap()).abs() > 0.03)
                 {
                     self.mismatch = true;
@@ -904,6 +932,7 @@ impl Context<'_> {
                     amount: None,
                     row,
                     unchecked: true,
+                    missing_quantity: false,
                     amount_missing: false,
                     actual: (0., 0.),
                 });
@@ -916,6 +945,7 @@ impl Context<'_> {
                     amount: a,
                     row,
                     unchecked: false,
+                    missing_quantity: false,
                     amount_missing: false,
                     actual: (0., 0.),
                 });
@@ -955,9 +985,10 @@ impl Context<'_> {
         if self.daily && blank_pair {
             return Ok(false);
         }
-        if let Some(q) = usable_count {
+        let amount_without_quantity = self.retain_amount_without_quantity && !raw_present(1) && a.is_some();
+        if usable_count.is_some() || amount_without_quantity {
             if active.is_some() {
-                self.add(row, work, q, a)?;
+                self.add(row, work, usable_count, a)?;
             } else {
                 self.issue(
                     "skipped",
@@ -1029,6 +1060,7 @@ pub(crate) fn convert_day(
     cfg: &LegacyOptions,
     mapping: &TripleMapping,
     id: &str,
+    retain_amount_without_quantity: bool,
     cancel: &AtomicBool,
     mut progress: impl FnMut(ConversionSummary),
 ) -> Result<(ConversionSummary, bool)> {
@@ -1040,6 +1072,10 @@ pub(crate) fn convert_day(
         active: None,
         by_org: [(0., 0.); 4],
         amount_missing: [false; 4],
+        quantified: [0; 4],
+        quantity_missing_by_org: [false; 4],
+        missing_quantity: false,
+        retain_amount_without_quantity,
         present: [0; 4],
         present_count: 0,
         rows: 0,
@@ -1108,11 +1144,11 @@ pub(crate) fn convert_day(
             false,
         )?;
     }
-    for (j, (q, a)) in context.by_org.iter().enumerate() {
+    for (j, (_, a)) in context.by_org.iter().enumerate() {
         if context.present[j] != 0 {
             context.db.execute(
                 "INSERT INTO converted_organizations VALUES(?1,?2,?3,?4,?5)",
-                params![id, context.present[j], cfg.organizations[j], q, (!context.amount_missing[j]).then_some(a)],
+                params![id, context.present[j], cfg.organizations[j], context.organization_count(j), (!context.amount_missing[j]).then_some(a)],
             )?;
         }
     }
@@ -1124,7 +1160,7 @@ pub(crate) fn convert_day(
         params![
             id,
             context.rows,
-            round(context.sum.0, 6),
+            context.count(),
             context.amount().map(|amount| round(amount, 2)),
             context.mismatch
         ],

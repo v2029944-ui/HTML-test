@@ -9,6 +9,19 @@ use std::collections::BTreeSet;
 pub(super) const PARTS_SCHEMA_VERSION: i64 = 6;
 pub(super) const MAX_PART_QUALITY_BYTES: usize = 16 * 1024 * 1024;
 
+const PART_ROWS_SCHEMA: &str = "CREATE TABLE daily_report_part_rows (
+            day TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            row_no INTEGER NOT NULL CHECK(row_no>=0),
+            organization TEXT NOT NULL,
+            work TEXT NOT NULL,
+            count REAL,
+            amount REAL,
+            PRIMARY KEY(day,source_id,row_no),
+            FOREIGN KEY(day,source_id,organization)
+                REFERENCES daily_report_part_organizations(day,source_id,organization) ON DELETE CASCADE
+        ) WITHOUT ROWID;";
+
 pub(super) fn migrate_v4(conn: &mut Connection) -> Result<(), String> {
     conn.pragma_update(None, "foreign_keys", true).map_err(err)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
@@ -40,20 +53,10 @@ pub(super) fn migrate_v4(conn: &mut Connection) -> Result<(), String> {
             organization TEXT NOT NULL,
             PRIMARY KEY(day,source_id,organization),
             FOREIGN KEY(day,source_id) REFERENCES daily_report_parts(day,source_id) ON DELETE CASCADE
-        ) WITHOUT ROWID;
-        CREATE TABLE daily_report_part_rows (
-            day TEXT NOT NULL,
-            source_id TEXT NOT NULL,
-            row_no INTEGER NOT NULL CHECK(row_no>=0),
-            organization TEXT NOT NULL,
-            work TEXT NOT NULL,
-            count REAL NOT NULL,
-            amount REAL,
-            PRIMARY KEY(day,source_id,row_no),
-            FOREIGN KEY(day,source_id,organization)
-                REFERENCES daily_report_part_organizations(day,source_id,organization) ON DELETE CASCADE
         ) WITHOUT ROWID;",
     ).map_err(err)?;
+    tx.execute_batch(PART_ROWS_SCHEMA).map_err(err)?;
+    read_model::allow_missing_quantity(&tx)?;
     for (slot, name) in [(1, "Источник А"), (2, "Источник Б")] {
         tx.execute(
             "INSERT INTO report_data_sources VALUES(lower(hex(randomblob(16))),?1,?2,?3)",
@@ -64,7 +67,16 @@ pub(super) fn migrate_v4(conn: &mut Connection) -> Result<(), String> {
     tx.commit().map_err(err)
 }
 
-pub(super) fn create_quality_table(tx: &Transaction<'_>) -> Result<(), String> {
+pub(super) fn migrate_v5_copy(tx: &Transaction<'_>) -> Result<(), String> {
+    tx.execute_batch("ALTER TABLE daily_report_part_rows RENAME TO daily_report_part_rows_v5;").map_err(err)?;
+    tx.execute_batch(PART_ROWS_SCHEMA).map_err(err)?;
+    tx.execute_batch("INSERT INTO daily_report_part_rows SELECT * FROM daily_report_part_rows_v5;
+        DROP TABLE daily_report_part_rows_v5;").map_err(err)?;
+    read_model::allow_missing_quantity(tx)?;
+    create_quality_table(tx)
+}
+
+fn create_quality_table(tx: &Transaction<'_>) -> Result<(), String> {
     tx.execute_batch(
         "CREATE TABLE daily_report_part_quality (
             day TEXT NOT NULL,
@@ -121,7 +133,7 @@ pub(super) fn rename_source(conn: &mut Connection, revision: i64, source_id: &st
 pub struct PartRow<'a> {
     pub organization: &'a str,
     pub work: &'a str,
-    pub count: f64,
+    pub count: Option<f64>,
     pub amount: Option<f64>,
 }
 
@@ -170,7 +182,8 @@ pub(super) fn apply_day_part_with_rows(
     visit_rows(&mut |row| {
         management_tree::label(row.work)?;
         if row.work.trim().is_empty() || !organizations.contains(row.organization)
-            || !row.count.is_finite() || row.amount.is_some_and(|amount| !amount.is_finite())
+            || row.count.is_some_and(|count| !count.is_finite())
+            || (row.count.is_none() && row.amount.is_none()) || row.amount.is_some_and(|amount| !amount.is_finite())
         {
             return Err("Некорректная исходная строка части отчёта.".into());
         }

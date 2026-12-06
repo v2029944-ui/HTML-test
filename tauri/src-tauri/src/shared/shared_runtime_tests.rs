@@ -749,7 +749,7 @@ fn shared_deletions_survive_a_second_clients_sync_and_restart() {
             assert_eq!(days.iter().map(|day| day["date"].as_str().unwrap()).collect::<Vec<_>>(), expected);
             let totals = store.aggregate(revision, &ReadFilter::default())?;
             let expected_count: i64 = (6 - remaining..=5).sum();
-            assert_eq!((totals.rows, totals.count, totals.amount), (remaining, expected_count as f64, Some(expected_count as f64 * 10.0)));
+            assert_eq!((totals.rows, totals.count, totals.amount), (remaining, Some(expected_count as f64), Some(expected_count as f64 * 10.0)));
             Ok(())
         }).unwrap();
     }

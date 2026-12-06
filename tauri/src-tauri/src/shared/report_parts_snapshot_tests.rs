@@ -56,7 +56,7 @@ fn part(conn: &mut Connection, slot: i64, amount: Option<f64>) -> Result<(), Str
     let revision = read_model::revision(conn)?;
     apply_day_part(conn, revision, &DayPart {
         day: DAY, source_id: &id, file_sha256: [slot as u8; 32], organizations: &["Север"],
-        rows: &[PartRow { organization:"Север", work:"Работа", count:2., amount }],
+        rows: &[PartRow { organization:"Север", work:"Работа", count: Some(2.), amount }],
     }, false)?;
     Ok(())
 }
@@ -79,7 +79,18 @@ fn report_parts_v6_copy_keeps_v4_and_reads_committed_v5_wal_without_promoting_qu
     part(&mut source, 1, Some(0.)).unwrap();
     source.pragma_update(None, "journal_mode", "WAL").unwrap();
     part(&mut source, 2, None).unwrap();
-    source.execute_batch("DROP TABLE daily_report_part_quality; PRAGMA user_version=5").unwrap();
+    let part_schema:String = source.query_row("SELECT sql FROM sqlite_schema WHERE name='daily_report_part_rows'",
+        [], |row| row.get(0)).unwrap();
+    source.execute_batch(&format!("BEGIN;
+        DROP TABLE daily_report_part_quality;
+        ALTER TABLE daily_report_part_rows RENAME TO test_rows_with_null;
+        {};
+        INSERT INTO daily_report_part_rows SELECT * FROM test_rows_with_null;
+        DROP TABLE test_rows_with_null;
+        PRAGMA user_version=5; COMMIT;",
+        part_schema.replace("count REAL,", "count REAL NOT NULL,"))).unwrap();
+    read_model::allow_missing_amount(&source).unwrap();
+    read_model::initialize(&source).unwrap();
     let original_v5 = fs::read(&fresh).unwrap();
     let wal = fresh.with_extension("sqlite3-wal");
     let original_wal = fs::read(&wal).unwrap();
@@ -103,6 +114,13 @@ fn report_parts_v6_copy_keeps_v4_and_reads_committed_v5_wal_without_promoting_qu
     assert_eq!(reopened.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 6);
     assert_eq!(read_model::revision(&reopened).unwrap(), revision);
     assert_eq!(contents(&source), contents(&reopened));
+    for table in ["daily_report_part_rows", "report_rows"] {
+        let not_null = |conn:&Connection| conn.query_row(
+            "SELECT [notnull] FROM pragma_table_info(?1) WHERE name='count'", [table],
+            |row| row.get::<_,bool>(0)).unwrap();
+        assert!(not_null(&source));
+        assert!(!not_null(&reopened));
+    }
     assert_eq!(reopened.query_row("SELECT COUNT(*) FROM daily_report_part_quality", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     assert_eq!(legacy_amount(&reopened), 50);
 
@@ -505,7 +523,7 @@ fn runtime_part(runtime: &Runtime, status: &WorkspaceStatus, slot: i64) -> Resul
     runtime.apply_shared_day_part(token, revision, &DayPart {
         day: DAY, source_id: &source_id, file_sha256: [slot as u8; 32],
         organizations: &["Север"],
-        rows: &[PartRow { organization: "Север", work: "Работа", count: 2., amount: Some(amount) }],
+        rows: &[PartRow { organization: "Север", work: "Работа", count: Some(2.), amount: Some(amount) }],
     }, false)
 }
 
@@ -1407,9 +1425,9 @@ fn daily_analysis_fixture_with_parts(
             day: "2024-01-22", source_id: &id, file_sha256: [3; 32],
             organizations: &["Север", "Юг"],
             rows: &[
-                PartRow { organization:"Север", work:"Работа", count:2., amount:Some(20.) },
-                PartRow { organization:"Север", work:"Работа", count:3., amount:None },
-                PartRow { organization:"Юг", work:"Работа", count:1., amount:Some(0.) },
+                PartRow { organization:"Север", work:"Работа", count: Some(2.), amount:Some(20.) },
+                PartRow { organization:"Север", work:"Работа", count: Some(3.), amount:None },
+                PartRow { organization:"Юг", work:"Работа", count: Some(1.), amount:Some(0.) },
             ],
         }, false)?;
         let revision = read_model::revision(conn)?;
@@ -1417,9 +1435,9 @@ fn daily_analysis_fixture_with_parts(
             day: "2024-01-23", source_id: &id, file_sha256: [4; 32],
             organizations: &["Север"],
             rows: &[
-                PartRow { organization:"Север", work:"Объём", count:10., amount:Some(80.) },
-                PartRow { organization:"Север", work:"Распил", count:1., amount:None },
-                PartRow { organization:"Север", work:"Работа", count:3., amount:None },
+                PartRow { organization:"Север", work:"Объём", count: Some(10.), amount:Some(80.) },
+                PartRow { organization:"Север", work:"Распил", count: Some(1.), amount:None },
+                PartRow { organization:"Север", work:"Работа", count: Some(3.), amount:None },
             ],
         }, false)?;
         let second: String = conn.query_row(
@@ -1433,7 +1451,7 @@ fn daily_analysis_fixture_with_parts(
         }).collect();
         for (day, marker) in [("2024-01-24", 5), ("2024-01-25", 6)] {
             let rows: Vec<_> = labels.iter().enumerate().map(|(index, work)| PartRow {
-                organization: "Север", work, count: 1.,
+                organization: "Север", work, count: Some(1.),
                 amount: Some(if marker == 5 { 1. } else { index as f64 + 2. }),
             }).collect();
             apply_day_part(conn, read_model::revision(conn)?, &DayPart {
@@ -1469,7 +1487,7 @@ fn saved_report_details_show_current_sources_and_preserve_missing_and_zero() {
             apply_day_part(conn, read_model::revision(conn)?, &DayPart {
                 day: "2024-01-26", source_id: &source_id, file_sha256: [slot as u8 + 6; 32],
                 organizations: &["Север"],
-                rows: &[PartRow { organization: "Север", work: "Работа", count: 1., amount }],
+                rows: &[PartRow { organization: "Север", work: "Работа", count: Some(1.), amount }],
             }, false)?;
         }
         Ok(())
@@ -1675,8 +1693,8 @@ fn daily_structure_uses_only_the_selected_source_in_both_ranges() {
             ("2024-01-26", 71, 5., None), ("2024-01-27", 72, 7., Some(3.)),
         ] {
             let rows = [
-                PartRow { organization: "Север", work: "Работа", count: 1., amount: Some(member) },
-                PartRow { organization: "Север", work: "Группа", count: 1., amount: namesake },
+                PartRow { organization: "Север", work: "Работа", count: Some(1.), amount: Some(member) },
+                PartRow { organization: "Север", work: "Группа", count: Some(1.), amount: namesake },
             ];
             apply_day_part(conn, read_model::revision(conn)?, &DayPart {
                 day, source_id: &id, file_sha256: [marker; 32], organizations: &["Север"], rows: &rows,
@@ -1761,15 +1779,15 @@ fn daily_deviations_share_source_history_current_and_coverage() {
             for (day, marker) in [("2024-01-02", 80), ("2024-01-04", 82)] {
                 apply_day_part(conn, read_model::revision(conn)?, &DayPart {
                     day, source_id: &id, file_sha256: [marker + slot; 32], organizations: &["Север"],
-                    rows: &[PartRow { organization: "Север", work: "Работа", count: 1., amount: Some(amount) }],
+                    rows: &[PartRow { organization: "Север", work: "Работа", count: Some(1.), amount: Some(amount) }],
                 }, false)?;
             }
             if slot == 1 {
                 apply_day_part(conn, read_model::revision(conn)?, &DayPart {
                     day: "2024-01-07", source_id: &id, file_sha256: [85; 32], organizations: &["Север"],
                     rows: &[
-                        PartRow { organization: "Север", work: "Выемка, м", count: 1., amount: Some(0.) },
-                        PartRow { organization: "Север", work: "Выемка, шт", count: 1., amount: None },
+                        PartRow { organization: "Север", work: "Выемка, м", count: Some(1.), amount: Some(0.) },
+                        PartRow { organization: "Север", work: "Выемка, шт", count: Some(1.), amount: None },
                     ],
                 }, false)?;
             }
@@ -1850,11 +1868,11 @@ fn daily_frequency_uses_source_coverage_and_clips_both_calendar_boundaries() {
                 "SELECT id FROM report_data_sources WHERE slot=?1", [slot], |row| row.get(0),
             ).map_err(err)?;
             for (day, marker, count) in days {
-                let mut rows = vec![PartRow { organization: "Север", work: "Работа", count, amount: Some(0.) }];
+                let mut rows = vec![PartRow { organization: "Север", work: "Работа", count: Some(count), amount: Some(0.) }];
                 if day == "2024-01-07" {
                     rows.extend([
-                        PartRow { organization: "Север", work: "Выемка, м", count: 0., amount: Some(0.) },
-                        PartRow { organization: "Север", work: "Выемка, шт", count: 0., amount: None },
+                        PartRow { organization: "Север", work: "Выемка, м", count: Some(0.), amount: Some(0.) },
+                        PartRow { organization: "Север", work: "Выемка, шт", count: Some(0.), amount: None },
                     ]);
                 }
                 apply_day_part(conn, read_model::revision(conn)?, &DayPart {
@@ -2590,10 +2608,10 @@ fn daily_source_adjacent_changes_share_scope_with_csv_and_keep_missing_pairs() {
             let id: String = conn.query_row(
                 "SELECT id FROM report_data_sources WHERE slot=?1", [slot], |row| row.get(0),
             ).map_err(err)?;
-            let work = [PartRow { organization:"Север", work:"Работа", count:2., amount:Some(amount) }];
+            let work = [PartRow { organization:"Север", work:"Работа", count: Some(2.), amount:Some(amount) }];
             let mut rows = work.to_vec();
             if marker == 17 {
-                rows.push(PartRow { organization:"Север", work:"Новая в неполной неделе", count:1., amount:Some(1.) });
+                rows.push(PartRow { organization:"Север", work:"Новая в неполной неделе", count: Some(1.), amount:Some(1.) });
             }
             apply_day_part(conn, read_model::revision(conn)?, &DayPart {
                 day, source_id: &id, file_sha256: [marker; 32], organizations: &["Север"], rows: &rows,
@@ -2606,9 +2624,9 @@ fn daily_source_adjacent_changes_share_scope_with_csv_and_keep_missing_pairs() {
             apply_day_part(conn, read_model::revision(conn)?, &DayPart {
                 day, source_id: &id, file_sha256: [marker; 32], organizations: &["Север"],
                 rows: &[
-                    PartRow { organization:"Север", work:"Работа", count:2., amount:Some(20.) },
-                    PartRow { organization:"Север", work:"Работа", count:3., amount:None },
-                    PartRow { organization:"Север", work:"Объём", count:5., amount:Some(other_amount) },
+                    PartRow { organization:"Север", work:"Работа", count: Some(2.), amount:Some(20.) },
+                    PartRow { organization:"Север", work:"Работа", count: Some(3.), amount:None },
+                    PartRow { organization:"Север", work:"Объём", count: Some(5.), amount:Some(other_amount) },
                 ],
             }, false)?;
         }
@@ -3211,4 +3229,176 @@ fn parts_quality_contract_survives_replacement_restart_and_rejected_copy() {
         (true,1,vec![0,1,1]),
         (true,1,vec![0,1,1]),
     ],"saved diagnostics must follow the replaced source and survive restart");
+}
+
+#[test]
+fn f32_nullable_quantity_preserves_amount_and_quality_from_actual_excel() {
+    use crate::storage::{
+        DailyChangesRequest, DailySummaryRequest, ImportConfirmation, ImportJob,
+        shared_runtime::{PartsImportConfirmation, PartsWorkbook},
+    };
+    use analiz_import_core::{Limits, StageArea};
+    use std::sync::atomic::AtomicBool;
+    use zip::{write::SimpleFileOptions, ZipWriter};
+
+    fn xlsx(path: &Path, rows: &[[&str; 3]]) {
+        let mut zip = ZipWriter::new(File::create(path).unwrap());
+        zip.start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default()).unwrap();
+        write!(zip, "<worksheet><sheetData>").unwrap();
+        let heading = ["Работа", "Количество", "Сумма"];
+        for (index, row) in std::iter::once(&heading).chain(rows).enumerate() {
+            let n = index + 1;
+            write!(zip, "<row r=\"{n}\">").unwrap();
+            for (col, value) in ['A', 'B', 'C'].into_iter().zip(row) {
+                if !value.is_empty() {
+                    write!(zip, "<c r=\"{col}{n}\" t=\"inlineStr\"><is><t>{value}</t></is></c>").unwrap();
+                }
+            }
+            write!(zip, "</row>").unwrap();
+        }
+        write!(zip, "</sheetData></worksheet>").unwrap();
+        for (name, xml) in [
+            ("xl/workbook.xml", r#"<workbook xmlns:r="r"><sheets><sheet name="Отчёт" r:id="r1"/></sheets></workbook>"#),
+            ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>"#),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    let (root, folder, first) = fixture();
+    activate_fixture(root.path(), &folder, first);
+    let profile = root.path().join("nullable-client");
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let active = connect_runtime(&runtime, &folder);
+    let ws = active.workspace_token;
+    let sources = runtime.parts_import_sources(&ws).unwrap();
+    let first_day = "2024-01-06";
+    let amount_only_day = "2024-01-07";
+    let zero_day = "2024-01-08";
+    let confirmation = PartsImportConfirmation { accept_quality:true, replace_part:true, accept_other_source:false };
+    let replace_a = root.path().join("a-replacement.xlsx");
+    xlsx(&replace_a, &[["Север","15","100"],["Монтаж","10","100"],["Монтаж","5",""]]);
+    let save = |path: &Path, source: usize, date: &str| {
+        let options = manual_options(&[date]);
+        let source = &sources[source].id;
+        let file = path.to_str().unwrap();
+        let review = runtime.preview_parts_import(&ws, file, &options, source).unwrap();
+        runtime.apply_parts_import(&ws, file, &options, source, &review.review_token, &confirmation).unwrap();
+        review
+    };
+    for (file, source, date, rows) in [
+        ("a.xlsx", 0, first_day, &[["Север","15",""],["Монтаж","10","100"],["Монтаж","5",""]][..]),
+        ("b-first.xlsx", 1, first_day, &[["Север","0","60"],["Монтаж","","60"]][..]),
+        ("b-next.xlsx", 1, amount_only_day, &[["Север","0","60"],["Монтаж","","60"]][..]),
+        ("a-zero.xlsx", 0, zero_day, &[["Север","0","0"],["Монтаж","0","0"]][..]),
+    ] {
+        let path = root.path().join(file);
+        xlsx(&path, rows);
+        let review = save(&path, source, date);
+        assert_eq!(review.changed_count, 1);
+        if source == 1 {
+            assert_eq!((review.quality.rows, review.quality.invalid, review.quality.issues), (1, 0, 1));
+        }
+    }
+    let b_contents = |runtime: &Runtime, token: &str| runtime.execute_cached_read(Some(token), None, |store| {
+        let conn = store.connect()?;
+        Ok(conn.query_row("SELECT count,amount,issues,hex(content_sha256)
+            FROM daily_report_part_rows JOIN daily_report_part_quality USING(day,source_id)
+            JOIN daily_report_parts USING(day,source_id) WHERE day=?1 AND source_id=?2",
+            [first_day, &sources[1].id], |r| Ok((r.get::<_,Option<f64>>(0)?,r.get::<_,f64>(1)?,
+                r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?)
+    }).unwrap();
+    let replace_b = root.path().join("b-replacement.xlsx");
+    xlsx(&replace_b, &[["Север","00","60"],["Монтаж","","60"]]);
+    let previous_b = b_contents(&runtime, &ws);
+    let review = save(&replace_b, 1, first_day);
+    assert_eq!((review.replacement_count,review.changed_count), (1,1));
+    let b_before = b_contents(&runtime, &ws);
+    assert_eq!(b_before,previous_b);
+    assert_eq!((b_before.0,b_before.1), (None,60.));
+    assert!(b_before.2.contains("Количество не указано: сумма учтена"));
+    let review = save(&replace_a, 0, first_day);
+    assert_eq!((review.replacement_count,review.changed_count), (1,1));
+    assert_eq!(b_contents(&runtime, &ws), b_before);
+    assert_eq!(save(&replace_a, 0, first_day).changed_count, 0);
+    drop(runtime);
+    let runtime = Runtime::new(profile).unwrap();
+    let current = runtime.status().unwrap();
+    let token = Some(current.workspace_token.as_str());
+    assert_eq!(b_contents(&runtime, &current.workspace_token), b_before);
+    runtime.execute(token, Access::CachedIndex, |store| {
+        let revision = store.revision()?;
+        store.index_unified_startup_page(revision,"day".into(),None,20,&crate::storage::ManagementJob::new())?;
+        store.analysis_index_settings(revision)
+    }).unwrap();
+    let captured = runtime.execute_cached_read(token,None,|store| {
+        let revision = store.revision()?;
+        let mut result = Vec::new();
+        for date in [first_day, amount_only_day, zero_day, "2024-01-09"] {
+            let query: DailySummaryRequest = serde_json::from_value(json!({"revision":revision,"data":{},
+                "organizations":["Север"],"base":{"from":date,"to":date},"current":{"from":date,"to":date}})).unwrap();
+            let summary = store.analysis_daily_summary(&query,&[],&[],None)?.current;
+            assert_eq!(summary.quantity_missing_rows, date==first_day || date==amount_only_day);
+            let request: DailyChangesRequest = serde_json::from_value(json!({
+                "scope":{"revision":revision,"data":{},"organizations":["Север"],
+                "base":{"from":date,"to":date},"current":{"from":date,"to":date}},
+                "metric":"amount","percent":0,"min_count":0,"min_amount":0,
+                "kind":"all","search":"","sort":"delta","page":0
+            })).unwrap();
+            let csv = root.path().join(format!("{date}.csv"));
+            store.analysis_daily_summary_csv(&request, &csv, None)?;
+            let csv = fs::read_to_string(csv).unwrap();
+            for expected in match date {
+                d if d==first_day => vec![r#""Итого";"160";"15";"100";"10,666666666666666";"По доступным данным""#,
+                    r#""Север";"160";"15";"100";"10";"частичные данные, есть строки без количества и без суммы""#],
+                d if d==amount_only_day => vec![r#""Итого";"60";"";"100";""#],
+                d if d==zero_day => vec![r#""Итого";"0";"0";"";""#],
+                _ => vec![r#""Итого";"";"";"";""#],
+            } {
+                assert!(csv.contains(expected), "{date}: {expected}\n{csv}");
+            }
+
+            let output = (summary.report_rows,summary.priced_rows,summary.available_total.count,
+                summary.available_total.amount,summary.available_total.average);
+            println!("saved {date} = {output:?}");
+            result.push(output);
+        }
+        Ok(result)
+    }).unwrap();
+    assert_eq!(captured, [(3,2,Some(15.),Some(160.),Some(10.)), (1,1,None,Some(60.),None),
+                         (1,1,Some(0.),Some(0.),None), (0,0,None,None,None)]);
+
+    // The personal switch owns selecting a verified candidate. Exercise the
+    // ordinary importer independently against a copy with that same schema.
+    let old = Storage::new(root.path().join("personal-v4")).unwrap();
+    let old_revision = old.revision().unwrap();
+    let mut private_v6 = Storage::new(root.path().join("personal-v6")).unwrap();
+    Storage::prepare_report_parts_v6_copy(&old.db_path(), &private_v6.db_path()).unwrap();
+    private_v6.parts_checkout = true;
+    assert!(!old.supports_nullable_daily_quantity().unwrap());
+    assert!(private_v6.supports_nullable_daily_quantity().unwrap());
+    let legacy_opener = Storage::new(root.path().join("personal-v6")).unwrap();
+    assert!(legacy_opener.revision().unwrap_err().contains("новее поддерживаемой"));
+    let area = StageArea::open(root.path().join("personal-stages")).unwrap();
+    let cancel = AtomicBool::new(false);
+    let source = root.path().join("b-next.xlsx");
+    let PartsWorkbook::Legacy { options } = manual_options(&[amount_only_day]) else { unreachable!() };
+    let mut stage = area.ingest(&source, Limits::default(), &cancel, |_|{}).unwrap();
+    stage.retain_amount_without_quantity();
+    stage.convert_legacy(&options, &cancel, |_|{}).unwrap();
+    let prepared = stage.prepare(&cancel, |_|{}).unwrap();
+    let preview = private_v6.preview_import(&prepared).unwrap();
+    let report = prepared.next_report(0).unwrap().unwrap();
+    let rows = prepared.rows(&report, 0).unwrap();
+    assert_eq!((rows.len(),rows[0].count,rows[0].amount),(1,None,Some(60.)));
+
+    // This handle still represents a shared parts checkout. The personal
+    // startup stack must grant a separate writable v6 handle before Apply.
+    let rejected = private_v6.apply_import(&prepared, &preview,
+        ImportConfirmation { accept_quality:true,..Default::default() }, &ImportJob::new(), |_|{}).unwrap_err();
+    assert!(rejected.contains("с указанием источника"));
+    assert_eq!(private_v6.revision().unwrap(),old_revision);
+    assert_eq!(old.revision().unwrap(),old_revision);
 }

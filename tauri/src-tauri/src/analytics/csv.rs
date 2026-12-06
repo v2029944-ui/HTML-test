@@ -20,8 +20,10 @@ pub(super) fn change_csv(w: &mut impl Write, v: &ChangeValue, metrics: &[&str]) 
     for &metric in metrics {
         let values = match metric {
             "count" | "amount" => {
-                let measure = if metric == "count" { Some(&v.count) } else { v.amount.as_ref() };
-                measure.map_or([v.observed_amount_before, v.observed_amount_after, None, None], |m| [Some(m.base), Some(m.current), Some(m.delta), m.percent])
+                let measure = if metric == "count" { v.count.as_ref() } else { v.amount.as_ref() };
+                let observed = if metric == "count" { [None; 4] }
+                    else { [v.observed_amount_before, v.observed_amount_after, None, None] };
+                measure.map_or(observed, |m| [Some(m.base), Some(m.current), Some(m.delta), m.percent])
             }
             "average" => [v.average.base, v.average.current, v.average.delta, v.average.percent],
             _ => return Err("Unknown change metric".into()),
@@ -151,7 +153,7 @@ impl Analytics<'_> {
                 ],
             )?;
             let mut stmt = tx
-                .prepare("SELECT key,name,kind,bc,ba,cc,ca FROM temp.an_comparison ORDER BY key")
+                .prepare("SELECT key,name,kind,bc,ba,cc,ca,b_incomplete,a_incomplete FROM temp.an_comparison ORDER BY key")
                 .map_err(err)?;
             let mut rows = stmt.query([]).map_err(err)?;
             while let Some(r) = rows.next().map_err(err)? {
@@ -257,7 +259,7 @@ fn export_changes_table(
 pub(super) fn write_changes_rows(tx: &Connection, q: &ChangeQuery, w: &mut impl Write) -> Result<(), String> {
     let metrics = ["count", "amount", "average"];
     changes_csv_header(w, &metrics)?;
-    let mut stmt=tx.prepare("SELECT start,base,org,key,name,kind,bc,ba,cc,ca,base_observed,current_observed FROM temp.an_changes ORDER BY start,org,key").map_err(err)?;
+    let mut stmt=tx.prepare("SELECT start,base,org,key,name,kind,bc,ba,cc,ca,base_observed,current_observed,b_incomplete,a_incomplete FROM temp.an_changes ORDER BY start,org,key").map_err(err)?;
     let mut rows = stmt.query([]).map_err(err)?;
     while let Some(r) = rows.next().map_err(err)? {
         change_csv(w, &change_value(r, q)?, &metrics)?;

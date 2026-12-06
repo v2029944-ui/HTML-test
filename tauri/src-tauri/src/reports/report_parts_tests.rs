@@ -30,7 +30,7 @@ fn sources(conn: &Connection) -> (String, String) {
 }
 
 fn row(work: &str, count: f64, amount: Option<f64>) -> PartRow<'_> {
-    PartRow { organization: "Север", work, count, amount }
+    PartRow { organization: "Север", work, count: Some(count), amount }
 }
 
 fn apply(conn: &mut Connection, source_id: &str, day: &str, file: u8, rows: &[PartRow<'_>])
