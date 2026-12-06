@@ -166,6 +166,49 @@ pub(crate) fn confirmed_profile(root: Option<&Path>) -> Result<Option<Profile>, 
     Ok(Some(profile))
 }
 
+// Public test vector from tauri-plugin-updater 2.14.1 (offline_tests).
+// It signs the four inert bytes b"test" for version 2.0.0.
+const UPDATER_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0OUVGNDc0NkZBNkU2RDcKUldUWDVxWnZkUFNlcERHV2cyYno4bjZBclFuQk13Z1FLMWdlVm9zb3JjYkx6Y3VuRCtLSitjWWU=";
+const UPDATER_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUWDVxWnZkUFNlcFBGMnpzanZQL0wvVFF0QkxSbldSdmFxKzRvbUsxVUV1Z3RRcC9VU3JHaUkxdjc2MnNEeTNpZDNhb3I3YlJDOUVUeWVvdDZsTUhIcldvWjVoalVNMVFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxNjQ5MDUxCWZpbGU6cGF5bG9hZAl2ZXJzaW9uOjIuMC4wCkREcTJDTE9FbDVjUW1DMmVKUkhsblpQVlZpT1pzdTFDanBQS1FvZWk0QS9YQmZrRHFHTzBCK1FNcmNySGdFUTVxVjNtbmU3NXRkRldoSnBxVVhoOUFBPT0=";
+pub(crate) const UPDATER_TEST_TARGET: &str = "analiz-ci-personal-updater-probe";
+
+#[tauri::command]
+pub(crate) fn smoke_personal_update_resource(
+    webview: Webview, port: u16,
+) -> Result<tauri::ResourceId, String> {
+    use tauri_plugin_updater::UpdaterExt;
+
+    let profile = webview.try_state::<Profile>().ok_or(UNAVAILABLE)?;
+    profile.verify()?;
+    if port == 0 {
+        return Err("Не указан временный порт диагностического updater.".into());
+    }
+    let manifest = serde_json::json!({
+        "version": "2.0.0",
+        "url": format!("http://127.0.0.1:{port}/f32-updater-fixture"),
+        "signature": UPDATER_SIGNATURE,
+    });
+    let update = webview.updater_builder()
+        .target(UPDATER_TEST_TARGET).pubkey(UPDATER_PUBLIC_KEY).no_proxy()
+        .build().map_err(|error| error.to_string())?
+        .restore_update(manifest).map_err(|error| error.to_string())?
+        .ok_or("Диагностическая версия должна быть новее версии приложения.")?;
+    update.verify(b"test").map_err(|error| error.to_string())?;
+    Ok(webview.resources_table().add(update))
+}
+
+/// Exercise the final guarded handoff with a sentinel instead of an OS installer.
+pub(crate) fn smoke_personal_update_install<R: tauri::Runtime>(
+    app: &AppHandle<R>, update: &tauri_plugin_updater::Update, bytes: &[u8],
+) -> Result<(), String> {
+    app.try_state::<Profile>().ok_or(UNAVAILABLE)?.verify()?;
+    if update.version != "2.0.0" || update.signature != UPDATER_SIGNATURE || bytes != b"test" {
+        return Err("Неожиданный пакет диагностического updater.".into());
+    }
+    update.verify(bytes).map_err(|error| error.to_string())?;
+    Err("Диагностический имитатор установщика вызван.".into())
+}
+
 #[tauri::command]
 pub(crate) async fn smoke_personal_v2(
     app: AppHandle, window: WebviewWindow, workspace_token: String, operation: Operation,

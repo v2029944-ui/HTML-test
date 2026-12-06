@@ -95,6 +95,13 @@ async fn download_and_install<R: Runtime>(
 
     tauri::async_runtime::spawn_blocking(move || {
         let lease = app.try_state::<AppRestoreLock>().ok_or("Личный профиль ещё не открыт.")?;
-        lease.install_update(|| update.install(bytes).map_err(|e| e.to_string()))
+        lease.install_update(|| {
+            #[cfg(feature = "ci-webview2")]
+            if update.target == crate::personal_switch_smoke::UPDATER_TEST_TARGET {
+                // A probe resource can never reach the platform installer.
+                return crate::personal_switch_smoke::smoke_personal_update_install(&app, &update, &bytes);
+            }
+            update.install(bytes).map_err(|e| e.to_string())
+        })
     }).await.map_err(|e| e.to_string())?
 }
