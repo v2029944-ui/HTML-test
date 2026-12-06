@@ -1,9 +1,9 @@
 //! Installed WebView2 fixture adapter. No public command or path input.
 use crate::storage::{shared_runtime::{Access, PartsImportConfirmation, PartsImportReview, PartsWorkbook, Runtime},
-    AppRestoreLock, PersonalSwitchReview, Storage};
+    AppRestoreLock, ImportJob, PersonalSwitchReview, Storage};
 use serde::Deserialize;
-use std::{fs, path::{Path, PathBuf}, sync::{atomic::{AtomicU32, Ordering}, Mutex}};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use std::{fs, path::{Path, PathBuf}, sync::{atomic::{AtomicU32, AtomicU64, Ordering}, Arc, Mutex}};
+use tauri::{ipc::JavaScriptChannelId, AppHandle, Listener, Manager, State, Webview, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 const TOKEN: &str = "ANALIZ_SMOKE_PERSONAL_V2";
@@ -108,7 +108,11 @@ impl Profile {
     }
 
     fn require_store(&self, store: &Storage) -> Result<(), String> {
-        if fs::canonicalize(store.root()).map_err(|_| UNAVAILABLE.to_string())? != self.root {
+        self.require_root(store.root())
+    }
+
+    fn require_root(&self, root: &Path) -> Result<(), String> {
+        if fs::canonicalize(root).map_err(|_| UNAVAILABLE.to_string())? != self.root {
             return Err(UNAVAILABLE.into());
         }
         Ok(())
@@ -214,6 +218,60 @@ pub(crate) async fn smoke_personal_v2(
     }).await.map_err(|error| error.to_string())?
 }
 
+pub(crate) fn excel_profile(app: &AppHandle) -> Result<Option<State<'_, Profile>>, String> {
+    let Some(profile) = app.try_state::<Profile>() else { return Ok(None); };
+    if app.state::<Runtime>().status()?.diagnostic_personal_excel != Some(true) {
+        return Ok(None);
+    }
+    profile.verify()?;
+    Ok(Some(profile))
+}
+
+impl Profile {
+    pub(crate) fn excel_sources(&self, runtime: &Runtime, workspace: &str) -> Result<Vec<crate::storage::shared_runtime::PartsSource>, String> {
+        runtime.diagnostic_personal_excel_sources(workspace, |store| self.require_store(store))
+    }
+
+    pub(crate) fn import_excel(
+        &self, app: &AppHandle, webview: Webview, control: Option<JavaScriptChannelId>,
+        workspace: &str, source: &str, options: &PartsWorkbook, source_id: &str,
+        confirmed: Option<(&str, &PartsImportConfirmation)>,
+    ) -> Result<PartsImportReview, String> {
+        let supplied = Path::new(source);
+        let file = supplied.file_name().and_then(|name| name.to_str()).ok_or(UNAVAILABLE)?;
+        let workbook = self.workbook(file)?;
+        if !supplied.is_absolute() || fs::canonicalize(supplied).map_err(|_| UNAVAILABLE.to_string())? != workbook {
+            return Err(UNAVAILABLE.into());
+        }
+        let job = Arc::new(ImportJob::new());
+        let run = || self.run_excel(app, workspace, &workbook, options, source_id, confirmed, &job);
+        let Some(control) = control else { return run(); };
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let event = format!("personal-excel-cancel-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let cancel = job.clone();
+        let listener = webview.listen(event.clone(), move |_| { cancel.cancel(); });
+        let result = control.channel_on::<_, String>(webview.clone()).send(event).map_err(|e| e.to_string())
+            .and_then(|()| run());
+        webview.unlisten(listener);
+        result
+    }
+
+    fn run_excel(
+        &self, app: &AppHandle, workspace: &str, workbook: &Path, options: &PartsWorkbook,
+        source_id: &str, confirmed: Option<(&str, &PartsImportConfirmation)>, job: &ImportJob,
+    ) -> Result<PartsImportReview, String> {
+        let file = workbook.file_name().and_then(|name| name.to_str()).ok_or(UNAVAILABLE)?;
+        let source = workbook.to_str().ok_or(UNAVAILABLE)?;
+        app.state::<Runtime>().smoke_personal_excel(&app.state::<AppRestoreLock>(), workspace, source,
+            options, source_id, confirmed, job, |root| {
+                self.verify()?;
+                self.require_root(root)?;
+                self.workbook(file)?;
+                Ok(())
+            })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ExcelReviewRequest {
@@ -248,13 +306,7 @@ pub(crate) async fn smoke_personal_excel(
             }
         }
         let confirmed = request.confirmed.as_ref().map(|accepted| (accepted.review_token.as_str(), &accepted.acknowledgments));
-        let source = workbook.to_str().ok_or(UNAVAILABLE)?;
-        runtime.smoke_personal_excel(&app.state::<AppRestoreLock>(), &workspace_token, source,
-            &request.options, &request.source_id, confirmed, |store| {
-                profile.verify()?;
-                profile.require_store(store)?;
-                profile.workbook(&request.file)?;
-                Ok(())
-            }).map(Some)
+        profile.run_excel(&app, &workspace_token, &workbook, &request.options,
+            &request.source_id, confirmed, &ImportJob::new()).map(Some)
     }).await.map_err(|error| error.to_string())?
 }

@@ -760,11 +760,12 @@ fn main() {
                 .map_err(std::io::Error::other)?;
             app.manage(LastBackup::default());
             app.manage(lease);
-            app.manage(runtime);
             #[cfg(feature = "ci-webview2")]
             if let Some(profile) = personal_smoke {
+                runtime.enable_diagnostic_personal_excel().map_err(std::io::Error::other)?;
                 app.manage(profile);
             }
+            app.manage(runtime);
             app.manage(storage::RestoreLaunchInfo(restored));
             #[cfg(any(windows, feature = "ci-webview2"))]
             {

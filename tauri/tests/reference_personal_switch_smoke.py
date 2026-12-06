@@ -124,6 +124,8 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
           return null;
         }''')
         assert refusal and 'временного профиля Windows CI' in refusal, refusal
+        status = page.evaluate("window.__TAURI__.core.invoke('shared_workspace_status')")
+        assert not status.get('diagnostic_personal_excel')
         orgs = api(page, 'nativeSettingsBootstrap')['org_names']
         assert not pending.exists()
     settings_v4 = set_fixture_label(profile, orgs, 4, V4_LABEL)
@@ -168,14 +170,11 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         assert api(page, 'nativeRestoreLaunchInfo') is None
         assert verified_sources(database, profile) == sources
         assert saved_parts(database, a_id, b_id) == imported
-        refusal = page.evaluate('''async () => {
-          try {
-            await window.__TAURI__.core.invoke('native_parts_import_sources', {
-              workspaceToken:window.sharedWorkspace.state.workspace_token});
-          } catch (error) { return String(error); }
-          return null;
-        }''')
-        assert refusal and 'активированная общая база F-32' in refusal, refusal
+        status = page.evaluate("window.__TAURI__.core.invoke('shared_workspace_status')")
+        assert status['diagnostic_personal_excel'] and not status['report_parts'] and status['generation'] is None
+        observed_sources = api(page, 'nativePartsImportSources', status['workspace_token'])
+        assert [(item['id'], item['name']) for item in observed_sources] == [
+            (source_id, name) for _, source_id, name in sources]
         assert snapshot(database, profile) == reopened
 
     settings_v6 = set_fixture_label(profile, orgs, 6, V6_LABEL)
@@ -200,6 +199,8 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         open_card(page)
         current = snapshot(database, profile)
         assert current[0] == 4 and current[2] == settings_v4 and not pending.exists()
+        status = page.evaluate("window.__TAURI__.core.invoke('shared_workspace_status')")
+        assert not status.get('diagnostic_personal_excel')
         retained = profile / rollback['retained_file']
         archived = snapshot(retained, profile)
         assert archived == updated
@@ -210,7 +211,7 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         expect(page.locator('#databaseRestoreStatus')).to_contain_text('v4 возвращена')
         return {'unconfirmedProfileDenied': True, 'nativeCancellationVerified': True,
                 'pendingCancellationVerified': True, 'v6Starts': 2,
-                'personalExcelSourcesDenied': True, 'sourceIdsRetained': True,
+                'personalExcelFormVerified': True, 'sourceIdsRetained': True,
                 'diagnosticExcel': {'initialAmount': initial_import[1], 'initialCount': initial_import[0],
                                     'count': imported[0], 'amount': imported[1], 'aAmount': imported[2],
                                     'bCount': imported[3][0], 'bAmount': imported[3][1],

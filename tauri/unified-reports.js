@@ -1075,9 +1075,10 @@ function init(showConfirmation){
  const partsOtherField=el('label',undefined,'checkline'),partsOther=el('input');
  partsOther.type='checkbox';partsOther.id='f32ImportOtherSource';partsOtherField.append(partsOther,el('span','Подтверждаю повторное использование Excel для другого источника'));partsOtherField.hidden=true;
  let partsListKey=null,partsListRequest=null,partsWorkspace=null;
- const partsMode=()=>workspaceState()?.report_parts===true&&$('importType').value==='day';
+ const personalParts=()=>workspaceState()?.mode==='personal'&&workspaceState().diagnostic_personal_excel===true;
+ const partsMode=()=>(workspaceState()?.report_parts===true||personalParts())&&$('importType').value==='day';
  function listPartSources(){
-  const state=workspaceState(),key=state?.workspace_token+':'+state?.generation;
+  const state=workspaceState(),key=state?.workspace_token+':'+(personalParts()?'personal':state?.generation);
   partsField.hidden=!partsMode();partsSelect.disabled=importBusy||!workspaceReady();
   if(!partsMode()||!workspaceReady())return Promise.resolve([]);
   if(partsListKey===key)return partsListRequest;
@@ -1101,6 +1102,23 @@ function init(showConfirmation){
   partsOther.checked=false;partsOtherField.hidden=!(result?.otherSourceCount>0);
  }
  const importStatus=el('p',undefined,'muted small');importStatus.id='unifiedImportStatus';importStatus.setAttribute('aria-live','polite');$('importPreview').before(importStatus);
+ let personalImportControl=null;
+ const cancelPersonalImport=button('Отменить обработку Excel',()=>{
+  cancelPersonalImport.disabled=true;
+  personalImportControl?.abort();
+  status('unifiedImportStatus','Запрошена отмена. Ожидаем результат операции…');
+ });
+ cancelPersonalImport.id='cancelPersonalExcel';cancelPersonalImport.hidden=true;
+ function startPersonalImport(parts){
+  if(!parts||!personalParts())return undefined;
+  personalImportControl=new AbortController();
+  cancelPersonalImport.hidden=false;cancelPersonalImport.disabled=false;
+  return personalImportControl.signal;
+ }
+ function finishPersonalImport(){
+  personalImportControl=null;cancelPersonalImport.hidden=true;
+ }
+ const personalImportCancelled=error=>personalImportControl?.signal.aborted&&/cancelled|AbortError/i.test(String(error));
  const stepLabel=el('ol',undefined,'upload-step');
  stepLabel.id='uploadStep';stepLabel.setAttribute('aria-label','Шаги загрузки Excel');
  for(const [index,label] of ['Файл','Структура и лист','Проверка','Сохранение'].entries()){
@@ -1455,7 +1473,7 @@ function init(showConfirmation){
    }
    root.append(backup);
   }
-  const destination=$('uploadConfirmationNote');if(destination)destination.textContent='Общая база · '+result.source.name;
+  const destination=$('uploadConfirmationNote');if(destination)destination.textContent=(personalParts()?'Личная база':'Общая база')+' · '+result.source.name;
   renderImportDates(result);$('saveDailyFolderRule').hidden=true;
   status('unifiedImportStatus','Проверка завершена. Сверьте источник и суммы перед сохранением.');
  }
@@ -1481,7 +1499,8 @@ function init(showConfirmation){
   const assertCurrent=()=>{if(epoch!==generation||ticket!==sourceTicket||UI.revision!==rev||parameters!==parameterTicket)throw Error('Данные или файл изменились. Проверьте Excel заново.');};
   try{const wide=$('importFormat').value==='daily-wide';await refreshRuleContext(sourcePath,rev);assertCurrent();options=getOptions();const parts=partsMode();let result;
    if(parts){await listPartSources();assertCurrent();if(!partsSelect.value)throw Error('Выберите источник отчёта.');
-    result=await api.nativePartsImportPreview({source:sourcePath,options:{kind:wide?'wide':'legacy',options},sourceId:partsSelect.value,workspaceToken:workspaceState().workspace_token,...(replaceLegacy?{replaceLegacy:true}:{})});
+    if(personalParts())status('unifiedImportStatus','Проверка файла Excel…');
+    result=await api.nativePartsImportPreview({source:sourcePath,options:{kind:wide?'wide':'legacy',options},sourceId:partsSelect.value,workspaceToken:workspaceState().workspace_token,...(replaceLegacy?{replaceLegacy:true}:{})},startPersonalImport(parts));
    }else result=await (wide?api.nativeWideImportPreview(sourcePath,options):api.nativeLegacyImportPreview(sourcePath,options));
    assertCurrent();if(!result||typeof result.reviewToken!=='string'||!(parts?/^[a-f0-9]{128}$/:/^[a-f0-9]{64}$/).test(result.reviewToken)||
     (parts&&result.source?.id!==partsSelect.value)||replaceLegacy!==Boolean(result.legacyReplacement))throw Error('Некорректный токен проверки импорта.');
@@ -1489,7 +1508,8 @@ function init(showConfirmation){
   catch(error){
    const detail=String(error.message||error);
    resetReview();
-   const legacyConflict=!replaceLegacy&&partsMode()&&/^\d{4}-\d{2}-\d{2}: За эту дату уже есть дневной отчёт без источника\.$/.test(detail);
+   if(personalImportCancelled(error)){status('unifiedImportStatus','Проверка отменена. Отчёты не изменены.');return;}
+   const legacyConflict=!replaceLegacy&&!personalParts()&&partsMode()&&/^\d{4}-\d{2}-\d{2}: За эту дату уже есть дневной отчёт без источника\.$/.test(detail);
    if(legacyConflict){
     status('unifiedImportStatus',detail);
     showOutcome('error','За эту дату уже есть отчёт',detail+' Прежний отчёт сохранится. Для остальных дней выберите копию Excel без этой даты. Сверьте исходные даты наборов, заново проверьте Excel и подтвердите сохранение.',[
@@ -1505,7 +1525,7 @@ function init(showConfirmation){
    const message='Не удалось проверить Excel: '+detail;
    status('unifiedImportStatus',message);$('importPreview').replaceChildren();
    showOutcome('error','Файл требует исправления',message,[button('Изменить структуру',()=>{outcome.hidden=true;goToControl($('importType'));}),selectAnother()]);}
-  finally{importBusy=false;importLock();}
+  finally{finishPersonalImport();importBusy=false;importLock();}
  }
  $('saveImport').addEventListener('click',async()=>{
   if(importBusy||!review||!sourcePath||!options||!workspaceReady())return;
@@ -1557,7 +1577,7 @@ function init(showConfirmation){
     }
    };
    const applyImport=checked.wide?api.nativeWideImportApply:api.nativeLegacyImportApply;
-   const result=parts?await api.nativePartsImportApply({source:checked.source,options:{kind:checked.wide?'wide':'legacy',options:checked.options},sourceId:checked.sourceId,reviewToken:checked.review.reviewToken,workspaceToken:checked.workspace,confirmation:{replacePart:replace,acceptOtherSource:checked.acceptOtherSource,acceptQuality:flags.acceptQuality},...(legacyChoice?{legacyChoice}:{})}):await applyImport(checked.source,checked.options,checked.review.reviewToken,flags,showProgress);
+   const result=parts?await api.nativePartsImportApply({source:checked.source,options:{kind:checked.wide?'wide':'legacy',options:checked.options},sourceId:checked.sourceId,reviewToken:checked.review.reviewToken,workspaceToken:checked.workspace,confirmation:{replacePart:replace,acceptOtherSource:checked.acceptOtherSource,acceptQuality:flags.acceptQuality},...(legacyChoice?{legacyChoice}:{})},startPersonalImport(parts)):await applyImport(checked.source,checked.options,checked.review.reviewToken,flags,showProgress);
     // This commit changed reports only. Keep the verified book and its file
     // signature available if the user previews it again to save a folder rule.
     if(!parts&&sourceFolderContext?.revision===checked.revision&&Number.isSafeInteger(result.revision))
@@ -1576,9 +1596,11 @@ function init(showConfirmation){
      }));
      else $('importPreview').append(button('Открыть список отчётов',()=>openUploadView('list')));
     }
-  }catch(error){resetReview();status('unifiedImportStatus','Не сохранено: '+String(error.message||error)+'. Проверьте Excel заново.');}
+  }catch(error){resetReview();status('unifiedImportStatus',personalImportCancelled(error)?
+   'Сохранение отменено. Отчёты не изменены. Проверьте Excel заново.':
+   'Не сохранено: '+String(error.message||error)+'. Проверьте Excel заново.');}
   finally{
-   importBusy=false;importLock();
+   finishPersonalImport();importBusy=false;importLock();
    if(cancelled&&!$('saveImport').disabled)$('saveImport').focus({preventScroll:true});
   }
  });
@@ -1639,7 +1661,7 @@ function init(showConfirmation){
   fileActions.append(fileInfo,filePicker);source.append(fileActions);
   if(folder)source.append(folder);
   showSource(false);
-  const book=el('p',undefined,'upload-selected-book');book.id='uploadSelectedBook';book.hidden=true;source.append(book,importStatus);
+  const book=el('p',undefined,'upload-selected-book');book.id='uploadSelectedBook';book.hidden=true;source.append(book,importStatus,cancelPersonalImport);
   const exampleGrid=el('div',undefined,'upload-layout-cards');
   for(const [,title,rows] of layoutExamples){
    const card=el('div',undefined,'upload-structure-example');card.append(el('strong',title),layoutDiagram(rows));exampleGrid.append(card);

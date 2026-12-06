@@ -853,13 +853,21 @@ pub async fn native_parts_import_sources(
     app: tauri::AppHandle,
     workspace_token: String,
 ) -> Result<Vec<PartsSource>, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<Runtime>().parts_import_sources(&workspace_token))
-        .await.map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let runtime = app.state::<Runtime>();
+        #[cfg(feature = "ci-webview2")]
+        if let Some(profile) = crate::personal_switch_smoke::excel_profile(&app)? {
+            return profile.excel_sources(&runtime, &workspace_token);
+        }
+        runtime.parts_import_sources(&workspace_token)
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 pub async fn native_parts_import_preview(
     app: tauri::AppHandle,
+    webview: tauri::Webview,
+    control: Option<JavaScriptChannelId>,
     source: String,
     options: PartsWorkbook,
     source_id: String,
@@ -868,6 +876,15 @@ pub async fn native_parts_import_preview(
 ) -> Result<PartsImportReview, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let runtime = app.state::<Runtime>();
+        #[cfg(feature = "ci-webview2")]
+        if let Some(profile) = crate::personal_switch_smoke::excel_profile(&app)? {
+            if replace_legacy == Some(true) {
+                return Err("Замена отчёта без источника недоступна в диагностическом личном импорте.".into());
+            }
+            return profile.import_excel(&app, webview, control, &workspace_token, &source,
+                &options, &source_id, None);
+        }
+        let _ = (webview, control);
         if replace_legacy == Some(true) {
             runtime.preview_legacy_replacement(&workspace_token, &source, &options, &source_id)
         } else {
@@ -879,6 +896,8 @@ pub async fn native_parts_import_preview(
 #[tauri::command]
 pub async fn native_parts_import_apply(
     app: tauri::AppHandle,
+    webview: tauri::Webview,
+    control: Option<JavaScriptChannelId>,
     source: String,
     options: PartsWorkbook,
     source_id: String,
@@ -889,6 +908,15 @@ pub async fn native_parts_import_apply(
 ) -> Result<PartsImportReview, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let runtime = app.state::<Runtime>();
+        #[cfg(feature = "ci-webview2")]
+        if let Some(profile) = crate::personal_switch_smoke::excel_profile(&app)? {
+            if legacy_choice.is_some() {
+                return Err("Замена отчёта без источника недоступна в диагностическом личном импорте.".into());
+            }
+            return profile.import_excel(&app, webview, control, &workspace_token, &source,
+                &options, &source_id, Some((&review_token, &confirmation)));
+        }
+        let _ = (webview, control);
         if let Some(choice) = &legacy_choice {
             runtime.apply_legacy_replacement(&workspace_token, &source, &options, &source_id, &review_token, &confirmation, choice)
         } else {

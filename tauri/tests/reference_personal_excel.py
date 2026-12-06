@@ -94,24 +94,71 @@ def review_excel(page, confirmations, file, source, orgs):
 
 
 def check_personal_excel(page, profile, database, confirmations, sources, orgs):
+    from reference_file_dialogs import OwnedFileDialogs
+    from windows_smoke import navigate, set_calendar_field, wait_for_text
+
     a, b = [source_id for _, source_id, _ in sources]
     org = orgs[0]
     workbook(profile / 'a.xlsx', [(org, '15', ''), ('Монтаж', '10', '100'), ('Монтаж', '5', '')])
     workbook(profile / 'b.xlsx', [(org, '0', '60'), ('Монтаж', '', '60')])
     workbook(profile / 'a-replacement.xlsx', [(org, '15', '130'), ('Монтаж', '10', '130'), ('Монтаж', '5', '')])
 
-    request_a = review_excel(page, confirmations, 'a.xlsx', a, orgs)
-    assert confirm_excel(page, confirmations, request_a, accept=False) is None
+    dialogs = OwnedFileDialogs(confirmations)
+    title = 'Выберите XLSX для нативного импорта'
+
+    def inspect(file, source, expected_total, *, replacement=False):
+        navigate(page, 'upload')
+        page.locator('#unifiedUploadImport').click()
+        page.locator('#uploadSourceFile').click()
+        page.locator('#excelFile').click()
+        hwnd, owner = dialogs.find(title)
+        dialogs.open_file_for_preview(hwnd, owner, title, profile / file, profile / (file + '.png'))
+        wait_for_text(page, '#excelFileStatus', file)
+        page.locator('#importType').select_option('day')
+        page.locator('#importLayoutChoices [data-layout="legacy"]').click()
+        set_calendar_field(page, 'importWeek', DAY)
+        picker = page.locator('#f32ImportSource')
+        expect(picker).to_be_visible()
+        expect(picker.locator('option')).to_have_count(3)
+        picker.select_option(source)
+        before = confirmations.revision()
+        page.locator('#inspectFile').click()
+        wait_for_text(page, '#unifiedImportStatus', 'Проверка завершена', 90_000)
+        assert confirmations.revision() == before
+        preview = page.locator('#importPreview')
+        row = preview.get_by_role('row').filter(has=page.get_by_text(DAY, exact=True))
+        assert float(row.get_by_role('cell').last.inner_text().replace('\u00a0', '').replace(',', '.')) == expected_total
+        if replacement:
+            page.locator('#replaceExisting').check()
+        return next(name for _, source_id, name in sources if source_id == source)
+
+    def save(name, changed, *, accept=True):
+        prompt = 'Повторно проверить Excel и атомарно сохранить'
+        page.locator('#saveImport').click()
+        dialog, owner = confirmations.find_dialog(prompt)
+        confirmations.answer(dialog, owner, prompt, 1 if accept else 2)
+        expected = f'Источник «{name}». Изменено дней: {changed}.' if accept else 'Сохранение отменено'
+        wait_for_text(page, '#unifiedImportStatus', expected, 90_000)
+
+    first = inspect('a.xlsx', a, 100)
+    save(first, 0, accept=False)
     assert saved_parts(database, a, b) == (None, None, None, None)
-    assert confirm_excel(page, confirmations, request_a, accept=True)['changedCount'] == 1
+    save(first, 1)
     assert saved_parts(database, a, b) == (15, 100, 100, None)
-    request_b = review_excel(page, confirmations, 'b.xlsx', b, orgs)
-    assert confirm_excel(page, confirmations, request_b, accept=True)['changedCount'] == 1
+
+    second = inspect('b.xlsx', b, 160)
+    expect(page.locator('#importPreview')).to_contain_text('Есть замечания к качеству Excel.')
+    save(second, 1)
     with_b = saved_parts(database, a, b)
     assert with_b[:3] == (15, 160, 100)
     assert with_b[3][:2] == (None, 60) and 'Количество не указано: сумма учтена' in with_b[3][2]
-    replacement = review_excel(page, confirmations, 'a-replacement.xlsx', a, orgs)
-    assert confirm_excel(page, confirmations, replacement, accept=True)['replacementCount'] == 1
+
+    replaced_name = inspect('a-replacement.xlsx', a, 190, replacement=True)
+    save(replaced_name, 1)
     replaced = saved_parts(database, a, b)
     assert replaced == (15, 190, 130, with_b[3])
+    before_repeat = confirmations.revision()
+    save(inspect('a-replacement.xlsx', a, 190), 0)
+    assert confirmations.revision() == before_repeat
+    assert saved_parts(database, a, b) == replaced
     return with_b, replaced

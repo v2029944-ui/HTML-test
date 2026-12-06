@@ -33,7 +33,7 @@ pub(in crate::storage::activation) struct PersonalConfirmation {
 impl AppRestoreLock {
     #[cfg(any(test, feature = "ci-webview2"))]
     pub(in crate::storage) fn with_personal_excel_transaction<T>(
-        &self, store: &Storage, commit: bool,
+        &self, store: &Storage, commit: bool, job: &crate::storage::ImportJob,
         run: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
         if store.parts_checkout || !store.personal_parts_read_only
@@ -58,7 +58,7 @@ impl AppRestoreLock {
         store.check_schema_version(&tx)?;
         let value = run(&tx)?;
         if commit {
-            tx.commit().map_err(err)?;
+            job.commit(tx)?;
         } else {
             tx.rollback().map_err(err)?;
         }

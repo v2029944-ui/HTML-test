@@ -115,6 +115,17 @@ impl ImportJob {
         self.cancelled.store(true, Ordering::Release);
         true
     }
+    pub(super) fn commit(&self, tx: rusqlite::Transaction<'_>) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(err)?;
+        match *state {
+            JobState::Cancelled => return Err("Import cancelled before commit.".into()),
+            JobState::Committed => return Err("Import job was already used.".into()),
+            JobState::Open => {}
+        }
+        tx.commit().map_err(err)?;
+        *state = JobState::Committed;
+        Ok(())
+    }
     fn completed(&self) {
         *self.state.lock().unwrap_or_else(|p| p.into_inner()) = JobState::Committed;
     }
@@ -743,14 +754,7 @@ fn apply_in_connection_inner(
     if let Some(check_source) = &job.check_source {
         check_source()?;
     }
-    let mut state = job.state.lock().map_err(err)?;
-    match *state {
-        JobState::Cancelled => return Err("Import cancelled before commit.".into()),
-        JobState::Committed => return Err("Import job was already used.".into()),
-        JobState::Open => {}
-    }
-    tx.commit().map_err(err)?;
-    *state = JobState::Committed;
+    job.commit(tx)?;
     // No fallible cleanup or callback after commit: receipt is the only outcome.
     Ok(committed)
 }
