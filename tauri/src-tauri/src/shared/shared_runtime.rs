@@ -39,12 +39,13 @@ pub enum Access {
     PersonalOnly,
 }
 /// Only settings edits whose storage implementations leave report documents and
-/// source tables alone. There is no delete or work-assignment variant.
+/// source tables alone. There is no delete or bulk work-assignment variant.
 pub enum ReportIndependentEdit {
     CreateEmptyGroup { id: String, name: String },
     CreateGroupUnder { id: String, name: String, parent: Option<i64> },
     MoveGroup { group: i64, parent: Option<i64> },
     RenameGroup { handle: i64, name: String },
+    SaveGroupMembers { handle: i64, id: String, name: String, works: Vec<String> },
     AddCatalogEntry { work: String, organization: Option<String> },
 }
 
@@ -979,6 +980,13 @@ impl Runtime {
                     )?;
                     editor.rename_group(handle, &name)?;
                     store.management_commit_settings(editor)
+                }
+                SaveGroupMembers { handle, id, name, works } => {
+                    if store.parts_checkout {
+                        store.unified_save_existing_group_preserving_groups(revision, handle, &id, &name, &works)
+                    } else {
+                        store.unified_save_group(revision, Some(handle), &id, &name, &works)
+                    }
                 }
                 AddCatalogEntry { work, organization } => {
                     if work.trim().is_empty() {

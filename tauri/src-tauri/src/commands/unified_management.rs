@@ -78,7 +78,12 @@ pub async fn unified_group_save(
     workspace_token: Option<String>,
 ) -> Result<ManagementReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if handle.is_none() && works.is_empty() {
+        if let Some(handle) = group_handle(handle)? {
+            return app.state::<Runtime>().edit_report_independent_settings(
+                workspace_token.as_deref(), revision, ReportIndependentEdit::SaveGroupMembers { handle, id, name, works },
+            );
+        }
+        if works.is_empty() {
             return app.state::<Runtime>().edit_report_independent_settings(
                 workspace_token.as_deref(), revision, ReportIndependentEdit::CreateEmptyGroup { id, name },
             );
@@ -90,7 +95,7 @@ pub async fn unified_group_save(
             |routed_storage| {
                 routed_storage.unified_save_group(
                     revision,
-                    group_handle(handle)?,
+                    None,
                     &id,
                     &name,
                     &works,
