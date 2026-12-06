@@ -1,11 +1,13 @@
 //! Offline transition between two reviewed, standalone personal snapshots.
-//! Both database files must be closed and sealed in DELETE mode. This module
-//! has no startup, normal restore, or IPC caller.
+//! The file swap uses closed, sealed snapshots. The internal WAL startup
+//! adapter is exercised on isolated profiles and has no application caller.
 use super::*;
 use tempfile::NamedTempFile;
 
 const VERSION: u8 = 2;
 const LIVE: &str = "reports.sqlite3";
+const CANDIDATE_PREFIX: &str = ".analiz-personal-candidate-";
+const RETAINED_PREFIX: &str = ".analiz-personal-saved-";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +36,8 @@ enum Boundary {
     OutgoingSaved,
     LiveReplaced,
     Completed,
+    WalCheckpointed,
+    WalSealed,
 }
 
 impl Request {
@@ -49,8 +53,8 @@ impl Request {
         // Separate prefixes keep both files distinct and off the live and
         // legacy-restore paths, including on case-insensitive volumes.
         Ok((
-            leaf(root, &self.incoming_file, ".analiz-personal-candidate-")?,
-            leaf(root, &self.retained_file, ".analiz-personal-saved-")?,
+            leaf(root, &self.incoming_file, CANDIDATE_PREFIX)?,
+            leaf(root, &self.retained_file, RETAINED_PREFIX)?,
         ))
     }
 }
@@ -91,10 +95,14 @@ fn read_schema_version(conn: &Connection) -> Result<i64, String> {
 fn inspect(path: &Path) -> Result<Witness, String> {
     ensure_regular(path)?;
     let conn = personal_parts::open_sealed_snapshot(path)?;
+    witness(&conn)
+}
+
+fn witness(conn: &Connection) -> Result<Witness, String> {
     Ok(Witness {
-        schema: read_schema_version(&conn)?,
-        revision: read_model::revision(&conn)?,
-        digest: recovery::check_snapshot_in_transaction(&conn, true)?.verification,
+        schema: read_schema_version(conn)?,
+        revision: read_model::revision(conn)?,
+        digest: recovery::check_snapshot_in_transaction(conn, true)?.verification,
     })
 }
 
@@ -178,12 +186,16 @@ fn begin_with_boundary(root: &Path, request: &Request, boundary: impl Fn(Boundar
     require_match(&inspect(&incoming)?, &request.incoming)?;
     boundary(Boundary::BeforeMarker);
 
-    // Older versions see their own restore path and reject this version.
-    let mut staged = NamedTempFile::new_in(&root).map_err(err)?;
-    serde_json::to_writer(staged.as_file_mut(), request).map_err(err)?;
-    publish(staged, &marker, false)?;
+    publish_request(&root, request)?;
     boundary(Boundary::MarkerPublished);
     finish(&root, request, boundary)
+}
+
+fn publish_request(root: &Path, request: &Request) -> Result<(), String> {
+    // Older versions see their restore path and reject this version.
+    let mut staged = NamedTempFile::new_in(root).map_err(err)?;
+    serde_json::to_writer(staged.as_file_mut(), request).map_err(err)?;
+    publish(staged, &request_file(root), false)
 }
 
 fn resume(root: &Path) -> Result<bool, String> {
@@ -231,6 +243,9 @@ fn finish(root: &Path, request: &Request, boundary: impl Fn(Boundary)) -> Result
     boundary(Boundary::Completed);
     Ok(())
 }
+
+#[path = "personal_wal_start.rs"]
+mod wal_start;
 
 #[cfg(test)]
 #[path = "personal_switch_tests.rs"]
