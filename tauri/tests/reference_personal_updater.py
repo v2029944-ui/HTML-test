@@ -9,7 +9,7 @@ PENDING_ERROR = 'Завершите или отмените восстановл
 
 
 @contextmanager
-def updater_fixture(*, hold_response=False):
+def updater_fixture(*, hold_response=False, redirect_port=None):
     requests = []
     request_started = Event()
     release_response = Event()
@@ -28,6 +28,12 @@ def updater_fixture(*, hold_response=False):
             request_started.set()
             if not release_response.wait(timeout=75):
                 self.send_error(504, 'Test did not release the updater response')
+                return
+            if redirect_port is not None:
+                self.send_response(302)
+                self.send_header('Location', f'http://127.0.0.1:{redirect_port}{PACKAGE_PATH}')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
                 return
             self.send_response(200)
             self.send_header('Content-Length', '4')

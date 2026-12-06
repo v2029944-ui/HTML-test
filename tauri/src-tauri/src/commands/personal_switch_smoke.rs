@@ -166,6 +166,24 @@ pub(crate) fn confirmed_profile(root: Option<&Path>) -> Result<Option<Profile>, 
     Ok(Some(profile))
 }
 
+#[path = "personal_updater_http.rs"]
+mod personal_updater_http;
+
+pub(crate) fn download_personal_update_fixture<R: tauri::Runtime>(
+    app: &AppHandle<R>, update: &tauri_plugin_updater::Update, timeout: Option<u64>,
+) -> Result<Vec<u8>, String> {
+    app.try_state::<Profile>().ok_or(UNAVAILABLE)?.verify()?;
+    let url = &update.download_url;
+    let port = url.port().filter(|port| *port != 0).ok_or("Нет порта диагностического updater.")?;
+    if url.as_str() != format!("http://127.0.0.1:{port}/f32-updater-fixture") {
+        return Err("Диагностический updater принимает только URL тестового localhost.".into());
+    }
+    let timeout = std::time::Duration::from_millis(timeout.unwrap_or(5_000).clamp(1, 90_000));
+    let bytes = personal_updater_http::download(port, timeout)?;
+    update.verify(&bytes).map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
 // Public test vector from tauri-plugin-updater 2.14.1 (offline_tests).
 // It signs the four inert bytes b"test" for version 2.0.0.
 const UPDATER_PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0OUVGNDc0NkZBNkU2RDcKUldUWDVxWnZkUFNlcERHV2cyYno4bjZBclFuQk13Z1FLMWdlVm9zb3JjYkx6Y3VuRCtLSitjWWU=";

@@ -81,17 +81,7 @@ async fn download_and_install<R: Runtime>(
 
     let app = webview.app_handle().clone();
     app.try_state::<AppRestoreLock>().ok_or("Личный профиль ещё не открыт.")?.install_update(|| Ok(()))?;
-    let mut first_chunk = true;
-    let bytes = update.download(
-        |chunk_length, content_length| {
-            if first_chunk {
-                first_chunk = false;
-                let _ = on_event.send(DownloadEvent::Started { content_length });
-            }
-            let _ = on_event.send(DownloadEvent::Progress { chunk_length });
-        },
-        || { let _ = on_event.send(DownloadEvent::Finished); },
-    ).await.map_err(|e| e.to_string())?;
+    let bytes = download(&app, &update, on_event, timeout).await?;
 
     tauri::async_runtime::spawn_blocking(move || {
         let lease = app.try_state::<AppRestoreLock>().ok_or("Личный профиль ещё не открыт.")?;
@@ -104,4 +94,33 @@ async fn download_and_install<R: Runtime>(
             update.install(bytes).map_err(|e| e.to_string())
         })
     }).await.map_err(|e| e.to_string())?
+}
+
+async fn download<R: Runtime>(
+    app: &AppHandle<R>, update: &Update, on_event: Channel<DownloadEvent>, timeout_ms: Option<u64>,
+) -> Result<Vec<u8>, String> {
+    #[cfg(feature = "ci-webview2")]
+    if update.target == crate::personal_switch_smoke::UPDATER_TEST_TARGET {
+        let app = app.clone();
+        let update = update.clone();
+        let bytes = tauri::async_runtime::spawn_blocking(move || {
+            crate::personal_switch_smoke::download_personal_update_fixture(&app, &update, timeout_ms)
+        }).await.map_err(|error| error.to_string())??;
+        let _ = on_event.send(DownloadEvent::Started { content_length: Some(bytes.len() as u64) });
+        let _ = on_event.send(DownloadEvent::Progress { chunk_length: bytes.len() });
+        let _ = on_event.send(DownloadEvent::Finished);
+        return Ok(bytes);
+    }
+    let _ = (app, timeout_ms);
+    let mut first_chunk = true;
+    update.download(
+        |chunk_length, content_length| {
+            if first_chunk {
+                first_chunk = false;
+                let _ = on_event.send(DownloadEvent::Started { content_length });
+            }
+            let _ = on_event.send(DownloadEvent::Progress { chunk_length });
+        },
+        || { let _ = on_event.send(DownloadEvent::Finished); },
+    ).await.map_err(|e| e.to_string())
 }

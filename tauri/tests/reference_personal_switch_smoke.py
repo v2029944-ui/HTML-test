@@ -143,6 +143,14 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         confirm_in_card(page, confirmations, pending, ACTIVATE, accept=False)
         assert not pending.exists() and snapshot(database, profile) == before
 
+        with updater_fixture() as (destination, destination_requests, _, _):
+            with updater_fixture(redirect_port=destination) as (port, requests, _, _):
+                redirected = invoke_installer(page, updater_resource(page, port))
+                assert redirected == {'error': 'Перенаправление диагностического updater запрещено.',
+                                      'events': []}, redirected
+                assert requests == [PACKAGE_PATH] and destination_requests == [], (requests, destination_requests)
+                assert not pending.exists() and snapshot(database, profile) == before
+
         with updater_fixture() as (port, requests, _, _):
             rid = updater_resource(page, port)
             assert requests == []
@@ -255,7 +263,8 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
                 'pendingCancellationVerified': True, 'v6Starts': 2,
                 'updaterProbe': {'pendingDownloadRequests': 0, 'cancelledDownloadRequests': 1,
                                  'fakeInstallerReached': True, 'latePendingDownloadRequests': 1,
-                                 'latePendingRejectedBeforeInstaller': True},
+                                 'latePendingRejectedBeforeInstaller': True,
+                                 'redirectDestinationRequests': 0},
                 'personalExcelFormVerified': True, 'sourceIdsRetained': True,
                 'diagnosticExcel': {'initialAmount': initial_import[1], 'initialCount': initial_import[0],
                                     'count': imported[0], 'amount': imported[1], 'aAmount': imported[2],
