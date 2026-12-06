@@ -1443,6 +1443,18 @@ function init(showConfirmation){
   if(result.otherSourceCount)root.append(el('p','Тот же Excel уже использован для другого источника. Проверьте выбор перед сохранением.'));
   const quality=result.quality;
   if(quality.issues||quality.mismatch_reports||quality.relevant_source_issues)root.append(el('p','Есть замечания к качеству Excel. Их нужно подтвердить при сохранении.'));
+  const legacy=result.legacyReplacement;
+  if(legacy){
+   root.append(el('h3','Замена отчёта без источника за '+legacy.day),
+    el('p','Прежний итог: '+show(legacy.previousAmount)+'. Итог после замены: '+show(legacy.activeAmount)+
+     '. Источник «'+legacy.missingSource+'» пока отсутствует. Прежний отчёт перестанет входить в общий итог.'));
+   const backup=el('fieldset');backup.append(el('legend','Выберите, сохранять ли копию прежнего отчёта'));
+   for(const [value,text] of [['with_backup','С проверенной копией'],['without_backup','Без копии. Восстановление прежнего отчёта не гарантировано.']]){
+    const item=el('label',undefined,'checkline'),choice=el('input');
+    choice.type='radio';choice.name='f32LegacyBackup';choice.value=value;item.append(choice,el('span',text));backup.append(item);
+   }
+   root.append(backup);
+  }
   const destination=$('uploadConfirmationNote');if(destination)destination.textContent='Общая база · '+result.source.name;
   renderImportDates(result);$('saveDailyFolderRule').hidden=true;
   status('unifiedImportStatus','Проверка завершена. Сверьте источник и суммы перед сохранением.');
@@ -1463,21 +1475,38 @@ function init(showConfirmation){
   }
   sourceFolderContext=fresh;
  }
- $('inspectFile').addEventListener('click',async()=>{
+ $('inspectFile').addEventListener('click',()=>inspectWorkbook(false));
+ async function inspectWorkbook(replaceLegacy){
   if(importBusy||!sourcePath)return;importBusy=true;resetReview();importLock();const rev=UI.revision,ticket=sourceTicket,parameters=parameterTicket,epoch=generation;
   const assertCurrent=()=>{if(epoch!==generation||ticket!==sourceTicket||UI.revision!==rev||parameters!==parameterTicket)throw Error('Данные или файл изменились. Проверьте Excel заново.');};
   try{const wide=$('importFormat').value==='daily-wide';await refreshRuleContext(sourcePath,rev);assertCurrent();options=getOptions();const parts=partsMode();let result;
    if(parts){await listPartSources();assertCurrent();if(!partsSelect.value)throw Error('Выберите источник отчёта.');
-    result=await api.nativePartsImportPreview({source:sourcePath,options:{kind:wide?'wide':'legacy',options},sourceId:partsSelect.value,workspaceToken:workspaceState().workspace_token});
+    result=await api.nativePartsImportPreview({source:sourcePath,options:{kind:wide?'wide':'legacy',options},sourceId:partsSelect.value,workspaceToken:workspaceState().workspace_token,...(replaceLegacy?{replaceLegacy:true}:{})});
    }else result=await (wide?api.nativeWideImportPreview(sourcePath,options):api.nativeLegacyImportPreview(sourcePath,options));
    assertCurrent();if(!result||typeof result.reviewToken!=='string'||!(parts?/^[a-f0-9]{128}$/:/^[a-f0-9]{64}$/).test(result.reviewToken)||
-    (parts&&result.source?.id!==partsSelect.value))throw Error('Некорректный токен проверки импорта.');
+    (parts&&result.source?.id!==partsSelect.value)||replaceLegacy!==Boolean(result.legacyReplacement))throw Error('Некорректный токен проверки импорта.');
    review=result;if(parts)renderPartsReview(result);else renderReview(result);sourceWasChecked=true;if(!parts&&uploadMode==='quality'&&$('qualitySource').value==='pending'){syncQualityPeriods();void loadQuality();}}
-  catch(error){resetReview();if($('importFormat').value==='daily-wide'){if(!/year|год/i.test(String(error.message||error)))wideManual.open=true;}else if($('importAdvanced'))$('importAdvanced').open=true;const message='Не удалось проверить Excel: '+String(error.message||error);
+  catch(error){
+   const detail=String(error.message||error);
+   resetReview();
+   const legacyConflict=!replaceLegacy&&partsMode()&&/^\d{4}-\d{2}-\d{2}: За эту дату уже есть дневной отчёт без источника\.$/.test(detail);
+   if(legacyConflict){
+    status('unifiedImportStatus',detail);
+    showOutcome('error','За эту дату уже есть отчёт',detail+' Прежний отчёт сохранится. Для остальных дней выберите копию Excel без этой даты. Сверьте исходные даты наборов, заново проверьте Excel и подтвердите сохранение.',[
+     button('Проверить замену за этот день',()=>inspectWorkbook(true)),
+     button('Выбрать копию без этой даты',()=>chooseSource()),
+     button('Отменить загрузку',()=>{
+      resetReview('Загрузка отменена. Отчёты не изменены.');
+      void openUploadView('list');goToControl($('unifiedUploadList'));
+     })]);
+    return;
+   }
+   if($('importFormat').value==='daily-wide'){if(!/year|год/i.test(detail))wideManual.open=true;}else if($('importAdvanced'))$('importAdvanced').open=true;
+   const message='Не удалось проверить Excel: '+detail;
    status('unifiedImportStatus',message);$('importPreview').replaceChildren();
    showOutcome('error','Файл требует исправления',message,[button('Изменить структуру',()=>{outcome.hidden=true;goToControl($('importType'));}),selectAnother()]);}
   finally{importBusy=false;importLock();}
- });
+ }
  $('saveImport').addEventListener('click',async()=>{
   if(importBusy||!review||!sourcePath||!options||!workspaceReady())return;
   const replace=$('replaceExisting').checked;
@@ -1486,11 +1515,30 @@ function init(showConfirmation){
   if((parts?review.replacementCount:review.conflicts?.replacements)>0&&!replace){
    status('unifiedImportStatus',parts?'Подтвердите замену вклада источника.':'Подтвердите найденные замены отчётов.');return;
   }
+  const legacy=review.legacyReplacement;
+  const backupChoice=legacy&&$('importPreview').querySelector('input[name="f32LegacyBackup"]:checked')?.value;
+  if(legacy&&backupChoice!=='with_backup'&&backupChoice!=='without_backup'){
+   status('unifiedImportStatus','Укажите, сохранять ли копию прежнего отчёта.');return;
+  }
   const checked={workspace:workspaceState()?.workspace_token,revision:UI.revision,generation,sourceTicket,parameterTicket,source:sourcePath,options,review,sourceId:parts?partsSelect.value:null,acceptOtherSource:partsOther.checked,wide:$('importFormat').value==='daily-wide'};
   const current=()=>workspaceReady()&&workspaceState()?.workspace_token===checked.workspace&&Number.isSafeInteger(checked.revision)&&UI.revision===checked.revision&&generation===checked.generation&&sourceTicket===checked.sourceTicket&&parameterTicket===checked.parameterTicket&&sourcePath===checked.source&&options===checked.options&&review===checked.review&&(!parts||partsSelect.value===checked.sourceId&&review.source.id===checked.sourceId);
   let cancelled=false;
   importBusy=true;importLock();
-  try{if(await window.confirm('Повторно проверить Excel и атомарно сохранить '+checked.review.reportCount+' '+reportNoun(checked.review.reportCount)+(checked.review.catalogEntries>0?' и новые названия из справочника Excel':'')+(workspaceState()?.mode==='shared'?' в общую базу':' в личную базу')+(parts?' · источник «'+checked.review.source.name+'»'+(checked.review.quality?.issues||checked.review.quality?.mismatch_reports||checked.review.quality?.relevant_source_issues?' · с замечаниями к Excel':''):'')+'?')!==true){status('unifiedImportStatus','Сохранение отменено.');
+  try{
+   let legacyChoice,legacyWarning='';
+   if(legacy){
+    legacyChoice={kind:'without_backup'};
+    legacyWarning=' Без копии. Восстановление прежнего отчёта не гарантировано.';
+    if(backupChoice==='with_backup'){
+     const destination=await api.chooseSqliteBackupPath('analiz-before-'+legacy.day+'.sqlite3');
+     if(!destination){cancelled=current();status('unifiedImportStatus','Сохранение отменено.');return;}
+     legacyChoice={kind:'with_backup',destination};legacyWarning=' Сначала будет записана и проверена копия '+destination+'.';
+    }
+    if(!current())throw Error('Данные, файл или параметры изменились. Проверьте Excel заново.');
+    legacyWarning=' Замена за '+legacy.day+': прежний итог '+show(legacy.previousAmount)+', новый итог '+show(legacy.activeAmount)+
+     '. Источник «'+legacy.missingSource+'» пока отсутствует.'+legacyWarning;
+   }
+   if(await window.confirm('Повторно проверить Excel и атомарно сохранить '+checked.review.reportCount+' '+reportNoun(checked.review.reportCount)+(checked.review.catalogEntries>0?' и новые названия из справочника Excel':'')+(workspaceState()?.mode==='shared'?' в общую базу':' в личную базу')+(parts?' · источник «'+checked.review.source.name+'»'+(checked.review.quality?.issues||checked.review.quality?.mismatch_reports||checked.review.quality?.relevant_source_issues?' · с замечаниями к Excel':''):'')+'?'+legacyWarning)!==true){status('unifiedImportStatus','Сохранение отменено.');
     cancelled=current();
     showOutcome('cancel','Сохранение отменено','Отчёты не записаны. Можно вернуться к результатам проверки.',
      [button('К результатам проверки',()=>{outcome.hidden=true;goToControl($('saveImport'));}),selectAnother()],false);return;}
@@ -1509,7 +1557,7 @@ function init(showConfirmation){
     }
    };
    const applyImport=checked.wide?api.nativeWideImportApply:api.nativeLegacyImportApply;
-   const result=parts?await api.nativePartsImportApply({source:checked.source,options:{kind:checked.wide?'wide':'legacy',options:checked.options},sourceId:checked.sourceId,reviewToken:checked.review.reviewToken,workspaceToken:checked.workspace,confirmation:{replacePart:replace,acceptOtherSource:checked.acceptOtherSource,acceptQuality:flags.acceptQuality}}):await applyImport(checked.source,checked.options,checked.review.reviewToken,flags,showProgress);
+   const result=parts?await api.nativePartsImportApply({source:checked.source,options:{kind:checked.wide?'wide':'legacy',options:checked.options},sourceId:checked.sourceId,reviewToken:checked.review.reviewToken,workspaceToken:checked.workspace,confirmation:{replacePart:replace,acceptOtherSource:checked.acceptOtherSource,acceptQuality:flags.acceptQuality},...(legacyChoice?{legacyChoice}:{})}):await applyImport(checked.source,checked.options,checked.review.reviewToken,flags,showProgress);
     // This commit changed reports only. Keep the verified book and its file
     // signature available if the user previews it again to save a folder rule.
     if(!parts&&sourceFolderContext?.revision===checked.revision&&Number.isSafeInteger(result.revision))

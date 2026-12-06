@@ -66,7 +66,7 @@ impl Storage {
         if !matches!(version, 4 | 5) {
             return Err("Для подготовки личной базы F-32 нужна проверенная копия v4 или v5.".into());
         }
-        let reviewed = recovery::check_snapshot_in_transaction(&source_conn, true)?;
+        let reviewed = recovery::check_snapshot_connection(&source_conn, true)?;
         if reviewed.verification != expected {
             return Err("Резервная копия изменилась после проверки. Проверьте её заново.".into());
         }

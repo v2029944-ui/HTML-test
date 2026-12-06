@@ -453,6 +453,43 @@ def check_installed_group_move(writer, observer, folder, generations, note):
          observerRevisions=[observer_before['revision'], observer_after['revision']],
          date=FIRST_DAY, totals=[190, 130, 60])
 
+    child_ui = parent_ui.locator(f'.group-children details[data-group-id="{MOVED_GROUP}"]')
+    if not child_ui.evaluate('node => node.open'):
+        child_ui.locator(':scope > summary').click()
+    edit = child_ui.locator(':scope > .group-heading-actions').get_by_role('button', name='Изменить состав', exact=True)
+    editor = page.get_by_role('dialog', name='Изменить состав')
+    for cancel in (True, False):
+        edit.click()
+        selected = editor.locator('label.work-row input:checked')
+        expect(selected).to_have_count(1)
+        selected.uncheck()
+        if cancel:
+            editor.locator('#groupName').press('Escape')
+            expect(editor).to_be_hidden()
+            expect(edit).to_be_focused()
+            assert observe(writer, generation + 1)['revision'] == writer_after['revision']
+            assert generations(folder) == published_after
+        else:
+            editor.locator('#saveGroup').click()
+            expect(editor).to_be_hidden(timeout=90_000)
+
+    writer_members = observe(writer, generation + 2)
+    observer_members = observe(observer, generation + 2)
+    assert writer_members['revision'] > writer_after['revision']
+    roots = api(observer.page, 'unifiedManagementPage', observer_members['revision'], 'group_tree', '', None, 0, 50)['rows']
+    assert len(roots) == 1 and roots[0]['id'] == PARENT_GROUP, roots
+    children = api(observer.page, 'unifiedManagementPage', observer_members['revision'],
+                   'group_tree', '', roots[0]['handle'], 0, 50)['rows']
+    assert len(children) == 1 and (children[0]['id'], children[0]['group'], children[0]['members']) == (
+        MOVED_GROUP, roots[0]['handle'], 0), children
+    assert stored_report_parts(observer) == reports_before
+    expect_first_day_totals(observer.page)
+    final = generations(folder)
+    assert set(final) - set(published_after) == {f'analiz-generation-{generation + 2:020d}.snapshot'}
+    assert all(final.get(name) == facts for name, facts in published_after.items())
+    note('f32-group-members-cancel-and-save', generation=generation + 2, child=MOVED_GROUP,
+         parent=PARENT_GROUP, members=0, totals=[190, 130, 60])
+
 
 def seed_calendar_warning(client, organizations):
     page = client.page

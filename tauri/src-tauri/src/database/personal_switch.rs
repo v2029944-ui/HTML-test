@@ -104,7 +104,7 @@ fn witness(conn: &Connection) -> Result<Witness, String> {
     Ok(Witness {
         schema: read_schema_version(conn)?,
         revision: read_model::revision(conn)?,
-        digest: recovery::check_snapshot_in_transaction(conn, true)?.verification,
+        digest: recovery::check_snapshot_connection(conn, true)?.verification,
     })
 }
 

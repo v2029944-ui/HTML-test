@@ -1181,14 +1181,27 @@ fn manual_excel_parts_distinguish_null_zero_and_fail_atomically_on_a_legacy_day(
     manual_workbook(&a_file, "Север", &[("Монтаж, м", None), ("Монтаж, шт.", Some(0))]);
     let a = a_file.to_str().unwrap();
     let conflict = manual_options(&["2024-01-04", "2024-01-05"]);
-    assert!(runtime.preview_parts_import(ws, a, &conflict, &sources[0].id).err().unwrap().contains("без источника"));
-    assert_eq!(head(&folder).unwrap(), 2);
+    let shared_before = read_head(&folder).unwrap();
+    let read_legacy = || runtime.execute(Some(ws), Access::Read, |store| {
+        let db = store.connect()?;
+        let json: Vec<u8> = db.query_row("SELECT CAST(json AS BLOB) FROM reports WHERE id='legacy-day'", [], |r| r.get(0)).map_err(err)?;
+        let parts: i64 = db.query_row("SELECT count(*) FROM daily_report_parts", [], |r| r.get(0)).map_err(err)?;
+        Ok((read_model::revision(&db)?, json, parts))
+    }).unwrap();
+    let legacy_before = read_legacy();
+    for source in &sources {
+        assert_eq!(runtime.preview_parts_import(ws, a, &conflict, &source.id).err().unwrap(),
+            "2024-01-05: За эту дату уже есть дневной отчёт без источника.");
+        assert_eq!(read_head(&folder).unwrap(), shared_before);
+        assert_eq!(read_legacy(), legacy_before);
+    }
     let options = manual_options(&["2024-01-04", "2024-01-06"]);
     let review = runtime.preview_parts_import(ws, a, &options, &sources[0].id).unwrap();
     assert_eq!(review.sample_days[0].source_amount, None);
     assert_eq!(review.sample_days[1].source_amount, Some(0.));
     assert!(runtime.apply_parts_import(ws, a, &conflict, &sources[0].id, &review.review_token, &confirmation).is_err());
-    assert_eq!(head(&folder).unwrap(), 2);
+    assert_eq!(read_head(&folder).unwrap(), shared_before);
+    assert_eq!(read_legacy(), legacy_before);
     // The review succeeded. Inject an I/O-equivalent SQL failure on day two
     // in the private checkout, which the runtime will fork for this apply.
     runtime.execute(Some(ws), Access::Read, |store| {
@@ -1222,16 +1235,32 @@ fn manual_excel_parts_accept_the_wide_daily_converter_and_keep_exact_work_labels
     use crate::storage::shared_runtime::{PartsImportConfirmation, PartsWorkbook};
     let root = tempfile::tempdir().unwrap();
     let folder = directory_at(root.path(), "wide-share");
-    Checkout::open(&folder, &directory_at(root.path(), "wide-seed")).unwrap().commit().unwrap();
+    let seed = Checkout::open(&folder, &directory_at(root.path(), "wide-seed")).unwrap();
+    seed.storage.save(json!({
+        "settings":{"orgNames":analiz_import_core::WideOptions::default().organizations,"groups":[],"catalog":[]},
+        "reports":[{"id":"legacy-day","type":"day","start":"2024-01-05","end":"2024-01-05",
+            "rows":[{"organization":"СМУ16","work":"Работа","count":1,"amount":50}]}]
+    })).unwrap();
+    seed.commit().unwrap();
     let first = read_head(&folder).unwrap().unwrap();
     activate_fixture(root.path(), &folder, first);
     let runtime = Runtime::new(root.path().join("wide-client")).unwrap();
     let active = connect_runtime(&runtime, &folder);
     let ws = &active.workspace_token;
     let sources = runtime.parts_import_sources(ws).unwrap();
+    let options = PartsWorkbook::Wide { options: Default::default() };
+    let conflict_file = root.path().join("wide-conflict.xlsx");
+    crate::storage::import_wide_apply_tests::fixture_at(&conflict_file, 2, false, false, false, "2024-01-04", "Работа");
+    let shared_before = read_head(&folder).unwrap();
+    let revision_before = runtime.execute(Some(ws), Access::Read, |store| store.revision()).unwrap();
+    for source in &sources {
+        assert_eq!(runtime.preview_parts_import(ws, conflict_file.to_str().unwrap(), &options, &source.id).err().unwrap(),
+            "2024-01-05: За эту дату уже есть дневной отчёт без источника.");
+        assert_eq!(read_head(&folder).unwrap(), shared_before);
+        assert_eq!(runtime.execute(Some(ws), Access::Read, |store| store.revision()).unwrap(), revision_before);
+    }
     let file = root.path().join("wide.xlsx");
     crate::storage::import_wide_apply_tests::fixture_at(&file, 1, false, false, false, DAY, "Работа");
-    let options = PartsWorkbook::Wide { options: Default::default() };
     let file = file.to_str().unwrap();
     let review = runtime.preview_parts_import(ws, file, &options, &sources[0].id).unwrap();
     assert_eq!(review.sample_days[0].source_amount, Some(2.));
@@ -1253,6 +1282,7 @@ fn manual_excel_parts_accept_the_wide_daily_converter_and_keep_exact_work_labels
         let conn = store.connect()?;
         let distinct: i64 = conn.query_row("SELECT count(DISTINCT work) FROM daily_report_part_rows", [], |r| r.get(0)).map_err(err)?;
         assert_eq!(distinct, 2);
+        assert_eq!(legacy_amount(&conn), 50);
         Ok(())
     }).unwrap();
 }
@@ -3401,4 +3431,306 @@ fn f32_nullable_quantity_preserves_amount_and_quality_from_actual_excel() {
     assert!(rejected.contains("с указанием источника"));
     assert_eq!(private_v6.revision().unwrap(),old_revision);
     assert_eq!(old.revision().unwrap(),old_revision);
+}
+
+fn legacy_replacement_fixture(linked: bool) -> (tempfile::TempDir, PathBuf, Runtime, WorkspaceStatus) {
+    let root = tempfile::tempdir().unwrap();
+    let folder = directory_at(root.path(), "replacement-share");
+    let seed = Checkout::open(&folder, &directory_at(root.path(), "replacement-seed")).unwrap();
+    let day = |id: &str, day: &str| json!({"id":id,"type":"day","start":day,"end":day,
+        "rows":[{"organization":"СМУ16","work":"Работа","count":1,"amount":160}]});
+    let mut reports = vec![day("legacy-day", DAY)];
+    if linked {
+        reports[0]["sourceIssues"] = json!([{"kind":"mismatch","reason":"Замечание соседнего дня"}]);
+        let mut next = day("adjacent", "2024-01-07");
+        next["sourceDiagnosticsReport"] = json!("legacy-day");
+        reports.push(next);
+    }
+    seed.storage.save(json!({
+        "settings":{"orgNames":analiz_import_core::WideOptions::default().organizations,"groups":[],"catalog":[]},
+        "reports":reports
+    })).unwrap();
+    if linked {
+        seed.storage.connect().unwrap().execute(
+            "INSERT INTO report_source_diagnostic_links VALUES('adjacent','legacy-day')", [],
+        ).unwrap();
+    }
+    seed.commit().unwrap();
+    let first = read_head(&folder).unwrap().unwrap();
+    activate_fixture(root.path(), &folder, first);
+    let runtime = Runtime::new(root.path().join("replacement-client")).unwrap();
+    let active = connect_runtime(&runtime, &folder);
+    (root, folder, runtime, active)
+}
+
+fn legacy_replacement_confirmation() -> crate::storage::shared_runtime::PartsImportConfirmation {
+    crate::storage::shared_runtime::PartsImportConfirmation {
+        replace_part: false, accept_other_source: false, accept_quality: true,
+    }
+}
+
+#[test]
+fn legacy_replacement_without_backup_requires_review_and_keeps_one_active_day() {
+    use crate::storage::shared_runtime::LegacyReplacementChoice::WithoutBackup;
+    let (root, folder, runtime, active) = legacy_replacement_fixture(false);
+    let ws = &active.workspace_token;
+    let sources = runtime.parts_import_sources(ws).unwrap();
+    let a = root.path().join("replacement-a.xlsx");
+    manual_workbook(&a, "СМУ16", &[("Работа", Some(100))]);
+    let mut options = manual_options(&[DAY]);
+    if let crate::storage::shared_runtime::PartsWorkbook::Legacy { options } = &mut options {
+        options.organizations = analiz_import_core::WideOptions::default().organizations;
+    }
+    let file = a.to_str().unwrap();
+    let before = read_head(&folder).unwrap();
+    let revision = runtime.execute(Some(ws), Access::Read, |store| store.revision()).unwrap();
+    assert!(runtime.preview_parts_import(ws, file, &options, &sources[0].id).err().unwrap().contains("без источника"));
+    let review = runtime.preview_legacy_replacement(ws, file, &options, &sources[0].id).unwrap();
+    let legacy = review.legacy_replacement.unwrap();
+    assert_eq!((legacy.report_id.as_str(), legacy.day.as_str(), legacy.previous_amount, legacy.active_amount),
+        ("legacy-day", DAY, Some(160.), Some(100.)));
+    assert_eq!(legacy.missing_source, sources[1].name);
+    assert_eq!(read_head(&folder).unwrap(), before);
+    assert_eq!(runtime.execute(Some(ws), Access::Read, |store| store.revision()).unwrap(), revision);
+    let confirmation = legacy_replacement_confirmation();
+    assert!(runtime.apply_parts_import(ws, file, &options, &sources[0].id, &review.review_token, &confirmation).is_err());
+    assert_eq!(read_head(&folder).unwrap(), before);
+
+    runtime.execute(Some(ws), Access::Read, |store| {
+        store.connect()?.execute_batch("CREATE TRIGGER fail_replacement BEFORE INSERT ON daily_report_parts
+            BEGIN SELECT RAISE(ABORT,'replacement fault'); END;").map_err(err)
+    }).unwrap();
+    let apply = || runtime.apply_legacy_replacement(ws, file, &options, &sources[0].id,
+        &review.review_token, &confirmation, &WithoutBackup);
+    let original_workbook = fs::read(file).unwrap();
+    manual_workbook(Path::new(file), "СМУ16", &[("Работа", Some(101))]);
+    assert!(apply().err().unwrap().contains("Повторите предпросмотр"));
+    assert_eq!(read_head(&folder).unwrap(), before);
+    fs::write(file, original_workbook).unwrap();
+    assert!(apply().err().unwrap().contains("replacement fault"));
+    assert_eq!(read_head(&folder).unwrap(), before);
+    runtime.execute(Some(ws), Access::Read, |store| {
+        let db = store.connect()?;
+        assert_eq!(legacy_amount(&db), 160);
+        db.execute_batch("DROP TRIGGER fail_replacement").map_err(err)
+    }).unwrap();
+    let private_root = root.path().join("replacement-client");
+    let paths_before: std::collections::BTreeSet<_> = fs::read_dir(&private_root).unwrap()
+        .map(|entry| entry.unwrap().file_name()).collect();
+    apply().unwrap();
+    let new = read_head(&folder).unwrap();
+    assert_eq!(new.unwrap().number, before.unwrap().number+1);
+    assert!(apply().is_err());
+    assert_eq!(read_head(&folder).unwrap(), new);
+    assert_eq!(fs::read_dir(&private_root).unwrap().map(|entry| entry.unwrap().file_name())
+        .collect::<std::collections::BTreeSet<_>>(), paths_before);
+    assert_composed(&runtime, &runtime.status().unwrap(), 1, 100.);
+
+    let b = root.path().join("replacement-b.xlsx");
+    manual_workbook(&b, "СМУ16", &[("Работа", Some(60))]);
+    let b = b.to_str().unwrap();
+    let next = runtime.preview_parts_import(ws, b, &options, &sources[1].id).unwrap();
+    runtime.apply_parts_import(ws, b, &options, &sources[1].id, &next.review_token, &confirmation).unwrap();
+    assert_composed(&runtime, &runtime.status().unwrap(), 2, 160.);
+}
+
+#[test]
+fn legacy_replacement_wide_backup_must_survive_until_publication() {
+    use crate::storage::shared_runtime::{LegacyReplacementChoice::WithBackup, PartsWorkbook};
+    let (root, folder, runtime, active) = legacy_replacement_fixture(false);
+    let ws = &active.workspace_token;
+    let a = runtime.parts_import_sources(ws).unwrap().remove(0).id;
+    let file = root.path().join("replacement-wide.xlsx");
+    crate::storage::import_wide_apply_tests::fixture_at(&file, 1, false, false, false, DAY, "Работа");
+    let file = file.to_str().unwrap();
+    let options = PartsWorkbook::Wide { options: Default::default() };
+    let review = runtime.preview_legacy_replacement(ws, file, &options, &a).unwrap();
+    let backup = root.path().join("before-replacement.sqlite3");
+    let choice = WithBackup { destination: backup.to_str().unwrap().into() };
+    let apply = |runtime: &Runtime, ws: &str, review_token: &str| runtime.apply_legacy_replacement(
+        ws, file, &options, &a, review_token, &legacy_replacement_confirmation(), &choice);
+    let before = read_head(&folder).unwrap();
+    fs::write(&backup, b"not a backup").unwrap();
+    assert!(apply(&runtime, ws, &review.review_token).is_err());
+    assert_eq!(fs::read(&backup).unwrap(), b"not a backup");
+    assert_eq!(read_head(&folder).unwrap(), before);
+    fs::remove_file(&backup).unwrap();
+
+    let peer = Runtime::new(root.path().join("replacement-peer")).unwrap();
+    let peer_state = connect_runtime(&peer, &folder);
+    peer.rename_parts_source(&peer_state.workspace_token, peer_state.generation.unwrap(), &a, "Подрядчик").unwrap();
+    let winner = read_head(&folder).unwrap();
+    assert!(apply(&runtime, ws, &review.review_token).is_err());
+    assert!(!backup.exists());
+    assert_eq!(read_head(&folder).unwrap(), winner);
+    let active = runtime.status().unwrap();
+    let ws = &active.workspace_token;
+    let review = runtime.preview_legacy_replacement(ws, file, &options, &a).unwrap();
+
+    let lock = lock_publication(&folder).unwrap();
+    assert!(apply(&runtime, ws, &review.review_token).is_err());
+    assert!(runtime.status().unwrap().pending);
+    assert_eq!(read_head(&folder).unwrap(), winner);
+    let reserved = Connection::open_with_flags(&backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(legacy_amount(&reserved), 160);
+    drop(reserved);
+    drop(lock);
+    let moved = root.path().join("moved-replacement.sqlite3");
+    fs::rename(&backup, &moved).unwrap();
+    drop(runtime);
+    let restarted = Runtime::new(root.path().join("replacement-client")).unwrap();
+    assert!(restarted.sync().unwrap().pending);
+    assert_eq!(read_head(&folder).unwrap(), winner);
+    fs::write(&backup, b"changed since review").unwrap();
+    assert!(restarted.sync().unwrap().pending);
+    assert_eq!(read_head(&folder).unwrap(), winner);
+    fs::remove_file(&backup).unwrap();
+    fs::rename(&moved, &backup).unwrap();
+    let after = restarted.sync().unwrap();
+    assert!(!after.pending);
+    assert_composed(&restarted, &after, 1, 2.);
+    assert_eq!(legacy_amount(&Connection::open_with_flags(&backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()), 160);
+}
+
+#[test]
+fn legacy_replacement_cannot_remove_a_surviving_diagnostics_anchor() {
+    let (root, folder, runtime, active) = legacy_replacement_fixture(true);
+    let ws = &active.workspace_token;
+    let a = runtime.parts_import_sources(ws).unwrap().remove(0).id;
+    let file = root.path().join("anchored-wide.xlsx");
+    crate::storage::import_wide_apply_tests::fixture_at(&file, 1, false, false, false, DAY, "Работа");
+    let options = crate::storage::shared_runtime::PartsWorkbook::Wide { options: Default::default() };
+    let before = read_head(&folder).unwrap();
+    assert!(runtime.preview_legacy_replacement(ws, file.to_str().unwrap(), &options, &a)
+        .err().unwrap().contains("связан с общими замечаниями"));
+    assert_eq!(read_head(&folder).unwrap(), before);
+    runtime.execute(Some(ws), Access::Read, |store| {
+        let db = store.connect()?;
+        assert_eq!(legacy_amount(&db), 160);
+        assert_eq!(db.query_row("SELECT anchor_id FROM report_source_diagnostic_links WHERE report_id='adjacent'",
+            [], |r| r.get::<_, String>(0)).map_err(err)?, "legacy-day");
+        assert_eq!(db.query_row("SELECT json_extract(CAST(json AS TEXT),'$.sourceIssues[0].reason') FROM reports WHERE id='legacy-day'",
+            [], |r| r.get::<_, String>(0)).map_err(err)?, "Замечание соседнего дня");
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn shared_group_members_baseline_blocks_the_user_save() {
+    let (_root, folder, runtime, workspace) = daily_analysis_fixture();
+    prepare_management_settings(&runtime, &workspace);
+    let token = Some(workspace.workspace_token.as_str());
+    let (revision, handle) = runtime.execute(token, Access::Read, |store| {
+        let handle = store.connect()?.query_row("SELECT handle FROM management_groups WHERE id='g'", [], |row| row.get(0)).map_err(err)?;
+        Ok((store.revision()?, handle))
+    }).unwrap();
+    let before = read_head(&folder).unwrap();
+    let error = runtime.execute(token, Access::Write, |store| {
+        store.unified_save_group(revision, Some(handle), "g", "Группа", &["Объём".into()])
+    }).unwrap_err();
+    println!("legacy group save on ANALIZ04: {error}");
+    assert!(error.contains("только для чтения"));
+    assert_eq!(read_head(&folder).unwrap(), before);
+}
+
+#[test]
+fn shared_group_members_publish_narrowly_and_refuse_pruning() {
+    use crate::storage::shared_runtime::ReportIndependentEdit::*;
+    let (root, folder, runtime, workspace) = daily_analysis_fixture_with_parts(|conn| {
+        let id: String = conn.query_row("SELECT id FROM report_data_sources WHERE slot=1", [], |r| r.get(0)).map_err(err)?;
+        let part = DayPart { day: DAY, source_id: &id, file_sha256: [1; 32], organizations: &["Север"], rows: &[] };
+        report_parts::apply_day_part_with_rows(conn, read_model::revision(conn)?, &part, true,
+            Some(r#"[{"kind":"mismatch","reason":"Тестовое замечание источника"}]"#), None,
+            |visit| visit(PartRow { organization: "Север", work: "Работа", count: Some(2.), amount: Some(130.) })).map(|_| ())
+    });
+    let token = Some(workspace.workspace_token.as_str());
+    prepare_management_settings(&runtime, &workspace);
+    let revision = || runtime.execute(token, Access::Read, |store| store.revision()).unwrap();
+    let handle = |id: &str| runtime.execute(token, Access::Read, |store| store.connect()?.query_row(
+        "SELECT handle FROM management_groups WHERE id=?1", [id], |r| r.get::<_, i64>(0),
+    ).map_err(err)).unwrap();
+    let read = |client: &Runtime, token: Option<&str>| client.execute(token, Access::Read, |store| {
+        let conn = store.connect()?;
+        let quality: String = conn.query_row(
+            "SELECT issues FROM daily_report_part_quality WHERE day=?1", [DAY], |r| r.get(0),
+        ).map_err(err)?;
+        Ok((store.load()?["settings"].clone(), stored_parts_and_reports(&conn)?, quality))
+    }).unwrap();
+    let save = |client: &Runtime, token: Option<&str>, rev, group, id: &str, name: &str, works: &[&str]|
+        client.edit_report_independent_settings(token, rev, SaveGroupMembers {
+            handle: group, id: id.into(), name: name.into(), works: works.iter().map(|work| (*work).into()).collect(),
+        });
+
+    runtime.edit_report_independent_settings(token, revision(), CreateEmptyGroup {
+        id: "donor".into(), name: "Группа-источник".into(),
+    }).unwrap();
+    save(&runtime, token, revision(), handle("donor"), "donor", "Группа-источник", &["Распил"]).unwrap();
+    runtime.edit_report_independent_settings(token, revision(), AddCatalogEntry {
+        work: "Услуга из справочника".into(), organization: Some("Север".into()),
+    }).unwrap();
+    let group = handle("g");
+    let before = read(&runtime, token);
+    let published = read_head(&folder).unwrap();
+    let rev = revision();
+    assert!(save(&runtime, Some("stale"), rev, group, "g", "Группа", &["Работа"]).unwrap_err().contains("Выбранная база изменилась"));
+    assert!(save(&runtime, token, rev-1, group, "g", "Группа", &["Работа"]).unwrap_err().contains("Stale storage revision"));
+    assert!(save(&runtime, token, rev, group, "g", "Группа", &["Работа", "Распил"]).unwrap_err().contains("удалению другой группы"));
+    assert_eq!(revision(), rev);
+    assert_eq!(read_head(&folder).unwrap(), published);
+    assert_eq!(read(&runtime, token), before);
+    assert!(!runtime.status().unwrap().pending);
+
+    save(&runtime, token, rev, group, "g", "Группа", &["Работа", "Услуга из справочника"]).unwrap();
+    assert_eq!(read_head(&folder).unwrap().unwrap().number, published.unwrap().number + 1);
+    let (mut settings, reports, quality) = before;
+    let groups = settings["groups"].as_array_mut().unwrap();
+    groups.iter_mut().find(|item| item["id"] == "g").unwrap()["works"] = json!(["Работа", "Услуга из справочника"]);
+    assert_eq!(read(&runtime, token), (settings, reports, quality));
+
+    runtime.edit_report_independent_settings(token, revision(), CreateGroupUnder {
+        id: "child".into(), name: "Подгруппа".into(), parent: Some(group),
+    }).unwrap();
+    let child = handle("child");
+    let before = read(&runtime, token);
+    let published = read_head(&folder).unwrap();
+    let edited = save(&runtime, token, revision(), child, "child", "Подгруппа", &["Объём"]).unwrap();
+    let after = read_head(&folder).unwrap();
+    assert_eq!(after.unwrap().number, published.unwrap().number + 1);
+    let (mut settings, reports, quality) = before;
+    settings["groups"].as_array_mut().unwrap().iter_mut().find(|item| item["id"] == "child").unwrap()["works"] = json!(["Объём"]);
+    let expected = (settings, reports, quality);
+    assert_eq!(read(&runtime, token), expected);
+
+    let peer = Runtime::new(root.path().join("group-members-peer")).unwrap();
+    let observer = connect_runtime(&peer, &folder);
+    assert_eq!(read(&peer, Some(&observer.workspace_token)), expected);
+    assert_composed(&peer, &observer, 2, 190.);
+
+    let lock = lock_publication(&folder).unwrap();
+    assert!(save(&runtime, token, edited.revision, child, "child", "Подгруппа", &[])
+        .unwrap_err().contains("пока не подтверждены"));
+    assert!(runtime.status().unwrap().pending);
+    assert_eq!(read_head(&folder).unwrap(), after);
+    assert_eq!(read(&peer, Some(&observer.workspace_token)), expected);
+    drop(lock);
+    let pending = runtime.status().unwrap();
+    let restored = runtime.discard_pending(Some(&pending.workspace_token)).unwrap();
+    assert!(restored.available && !restored.pending);
+    assert_eq!(read_head(&folder).unwrap(), after);
+    assert_eq!(read(&runtime, Some(&restored.workspace_token)), expected);
+
+    let peer_token = Some(observer.workspace_token.as_str());
+    prepare_management_settings(&peer, &observer);
+    let (peer_revision, peer_child) = peer.execute(peer_token, Access::Read, |store| {
+        let handle = store.connect()?.query_row("SELECT handle FROM management_groups WHERE id='child'",
+            [], |r| r.get(0)).map_err(err)?;
+        Ok((store.revision()?, handle))
+    }).unwrap();
+    peer.edit_report_independent_settings(peer_token, peer_revision, RenameGroup {
+        handle: peer_child, name: "Обновлена вторым клиентом".into(),
+    }).unwrap();
+    let winner = read_head(&folder).unwrap();
+    assert!(save(&runtime, Some(&restored.workspace_token), edited.revision, child, "child", "Подгруппа", &[])
+        .unwrap_err().contains("Общая база обновилась"));
+    assert_eq!(read_head(&folder).unwrap(), winner);
 }

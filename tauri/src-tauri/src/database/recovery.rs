@@ -68,13 +68,10 @@ fn read_snapshot(path: &Path, check_report_row_links: bool) -> Result<RestorePre
     // Keep integrity, schema, and every table in the same read snapshot. A
     // backup may have WAL writers while the user inspects it.
     conn.execute_batch("BEGIN").map_err(err)?;
-    check_snapshot_in_transaction(&conn, check_report_row_links)
+    check_snapshot_connection(&conn, check_report_row_links)
 }
 
-/// Verify and fingerprint the caller's existing SQLite read snapshot.
-pub(super) fn check_snapshot_in_transaction(
-    conn: &Connection, check_report_row_links: bool,
-) -> Result<RestorePreview, String> {
+pub(super) fn check_snapshot_connection(conn: &Connection, check_report_row_links: bool) -> Result<RestorePreview, String> {
     let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .map_err(err)?;
     if integrity != "ok" {

@@ -4,6 +4,13 @@ export interface SharedWorkspaceStatusArgs {
 
 }
 
+export interface SharedWorkspaceRenamePartsSourceArgs {
+  workspaceToken: string;
+  generation: number;
+  sourceId: string;
+  name: string;
+}
+
 export interface PartsActivationPreviewArgs {
   workspaceToken: string;
 }
@@ -89,6 +96,7 @@ export interface NativePartsImportPreviewArgs {
   options: PartsWorkbook;
   sourceId: string;
   workspaceToken: string;
+  replaceLegacy?: boolean | null;
 }
 
 export interface NativePartsImportApplyArgs {
@@ -98,6 +106,7 @@ export interface NativePartsImportApplyArgs {
   reviewToken: string;
   confirmation: PartsImportConfirmation;
   workspaceToken: string;
+  legacyChoice?: LegacyReplacementChoice | null;
 }
 
 export interface UnifiedNameOptionsArgs {
@@ -770,6 +779,14 @@ export interface PartsDayReview {
   combinedAmount: number | null;
 }
 
+export interface LegacyReplacementReview {
+  reportId: string;
+  day: string;
+  previousAmount: number | null;
+  activeAmount: number | null;
+  missingSource: string;
+}
+
 export interface PartsImportReview {
   reviewToken: string;
   revision: number;
@@ -781,6 +798,7 @@ export interface PartsImportReview {
   otherSourceCount: number;
   quality: QualityCounts;
   sampleDays: Array<PartsDayReview>;
+  legacyReplacement?: LegacyReplacementReview;
 }
 
 export interface PartsImportConfirmation {
@@ -1073,6 +1091,10 @@ export type PartsWorkbook =
   | { kind: 'legacy'; options: LegacyOptions }
   | { kind: 'wide'; options: WideOptions };
 
+export type LegacyReplacementChoice =
+  | { kind: 'without_backup' }
+  | { kind: 'with_backup'; destination: string };
+
 export type UnifiedReportDeletion =
   | { kind: 'selected'; ids: Array<string> }
   | { kind: 'period'; from: string; to: string };
@@ -1084,6 +1106,7 @@ export type GroupTreeAction =
 
 export interface IpcCommands {
   shared_workspace_status: { args: SharedWorkspaceStatusArgs; result: WorkspaceStatus };
+  shared_workspace_rename_parts_source: { args: SharedWorkspaceRenamePartsSourceArgs; result: WorkspaceStatus };
   shared_workspace_parts_activation_preview: { args: PartsActivationPreviewArgs; result: PartsActivationPreview };
   shared_workspace_parts_activation_apply: { args: PartsActivationApplyArgs; result: PartsActivationReceipt };
   native_daily_filter_context: { args: NativeDailyFilterContextArgs; result: DailyFilterContext };

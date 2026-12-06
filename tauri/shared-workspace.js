@@ -88,18 +88,31 @@
           if (state?.workspace_token !== selected.workspace_token || state.generation !== selected.generation) {
             message.textContent = 'Общая база обновилась. Проверьте названия источников.';return;
           }
-          if (window.tauriOperations?.updating) return;
+          if (busy || saveInProgress()) return;
+          const restoreFocus = document.activeElement === save;
+          busy = true;
           input.disabled = save.disabled = true;
+          let failed = false;
           try {
-            const result = await raw('shared_workspace_rename_parts_source', {
+            const result = await window.desktopAPI.sharedWorkspaceRenamePartsSource({
               workspaceToken:selected.workspace_token,generation:selected.generation,sourceId:source.id,name
             });
             if (state?.workspace_token !== selected.workspace_token) return;
             // Reload the labels and invalidate any review pinned to the earlier generation.
             await apply(result, true);
             if (state?.workspace_token === result.workspace_token) message.textContent = 'Название источника сохранено.';
-          } catch (error) {message.textContent = statusMessage(error);}
-          finally {input.disabled = false;save.disabled = input.value.trim() === source.name;}
+          } catch (error) {
+            failed = true;
+            message.textContent = statusMessage(error);
+          } finally {
+            busy = false;
+            input.disabled = false;
+            save.disabled = input.value.trim() === source.name;
+            schedule();
+            if (failed && restoreFocus && partsSettingsKey === key && input.isConnected &&
+                (document.activeElement === document.body || document.activeElement === save) &&
+                input.getClientRects().length) input.focus({preventScroll:true});
+          }
         });
         row.append(label, save);fields.append(row);
       });

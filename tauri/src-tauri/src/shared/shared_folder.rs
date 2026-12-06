@@ -680,6 +680,7 @@ impl LocalSnapshot {
             parts_header,
             activation: false,
             parts_reset_backup: None,
+            replacement_backup: None,
             source,
             offset: 0,
         })
@@ -719,6 +720,14 @@ enum JournalFormat {
     PartsActivation,
     #[serde(rename = "ANALIZ04-reset")]
     PartsReset,
+    #[serde(rename = "ANALIZ04-replacement")]
+    PartsReplacement,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ReplacementBackup {
+    pub(super) path: PathBuf,
+    pub(super) verification: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -733,6 +742,8 @@ struct Journal {
     format: Option<JournalFormat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parts_reset_backup: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacement_backup: Option<ReplacementBackup>,
 }
 
 pub struct Publication {
@@ -745,6 +756,7 @@ pub struct Publication {
     parts_header: Option<PartsHeader>,
     activation: bool,
     parts_reset_backup: Option<String>,
+    pub(super) replacement_backup: Option<ReplacementBackup>,
     source: PathBuf,
     offset: u64,
 }
@@ -794,8 +806,10 @@ impl Publication {
             reset_missing: self.reset.is_some(),
             format: if self.activation { Some(JournalFormat::PartsActivation) }
                 else if self.parts_reset_backup.is_some() { Some(JournalFormat::PartsReset) }
+                else if self.replacement_backup.is_some() { Some(JournalFormat::PartsReplacement) }
                 else { self.is_parts().then_some(JournalFormat::Parts) },
             parts_reset_backup: self.parts_reset_backup.clone(),
+            replacement_backup: self.replacement_backup.clone(),
         })
         .map_err(err)?;
         let len = u32::try_from(journal.len()).map_err(err)?;
@@ -832,6 +846,7 @@ impl Publication {
                     && prior.reset == self.reset && prior.parts_header == self.parts_header
                     && prior.activation == self.activation
                     && prior.parts_reset_backup == self.parts_reset_backup
+                    && prior.replacement_backup == self.replacement_backup
                 {
                     Ok(())
                 } else {
@@ -863,6 +878,10 @@ impl Publication {
             || (journal.reset_missing && journal.generation == 1)
             || (parts && (journal.generation < if activation { 2 } else { 3 } || journal.reset_missing))
             || (parts_reset != journal.parts_reset_backup.is_some())
+            || (matches!(journal.format, Some(JournalFormat::PartsReplacement)) != journal.replacement_backup.is_some())
+            || journal.replacement_backup.as_ref().is_some_and(|backup|
+                !backup.path.is_absolute() || backup.verification.len() != 64
+                    || !backup.verification.bytes().all(|byte| byte.is_ascii_hexdigit()))
             || journal.parts_reset_backup.as_ref().is_some_and(|value|
                 value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()))
             || (journal.folder != folder
@@ -901,6 +920,7 @@ impl Publication {
             parts_header,
             activation,
             parts_reset_backup: journal.parts_reset_backup,
+            replacement_backup: journal.replacement_backup,
             source,
             offset,
         })
@@ -993,6 +1013,13 @@ impl Publication {
         }
         let staged = self.stage_snapshot()?;
         self.check_base()?;
+        if let Some(backup) = &self.replacement_backup {
+            if !fs::symlink_metadata(&backup.path).is_ok_and(|meta| meta.file_type().is_file())
+                || super::recovery::check_snapshot(&backup.path)?.verification != backup.verification
+            {
+                return Err("Проверенная копия прежнего отчёта изменилась. Замена остановлена.".into());
+            }
+        }
         self.finish_publication(staged, &target)?;
         Ok(self.next)
     }
