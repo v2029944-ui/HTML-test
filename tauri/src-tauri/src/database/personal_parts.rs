@@ -3,7 +3,7 @@ use super::*;
 use rusqlite::{backup::{Backup, StepResult}, OpenFlags};
 use std::{io::Read, time::Duration};
 
-fn require_no_journal(path: &Path) -> Result<(), String> {
+pub(super) fn require_no_journal(path: &Path) -> Result<(), String> {
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut sidecar = path.as_os_str().to_os_string();
         sidecar.push(suffix);
@@ -16,7 +16,7 @@ fn require_no_journal(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn open_reviewed_reserve(path: &Path) -> Result<Connection, String> {
+pub(super) fn open_sealed_snapshot(path: &Path) -> Result<Connection, String> {
     require_no_journal(path)?;
     // Reject a WAL-mode file before SQLite can open or create its sidecars.
     // The recovery rehearsal can seal an Online Backup output in DELETE mode.
@@ -26,16 +26,12 @@ fn open_reviewed_reserve(path: &Path) -> Result<Connection, String> {
         return Err("Исходный файл не является копией SQLite.".into());
     }
     if header[18..20] != [1, 1] {
-        return Err("Нужна завершённая копия v4 без WAL. Проверьте и восстановите резерв в отдельный файл.".into());
+        return Err("Нужна завершённая копия SQLite без WAL. Проверьте и восстановите резерв в отдельный файл.".into());
     }
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)
         .map_err(err)?;
     conn.busy_timeout(Duration::ZERO).map_err(err)?;
     conn.execute_batch("BEGIN").map_err(err)?;
-    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
-    if version != 4 {
-        return Err("Для подготовки личной базы F-32 нужна проверенная копия v4.".into());
-    }
     Ok(conn)
 }
 
@@ -65,7 +61,11 @@ impl Storage {
         }
         require_no_journal(&output)?;
 
-        let source_conn = open_reviewed_reserve(&source)?;
+        let source_conn = open_sealed_snapshot(&source)?;
+        let version: i64 = source_conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
+        if version != 4 {
+            return Err("Для подготовки личной базы F-32 нужна проверенная копия v4.".into());
+        }
         let reviewed = recovery::check_snapshot_in_transaction(&source_conn, true)?;
         if reviewed.verification != expected {
             return Err("Резервная копия изменилась после проверки. Проверьте её заново.".into());
