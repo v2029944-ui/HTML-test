@@ -16,6 +16,7 @@ from reference_analytics_refresh import check_analytics_refresh_frames
 from reference_smoke import check_compact_print, check_group_action_spacing, check_reference, compact_line_values
 from reference_catalog import check_reference_catalog
 from reference_import_flow import check_reference_import_flow
+from reference_history_scroll import check_history_scroll, history_scroll_evidence
 from reference_window_size import set_client_width
 from reference_data_smoke import apply_filter_edits, check_reference_data, choose_calendar_date, select_filter_period
 from reference_gallery import write_reference_gallery
@@ -2364,6 +2365,12 @@ def run():
                 confirmations=NativeConfirmations(pid,Path(api(page,'info')['dataFile']))
                 check_reference_file_dialogs(page,confirmations,output)
                 report['checks'].append('Empty database file pickers cancel without modifying SQLite and return focus')
+            with independent('Adjacent history focus on an empty database'), installed_page() as (page,_,_):
+                ready(page,0)
+                navigate(page,'changes')
+                with history_scroll_evidence(page,output,'empty-store') as cases:
+                    check_history_scroll(page,cases,'empty-store')
+                report['checks'].append('Adjacent history controls retain their viewport position with no reports')
             with independent('Reference shell on an empty database'), installed_page() as (page,_,_):
                 ready(page,0)
                 check_reference(page,output,False)
@@ -2417,6 +2424,18 @@ def run():
                 confirmations=NativeConfirmations(pid,Path(api(page,'info')['dataFile']))
                 check_reference_data_file_dialogs(page,confirmations,output)
                 report['checks'].append('Summary CSV action is hidden and read-only backup verification preserves data; retained restore IPC copies without overwrite and schedules/cancels only the synthetic backup')
+            with independent('Adjacent history focus with populated SQLite'), installed_page() as (page,_,_):
+                ready(page,366)
+                common_period(page,'День','2023-12-27','2023-12-30',base='2023-12-23')
+                navigate(page,'changes')
+                with history_scroll_evidence(page,output,'empty-range') as cases:
+                    check_history_scroll(page,cases,'empty-range')
+                navigate(page,'dashboard')
+                common_period(page,'День','2024-02-01','2024-02-04',base='2024-01-28')
+                navigate(page,'changes')
+                with history_scroll_evidence(page,output,'populated') as cases:
+                    check_history_scroll(page,cases,'populated')
+                report['checks'].append('Adjacent history mode and search keep the focused control visible as rows appear or disappear')
             with independent('Read-only management confirmations'), installed_page() as (page,_,pid):
                 ready(page,366)
                 confirmations=NativeConfirmations(pid,Path(api(page,'info')['dataFile']))
