@@ -231,6 +231,33 @@
       plotWidth = width;
     }).observe(native);
     const sheet = byId('sheet'), header = byId('sharedHeader');
+    const historyOrganizations = byId('changesOrganizations');
+    const reportFilter = byId('reportShell').querySelector(':scope > .report-filter');
+    let historyPopupFrame = 0;
+    function checkHistoryPopupVisibility() {
+      if (panel !== 'changes' || historyPopupFrame || !historyOrganizations.querySelector('details[open]')) return;
+      historyPopupFrame = requestAnimationFrame(() => {
+        historyPopupFrame = 0;
+        if (panel !== 'changes') return;
+        // A scope change can replace the disclosure while a frame is pending.
+        const dropdown = historyOrganizations.querySelector(':scope > details.multi-dropdown[open]');
+        const menu = dropdown?.querySelector(':scope > .multi-menu');
+        if (!menu || getComputedStyle(menu).position !== 'absolute') return;
+        const owner = dropdown.querySelector(':scope > summary').getBoundingClientRect();
+        const left = Math.max(owner.left, 0), right = Math.min(owner.right, document.documentElement.clientWidth);
+        const top = Math.max(owner.top, header.getBoundingClientRect().bottom), bottom = Math.min(owner.bottom, innerHeight);
+        if (left < right && top < bottom) {
+          const filter = reportFilter.getBoundingClientRect();
+          // The sidebar only covers the portion of the owner inside its own bounds.
+          if (filter.left > left || filter.right < right || filter.top > top || filter.bottom < bottom) return;
+        }
+        const hadFocus = dropdown.contains(document.activeElement);
+        dropdown.open = false;
+        if (hadFocus) header.querySelector('.main-nav [aria-current="page"]')?.focus({preventScroll:true});
+      });
+    }
+    window.addEventListener('scroll', checkHistoryPopupVisibility, {passive:true});
+    window.addEventListener('resize', checkHistoryPopupVisibility);
     // Visibility, native modality and focus are owned by HTMLDialogElement.
     sheet.addEventListener('close', () => {
       if (!sheet.open && dialogOpener?.isConnected && dialogOpener.getClientRects().length) dialogOpener.focus({preventScroll:true});
