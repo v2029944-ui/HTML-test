@@ -64,6 +64,8 @@ pub use report_transfer::{TransferDirection, TransferPeriod, TransferPreview, Tr
 #[path = "database/recovery.rs"]
 mod recovery;
 pub use recovery::RestorePreview;
+#[path = "database/personal_parts.rs"]
+mod personal_parts;
 #[path = "database/activation.rs"]
 mod activation;
 pub use activation::{AppRestoreLock, RestoreLaunchInfo, RestoreLaunchResult, ScheduledRestore, apply_pending_restore_or_open_original};
