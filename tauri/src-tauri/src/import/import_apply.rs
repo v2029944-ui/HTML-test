@@ -418,6 +418,64 @@ impl Storage {
             })
         })
     }
+    /// The diagnostic command validates the isolated profile and binds the
+    /// receipt key to the exact review and the freshly prepared workbook.
+    #[cfg(any(test, feature = "ci-webview2"))]
+    pub(crate) fn apply_personal_period_import(
+        &self,
+        lease: &super::AppRestoreLock,
+        prepared: &PreparedImport<'_>,
+        preview: &ImportPreview,
+        reviewed: bool,
+        receipt_key: &str,
+        confirmation: ImportConfirmation,
+        job: &ImportJob,
+        verify_profile: impl FnOnce() -> Result<(), String>,
+    ) -> Result<ImportReceipt, String> {
+        if confirmation.replace_exact || confirmation.replace_source {
+            return Err("Архивный отчёт доступен только для чтения.".into());
+        }
+        if !self.personal_parts_read_only || self.parts_checkout
+            || prepared.mode() != ImportMode::Manual || prepared.report_count() != 1
+            || !prepared.next_report(0).map_err(err)?
+                .is_some_and(|report| matches!(report.kind.as_str(), "week" | "month"))
+        {
+            return Err("Диагностическая v6: разрешено добавить только один новый недельный или месячный отчёт.".into());
+        }
+        prepared.validate(job.cancellation()).map_err(err)?;
+        let _gate = lock_import_gate(&self.gate, job.cancellation())?;
+        let catalog = if reviewed && preview.counts.replacements == 0 {
+            self.unified_prepare_import_catalog(
+                &self.connect()?, prepared, preview.revision, job.cancellation_handle(),
+            )?
+        } else {
+            None
+        };
+        lease.with_personal_excel_transaction(self, true, job, |tx| {
+            verify_import_database(tx, preview)?;
+            if let Some(done) = receipt(tx, receipt_key)? {
+                prepared.validate_source_and_database(job.cancellation()).map_err(err)?;
+                verify_profile()?;
+                return Ok(done);
+            }
+            if !reviewed {
+                return Err("Excel, профиль или ревизия изменились. Проверьте файл заново.".into());
+            }
+            if preview.counts.replacements != 0 {
+                return Err("Архивный отчёт доступен только для чтения.".into());
+            }
+            if let Some(settings) = &catalog {
+                settings.attach(tx)?;
+            }
+            let result = with_sql_cancel(tx, job.cancellation(), || {
+                write_prepared_import(tx, prepared, preview, confirmation, job, |_| {},
+                    catalog.as_ref(), receipt_key, Instant::now())
+            })?;
+            verify_profile()?;
+            Ok(result)
+        })
+    }
+
     pub fn apply_import(
         &self,
         prepared: &PreparedImport<'_>,
@@ -505,14 +563,10 @@ fn apply_in_connection_inner(
     preview: &ImportPreview,
     confirmation: ImportConfirmation,
     job: &ImportJob,
-    mut progress: impl FnMut(ImportProgress),
+    progress: impl FnMut(ImportProgress),
     catalog:Option<&super::management::PreparedCatalogSettings>,
 ) -> Result<ImportReceipt, String> {
-    if std::fs::canonicalize(conn.path().ok_or("Import requires a file database")?).map_err(err)?
-        != preview.database
-    {
-        return Err("Preview belongs to a different database.".into());
-    }
+    verify_import_database(conn, preview)?;
     let started = Instant::now();
     let waiting = Instant::now();
     let tx = loop {
@@ -534,15 +588,41 @@ fn apply_in_connection_inner(
         job.completed();
         return Ok(done);
     }
+    let committed = write_prepared_import(&tx, prepared, preview, confirmation, job, progress,
+        catalog, prepared.operation_id(), started)?;
+    job.commit(tx)?;
+    Ok(committed)
+}
+
+fn verify_import_database(conn: &Connection, preview: &ImportPreview) -> Result<(), String> {
+    if std::fs::canonicalize(conn.path().ok_or("Import requires a file database")?).map_err(err)?
+        != preview.database
+    {
+        return Err("Preview belongs to a different database.".into());
+    }
+    Ok(())
+}
+
+fn write_prepared_import(
+    tx: &rusqlite::Transaction<'_>,
+    prepared: &PreparedImport<'_>,
+    preview: &ImportPreview,
+    confirmation: ImportConfirmation,
+    job: &ImportJob,
+    mut progress: impl FnMut(ImportProgress),
+    catalog: Option<&super::management::PreparedCatalogSettings>,
+    receipt_key: &str,
+    started: Instant,
+) -> Result<ImportReceipt, String> {
     job.check()?;
     if preview.operation != prepared.operation_id() {
         return Err("Preview belongs to a different prepared import.".into());
     }
-    if generation(&tx)? != preview.generation {
+    if generation(tx)? != preview.generation {
         return Err("Database generation changed; preview again.".into());
     }
-    read_model::check_revision(&tx, preview.revision)?;
-    let (counts, plan_hash) = conflicts(&tx, prepared, &job.cancelled)?;
+    read_model::check_revision(tx, preview.revision)?;
+    let (counts, plan_hash) = conflicts(tx, prepared, &job.cancelled)?;
     if counts != preview.counts
         || plan_hash != preview.plan_hash
         || prepared.quality() != &preview.quality
@@ -751,15 +831,15 @@ fn apply_in_connection_inner(
     if reports != prepared.report_count() || all_rows != prepared.row_count() {
         return Err("Prepared report manifest mismatch.".into());
     }
-    if let Some(settings)=catalog {settings.publish(&tx,preview.revision,&job.cancelled)?;}
+    if let Some(settings)=catalog {settings.publish(tx,preview.revision,&job.cancelled)?;}
     // Detect source/index changes during I/O; external filesystem changes after this
     // observation cannot be synchronized with SQLite and are not claimed atomic.
     prepared
         .validate_source_and_database(&job.cancelled)
         .map_err(err)?;
     let committed = ImportReceipt {
-        operation_id: prepared.operation_id().into(),
-        revision: read_model::revision(&tx)?,
+        operation_id: receipt_key.into(),
+        revision: read_model::revision(tx)?,
         reports,
         rows: all_rows,
         replaced: counts.replacements,
@@ -784,8 +864,6 @@ fn apply_in_connection_inner(
     if let Some(check_source) = &job.check_source {
         check_source()?;
     }
-    job.commit(tx)?;
-    // No fallible cleanup or callback after commit: receipt is the only outcome.
     Ok(committed)
 }
 

@@ -111,6 +111,45 @@ test('a diagnostic personal week or month uses manual preview without enabling r
   }
  }
 });
+test('a new diagnostic personal period requires confirmation and uses cancellable manual Apply',async()=>{
+ for(const [kind,format,start] of [['week','legacy','2024-03-04'],['month','daily-wide','2024-04-01']]){
+  const calls=[];
+  const preview=async(_source,options)=>{
+   assert.equal(options.kind,kind);
+   return {reviewToken:'a'.repeat(64),reportCount:1,rowCount:1,
+    conflicts:{new_reports:1,replacements:0,cross_type_overlaps:1},quality:{issues:1},sampleReports:[]};
+  };
+  const apply=async(_source,options,token,flags,_onProgress,signal)=>{
+   calls.push([options.kind,token,flags,signal]);
+   return {reports:1,rows:1,revision:2};
+  };
+  const ui=mount({chooseWideXlsx:async()=>'/tmp/new-period.xlsx',nativeLegacyImportPreview:preview,
+   nativeWideImportPreview:preview,nativeLegacyImportApply:apply,nativeWideImportApply:apply});
+  ui.window.sharedWorkspace={state:{mode:'personal',available:true,pending:false,workspace_token:'fixture',
+   diagnostic_personal_excel:true}};
+  ui.nodes.importType.value=kind;
+  await ui.nodes.excelFile.click();
+  ui.nodes.importFormat.value=format;
+  await ui.nodes.importFormat.fire('change');
+  ui.nodes.importWeek.value=start;
+  ui.nodes.importMonth.value=start.slice(0,7);
+  await ui.nodes.inspectFile.click();
+  assert.equal(ui.nodes.saveImport.disabled,false);
+  const prompts=[];
+  ui.window.confirm=prompt=>{prompts.push(prompt);return false;};
+  await ui.nodes.saveImport.click();
+  assert.equal(calls.length,0);
+  assert.match(prompts[0],/с замечаниями к Excel/);
+  ui.window.confirm=()=>true;
+  await ui.nodes.saveImport.click();
+  assert.equal(calls.length,1);
+  const [actualKind,token,flags,signal]=calls[0];
+  assert.equal(actualKind,kind);
+  assert.equal(token,'a'.repeat(64));
+  assert.deepEqual({...flags},{replaceExact:false,acceptCrossType:true,acceptQuality:true});
+  assert.equal(signal.aborted,false);
+ }
+});
 test('wide import selects multiple named sheets and keeps legacy component identifiers',async()=>{
  const previews=[];const ui=mount({chooseWideXlsx:async()=>'/tmp/quarters.xlsx',nativeImportSheets:async()=>[
   {name:'Первый квартал',component:'xl/worksheets/sheet1.xml'},

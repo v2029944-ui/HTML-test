@@ -76,7 +76,7 @@ pub struct NativeWideConfirmation {
 enum ManualStage<'a> {
     Standard(&'a str),
     #[cfg(feature = "ci-webview2")]
-    PersonalPeriod(&'a Path),
+    PersonalPeriod(&'a Path, Option<&'a ImportJob>),
 }
 
 impl ManualStage<'_> {
@@ -84,16 +84,24 @@ impl ManualStage<'_> {
         let root = match self {
             Self::Standard(directory) => store.root().join(directory),
             #[cfg(feature = "ci-webview2")]
-            Self::PersonalPeriod(path) => path.to_path_buf(),
+            Self::PersonalPeriod(path, _) => path.to_path_buf(),
         };
         StageArea::open(root).map_err(|error| error.to_string())
+    }
+
+    fn cancellation(&self) -> Arc<AtomicBool> {
+        #[cfg(feature = "ci-webview2")]
+        if let Self::PersonalPeriod(_, Some(job)) = self {
+            return job.cancellation_handle();
+        }
+        Arc::new(AtomicBool::new(false))
     }
 
     fn preview(&self, store: &Storage, prepared: &PreparedImport<'_>) -> Result<ImportPreview, String> {
         match self {
             Self::Standard(_) => store.preview_import(prepared),
             #[cfg(feature = "ci-webview2")]
-            Self::PersonalPeriod(_) => store.preview_personal_period_import(prepared),
+            Self::PersonalPeriod(_, _) => store.preview_personal_period_import(prepared),
         }
     }
 }
@@ -115,13 +123,108 @@ fn manual_preview(
                 let workbook = profile.checked_period_workbook(store, source)?;
                 let workbook = workbook.to_str().ok_or("Недопустимый путь к Excel.")?;
                 let staging = tempfile::tempdir_in(store.root()).map_err(|error| error.to_string())?;
-                let result = run(store, ManualStage::PersonalPeriod(staging.path()), workbook)?;
+                let mut result = run(store, ManualStage::PersonalPeriod(staging.path(), None), workbook)?;
                 profile.checked_period_workbook(store, workbook)?;
+                result.review_token = period_review_token(workspace.ok_or("Не указан профиль.")?, &result.review_token);
                 Ok(result)
             });
         }
     }
     execute(app, workspace, Access::Read, |store| run(store, ManualStage::Standard("native-import-stages"), source))
+}
+
+#[cfg(feature = "ci-webview2")]
+fn period_review_token(workspace: &str, token: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"diagnostic-personal-period-review-v1\0");
+    hash.update(workspace);
+    hash.update(token);
+    format!("{:x}", hash.finalize())
+}
+
+#[cfg(feature = "ci-webview2")]
+fn diagnostic_period_apply(
+    app: &tauri::AppHandle,
+    webview: &tauri::Webview,
+    control: Option<JavaScriptChannelId>,
+    workspace: Option<&str>,
+    source: &str,
+    kind: &str,
+    run: impl FnOnce(&Storage, &crate::storage::AppRestoreLock, ManualStage<'_>, &str, &ImportJob,
+        &dyn Fn() -> Result<(), String>) -> Result<ImportReceipt, String>,
+) -> Result<Option<ImportReceipt>, String> {
+    use tauri::Listener;
+    use crate::storage::{AppRestoreLock, shared_runtime::Access};
+
+    if !matches!(kind, "week" | "month") {
+        return Ok(None);
+    }
+    let Some(profile) = crate::personal_switch_smoke::excel_profile(app)? else { return Ok(None); };
+    let job = Arc::new(ImportJob::new());
+    let listener = control.map(|control| {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let event = format!("personal-period-cancel-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let cancel = job.clone();
+        let listener = webview.listen(event.clone(), move |_| { cancel.cancel(); });
+        match control.channel_on::<_, String>(webview.clone()).send(event) {
+            Ok(()) => Ok(listener),
+            Err(error) => {
+                webview.unlisten(listener);
+                Err(error.to_string())
+            }
+        }
+    }).transpose()?;
+    let result = crate::native_shared_runtime::execute(app, workspace, Access::PersonalOnly, |store| {
+        let file = profile.checked_period_workbook(store, source)?;
+        let file = file.to_str().ok_or("Недопустимый путь к Excel.")?;
+        let staging = tempfile::tempdir_in(store.root()).map_err(|error| error.to_string())?;
+        let verify = || profile.checked_period_workbook(store, file).map(|_| ());
+        run(store, &app.state::<AppRestoreLock>(), ManualStage::PersonalPeriod(staging.path(), Some(&job)),
+            file, &job, &verify)
+    });
+    if let Some(listener) = listener {
+        webview.unlisten(listener);
+    }
+    result.map(Some)
+}
+
+#[cfg(feature = "ci-webview2")]
+fn publish_diagnostic_period(
+    store: &Storage,
+    lease: &crate::storage::AppRestoreLock,
+    prepared: &PreparedImport<'_>,
+    preview: &ImportPreview,
+    options: &impl Serialize,
+    organizations: &[String],
+    domain: &[u8],
+    workspace: &str,
+    expected: &str,
+    confirmation: &NativeWideConfirmation,
+    job: &ImportJob,
+    verify: &dyn Fn() -> Result<(), String>,
+) -> Result<ImportReceipt, String> {
+    if confirmation.backup_destination.is_some()
+        || expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("Некорректное подтверждение диагностического предпросмотра.".into());
+    }
+    let current = review(prepared, preview, options, domain, organizations)?;
+    let reviewed = expected == period_review_token(workspace, &current.review_token);
+    // The regular operation ID is generated anew on staging. For replay use
+    // the same receipt table with a key bound to the confirmed inputs.
+    let inputs = (
+        workspace, expected, preview.review_identity().0, current.source_hash,
+        prepared.source_folder(), prepared.source_name(), options,
+        confirmation.accept_quality, confirmation.accept_cross_type,
+    );
+    let mut key = Sha256::new();
+    key.update(b"diagnostic-personal-period-receipt-v1\0");
+    key.update(serde_json::to_vec(&inputs).map_err(|error| error.to_string())?);
+    store.apply_personal_period_import(lease, prepared, preview, reviewed, &format!("{:x}", key.finalize()),
+        ImportConfirmation {
+            replace_exact: confirmation.replace_exact, replace_source: false,
+            accept_quality: confirmation.accept_quality, accept_cross_type: confirmation.accept_cross_type,
+        }, job, verify)
 }
 
 fn with_prepared<T>(
@@ -140,7 +243,7 @@ fn with_prepared<T>(
     // path; raw import_connection is intentionally not allowed to migrate.
     store.revision()?;
     let area=stage_directory.open(store)?;
-    let cancelled=Arc::new(AtomicBool::new(false));
+    let cancelled=stage_directory.cancellation();
     let mut stage=area.ingest(path, Limits::default(), &cancelled, |_|{})
         .map_err(|e|e.to_string())?;
     if options.kind == "day" && store.supports_nullable_daily_quantity()? {
@@ -297,10 +400,26 @@ pub async fn native_wide_import_apply(
     confirmation: NativeWideConfirmation,
     workspace_token: Option<String>,
     progress: Option<JavaScriptChannelId>,
+    control: Option<JavaScriptChannelId>,
 ) -> Result<ImportReceipt, String> {
-    let progress = stream_import_progress(webview, progress);
+    let progress = stream_import_progress(webview.clone(), progress);
     let access = manual_import_access(&options.kind);
-    tauri::async_runtime::spawn_blocking(move || { crate::native_shared_runtime::execute(&app, workspace_token.as_deref(), access, |routed_storage| {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(not(feature = "ci-webview2"))]
+        let _ = control;
+        #[cfg(feature = "ci-webview2")]
+        if let Some(result) = diagnostic_period_apply(&app, &webview, control, workspace_token.as_deref(),
+            &source, &options.kind, |store, lease, stage, file, job, verify| {
+                with_prepared(store, stage, file, options.clone(), |prepared, preview, options| {
+                    publish_diagnostic_period(store, lease, prepared, preview, options, &options.organizations,
+                        b"wide-manual-review-v1\0", workspace_token.as_deref().ok_or("Не указан профиль.")?,
+                        &review_token, &confirmation, job, verify)
+                })
+            })?
+        {
+            return Ok(result);
+        }
+        crate::native_shared_runtime::execute(&app, workspace_token.as_deref(), access, |routed_storage| {
         if review_token.len()!=64||!review_token.bytes().all(|b|b.is_ascii_hexdigit()) {
             return Err("Invalid import review token".into());
         }
@@ -363,7 +482,7 @@ fn with_legacy_prepared<T>(
     }
     store.revision()?;
     let area=stage_directory.open(store)?;
-    let cancelled=Arc::new(AtomicBool::new(false));
+    let cancelled=stage_directory.cancellation();
     let mut stage=area.ingest(path,Limits::default(),&cancelled,|_|{})
         .map_err(|e|e.to_string())?;
     if options.kind == "day" && store.supports_nullable_daily_quantity()? {
@@ -519,10 +638,26 @@ pub async fn native_legacy_import_apply(
     confirmation: NativeWideConfirmation,
     workspace_token: Option<String>,
     progress: Option<JavaScriptChannelId>,
+    control: Option<JavaScriptChannelId>,
 ) -> Result<ImportReceipt, String> {
-    let progress = stream_import_progress(webview, progress);
+    let progress = stream_import_progress(webview.clone(), progress);
     let access = manual_import_access(&options.kind);
-    tauri::async_runtime::spawn_blocking(move || { crate::native_shared_runtime::execute(&app, workspace_token.as_deref(), access, |routed_storage| {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(not(feature = "ci-webview2"))]
+        let _ = control;
+        #[cfg(feature = "ci-webview2")]
+        if let Some(result) = diagnostic_period_apply(&app, &webview, control, workspace_token.as_deref(),
+            &source, &options.kind, |store, lease, stage, file, job, verify| {
+                with_legacy_prepared(store, stage, file, options.clone(), |prepared, preview, options| {
+                    publish_diagnostic_period(store, lease, prepared, preview, options, &options.organizations,
+                        b"legacy-manual-review-v1\0", workspace_token.as_deref().ok_or("Не указан профиль.")?,
+                        &review_token, &confirmation, job, verify)
+                })
+            })?
+        {
+            return Ok(result);
+        }
+        crate::native_shared_runtime::execute(&app, workspace_token.as_deref(), access, |routed_storage| {
         if review_token.len()!=64 || !review_token.bytes().all(|b|b.is_ascii_hexdigit()) {
             return Err("Invalid import review token".into());
         }

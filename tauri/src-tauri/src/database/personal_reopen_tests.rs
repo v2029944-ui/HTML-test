@@ -595,3 +595,162 @@ fn personal_startup_measurement_indexes_only_what_changed() {
         "F32_PERSONAL_STARTUP {} reports={DAYS} first={first:?} repeat={repeat:?} one_day={changed:?} settings={settings:?}",
         std::env::consts::OS).unwrap();
 }
+
+#[test]
+fn personal_v6_adds_single_periods_under_the_existing_install_and_restore_lock() {
+    use crate::storage::{import_apply_tests, import_wide_apply_tests, ImportConfirmation, ImportJob, ManagementReportFilter};
+    use analiz_import_core::{Limits, StageArea, WideOptions};
+    use std::sync::{atomic::AtomicBool, Arc};
+    use shared_runtime::Access;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    save_period_archives(root);
+    arm_from_live(root);
+    let (lease, outcome) = startup(root).unwrap();
+    assert!(matches!(outcome, Startup::PersonalReady(6)));
+    let live = root.join(LIVE);
+    {
+        let mut conn = Connection::open(&live).unwrap();
+        for (slot, amount, issues) in [(1, 130., None), (2, 60., Some(r#"[{"reason":"Замечание B"}]"#))] {
+            let id: String = conn.query_row("SELECT id FROM report_data_sources WHERE slot=?1",
+                [slot], |row| row.get(0)).unwrap();
+            let row = report_parts::PartRow { organization: "СМУ16", work: "Ремонт", count: Some(1.), amount: Some(amount) };
+            let part = report_parts::DayPart { day: "2024-01-02", source_id: &id, file_sha256: [slot;32],
+                organizations: &["СМУ16"], rows: &[row] };
+            let revision = read_model::revision(&conn).unwrap();
+            report_parts::apply_day_part_with_rows(&mut conn, revision, &part, false, issues, None,
+                |visit| visit(row)).unwrap();
+        }
+    }
+    let protected = || {
+        let conn = Connection::open_with_flags(&live, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        [
+            "SELECT json_group_array(hex(json)) FROM (SELECT json FROM reports WHERE period_start<'2024-03-01' ORDER BY id)",
+            "SELECT json_group_array(json_array(day,source_id,work,count,amount)) FROM (
+                SELECT * FROM daily_report_part_rows ORDER BY day,source_id,row_no)",
+            "SELECT json_group_array(json_array(day,source_id,json(issues))) FROM (
+                SELECT * FROM daily_report_part_quality ORDER BY day,source_id)",
+        ].map(|sql| conn.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap())
+    };
+    let original = protected();
+    assert!(original[2].contains("Замечание B"));
+
+    let runtime = shared_runtime::Runtime::with_cache(root.to_owned(), root.join("shared-runtime")).unwrap();
+    prepare_like_frontend(&runtime);
+    let status = runtime.status().unwrap();
+    let token = Some(status.workspace_token.as_str());
+    let workbook = root.join("periods.xlsx");
+    import_apply_tests::fixture(&workbook, 1);
+    let area = StageArea::open(root.join("period-stage")).unwrap();
+
+    assert!(runtime.execute::<()>(Some("stale-profile-token"), Access::PersonalOnly,
+        |_| panic!("stale workspace entered Apply")).unwrap_err().contains("Выбранная база изменилась"));
+    runtime.execute(token, Access::PersonalOnly, |store| {
+        let week = import_apply_tests::prepared(&area, &workbook, "week", "2024-03-04");
+        let preview = store.preview_personal_period_import(&week)?;
+        let older_month = import_apply_tests::prepared(&area, &workbook, "month", "2024-04-01");
+        let older_month_preview = store.preview_personal_period_import(&older_month)?;
+        let refused = ImportJob::new();
+        let key = "1".repeat(64);
+        let base = store.revision()?;
+        let flags = ImportConfirmation::default();
+        let apply = |job: &ImportJob| store.apply_personal_period_import(&lease, &week, &preview, true, &key,
+            flags, job, || Ok(()));
+        lease.install_update(|| {
+            assert!(apply(&refused).unwrap_err().contains("установки обновления"));
+            Ok(())
+        })?;
+        // A candidate or activation marker prevents a period write too.
+        let pending = request_file(root);
+        fs::write(&pending, "invalid pending fixture").map_err(err)?;
+        let result = apply(&ImportJob::new());
+        fs::remove_file(&pending).map_err(err)?;
+        assert!(result.unwrap_err().contains("запрос восстановления"));
+        let cancelled = ImportJob::new();
+        assert!(store.apply_personal_period_import(&lease, &week, &preview, true, &key, flags, &cancelled, || {
+            assert!(cancelled.cancel());
+            Ok(())
+        }).unwrap_err().contains("cancelled"));
+        assert_eq!(store.revision()?, base);
+        let original_xlsx = fs::read(&workbook).map_err(err)?;
+        fs::write(&workbook, "changed fixture workbook").map_err(err)?;
+        let changed = apply(&ImportJob::new());
+        fs::write(&workbook, original_xlsx).map_err(err)?;
+        assert!(changed.unwrap_err().contains("source changed"));
+        assert_eq!(store.revision()?, base);
+
+        assert!(store.apply_personal_period_import(&lease, &week, &preview, false, &key, flags, &ImportJob::new(),
+            || Ok(())).unwrap_err().contains("ревизия"));
+        let job = ImportJob::new();
+        let receipt = store.apply_personal_period_import(&lease, &week, &preview, true, &key, flags, &job, || {
+            assert!(lease.install_update::<()>(|| panic!("installer acquired the active period transaction"))
+                .unwrap_err().contains("установки обновления"));
+            Ok(())
+        })?;
+        assert!(!job.cancel());
+        assert_eq!((receipt.reports, receipt.rows, receipt.replaced), (1, 1, 0));
+        let latest = store.revision()?;
+        assert!(store.apply_personal_period_import(&lease, &older_month, &older_month_preview, true, &"5".repeat(64),
+            flags, &ImportJob::new(), || Ok(())).unwrap_err().to_lowercase().contains("revision"));
+        assert_eq!(store.revision()?, latest);
+        let restaged = import_apply_tests::prepared(&area, &workbook, "week", "2024-03-04");
+        assert_ne!(restaged.operation_id(), week.operation_id());
+        let repeated = store.preview_personal_period_import(&restaged)?;
+        assert_eq!(repeated.counts().replacements, 1);
+        assert_eq!(store.apply_personal_period_import(&lease, &restaged, &repeated, false, &key, flags,
+            &ImportJob::new(), || Ok(()))?, receipt);
+        assert_eq!(store.revision()?, latest);
+        assert!(store.apply_personal_period_import(&lease, &restaged, &repeated, true, &"2".repeat(64),
+            flags, &ImportJob::new(), || Ok(())).unwrap_err().contains("только для чтения"));
+
+        let pair = root.join("month.xlsx");
+        import_wide_apply_tests::fixture_at(&pair, 1, false, false, true, "2024-04-01", "Работа");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut stage = area.ingest(&pair, Limits::default(), &cancel, |_| {}).map_err(err)?;
+        stage.convert_wide(&WideOptions {kind:"month".into(), ..Default::default()}, cancel.clone(), |_| {}).map_err(err)?;
+        let month = stage.prepare(&cancel, |_| {}).map_err(err)?;
+        let month_preview = store.preview_personal_period_import(&month)?;
+        assert!(month_preview.quality().requires_acknowledgment());
+        let before_month = store.revision()?;
+        assert!(store.apply_personal_period_import(&lease, &month, &month_preview, true, &"3".repeat(64),
+            flags, &ImportJob::new(), || Ok(())).unwrap_err().contains("acknowledgment"));
+        assert_eq!(store.revision()?, before_month);
+        assert_eq!(store.apply_personal_period_import(&lease, &month, &month_preview, true, &"3".repeat(64),
+            ImportConfirmation { accept_quality: true, ..flags }, &ImportJob::new(), || Ok(()))?.reports, 1);
+        let day = import_apply_tests::prepared(&area, &workbook, "day", "2024-03-04");
+        assert!(store.apply_personal_period_import(&lease, &day, &month_preview, true, &"4".repeat(64),
+            flags, &ImportJob::new(), || Ok(())).unwrap_err().contains("один новый недельный"));
+        Ok(())
+    }).unwrap();
+    assert_eq!(protected(), original);
+    drop(runtime);
+    drop(lease);
+
+    let (_lease, _, runtime) = ordinary_runtime(root);
+    let (revision, _) = prepare_like_frontend(&runtime);
+    let status = runtime.status().unwrap();
+    let token = Some(status.workspace_token.as_str());
+    runtime.execute_cached_read(token, None, |store| {
+        for (kind, start, end) in [("week", "2024-03-04", "2024-03-10"), ("month", "2024-04-01", "2024-04-30")] {
+            let archive = store.management_report_page(revision, &ManagementReportFilter {
+                report_type: Some(kind.into()), from: Some(start.into()), to: Some(end.into()),
+                ..Default::default()
+            }, None, 20)?;
+            assert_eq!(archive.len(), 1);
+            assert_eq!(archive[0].amount, Some(2.));
+            if kind == "month" {
+                assert!(archive[0].warnings > 0);
+            }
+            let query: analytics::DailySummaryRequest = serde_json::from_value(json!({
+                "revision":revision, "data":{}, "organizations":["СМУ16"],
+                "base":{"from":"2024-01-02","to":"2024-01-02"}, "current":{"from":start,"to":end}
+            })).unwrap();
+            let result = store.analysis_daily_summary(&query, &[], &[], None)?;
+            assert_eq!(result.base.available_total.amount, Some(190.));
+            assert_eq!((result.current.available_reports, result.current.available_total.amount), (0,None));
+        }
+        Ok(())
+    }).unwrap();
+    assert_eq!(protected(), original);
+}

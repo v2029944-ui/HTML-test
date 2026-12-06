@@ -223,8 +223,10 @@
    * @param {Command} command
    * @param {IpcCommands[NoInfer<Command>]['args']} args
    * @param {(progress: ImportProgress)=>void} [onProgress]
+   * @param {AbortSignal} [signal]
    */
-  function applyImport(command,args,onProgress){
+  function applyImport(command,args,onProgress,signal){
+    if(signal)return checkedCancellableCall(command,args,signal,'saves');
     if(operations.updating||typeof onProgress!=='function'||typeof tauri.core.Channel!=='function')
       return checkedCall(command,args,'saves');
     const progress=new tauri.core.Channel(onProgress);
@@ -437,9 +439,9 @@
     nativeFolderImportApply:(request,reviewToken)=>checkedCall('native_folder_import_apply',{request,reviewToken},'saves'),
     /** @param {string} source @param {WideOptions} options */
     nativeWideImportPreview:(source,options)=>checkedCall('native_wide_import_preview',{source,options}),
-    /** @param {string} source @param {WideOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] */
-    nativeWideImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
-      'native_wide_import_apply',{source,options,reviewToken,confirmation},onProgress),
+    /** @param {string} source @param {WideOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] @param {AbortSignal} [signal] */
+    nativeWideImportApply:(source,options,reviewToken,confirmation,onProgress,signal)=>applyImport(
+      'native_wide_import_apply',{source,options,reviewToken,confirmation},onProgress,signal),
     /** @param {string} workspaceToken */
     nativePartsImportSources:workspaceToken=>checkedCall('native_parts_import_sources',{workspaceToken}),
     /** @param {IpcCommands['native_parts_import_preview']['args']} args */
@@ -455,9 +457,9 @@
     nativeImportSheets:(source,rule=null)=>checkedCall('native_import_sheets',{source,...(rule?{rule}:{})}),
     /** @param {string} source @param {LegacyOptions} options */
     nativeLegacyImportPreview:(source,options)=>checkedCall('native_legacy_import_preview',{source,options}),
-    /** @param {string} source @param {LegacyOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] */
-    nativeLegacyImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
-      'native_legacy_import_apply',{source,options,reviewToken,confirmation},onProgress),
+    /** @param {string} source @param {LegacyOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] @param {AbortSignal} [signal] */
+    nativeLegacyImportApply:(source,options,reviewToken,confirmation,onProgress,signal)=>applyImport(
+      'native_legacy_import_apply',{source,options,reviewToken,confirmation},onProgress,signal),
     chooseSqliteBackupPath:async defaultPath=>{
       if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
       if(typeof tauri.dialog.save!=='function')throw Error('Диалог резервного копирования недоступен.');

@@ -268,6 +268,7 @@ export interface NativeWideImportApplyArgs {
   confirmation: NativeWideConfirmation;
   workspaceToken?: string | null;
   progress?: TauriIpcChannel<ImportProgress> | null;
+  control?: TauriIpcChannel<string> | null;
 }
 
 export interface NativeLegacyImportPreviewArgs {
@@ -283,6 +284,7 @@ export interface NativeLegacyImportApplyArgs {
   confirmation: NativeWideConfirmation;
   workspaceToken?: string | null;
   progress?: TauriIpcChannel<ImportProgress> | null;
+  control?: TauriIpcChannel<string> | null;
 }
 
 export interface UnifiedChangesPageArgs {
