@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing
 
 from playwright.sync_api import expect
+from reference_personal_excel import check_personal_excel, saved_parts
 
 
 MARKER = '.analiz-ci-personal-v2'
@@ -107,8 +108,8 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
     database = profile / 'reports.sqlite3'
     pending = profile / '.analiz-restore-pending.json'
 
-    def open_card(page):
-        ready(page, 0)
+    def open_card(page, reports=0):
+        ready(page, reports)
         assert require_fixture_file(api(page, 'info')['dataFile'], profile) == database.resolve(strict=True)
         navigate(page, 'databases')
         expect(page.locator('#importBackup')).to_be_visible()
@@ -149,7 +150,7 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         activation = json.loads(require_fixture_file(pending, profile).read_text(encoding='utf-8'))
         assert activation['version'] == 2 and snapshot(database, profile) == before
 
-    with installed_page(data_root=profile, personal_v2_token=token) as (page, _, _):
+    with installed_page(data_root=profile, personal_v2_token=token) as (page, _, pid):
         open_card(page)
         assert snapshot(database, profile)[0] == 6 and not pending.exists()
         assert snapshot(database, profile)[2] == settings_v4
@@ -157,13 +158,16 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         sources = verified_sources(database, profile)
         assert 'v6 открыта' in api(page, 'nativeRestoreLaunchInfo')['message']
         expect(page.locator('#databaseRestoreStatus')).to_contain_text('v6 открыта')
+        imported = check_personal_excel(page, profile, database, confirmations_type(pid, database), sources, orgs)
+        b_id = sources[1][1]
 
     with installed_page(data_root=profile, personal_v2_token=token) as (page, _, _):
-        open_card(page)
+        open_card(page, reports=1)
         reopened = snapshot(database, profile)
         assert reopened[0] == 6 and not pending.exists()
         assert api(page, 'nativeRestoreLaunchInfo') is None
         assert verified_sources(database, profile) == sources
+        assert saved_parts(database, b_id) == imported
         refusal = page.evaluate('''async () => {
           try {
             await window.__TAURI__.core.invoke('native_parts_import_sources', {
@@ -176,7 +180,7 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
 
     settings_v6 = set_fixture_label(profile, orgs, 6, V6_LABEL)
     with installed_page(data_root=profile, personal_v2_token=token) as (page, _, pid):
-        open_card(page)
+        open_card(page, reports=1)
         updated = snapshot(database, profile)
         assert updated[0] == 6 and updated[2] == settings_v6
         assert ipc(page, 'review_rollback') is True
@@ -192,11 +196,14 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         archived = snapshot(retained, profile)
         assert archived == updated
         assert verified_sources(retained, profile) == sources
+        assert saved_parts(retained, b_id) == imported
         assert snapshot(profile / activation['retained_file'], profile) == before
         assert 'v4 возвращена' in api(page, 'nativeRestoreLaunchInfo')['message']
         expect(page.locator('#databaseRestoreStatus')).to_contain_text('v4 возвращена')
         return {'unconfirmedProfileDenied': True, 'nativeCancellationVerified': True,
                 'pendingCancellationVerified': True, 'v6Starts': 2,
                 'personalExcelSourcesDenied': True, 'sourceIdsRetained': True,
+                'diagnosticExcel': {'count': imported[0], 'amount': imported[1], 'bCount': imported[2][0],
+                                    'bAmount': imported[2][1], 'bWarningRetained': True},
                 'restoredSchema': current[0], 'archivedSchema': archived[0],
                 'archivedRevision': archived[1], 'archivedSetting': archived[2]['orgNames'][1]}

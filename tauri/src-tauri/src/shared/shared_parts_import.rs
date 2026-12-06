@@ -3,7 +3,13 @@ use super::*;
 use super::super::{read_model, recovery};
 use analiz_import_core::{LegacyOptions, Limits, PreparedImport, QualityCounts, StageArea, WideOptions};
 use rusqlite::Connection;
+#[cfg(any(test, feature = "ci-webview2"))]
+use rusqlite::Transaction;
 use std::{io::{Read, Write}, sync::{atomic::AtomicBool, Arc}};
+
+#[cfg(any(test, feature = "ci-webview2"))]
+#[path = "personal_parts_import.rs"]
+mod personal_parts_import;
 
 // Match the limit enforced by verification of the serialized snapshot.
 struct QualityJson(Vec<u8>);
@@ -181,18 +187,48 @@ fn part_amount(conn: &Connection, day: &str, source_id: &str) -> Result<Option<f
 }
 
 struct WorkbookReview<'a> {
-    checkout: &'a Checkout,
     workspace: &'a str,
     source: &'a str,
     selected_id: &'a str,
     replace_legacy: bool,
 }
 
+enum WorkbookTarget<'a> {
+    Shared(&'a Checkout, &'a mut Connection),
+    #[cfg(any(test, feature = "ci-webview2"))]
+    Personal(&'a Path, &'a Transaction<'a>),
+}
+
+impl WorkbookTarget<'_> {
+    fn connection(&self) -> &Connection {
+        match self {
+            Self::Shared(_, conn) => conn,
+            #[cfg(any(test, feature = "ci-webview2"))]
+            Self::Personal(_, tx) => tx,
+        }
+    }
+
+    fn apply_day(&mut self, revision: i64, part: &DayPart<'_>, issues: &str, replace_id: Option<&str>,
+        rows: impl Fn(&mut dyn FnMut(PartRow<'_>) -> Result<(), String>) -> Result<(), String>,
+    ) -> Result<PartChange, String> {
+        match self {
+            Self::Shared(_, conn) => report_parts::apply_day_part_with_rows(
+                conn, revision, part, true, Some(issues), replace_id, rows,
+            ),
+            #[cfg(any(test, feature = "ci-webview2"))]
+            Self::Personal(_, tx) => report_parts::apply_day_part_in_transaction(
+                tx, part, true, Some(issues), replace_id, rows,
+            ),
+        }
+    }
+}
+
 impl WorkbookReview<'_> {
     fn inspect(
-        &self, conn: &mut Connection, prepared: &PreparedImport<'_>, options_key: &[u8],
+        &self, mut target: WorkbookTarget<'_>, prepared: &PreparedImport<'_>, options_key: &[u8],
         expected: Option<(&str, &PartsImportConfirmation)>, cancel: &AtomicBool,
     ) -> Result<PartsImportReview, String> {
+        let conn = target.connection();
         let revision = super::super::read_model::revision(conn)?;
         let source = conn.query_row("SELECT id,name FROM report_data_sources WHERE id=?1", [self.selected_id],
             |row| Ok(PartsSource { id: row.get(0)?, name: row.get(1)? })).map_err(|error| match error {
@@ -200,11 +236,24 @@ impl WorkbookReview<'_> {
                 _ => err(error),
             })?;
         let mut hash = Sha256::new();
-        hash.update(b"f32-manual-workbook-review-v1\0");
-        serde_json::to_writer(&mut hash, &(
-            self.workspace, self.checkout.snapshot.generation(), self.checkout.snapshot.verified_digest(),
-            revision, &source.id, self.source, prepared.source_hash(), options_key, self.replace_legacy,
-        )).map_err(err)?;
+        match &target {
+            WorkbookTarget::Shared(checkout, _) => {
+                hash.update(b"f32-manual-workbook-review-v1\0");
+                serde_json::to_writer(&mut hash, &(
+                    self.workspace, checkout.snapshot.generation(), checkout.snapshot.verified_digest(),
+                    revision, &source.id, self.source, prepared.source_hash(), options_key, self.replace_legacy,
+                )).map_err(err)?;
+            }
+            #[cfg(any(test, feature = "ci-webview2"))]
+            WorkbookTarget::Personal(profile, _) => {
+                hash.update(b"f32-personal-workbook-review-v1\0");
+                serde_json::to_writer(&mut hash, &(
+                    self.workspace, profile.as_os_str().as_encoded_bytes(), revision, &source.id,
+                    self.source, prepared.source_hash(), options_key,
+                )).map_err(err)?;
+                prepared.validate_source_and_database(cancel).map_err(err)?;
+            }
+        }
         let base_token = format!("{:x}", hash.finalize());
         if expected.is_some_and(|(token, _)| !token.starts_with(&base_token)) {
             return Err("Файл, параметры, источник или ревизия изменились. Повторите предпросмотр.".into());
@@ -230,6 +279,7 @@ impl WorkbookReview<'_> {
         let mut contents = Sha256::new();
         serde_json::to_writer(&mut contents, &(prepared.quality(), prepared.source_diagnostics())).map_err(err)?;
         while let Some(report) = prepared.next_report(after).map_err(err)? {
+            let conn = target.connection();
             after = report.ordinal;
             if report.kind != "day" || report.start != report.end {
                 return Err("F-32 принимает только отчёты за отдельные дни.".into());
@@ -264,7 +314,7 @@ impl WorkbookReview<'_> {
             let issues = String::from_utf8(issues.0).map_err(err)?;
             serde_json::to_writer(&mut contents, &issues).map_err(err)?;
             let replace_id = review.legacy_replacement.as_ref().map(|replacement| replacement.report_id.as_str());
-            let change = report_parts::apply_day_part_with_rows(conn, current_revision, &part, true, Some(&issues), replace_id, |visit| {
+            let change = target.apply_day(current_revision, &part, &issues, replace_id, |visit| {
                 let mut after = 0;
                 loop {
                     let rows = prepared.rows(&report, after).map_err(err)?;
@@ -275,6 +325,7 @@ impl WorkbookReview<'_> {
                     }
                 }
             }).map_err(|error| format!("{day}: {error}"))?;
+            let conn = target.connection();
             if change == PartChange::Published {
                 review.changed_count += 1;
                 review.replacement_count += u64::from(replaces);
@@ -392,8 +443,8 @@ impl Runtime {
         let area = StageArea::open(cache.join("parts-manual-import")).map_err(err)?;
         let candidate = checkout.snapshot.fork(&checkout.storage, &cache)?;
         let review = with_workbook(&area, source, options, |prepared, options_key, cancel| {
-            WorkbookReview { checkout, workspace, source, selected_id, replace_legacy }.inspect(
-                &mut candidate.storage.connect()?, prepared, options_key, expected, cancel,
+            WorkbookReview { workspace, source, selected_id, replace_legacy }.inspect(
+                WorkbookTarget::Shared(checkout, &mut candidate.storage.connect()?), prepared, options_key, expected, cancel,
             )
         })?;
         if expected.is_some() && review.changed_count != 0 {

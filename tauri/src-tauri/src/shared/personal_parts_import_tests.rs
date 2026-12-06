@@ -1,0 +1,219 @@
+use super::*;
+use crate::storage::{DailyChangesRequest, DailySummaryRequest};
+use analiz_import_core::{LegacyOptions, TripleMapping};
+use serde_json::json;
+use zip::{write::SimpleFileOptions, ZipWriter};
+
+const DAY: &str = "2024-01-06";
+const NEXT: &str = "2024-01-07";
+const ORG: &str = "Север";
+
+type Row<'a> = [&'a str; 3];
+
+fn workbook(path: &Path, days: &[&[Row<'_>]]) {
+    let mut zip = ZipWriter::new(fs::File::create(path).unwrap());
+    for (name, xml) in [
+        ("xl/workbook.xml", r#"<workbook xmlns:r="r"><sheets><sheet name="Отчёт" r:id="r1"/></sheets></workbook>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>"#),
+    ] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(xml.as_bytes()).unwrap();
+    }
+    zip.start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default()).unwrap();
+    write!(zip, "<worksheet><sheetData>").unwrap();
+    let heading = ["Работа", "Количество", "Сумма"];
+    for offset in 0..=days.iter().map(|rows| rows.len()).max().unwrap() {
+        let number = offset + 1;
+        write!(zip, "<row r=\"{number}\">").unwrap();
+        for (day, rows) in days.iter().enumerate() {
+            let row = if offset == 0 { &heading } else if let Some(row) = rows.get(offset - 1) { row } else { continue };
+            for (col, cell) in row.iter().enumerate().filter(|(_, cell)| !cell.is_empty()) {
+                let letter = char::from(b'A' + (day * 3 + col) as u8);
+                write!(zip, "<c r=\"{letter}{number}\" t=\"inlineStr\"><is><t>{cell}</t></is></c>").unwrap();
+            }
+        }
+        write!(zip, "</row>").unwrap();
+    }
+    write!(zip, "</sheetData></worksheet>").unwrap();
+    zip.finish().unwrap();
+}
+
+fn options(days: &[&str]) -> PartsWorkbook {
+    PartsWorkbook::Legacy { options: LegacyOptions {
+        sheet: "xl/worksheets/sheet1.xml".into(), kind: "day".into(), start: days[0].into(),
+        organizations: [ORG.into(), "Юг".into(), "Запад".into(), "Восток".into()],
+        period_dates: Some(days.iter().map(|day| (*day).into()).collect()),
+        mappings: Some((0..days.len() as u32).map(|i| TripleMapping {
+            header_row: 1, work_col: i * 3 + 1, count_col: i * 3 + 2, amount_col: i * 3 + 3,
+        }).collect()),
+    }}
+}
+
+fn fixture() -> (tempfile::TempDir, PathBuf, AppRestoreLock, Runtime, Vec<PartsSource>) {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("personal-v2");
+    let legacy = Storage::new(root.path().join("legacy")).unwrap();
+    legacy.save(json!({"reports":[],"settings":{"orgNames":[ORG,"Юг","Запад","Восток"],"groups":[],"catalog":[]}})).unwrap();
+    fs::create_dir(&profile).unwrap();
+    let reserve = root.path().join("v4-reserve.sqlite3");
+    legacy.backup_sqlite_verified(&reserve).unwrap();
+    Storage::prepare_report_parts_v6_copy(&reserve, &profile.join("reports.sqlite3")).unwrap();
+    let (lease, restored) = AppRestoreLock::acquire_for_startup(&profile).unwrap();
+    assert!(restored.is_none());
+    let runtime = Runtime::new(profile.clone()).unwrap();
+    let token = runtime.status().unwrap().workspace_token;
+    let sources = runtime.execute(Some(&token), Access::PersonalOnly, |store| {
+        assert!(store.personal_parts_read_only && !store.parts_checkout);
+        PartsSource::list(&store.connect()?).map_err(err)
+    }).unwrap();
+    (root, profile, lease, runtime, sources)
+}
+
+fn invoke(runtime: &Runtime, lease: &AppRestoreLock, token: &str, file: &Path, days: &[&str], source_id: &str,
+    expected: Option<(&str, &PartsImportConfirmation)>,
+) -> Result<PartsImportReview, String> {
+    runtime.smoke_personal_excel(lease, token, file.to_str().unwrap(), &options(days), source_id, expected, |store| {
+        let profile = store.root().canonicalize().map_err(err)?;
+        if file.canonicalize().map_err(err)?.parent() != Some(profile.as_path()) {
+            return Err("Fixture outside personal profile".into());
+        }
+        Ok(())
+    })
+}
+
+const CONFIRM: PartsImportConfirmation = PartsImportConfirmation {
+    replace_part: true, accept_other_source: false, accept_quality: true,
+};
+
+fn revision(runtime: &Runtime, token: &str) -> i64 {
+    runtime.execute(Some(token), Access::PersonalOnly, Storage::revision).unwrap()
+}
+
+#[test]
+fn personal_excel_applies_a_and_b_independently_and_preserves_the_pair_rules_after_restart() {
+    let (root, profile, lease, runtime, sources) = fixture();
+    let token = runtime.status().unwrap().workspace_token;
+    let a = profile.join("a.xlsx");
+    let b = profile.join("b.xlsx");
+    let zero = profile.join("zero.xlsx");
+    let replacement = profile.join("a-replacement.xlsx");
+    workbook(&a, &[&[[ORG,"15",""],["Монтаж","10","100"],["Монтаж","5",""]]]);
+    workbook(&b, &[&[[ORG,"0","60"],["Монтаж","","60"]]]);
+    workbook(&zero, &[&[[ORG,"0","0"],["Монтаж","0","0"]]]);
+    workbook(&replacement, &[&[[ORG,"15","100"],["Монтаж","10","100"],["Монтаж","5",""]]]);
+
+    let save = |file: &Path, day: &str, index: usize| {
+        let previous = revision(&runtime, &token);
+        let id = &sources[index].id;
+        let preview = invoke(&runtime, &lease, &token, file, &[day], id, None).unwrap();
+        assert_eq!(revision(&runtime, &token), previous, "review must roll back");
+        let applied = invoke(&runtime, &lease, &token, file, &[day], id, Some((&preview.review_token, &CONFIRM))).unwrap();
+        assert_eq!(preview.changed_count, applied.changed_count);
+        applied
+    };
+    assert_eq!(save(&a, DAY, 0).changed_count, 1);
+    let rejected = invoke(&runtime, &lease, &token, &b, &[DAY], &sources[1].id, None).unwrap();
+    assert_eq!(rejected.quality.issues, 1);
+    let unchanged = revision(&runtime, &token);
+    let no_ack = PartsImportConfirmation { accept_quality: false, ..CONFIRM };
+    assert!(invoke(&runtime, &lease, &token, &b, &[DAY], &sources[1].id,
+        Some((&rejected.review_token, &no_ack))).err().expect("rejected without acknowledgment").contains("Подтвердите замечания"));
+    assert_eq!(revision(&runtime, &token), unchanged);
+    assert_eq!(save(&b, DAY, 1).changed_count, 1);
+
+    let b_row = |runtime: &Runtime, token: &str| runtime.execute(Some(token), Access::PersonalOnly, |store| {
+        store.connect()?.query_row(
+            "SELECT count,amount,issues,hex(content_sha256) FROM daily_report_part_rows
+             JOIN daily_report_part_quality USING(day,source_id) JOIN daily_report_parts USING(day,source_id)
+             WHERE day=?1 AND source_id=?2", [DAY, &sources[1].id], |row| Ok((row.get::<_,Option<f64>>(0)?,
+                 row.get::<_,f64>(1)?, row.get::<_,String>(2)?, row.get::<_,String>(3)?)),
+        ).map_err(err)
+    }).unwrap();
+    let saved_b = b_row(&runtime, &token);
+    assert_eq!((saved_b.0, saved_b.1), (None, 60.));
+    assert!(saved_b.2.contains("Количество не указано: сумма учтена"));
+    assert_eq!(save(&replacement, DAY, 0).replacement_count, 1);
+    assert_eq!(save(&zero, NEXT, 0).changed_count, 1);
+    let latest = revision(&runtime, &token);
+    assert_eq!(save(&replacement, DAY, 0).changed_count, 0);
+    assert_eq!(revision(&runtime, &token), latest);
+    assert_eq!(b_row(&runtime, &token), saved_b);
+    drop(runtime);
+    drop(lease);
+
+    let (_lease, _) = AppRestoreLock::acquire_for_startup(&profile).unwrap();
+    let runtime = Runtime::new(profile).unwrap();
+    let reopened = runtime.status().unwrap();
+    assert!(!reopened.report_parts && reopened.generation.is_none());
+    let token = &reopened.workspace_token;
+    assert_eq!(b_row(&runtime, token), saved_b);
+    runtime.execute(Some(token), Access::CachedIndex, |store| store.analysis_index_settings(latest)).unwrap();
+    runtime.execute_cached_read(Some(token), None, |store| {
+        for (day, expected) in [(DAY, (Some(15.), Some(160.))), (NEXT, (Some(0.), Some(0.)))] {
+            let query: DailySummaryRequest = serde_json::from_value(json!({"revision":latest,"data":{},
+                "organizations":[ORG],"base":{"from":day,"to":day},"current":{"from":day,"to":day}})).unwrap();
+            let summary = store.analysis_daily_summary(&query, &[], &[], None)?.current;
+            assert_eq!((summary.available_total.count, summary.available_total.amount), expected);
+        }
+        let query: DailyChangesRequest = serde_json::from_value(json!({"scope":{
+            "revision":latest,"data":{},"organizations":[ORG],"base":{"from":DAY,"to":DAY},
+            "current":{"from":DAY,"to":DAY}},"metric":"amount","percent":0,"min_count":0,
+            "min_amount":0,"kind":"all","search":"","sort":"delta","page":0})).unwrap();
+        let csv = root.path().join("personal.csv");
+        store.analysis_daily_summary_csv(&query, &csv, None)?;
+        let csv = fs::read_to_string(csv).unwrap();
+        assert!(csv.contains(r#""Итого";"160";"15";"100";"10,666666666666666""#));
+        assert!(csv.contains(r#""Север";"160";"15";"100";"10""#));
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
+fn personal_excel_rechecks_profile_token_revision_file_and_rolls_back_multiple_days() {
+    let (_root, profile, lease, runtime, sources) = fixture();
+    let token = runtime.status().unwrap().workspace_token;
+    let file = profile.join("two-days.xlsx");
+    let first = [[ORG,"1","20"],["Монтаж","1","20"]];
+    let second = [[ORG,"1","30"],["Монтаж","1","30"]];
+    workbook(&file, &[&first, &second]);
+    let days = [DAY, NEXT];
+    let source = &sources[0].id;
+    let initial = revision(&runtime, &token);
+    let preview = invoke(&runtime, &lease, &token, &file, &days, source, None).unwrap();
+    assert_eq!((preview.report_count, preview.changed_count), (2,2));
+    let apply = |token: &str, id: &str| invoke(&runtime, &lease, token, &file, &days, id,
+        Some((&preview.review_token, &CONFIRM)));
+    assert!(apply("stale-profile-token", source).is_err());
+    assert!(apply(&token, &sources[1].id).is_err());
+    let other = profile.parent().unwrap().join("foreign.xlsx");
+    fs::copy(&file, &other).unwrap();
+    assert!(invoke(&runtime, &lease, &token, &other, &days, source,
+        Some((&preview.review_token, &CONFIRM))).is_err());
+    let original = fs::read(&file).unwrap();
+    workbook(&file, &[&second, &first]);
+    assert!(apply(&token, source).err().expect("rejected changed workbook").contains("изменились"));
+    fs::write(&file, original).unwrap();
+
+    let conn = Connection::open(profile.join("reports.sqlite3")).unwrap();
+    conn.execute_batch("CREATE TRIGGER reject_second_day BEFORE INSERT ON daily_report_parts
+        WHEN NEW.day='2024-01-07' BEGIN SELECT RAISE(ABORT,'second day refused'); END;").unwrap();
+    assert!(apply(&token, source).err().expect("rejected second day").contains("second day refused"));
+    assert_eq!(revision(&runtime, &token), initial);
+    conn.execute_batch("DROP TRIGGER reject_second_day;").unwrap();
+    conn.execute("UPDATE storage_revision SET revision=revision+1 WHERE singleton=1", []).unwrap();
+    assert!(apply(&token, source).err().expect("rejected stale revision").contains("изменились"));
+    let saved: i64 = conn.query_row("SELECT count(*) FROM reports", [], |row| row.get(0)).unwrap();
+    assert_eq!(saved, 0);
+    assert_eq!(revision(&runtime, &token), initial + 1);
+    let current = invoke(&runtime, &lease, &token, &file, &days, source, None).unwrap();
+    let pending = profile.join(".analiz-restore-pending.json");
+    fs::write(&pending, "unreadable fixture request").unwrap();
+    assert!(invoke(&runtime, &lease, &token, &file, &days, source,
+        Some((&current.review_token, &CONFIRM))).err().expect("rejected pending switch").contains("запрос восстановления"));
+    assert_eq!(revision(&runtime, &token), initial + 1);
+    fs::remove_file(pending).unwrap();
+    assert_eq!(invoke(&runtime, &lease, &token, &file, &days, source,
+        Some((&current.review_token, &CONFIRM))).unwrap().changed_count, 2);
+    let saved: i64 = conn.query_row("SELECT count(*) FROM reports", [], |row| row.get(0)).unwrap();
+    assert_eq!(saved, 2);
+}

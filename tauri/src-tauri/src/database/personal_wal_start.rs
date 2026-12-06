@@ -31,6 +31,40 @@ pub(in crate::storage::activation) struct PersonalConfirmation {
 }
 
 impl AppRestoreLock {
+    #[cfg(any(test, feature = "ci-webview2"))]
+    pub(in crate::storage) fn with_personal_excel_transaction<T>(
+        &self, store: &Storage, commit: bool,
+        run: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if store.parts_checkout || !store.personal_parts_read_only
+            || fs::canonicalize(store.root()).map_err(err)? != self.root
+        {
+            return Err("Для записи Excel нужна подтверждённая личная v6.".into());
+        }
+        let intent = self.personal_confirmation.lock().map_err(err)?;
+        if intent.is_some() {
+            return Err("Завершите или отмените подтверждённое переключение личной базы.".into());
+        }
+        require_no_pending(&self.root)?;
+        let live = self.root.join(LIVE);
+        ensure_regular(&live)?;
+        check_wal_sidecars(&live)?;
+        let mut conn = Connection::open_with_flags(&live,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(err)?;
+        conn.busy_timeout(Duration::ZERO).map_err(err)?;
+        conn.execute_batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA temp_store=FILE;")
+            .map_err(err)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+        store.check_schema_version(&tx)?;
+        let value = run(&tx)?;
+        if commit {
+            tx.commit().map_err(err)?;
+        } else {
+            tx.rollback().map_err(err)?;
+        }
+        Ok(value)
+    }
+
     #[cfg(feature = "ci-webview2")]
     pub(crate) fn review_smoke_personal_switch(
         &self, store: &Storage, confirmation: &str, rollback: bool,

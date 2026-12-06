@@ -165,6 +165,20 @@ pub(super) fn apply_day_part_with_rows(
     issues: Option<&str>, replace_legacy: Option<&str>,
     visit_rows: impl Fn(&mut dyn FnMut(PartRow<'_>) -> Result<(), String>) -> Result<(), String>,
 ) -> Result<PartChange, String> {
+    let tx = begin_write(conn, revision)?;
+    let change = apply_day_part_in_transaction(&tx, part, confirm_other_source, issues, replace_legacy, visit_rows)?;
+    if change == PartChange::Published {
+        tx.commit().map_err(err)?;
+    }
+    Ok(change)
+}
+
+/// Apply one day inside the workbook owner's write transaction.
+pub(super) fn apply_day_part_in_transaction(
+    tx: &Transaction<'_>, part: &DayPart<'_>, confirm_other_source: bool,
+    issues: Option<&str>, replace_legacy: Option<&str>,
+    visit_rows: impl Fn(&mut dyn FnMut(PartRow<'_>) -> Result<(), String>) -> Result<(), String>,
+) -> Result<PartChange, String> {
     if !valid_date(part.day) || part.day.starts_with("0000-") {
         return Err("Укажите точную дату дневного отчёта.".into());
     }
@@ -194,7 +208,6 @@ pub(super) fn apply_day_part_with_rows(
     digest.update(b"]]");
     let content_sha256: [u8; 32] = digest.finalize().into();
 
-    let tx = begin_write(conn, revision)?;
     let source: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM report_data_sources WHERE id=?1)",
                                    [part.source_id], |row| row.get(0)).map_err(err)?;
     if !source {
@@ -281,8 +294,7 @@ pub(super) fn apply_day_part_with_rows(
             Ok(())
         })?;
     }
-    rebuild_daily_report(&tx, part.day, &report_id)?;
-    tx.commit().map_err(err)?;
+    rebuild_daily_report(tx, part.day, &report_id)?;
     Ok(PartChange::Published)
 }
 
