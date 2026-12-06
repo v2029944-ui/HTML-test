@@ -604,7 +604,11 @@ function init(showConfirmation){
   return header?.day_invalid_reports>0||(header?.day_reports>0&&!(point?.available_reports>0));
  }
  async function loadCalendar(){
-  const rev=UI.revision,ticket=++calendarTicket;clearDetails();$('reportCalendar').replaceChildren();calendarData=null;dayPoints=new Map();monthPoints=[];
+  const rev=UI.revision,ticket=++calendarTicket,grid=$('reportCalendar');
+  // Reserve the last displayed grid without retaining cards from the previous selection.
+  if(grid.children.length&&grid.offsetHeight>0)grid.style.minHeight=grid.offsetHeight+'px';
+  if(document.activeElement?.closest('#reportCalendar, #calendarDetails'))yearPicker.focus({preventScroll:true});
+  clearDetails();grid.replaceChildren();calendarData=null;dayPoints=new Map();monthPoints=[];
   if(!Number.isSafeInteger(rev)){setCalendarLoading(false);return;}
   if(year===null)year=new Date().getUTCFullYear();calendarStatus('Загрузка…');setCalendarLoading(true);
   const from=String(year).padStart(4,'0')+'-01-01',to=String(year).padStart(4,'0')+'-12-31';
@@ -638,6 +642,7 @@ function init(showConfirmation){
     if(hasSources){const action=el('span','Открыть месяц →','calendar-month-action');action.setAttribute('aria-hidden','true');b.append(action);}
     $('reportCalendar').append(b);
    }
+   grid.style.minHeight='';
   }catch(error){if(live(rev,ticket,calendarTicket)){calendarStatus('Не удалось прочитать календарь: '+String(error.message||error));$('reportCalendar').replaceChildren();clearDetails();}}
   finally{if(live(rev,ticket,calendarTicket))setCalendarLoading(false);}
  }
