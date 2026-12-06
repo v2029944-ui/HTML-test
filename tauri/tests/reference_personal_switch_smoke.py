@@ -85,7 +85,7 @@ def confirm_in_card(page, confirmations, pending, prompt, accept):
     dialog, owner = confirmations.find_dialog(prompt)
     assert not pending.exists() and confirmations.revision() == revision
     confirmations.answer(dialog, owner, prompt, 1 if accept else 2)
-    page.wait_for_function("document.querySelector('#smokePersonalV2Confirm').dataset.result !== 'pending'")
+    expect(trigger).not_to_have_attribute('data-result', 'pending')
     assert trigger.get_attribute('data-result') == str(accept).lower(), trigger.text_content()
 
 
