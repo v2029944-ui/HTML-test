@@ -141,7 +141,7 @@ impl Storage {
         if let Some(control) = control {
             control.check()?;
         }
-        if !self.parts_checkout {
+        if !self.parts_checkout && !self.personal_parts_read_only {
             return Err("Аналитика по источникам доступна после активации формата общей базы.".into());
         }
         if !(1..=100).contains(&organizations.len()) {

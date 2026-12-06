@@ -7,6 +7,13 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+// Only startup can consume a confirmed personal switch. No IPC arms it.
+#[allow(dead_code)]
+#[path = "personal_switch.rs"]
+mod personal_switch;
+#[cfg(feature = "ci-webview2")]
+pub(crate) use personal_switch::wal_start::PersonalSwitchReview;
+
 const REQUEST: &str = ".analiz-restore-pending.json";
 
 fn check_personal_restore_version(path: &Path) -> Result<(), String> {
@@ -27,18 +34,40 @@ pub struct RestoreLaunchResult {
 pub struct RestoreLaunchInfo(pub Option<RestoreLaunchResult>);
 
 pub struct AppRestoreLock {
+    root: PathBuf,
+    // Drop the SQLite reservation before the process releases the profile.
+    personal_confirmation: Mutex<Option<personal_switch::wal_start::PersonalConfirmation>>,
     _file: fs::File,
 }
 impl AppRestoreLock {
+    /// The caller retains the one startup lease for the application's lifetime.
+    pub fn acquire_for_startup(root: &Path) -> Result<(Self, Option<RestoreLaunchResult>), String> {
+        let lease = Self::acquire(root)?;
+        let restored = match personal_switch::wal_start::apply_reviewed_switch(root, &lease)? {
+            Some(version @ (5 | 6)) => Some(RestoreLaunchResult {
+                restored: true,
+                message: format!("Проверенная личная база v{version} открыта. Прежняя база сохранена отдельно."),
+            }),
+            Some(4) => Some(RestoreLaunchResult {
+                restored: true,
+                message: "Личная база v4 возвращена. Составная база сохранена отдельно.".into(),
+            }),
+            Some(_) => return Err("Неподдерживаемая версия личной базы.".into()),
+            None => apply_pending_restore_or_open_original(root)?,
+        };
+        Ok((lease, restored))
+    }
+
     pub fn acquire(root: &Path) -> Result<Self, String> {
         fs::create_dir_all(root).map_err(err)?;
+        let root = fs::canonicalize(root).map_err(err)?;
         let path = root.join(".analiz-app-running.lock");
         let file = fs::OpenOptions::new().create(true).read(true).write(true)
             .open(&path).map_err(err)?;
         file.try_lock_exclusive().map_err(|_| {
             "Другой экземпляр приложения уже использует данные. Закройте его перед запуском.".to_string()
         })?;
-        Ok(Self { _file: file })
+        Ok(Self { root, personal_confirmation: Mutex::new(None), _file: file })
     }
 }
 
@@ -160,6 +189,7 @@ impl Storage {
         digest: &str,
         write_request: impl FnOnce(&mut dyn Write, &RestoreRequest) -> Result<(), String>,
     ) -> Result<ScheduledRestore, String> {
+        self.ensure_personal_writable()?;
         let root = fs::canonicalize(&self.root).map_err(err)?;
         if fs::symlink_metadata(request_file(&root)).is_ok() {
             return Err("Восстановление уже запланировано. Перезапустите программу перед новым запросом.".into());

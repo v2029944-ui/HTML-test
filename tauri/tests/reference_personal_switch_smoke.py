@@ -1,0 +1,202 @@
+"""Installed personal v2 check using only a fresh, confirmed Windows CI profile."""
+import json
+from pathlib import Path
+import secrets
+import sqlite3
+from contextlib import closing
+
+from playwright.sync_api import expect
+
+
+MARKER = '.analiz-ci-personal-v2'
+ACTIVATE = 'Подтвердить диагностический переход личной базы на v6?'
+ROLLBACK = 'Подтвердить диагностический возврат личной базы к v4?'
+V4_LABEL = 'Синтетическая личная v4'
+V6_LABEL = 'Изменённые настройки личной v6'
+
+
+def require_fixture_file(path, profile):
+    # Check the leaf and the resolved directory before opening any SQLite file.
+    # A hard link is also forbidden, including links to another test profile.
+    path = Path(path)
+    if (path.is_symlink() or getattr(path, 'is_junction', lambda: False)()
+            or not path.is_file() or path.stat().st_nlink != 1
+            or path.resolve(strict=True).parent != profile.resolve(strict=True)):
+        raise AssertionError(f'Not an independent personal v2 fixture file: {path}')
+    return path.resolve(strict=True)
+
+
+def snapshot(path, profile):
+    path = require_fixture_file(path, profile)
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        schema = db.execute('PRAGMA user_version').fetchone()[0]
+        revision = db.execute('SELECT revision FROM storage_revision WHERE singleton=1').fetchone()[0]
+        row = db.execute("SELECT json FROM kv WHERE name='settings'").fetchone()
+    return schema, revision, json.loads(row[0]) if row else None
+
+
+def verified_sources(path, profile):
+    path = require_fixture_file(path, profile)
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        assert db.execute('PRAGMA quick_check').fetchall() == [('ok',)]
+        sources = db.execute('SELECT slot,id,name FROM report_data_sources ORDER BY slot').fetchall()
+    assert [slot for slot, _, _ in sources] == [1, 2]
+    assert len({source_id for _, source_id, _ in sources}) == 2
+    return sources
+
+
+def set_fixture_label(profile, initial_orgs, schema, label):
+    # This runs only after the fixture application exits. There is no IPC
+    # allowing v6 writes. The existing SQLite triggers handle this test edit.
+    path = require_fixture_file(profile / 'reports.sqlite3', profile)
+    actual_schema, revision, settings = snapshot(path, profile)
+    assert actual_schema == schema
+    if settings is None:
+        assert schema == 4
+        settings = {'orgNames': list(initial_orgs), 'groups': [], 'catalog': []}
+    settings['orgNames'][1] = label
+    with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True)) as db, db:
+        db.execute("INSERT INTO kv(name,json) VALUES('settings',?) ON CONFLICT(name) DO UPDATE SET json=excluded.json",
+                   (json.dumps(settings, ensure_ascii=False),))
+    assert snapshot(path, profile) == (schema, revision + 1, settings)
+    return settings
+
+
+def ipc(page, operation):
+    return page.evaluate('operation => window.__TAURI__.core.invoke("smoke_personal_v2", '
+                         '{operation, workspaceToken: window.sharedWorkspace.state.workspace_token})', operation)
+
+
+def confirm_in_card(page, confirmations, pending, prompt, accept):
+    # The test inserts its own control into the installed card; the shipping
+    # card, bridge, and native dialogs are not replaced.
+    trigger = page.locator('#smokePersonalV2Confirm')
+    if not trigger.count():
+        page.evaluate('''() => {
+          const button = document.createElement('button');
+          button.id = 'smokePersonalV2Confirm';
+          button.type = 'button';
+          button.textContent = 'Подтвердить тестовый переход';
+          button.addEventListener('click', async () => {
+            button.dataset.result = 'pending';
+            try {
+              button.dataset.result = String(await window.__TAURI__.core.invoke('smoke_personal_v2', {
+                operation:'confirm', workspaceToken:window.sharedWorkspace.state.workspace_token}));
+            } catch (error) {
+              button.dataset.result = 'error';
+              button.textContent = String(error);
+            }
+          });
+          document.querySelector('#importBackup').closest('section').append(button);
+        }''')
+    expect(trigger).to_be_visible()
+    revision = confirmations.revision()
+    trigger.click()
+    dialog, owner = confirmations.find_dialog(prompt)
+    assert not pending.exists() and confirmations.revision() == revision
+    confirmations.answer(dialog, owner, prompt, 1 if accept else 2)
+    expect(trigger).not_to_have_attribute('data-result', 'pending')
+    assert trigger.get_attribute('data-result') == str(accept).lower(), trigger.text_content()
+
+
+def check_personal_v2_installed(workspace, installed_page, ready, navigate, api, confirmations_type):
+    profile = workspace / 'personal-v2'
+    profile.mkdir()
+    token = secrets.token_hex(32)
+    (profile / MARKER).write_text(token, encoding='ascii')
+    database = profile / 'reports.sqlite3'
+    pending = profile / '.analiz-restore-pending.json'
+
+    def open_card(page):
+        ready(page, 0)
+        assert require_fixture_file(api(page, 'info')['dataFile'], profile) == database.resolve(strict=True)
+        navigate(page, 'databases')
+        expect(page.locator('#importBackup')).to_be_visible()
+
+    with installed_page(data_root=profile) as (page, _, _):
+        open_card(page)
+        refusal = page.evaluate('''async () => {
+          try {
+            await window.__TAURI__.core.invoke('smoke_personal_v2', {operation:'cancel',
+              workspaceToken:window.sharedWorkspace.state.workspace_token});
+          } catch (error) { return String(error); }
+          return null;
+        }''')
+        assert refusal and 'временного профиля Windows CI' in refusal, refusal
+        orgs = api(page, 'nativeSettingsBootstrap')['org_names']
+        assert not pending.exists()
+    settings_v4 = set_fixture_label(profile, orgs, 4, V4_LABEL)
+
+    with installed_page(data_root=profile, personal_v2_token=token) as (page, _, pid):
+        open_card(page)
+        confirmations = confirmations_type(pid, database)
+        before = snapshot(database, profile)
+        assert before[0] == 4 and before[2] == settings_v4
+        assert ipc(page, 'review_activation') is True
+        confirm_in_card(page, confirmations, pending, ACTIVATE, accept=False)
+        assert not pending.exists() and snapshot(database, profile) == before
+
+        assert ipc(page, 'review_activation') is True
+        confirm_in_card(page, confirmations, pending, ACTIVATE, accept=True)
+        request = json.loads(require_fixture_file(pending, profile).read_text(encoding='utf-8'))
+        assert request['version'] == 2 and snapshot(database, profile) == before
+        assert ipc(page, 'cancel') is True
+        assert not pending.exists() and snapshot(database, profile) == before
+        assert snapshot(profile / request['incoming_file'], profile)[0] == 6
+
+        assert ipc(page, 'review_activation') is True
+        confirm_in_card(page, confirmations, pending, ACTIVATE, accept=True)
+        activation = json.loads(require_fixture_file(pending, profile).read_text(encoding='utf-8'))
+        assert activation['version'] == 2 and snapshot(database, profile) == before
+
+    with installed_page(data_root=profile, personal_v2_token=token) as (page, _, _):
+        open_card(page)
+        assert snapshot(database, profile)[0] == 6 and not pending.exists()
+        assert snapshot(database, profile)[2] == settings_v4
+        assert snapshot(profile / activation['retained_file'], profile) == before
+        sources = verified_sources(database, profile)
+        assert 'v6 открыта' in api(page, 'nativeRestoreLaunchInfo')['message']
+        expect(page.locator('#databaseRestoreStatus')).to_contain_text('v6 открыта')
+
+    with installed_page(data_root=profile, personal_v2_token=token) as (page, _, _):
+        open_card(page)
+        reopened = snapshot(database, profile)
+        assert reopened[0] == 6 and not pending.exists()
+        assert api(page, 'nativeRestoreLaunchInfo') is None
+        assert verified_sources(database, profile) == sources
+        refusal = page.evaluate('''async () => {
+          try {
+            await window.__TAURI__.core.invoke('native_parts_import_sources', {
+              workspaceToken:window.sharedWorkspace.state.workspace_token});
+          } catch (error) { return String(error); }
+          return null;
+        }''')
+        assert refusal and 'активированная общая база F-32' in refusal, refusal
+        assert snapshot(database, profile) == reopened
+
+    settings_v6 = set_fixture_label(profile, orgs, 6, V6_LABEL)
+    with installed_page(data_root=profile, personal_v2_token=token) as (page, _, pid):
+        open_card(page)
+        updated = snapshot(database, profile)
+        assert updated[0] == 6 and updated[2] == settings_v6
+        assert ipc(page, 'review_rollback') is True
+        confirm_in_card(page, confirmations_type(pid, database), pending, ROLLBACK, accept=True)
+        rollback = json.loads(require_fixture_file(pending, profile).read_text(encoding='utf-8'))
+        assert rollback['version'] == 2 and snapshot(database, profile) == updated
+
+    with installed_page(data_root=profile, personal_v2_token=token) as (page, _, _):
+        open_card(page)
+        current = snapshot(database, profile)
+        assert current[0] == 4 and current[2] == settings_v4 and not pending.exists()
+        retained = profile / rollback['retained_file']
+        archived = snapshot(retained, profile)
+        assert archived == updated
+        assert verified_sources(retained, profile) == sources
+        assert snapshot(profile / activation['retained_file'], profile) == before
+        assert 'v4 возвращена' in api(page, 'nativeRestoreLaunchInfo')['message']
+        expect(page.locator('#databaseRestoreStatus')).to_contain_text('v4 возвращена')
+        return {'unconfirmedProfileDenied': True, 'nativeCancellationVerified': True,
+                'pendingCancellationVerified': True, 'v6Starts': 2,
+                'personalExcelSourcesDenied': True, 'sourceIdsRetained': True,
+                'restoredSchema': current[0], 'archivedSchema': archived[0],
+                'archivedRevision': archived[1], 'archivedSetting': archived[2]['orgNames'][1]}

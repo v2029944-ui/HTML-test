@@ -159,7 +159,7 @@ fn ensure_rows(c: &Connection) -> Result<(), String> {
         Ok(())
     }
 }
-fn copy_tables(c: &Connection) -> Result<(), String> {
+pub(super) fn copy_tables(c: &Connection) -> Result<(), String> {
     c.execute_batch("DELETE FROM management_settings;DELETE FROM management_nodes;DELETE FROM management_groups;DELETE FROM management_members;DELETE FROM management_catalog;DELETE FROM management_orgs;
 INSERT INTO management_nodes SELECT * FROM management_stage.management_nodes;
 INSERT INTO management_groups SELECT * FROM management_stage.management_groups;
@@ -216,6 +216,7 @@ impl Stage {
         rev: i64,
         job: &ManagementJob,
         connect: impl FnOnce() -> Result<Connection, String>,
+        personal: Option<&Storage>,
     ) -> Result<ManagementReceipt, String> {
         let stage = Self::create(root, 16 * 1024 * 1024 * 1024)?;
         let mut src = connect()?;
@@ -234,15 +235,20 @@ impl Stage {
         // Join live filter writers only after the private stage is complete.
         let writer = lock_writer()?;
         job.check()?;
-        stage.attach(&src)?;
-        let tx = src.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| format!("Begin settings index publication: {error}"))?;
-        job.run(&tx, || {
-            check_revision(&tx, rev)?;
-            copy_tables(&tx)
-        })?;
-        job.finish(tx)?;
-        drop(src);
+        if let Some(store) = personal {
+            drop(src);
+            personal_projection::publish_management_settings(store, &stage.db(), rev, job)?;
+        } else {
+            stage.attach(&src)?;
+            let tx = src.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|error| format!("Begin settings index publication: {error}"))?;
+            job.run(&tx, || {
+                check_revision(&tx, rev)?;
+                copy_tables(&tx)
+            })?;
+            job.finish(tx)?;
+            drop(src);
+        }
         drop(writer);
         let cleanup_error = stage.cleanup().err();
         Ok(ManagementReceipt {
@@ -429,7 +435,7 @@ impl Storage {
 
     fn management_connect(&self) -> Result<Connection, String> {
         let mut c = self.connect_initialized()?;
-        if !self.has_management_migration(&c)? {
+        if !self.has_management_migration(&c)? && !self.personal_parts_read_only {
             let tx = c.transaction().map_err(err)?;
             tx.execute(
                 "INSERT OR IGNORE INTO kv VALUES('migration_v1','\"complete\"')", [],
@@ -441,7 +447,7 @@ impl Storage {
 
     fn management_read_connection(&self) -> Result<super::analysis_connection::AnalysisConnection<'_>, String> {
         let connection = self.connect_analysis_with(None, || self.management_connect())?;
-        if self.has_management_migration(&connection)? {
+        if self.has_management_migration(&connection)? || self.personal_parts_read_only {
             return Ok(connection);
         }
         // A separate maintenance connection may have removed the marker.
@@ -463,14 +469,33 @@ impl Storage {
         rev: i64,
         job: &ManagementJob,
     ) -> Result<ManagementReceipt, String> {
+        if self.personal_parts_read_only {
+            job.check()?;
+            let reader = self.management_connect()?;
+            let tx = reader.unchecked_transaction().map_err(err)?;
+            check_revision(&tx, rev)?;
+            let indexed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM management_settings)", [], |row| row.get(0),
+            ).map_err(err)?;
+            if indexed {
+                return Ok(ManagementReceipt { revision: rev, deleted: 0, cleanup_error: None });
+            }
+        }
         Stage::index_settings(
             &self.root,
             || self.local_connections.lock_filter_writer(),
             rev,
             job,
             || self.management_connect(),
+            self.personal_parts_read_only.then_some(self),
         )
     }
+    pub fn prepare_management_bootstrap(&self) -> Result<ManagementBootstrap, String> {
+        let revision = self.revision()?;
+        self.management_index_settings(revision, &ManagementJob::new())?;
+        self.management_bootstrap(revision)
+    }
+
     pub fn management_bootstrap(&self, rev: i64) -> Result<ManagementBootstrap, String> {
         let mut c = self.management_read_connection()?;
         let tx = settings_snapshot(&mut c, rev)?;
@@ -1202,6 +1227,7 @@ fn check_delete_integrity(conn: &Connection) -> Result<(), String> {
 
 #[path = "management_reports.rs"]
 mod reports;
+pub(super) use reports::index_startup_report_in;
 #[path = "unified_settings_io.rs"]
 mod unified_settings_io;
 pub use unified_settings_io::{GroupTreeEdit,UnifiedSettingsReview,UnifiedCatalogReceipt};

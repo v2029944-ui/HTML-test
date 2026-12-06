@@ -51,7 +51,7 @@ pub use analysis_coverage::*;
 const BOUND: usize = 65536;
 #[path = "index.rs"]
 mod index;
-pub(super) use index::index_analysis_report_in;
+pub(super) use index::{index_analysis_report_in, rebuild_settings_index};
 #[path = "workspace.rs"]
 mod workspace;
 #[path = "snapshot_cache.rs"]
