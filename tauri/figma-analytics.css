@@ -102,6 +102,8 @@
 .chart-period-tooltip > div > b {font-variant-numeric:tabular-nums}
 @media print {.chart-period-tooltip,.chart-period-guide {display:none}}
 #refNative[data-panel=chartPanel] #chartPanel :is(#chartPeriodSpacingLabel,#chartPeriodSpacingLabel[hidden] + #chartHeightLabel) {grid-column:1}
+#refNative[data-panel=chartPanel] #chartPanel[data-empty]:not([data-example=open])
+  :is(#chartHeightLabel,#chartPeriodSpacingLabel,#chartOrientationLabel,#chartReadGuide) {display:none}
 #refNative[data-panel=chartPanel] #chartPanel .chart-range-field > span {
   display:flex;align-items:baseline;justify-content:space-between;gap:var(--figma-gap-xs);
 }
@@ -292,7 +294,7 @@
   #refNative[data-panel] .detail-workspace > .detail-local-note:first-child + .detail-settings {
     margin-block-start:calc(var(--figma-detail-note-inset) / 2);
   }
-  #refNative[data-panel] #chartPanel:has(#dataTable[hidden]) .detail-settings {min-height:232px}
+  #refNative[data-panel] #chartPanel:is(:not([data-empty]),[data-example=open]):has(#dataTable[hidden]) .detail-settings {min-height:232px}
   #refNative[data-panel] #regularityPanel .detail-empty {min-height:var(--figma-detail-empty-frequency-height)}
   #refNative[data-panel] :is(#usualPanel,#regularityPanel) .detail-empty {padding-block-end:var(--figma-detail-empty-action-inset)}
   #refNative[data-panel] :is(#usualPanel,#regularityPanel) .detail-empty-actions button {

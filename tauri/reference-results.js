@@ -414,11 +414,12 @@ async function loadChanges(s,captured,current,focusAnchor,control){
   retry.hidden=true;
   $('#s2 .table-empty').hidden=Boolean(rows.length);
   const empty=$('#referenceChangesMessage');empty.replaceChildren();
+  const noPositions=!rows.length&&!captured.search&&!result.comparable.length&&!result.searched;
   if(!rows.length){
-   const filtered=captured.search||!['significant','all'].includes(kind),noPositions=!filtered&&!result.comparable.length&&!result.searched;
+   const filtered=captured.search||!['significant','all'].includes(kind);
    const title=noPositions?'Нет сопоставимых позиций':filtered?'Совпадений нет':kind==='significant'?'Значимых изменений нет':'Нет выполненных работ';
    empty.append(el('strong',title),el('p',noPositions?'Проверьте отчёты за оба периода и выбранные подразделения. Пропуски не считаются нулём.':'Измените запрос, категорию или чувствительность.'));
-   if(filtered)empty.append(button('Сбросить поиск и категорию',()=>{$('#s2 input[placeholder]').value='';kind='significant';page=0;return refreshChanges();}));
+   if(filtered&&!noPositions)empty.append(button('Сбросить поиск и категорию',()=>{$('#s2 input[placeholder]').value='';kind='significant';page=0;return refreshChanges();}));
    announceChanges(title);
   }else announceChanges('Изменения загружены. Строк на странице: '+rows.length.toLocaleString('ru-RU')+'.');
   const note=$('#s2 .match-note');note.hidden=false;
@@ -428,7 +429,9 @@ async function loadChanges(s,captured,current,focusAnchor,control){
    const available='Доступные значения · '+(result.total-result.significant);
    caption=result.significant?caption+' · '+available:available+' · Изменение недоступно';
   }
-  note.replaceChildren(el('span',caption));if(kind!=='significant')note.append(button('Только значимые',()=>{kind='significant';page=0;return refreshChanges();}));if(kind!=='all'&&result.searched>result.total)note.append(button('Показать все '+result.searched,()=>{kind='all';page=0;return refreshChanges();}));
+  note.replaceChildren(el('span',caption));
+  if(kind!=='significant'&&!noPositions)note.append(button('Только значимые',()=>{kind='significant';page=0;return refreshChanges();}));
+  if(kind!=='all'&&result.searched>result.total)note.append(button('Показать все '+result.searched,()=>{kind='all';page=0;return refreshChanges();}));
   pageControls(result.total,captured,result.rows.length);$('#s2 [data-export-changes]').disabled=result.total===0;
  }catch(error){if(current()){captions(s,['#s2']);clearChanges(s,'Не удалось рассчитать изменения: '+textError(error),{retry:true});}}
  finally{

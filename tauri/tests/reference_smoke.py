@@ -1101,15 +1101,20 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                     expect(grouping.get_by_role('button', name='День', exact=True)).to_have_count(0)
                 chart.locator('[data-chart="bar"]').click()
                 expect(chart.locator('[data-chart="bar"]')).to_have_attribute('aria-pressed', 'true')
-                expect(orientation).to_be_visible()
-                expect(chart_height).to_be_visible()
-                if orientation.is_enabled():
-                    expect(bar_width).to_be_visible()
-                    orientation.get_by_role('button', name='Горизонтально').click()
-                    bar_width.press('End')
-                    expect(bar_width).to_have_attribute('aria-valuetext', '48 px')
+                if has_reports:
+                    expect(orientation).to_be_visible()
+                    expect(chart_height).to_be_visible()
+                    if orientation.is_enabled():
+                        expect(bar_width).to_be_visible()
+                        orientation.get_by_role('button', name='Горизонтально').click()
+                        bar_width.press('End')
+                        expect(bar_width).to_have_attribute('aria-valuetext', '48 px')
+                    else:
+                        expect(chart.locator('#chartOrientationHint')).to_be_visible()
                 else:
-                    expect(chart.locator('#chartOrientationHint')).to_be_visible()
+                    expect(orientation).to_have_count(0)
+                    expect(chart_height).to_have_count(0)
+                    expect(bar_width).to_have_count(0)
                 record('08-horizontal-chart', chart)
                 if has_reports:
                     inventory.append({'step': '08-dynamics-scroll', **check_dynamics_scroll(page)})
@@ -1118,7 +1123,7 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                     if not screenshot_scope:
                         inventory.append({'step': '08-compact-line-performance', **measure_compact_lines(page)})
                 chart_hover(chart)
-                if orientation.is_enabled():
+                if has_reports and orientation.is_enabled():
                     orientation.get_by_role('button', name='Вертикально').click()
                 chart.locator('[data-chart="table"]').click()
                 expect(chart.locator('[data-chart="table"]')).to_have_attribute('aria-pressed', 'true')
@@ -1131,15 +1136,19 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                     line.click()
                     expect(line).to_have_attribute('aria-pressed', 'true')
                     expect(orientation).to_have_count(0)
-                    expect(spacing).to_be_visible()
-                    spacing.press('End')
-                    expect(spacing).to_have_attribute('aria-valuetext', '176 px')
-                    spacing.press('Home')
-                    expect(spacing).to_have_attribute('aria-valuetext', '24 px')
-                    chart_height.press('End')
-                    expect(chart_height).to_have_attribute('aria-valuetext', '640 px')
-                    chart_height.press('Home')
-                    expect(chart_height).to_have_attribute('aria-valuetext', '230 px')
+                    if has_reports:
+                        expect(spacing).to_be_visible()
+                        spacing.press('End')
+                        expect(spacing).to_have_attribute('aria-valuetext', '176 px')
+                        spacing.press('Home')
+                        expect(spacing).to_have_attribute('aria-valuetext', '24 px')
+                        chart_height.press('End')
+                        expect(chart_height).to_have_attribute('aria-valuetext', '640 px')
+                        chart_height.press('Home')
+                        expect(chart_height).to_have_attribute('aria-valuetext', '230 px')
+                    else:
+                        expect(spacing).to_have_count(0)
+                        expect(chart_height).to_have_count(0)
                 else:
                     # One selected period cannot show a time-series line.
                     expect(line).to_be_visible()
@@ -1147,7 +1156,10 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
                     expect(chart.locator('#chartSinglePeriodHint')).to_be_visible()
                     chart.locator('[data-chart="bar"]').click()
                     expect(chart.locator('[data-chart="bar"]')).to_have_attribute('aria-pressed', 'true')
-                    expect(orientation).to_be_visible()
+                    if has_reports:
+                        expect(orientation).to_be_visible()
+                    else:
+                        expect(orientation).to_have_count(0)
                 assert settings.evaluate('node => node.scrollWidth <= node.clientWidth + 2'), settings.bounding_box()
             if target == 'usualPanel' and has_reports:
                 work = page.locator('#usualResults .service-link').first
