@@ -487,8 +487,12 @@ impl Analytics<'_> {
                 }
                 let (old,new)=if q.metric=="count" {(before.count,after.count)} else {(before.amount,after.amount)};
                 let delta=old.zip(new).map(|(b,a)|finite(a-b)).transpose()?;
+                let average = after.amount.zip(after.count.filter(|count| *count > 0.))
+                    .map(|(amount, count)| amount / count)
+                    .filter(|value| value.is_finite());
+                let average_basis = if average.is_some() { "По доступным данным" } else { "" };
                 csv_record(writer,&[Cell::Text("Итого"),Cell::Number(after.amount),Cell::Number(after.count),
-                    Cell::Number(after.amount.filter(|a|*a>0.).map(|_|100.)),Cell::Number(after.average),Cell::Text(""),Cell::Number(delta)])?;
+                    Cell::Number(after.amount.filter(|a|*a>0.).map(|_|100.)),Cell::Number(average),Cell::Text(average_basis),Cell::Number(delta)])?;
                 Ok(())
             }, || self.check_read_control())
         })
