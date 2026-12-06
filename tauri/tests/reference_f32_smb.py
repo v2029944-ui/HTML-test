@@ -310,16 +310,21 @@ def check_installed_group_move(writer, observer, folder, generations, note):
     before = read_workspace_context(page)
     generation = before['generation']
 
-    def observe(number):
-        wait_for_app_state(observer.page,
-            f'window.sharedWorkspace.state.generation === {number} && !window.sharedWorkspace.busy'
-            ' && window.unifiedUI.snapshot?.groups === 2',
-            'Independent profile observes the F-32 group generation', 90_000)
-        current = read_workspace_context(observer.page)
+    def observe(client, number):
+        client.page.wait_for_function('''expected => {
+            const workspace = window.sharedWorkspace;
+            const state = workspace.state;
+            const ui = window.unifiedUI;
+            return state?.mode === 'shared' && state.available && !state.pending && !workspace.busy
+                && state.folder === expected.folder && state.generation === expected.generation
+                && Number.isSafeInteger(ui.revision) && ui.snapshot?.revision === ui.revision
+                && ui.snapshot.groups === 2;
+        }''', arg={'folder': before['folder'], 'generation': number}, polling=100, timeout=90_000)
+        current = read_workspace_context(client.page)
         assert current['folder'] == before['folder'] and current['generation'] == number, current
         return current
 
-    observer_before = observe(generation)
+    observer_before = observe(observer, generation)
     reports_before = stored_report_parts(observer)
     published_before = generations(folder)
     roots = api(page, 'unifiedManagementPage', before['revision'], 'group_tree', '', None, 0, 50)['rows']
@@ -336,19 +341,22 @@ def check_installed_group_move(writer, observer, folder, generations, note):
     picker.get_by_role('button', name=PARENT_NAME, exact=True).click()
     expect(picker).to_be_hidden()
 
-    expected = {'folder': before['folder'], 'generation': generation + 1,
-                'revision': before['revision'] + 1}
-    wait_for_workspace(page, expected)
-    writer_after = read_workspace_context(page)
-    assert {key: writer_after[key] for key in expected} == expected, writer_after
-    observer_after = observe(generation + 1)
+    # One publication can advance the SQLite revision more than once.
+    writer_after = observe(writer, generation + 1)
+    assert writer_after['revision'] > before['revision'], (before, writer_after)
+    observer_after = observe(observer, generation + 1)
     assert observer_after['revision'] > observer_before['revision'], (observer_before, observer_after)
+    # Handles belong to the checkout's derived index. Match the stable parent ID.
+    observer_roots = api(observer.page, 'unifiedManagementPage', observer_after['revision'],
+                         'group_tree', '', None, 0, 50)['rows']
+    assert len(observer_roots) == 1 and observer_roots[0]['id'] == parent['id'], observer_roots
+    observer_parent = observer_roots[0]
     children = api(observer.page, 'unifiedManagementPage', observer_after['revision'],
-                   'group_tree', '', parent['handle'], 0, 50)['rows']
+                   'group_tree', '', observer_parent['handle'], 0, 50)['rows']
     assert len(children) == 1, children
     child = children[0]
     assert (child['id'], child['name'], child['members'], child['group']) == (
-        moved['id'], moved['name'], moved['members'], parent['handle']), child
+        moved['id'], moved['name'], moved['members'], observer_parent['handle']), child
 
     parent_ui = page.locator(f'#groupList details[data-group-id="{PARENT_GROUP}"]')
     expect(parent_ui.locator(':scope > summary')).to_contain_text('Подгрупп: 1')
@@ -363,6 +371,8 @@ def check_installed_group_move(writer, observer, folder, generations, note):
     assert all(published_after.get(name) == facts for name, facts in published_before.items())
     note('f32-group-move-published-once-and-observed', generation=generation + 1,
          snapshot=published_after[added], child=child['id'], parent=parent['id'],
+         writerRevisions=[before['revision'], writer_after['revision']],
+         observerRevisions=[observer_before['revision'], observer_after['revision']],
          date=FIRST_DAY, totals=[190, 130, 60])
 
 
