@@ -8,6 +8,7 @@ import tempfile
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from shared_period_controls import common_period
 
 ROOT = Path(__file__).resolve().parents[2]
 DESKTOP = (ROOT / 'tests/fixtures/period-dynamics-desktop.js').read_text()
@@ -105,6 +106,18 @@ window.__TAURI__.core.invoke=async (name,args={})=>{
    average:data.source_id==='b'?{delta:null,percent:null}:measure(a,b),
    observed_before:report(a).available_total,observed_after:report(b).available_total}];
   return {rows,total_rows:rows.length};
+ }
+ if(name==='native_composition_page'||name==='native_daily_structure'){
+  const daily=name==='native_daily_structure',req=args.request,id=daily?req.data.source_id:null;
+  if(id==='a'&&f.holdStructure){
+   f.holdStructure=false;
+   await new Promise(resolve=>{f.heldStructure=resolve;});
+  }
+  const prior=id==='b'&&f.unknownStructureBase?null:value(id,daily?req.base:args.before);
+  const total=value(id,daily?req.current:req.query);
+  const rows=total===null?[]:[{...work,base:prior,current:total,share:100,cumulative:100}];
+  return {rows,total,currentAvailable:total!==null,currentComplete:total!==null,
+   baseAvailable:prior!==null,baseComplete:prior!==null,sharesValid:true};
  }
  if(name==='native_daily_analysis_trends'){
   const req=args.request,t=series(req),kind=req.target.kind;
@@ -393,12 +406,69 @@ def run():
         assert page.evaluate("dailyFixture.calls.some(c=>c.name==='native_daily_source_rollup'&&c.args.request.scope.data.source_id==='a')")
         page.close()
 
+        page = open_page('parts')
+        page.set_viewport_size({'width': 1200, 'height': 920})
+        page.evaluate('([a,b])=>{dailyFixture.a=a;dailyFixture.b=b;return unifiedUI.refreshWorkspace()}', [A_NAME, B_NAME])
+        page.locator('#toolsPage .tool-tabs [data-section="structurePanel"]').click()
+        first, second = page.evaluate("[dailyFixture.year+'-01-05',dailyFixture.year+'-01-12']")
+        common_period(page, 'День', second, base=first)
+        page.locator('#structureScopeButtons [data-value="all"]').click()
+        page.locator('#structureMetricButtons [data-value="amount"]').click()
+        panel = page.locator('#structureResults')
+        expect(panel).to_contain_text('Итог: 190,00')
+        pick(page, A_NAME)
+        expect(panel).to_contain_text('Итог: 130,00')
+        expect(panel).to_contain_text('CSV для выбранного источника пока недоступен.')
+        pick(page, 'Общий итог')
+        expect(panel).to_contain_text('Итог: 190,00')
+        page.evaluate('dailyFixture.holdStructure=true')
+        pick(page, A_NAME)
+        page.wait_for_function('typeof dailyFixture.heldStructure === "function"')
+        expect(panel).not_to_contain_text('190,00')
+        pick(page, B_NAME)
+        expect(panel).to_contain_text('Итог: 60,00')
+        page.evaluate('dailyFixture.heldStructure()')
+        expect(panel).to_contain_text('Итог: 60,00')
+        expect(panel).not_to_contain_text('130,00')
+        expect(panel.get_by_role('button', name='Скачать CSV', exact=True)).to_have_count(0)
+        request = page.evaluate('dailyFixture.calls.findLast(c=>c.name==="native_daily_structure").args.request')
+        assert request['data'] == {'source_id': 'b'} and request['revision'] == 7, request
+        assert request['base'] == {'from': first, 'to': first}, request
+        assert request['current'] == {'from': second, 'to': second}, request
+        panel.get_by_role('button', name='Синтетическая работа', exact=True).click()
+        expect(page.locator('#analyticsDetailContent')).to_contain_text('Динамика за')
+        trend = page.evaluate('dailyFixture.calls.findLast(c=>c.name==="native_daily_analysis_trends").args.request')
+        assert trend['data'] == {'source_id': 'b'} and trend['range'] == {'from': first, 'to': second}, trend
+        page.locator('#closeAnalyticsDetails').click()
+        pick(page, 'Общий итог')
+        page.evaluate('dailyFixture.unknownStructureBase=true')
+        pick(page, B_NAME)
+        expect(panel).to_contain_text('Итог: 60,00')
+        expect(panel).to_contain_text('За базовый период нет доступных значений.')
+        expect(panel.get_by_role('columnheader', name='Значение раньше')).to_have_count(0)
+        page.evaluate('name=>{dailyFixture.b=name;return unifiedUI.refreshWorkspace()}', RENAMED)
+        expect(page.locator('#referenceData')).to_have_text(RENAMED)
+        expect(panel).to_contain_text('Итог: 60,00')
+        pick(page, 'Общий итог')
+        page.evaluate('dailyFixture.missingB=true')
+        pick(page, RENAMED)
+        expect(page.locator('[data-detail-empty="structurePanel"]')).to_be_visible()
+        expect(panel).not_to_contain_text('Итог: 0,00')
+        expect(panel).not_to_contain_text('Итог: 190,00')
+        pick(page, 'Общий итог')
+        expect(panel).to_contain_text('Итог: 190,00')
+        page.close()
+
         for mode in ('personal', 'legacy', 'empty'):
             page = open_page(mode)
             expect(page.locator('#referenceData')).to_be_disabled()
             expect(page.locator('#referenceData')).to_have_text('Общий итог')
             expect(page.locator('#s1 .metric-value').first).to_have_text('—' if mode=='empty' else '190,00')
             assert page.evaluate("!dailyFixture.calls.some(c=>c.name.startsWith('native_daily_')||c.name==='native_parts_import_sources')")
+            if mode=='personal':
+                page.locator('#toolsPage .tool-tabs [data-section="structurePanel"]').click()
+                expect(page.locator('#structureResults')).to_contain_text('Итог: 190,00')
+                assert page.evaluate("!dailyFixture.calls.some(c=>c.name==='native_daily_structure')")
             if mode=='empty':
                 note=page.locator('#summaryWeeklyReports')
                 expect(note).to_contain_text('Дневных отчётов пока нет')
@@ -420,7 +490,8 @@ def run():
         print('Chromium passed: 190/130/60, saved source details with zero and missing part, '
               'stale summary and chart A, paired comparison and partial average, '
               'native CSV/print request parity, stale and cancelled saves, two dynamics print actions and CSV, '
-              'missing reports, adjacent changes, separate 9000, scoped calendar and both legacy modes.')
+              'missing reports, adjacent changes, separate 9000, scoped calendar and both legacy modes, '
+              'source-specific composition, late A, missing B, unknown baseline, and work history.')
 
 
 if __name__ == '__main__':

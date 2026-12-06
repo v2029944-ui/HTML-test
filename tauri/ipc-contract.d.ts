@@ -59,6 +59,15 @@ export interface NativeDailyAnalysisSummaryArgs {
   control?: TauriIpcChannel<string> | null;
 }
 
+export interface NativeDailyStructureArgs {
+  request: DailySummaryRequest;
+  selectedNames?: string[] | { excludeGroups: string[] } | null;
+  metric: string;
+  structureLimit: number;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
 export interface NativePartsImportSourcesArgs {
   workspaceToken: string;
 }
@@ -1044,6 +1053,7 @@ export interface IpcCommands {
   native_daily_analysis_compare_window: { args: NativeDailyAnalysisCompareWindowArgs; result: { rows: ComparisonValue[]; total_rows: number } };
   native_daily_analysis_trends: { args: NativeDailyAnalysisTrendsArgs; result: DailyTrendResult };
   native_daily_analysis_summary: { args: NativeDailyAnalysisSummaryArgs; result: DailySummary };
+  native_daily_structure: { args: NativeDailyStructureArgs; result: unknown };
   native_parts_import_sources: { args: NativePartsImportSourcesArgs; result: Array<PartsSource> };
   native_parts_import_preview: { args: NativePartsImportPreviewArgs; result: PartsImportReview };
   native_parts_import_apply: { args: NativePartsImportApplyArgs; result: PartsImportReview };

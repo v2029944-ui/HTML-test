@@ -130,6 +130,7 @@ const commands = [
   ['native_daily_analysis_compare_window', analysisCommands, 'NativeDailyAnalysisCompareWindowArgs', 'storage::SqlPage<storage::ComparisonValue>', 'AnalysisReadError'],
   ['native_daily_analysis_trends', analysisCommands, 'NativeDailyAnalysisTrendsArgs', 'storage::DailyTrendResult', 'AnalysisReadError'],
   ['native_daily_analysis_summary', analysisCommands, 'NativeDailyAnalysisSummaryArgs', 'storage::DailySummary', 'AnalysisReadError'],
+  ['native_daily_structure', analysisCommands, 'NativeDailyStructureArgs', 'serde_json::Value', 'AnalysisReadError'],
   ['native_parts_import_sources', importCommands, 'NativePartsImportSourcesArgs', 'Vec<PartsSource>'],
   ['native_parts_import_preview', importCommands, 'NativePartsImportPreviewArgs', 'PartsImportReview'],
   ['native_parts_import_apply', importCommands, 'NativePartsImportApplyArgs', 'PartsImportReview'],
