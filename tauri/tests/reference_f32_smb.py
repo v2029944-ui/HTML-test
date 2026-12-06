@@ -69,6 +69,52 @@ def confirm(client, button, prompt, *, accept=True):
     client.confirmations.answer(hwnd, owner, prompt, 1 if accept else 2)
 
 
+def wait_for_workspace(page, context):
+    page.wait_for_function('''expected => {
+        const state = window.sharedWorkspace.state;
+        return state?.mode === 'shared' && state.available && !state.pending
+            && state.folder === expected.folder && state.generation === expected.generation
+            && window.unifiedUI.revision === expected.revision
+            && (!expected.token || state.workspace_token === expected.token);
+    }''', arg=context, timeout=90_000)
+
+
+def read_workspace_context(page, native=None):
+    if native is None:
+        native = invoke(page, 'shared_workspace_status')
+    assert native['mode'] == 'shared' and native['available'] and not native['pending'], (
+        native['mode'], native['available'], native['pending'], native['error'])
+    token = native['workspace_token']
+    context = {'folder': native['folder'], 'generation': native['generation'], 'token': token,
+               'revision': invoke(page, 'native_read_revision', {'workspaceToken': token})}
+    wait_for_workspace(page, context)
+    return context
+
+
+def read_sources(page, token):
+    return invoke(page, 'native_parts_import_sources', {'workspaceToken': token})
+
+
+def wait_for_renamed_sources(page, before, expected_sources):
+    # Background sync can apply the published state before the rename reply.
+    expected = {'folder': before['folder'], 'generation': before['generation'] + 1,
+                'revision': before['revision'] + 1}
+    wait_for_workspace(page, expected)
+    current = read_workspace_context(page)
+    assert {key: current[key] for key in expected} == expected, (expected, current)
+    assert current['token'] != before['token'], 'Renaming a source did not rotate the checkout token'
+    assert_rejected(lambda: read_sources(page, before['token']),
+                    'The replaced checkout token still reads sources', 'выбранная база изменилась')
+    inputs = page.locator('#reportPartsNames input')
+    expect(inputs).to_have_count(len(expected_sources))
+    for index, source in enumerate(expected_sources):
+        expect(inputs.nth(index)).to_be_visible()
+        expect(inputs.nth(index)).to_be_enabled()
+        expect(inputs.nth(index)).to_have_value(source['name'])
+    actual = read_sources(page, current['token'])
+    assert actual == expected_sources, (expected_sources, actual)
+
+
 def import_book(client, path, native_select, *, kind, start, source=None, combined=None,
                 replace=False, changed=None, cancel=False, record_publication=None):
     page = client.page
@@ -120,9 +166,8 @@ def import_book(client, path, native_select, *, kind, start, source=None, combin
     expected = generation + (changed != 0)
     assert native['generation'] == expected and native['available'] and not native['pending'], (
         generation, expected, finished, {key: native[key] for key in ('generation', 'available', 'pending', 'error')})
-    wait_for_app_state(page, f'window.sharedWorkspace.state.generation === {expected}'
-                       ' && !window.sharedWorkspace.state.pending',
-                       'Rendered workspace confirms the imported generation')
+    # A successful local import can keep the token. Match the current checkout.
+    read_workspace_context(page, native)
 
 
 def verify_output(client, directory, organization, note):
@@ -304,7 +349,7 @@ def check_f32_share(client, folder, connect_shared, native_select, generations, 
     navigate(page, 'storage')
     names = page.locator('#reportPartsNames')
     expect(names.locator('input')).to_have_count(2)
-    source_rows = api(page, 'nativePartsImportSources', page.evaluate('sharedWorkspace.state.workspace_token'))
+    source_rows = read_sources(page, read_workspace_context(page)['token'])
     path_a = workbook(directory / 'f32-a.xlsx', first, [100, 0, None])
     path_b = workbook(directory / 'f32-b.xlsx', second, [60, 0])
     name_a, name_b = (source['name'] for source in source_rows)
@@ -314,14 +359,14 @@ def check_f32_share(client, folder, connect_shared, native_select, generations, 
     common_period(page, 'День', FIRST_DAY)
     expect_amount(page, '100,00')
 
+    renamed = list(source_rows)
     for index, new_name in enumerate([SOURCE_A, SOURCE_B]):
         navigate(page, 'storage')
+        before_rename = read_workspace_context(page)
+        renamed[index] = {**renamed[index], 'name': new_name}
         names.locator('input').nth(index).fill(new_name)
         names.locator('button').nth(index).click()
-        expect(page.locator('#reportPartsSettingsStatus')).to_have_text('Название источника сохранено.')
-    renamed = api(page, 'nativePartsImportSources', page.evaluate('sharedWorkspace.state.workspace_token'))
-    assert [(r['id'], r['name']) for r in renamed] == list(
-        zip([source['id'] for source in source_rows], [SOURCE_A, SOURCE_B], strict=True))
+        wait_for_renamed_sources(page, before_rename, renamed)
 
     import_book(client, path_b, native_select, kind='day', start=FIRST_DAY,
                 source=SOURCE_B, combined=160, changed=2)
@@ -341,7 +386,7 @@ def check_f32_share(client, folder, connect_shared, native_select, generations, 
     page = client.page
     assert client.state()['generation'] == before_restart['generation']
     assert generations(folder) == preserved
-    assert api(page, 'nativePartsImportSources', page.evaluate('sharedWorkspace.state.workspace_token')) == renamed
+    assert read_sources(page, read_workspace_context(page)['token']) == renamed
     common_period(page, 'Неделя', '2024-01-01')
     expect_amount(page, '190,00')
     choose_data(page, SOURCE_A)
