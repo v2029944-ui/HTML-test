@@ -1694,6 +1694,92 @@ fn daily_structure_uses_only_the_selected_source_in_both_ranges() {
 }
 
 #[test]
+fn daily_deviations_share_source_history_current_and_coverage() {
+    use crate::storage::{DailyDataScope, RangeQuery, UnifiedPatternOptions};
+
+    let (_root, folder, runtime, workspace) = daily_analysis_fixture_with_parts(|conn| {
+        for (slot, amount) in [(1, 50.), (2, 100.)] {
+            let id: String = conn.query_row(
+                "SELECT id FROM report_data_sources WHERE slot=?1", [slot], |row| row.get(0),
+            ).map_err(err)?;
+            for (day, marker) in [("2024-01-02", 80), ("2024-01-04", 82)] {
+                apply_day_part(conn, read_model::revision(conn)?, &DayPart {
+                    day, source_id: &id, file_sha256: [marker + slot; 32], organizations: &["Север"],
+                    rows: &[PartRow { organization: "Север", work: "Работа", count: 1., amount: Some(amount) }],
+                }, false)?;
+            }
+            if slot == 1 {
+                apply_day_part(conn, read_model::revision(conn)?, &DayPart {
+                    day: "2024-01-07", source_id: &id, file_sha256: [85; 32], organizations: &["Север"],
+                    rows: &[
+                        PartRow { organization: "Север", work: "Выемка, м", count: 1., amount: Some(0.) },
+                        PartRow { organization: "Север", work: "Выемка, шт", count: 1., amount: None },
+                    ],
+                }, false)?;
+            }
+        }
+        Ok(())
+    });
+
+    let sources = runtime.parts_import_sources(&workspace.workspace_token).unwrap();
+    runtime.execute_cached_read(Some(&workspace.workspace_token), None, |store| {
+        let head = read_head(&folder)?;
+        let revision = store.revision()?;
+        let options = UnifiedPatternOptions { range_window: true, baseline: None, search: String::new(), status: "all".into() };
+        let orgs = ["Север".into()];
+        let read = |source: Option<usize>, from: &str, to: &str, grouping: &str, percent| {
+            let range = RangeQuery { from: from.into(), to: to.into() };
+            let query = serde_json::from_value(json!({"method":"range","from":from,"to":to,
+                "percent":percent,"min_count":0,"min_amount":0})).unwrap();
+            let data = DailyDataScope { source_id: source.map(|index| sources[index].id.clone()) };
+            store.with_daily_analysis_scope(revision, &data, &orgs, &[&range], (&[], &[]), None,
+                |analysis, scope| Ok(analysis.unified_pattern_page_at_page(
+                    revision, scope, &query, Some(grouping), "usual", 4, &options, 0,
+                )?),
+            )
+        };
+        let a = read(Some(0), DAY, "2024-01-07", "day", 30.)?;
+        let b = read(Some(1), DAY, "2024-01-07", "day", 30.)?;
+        let combined = read(None, DAY, "2024-01-07", "day", 30.)?;
+        for page in [&a, &b, &combined] {
+            assert_eq!((page.baseline_from.as_str(),page.baseline_to.as_str()),("2023-12-29","2024-01-05"));
+            assert_eq!((page.current_from.as_str(),page.current_to.as_str()),(DAY,"2024-01-07"));
+            assert_eq!(page.rows[0]["kind"], "total");
+            assert!(page.rows.iter().all(|r| r["name"] != "Только недельная"));
+        }
+        assert_eq!((a.used,b.used,combined.used), (2,2,3));
+        assert!(a.current_complete && a.current_amount_incomplete);
+        assert!(!b.current_complete && !b.current_amount_incomplete);
+        assert_eq!(combined.rows[0]["amount"]["current"], 190.);
+        assert_eq!(a.rows[0]["amount"]["current"], 130.);
+        let partial_average = a.rows[0]["average"]["current"].as_f64().unwrap();
+        assert!((partial_average - 130. / 3.).abs() < 1e-10);
+        assert_eq!(a.rows[0]["amount"]["base"], 50.);
+        assert_eq!(a.rows[0]["amount"]["status"], "high");
+        assert_eq!(b.rows[0]["amount"]["current"], 60.);
+        assert_eq!(b.rows[0]["amount"]["base"], 100.);
+        assert_eq!(b.rows[0]["average"]["current"], 30.);
+        assert_eq!(b.rows[0]["amount"]["status"], "low");
+        let under_threshold = read(Some(1), DAY, "2024-01-07", "day", 50.)?;
+        assert_eq!(under_threshold.rows[0]["amount"]["status"], "normal");
+        assert_eq!(under_threshold.rows[0]["amount"]["delta"], -40.);
+
+        let zero = a.rows.iter().find(|r| r["name"] == "Выемка, м").unwrap();
+        let unknown = a.rows.iter().find(|r| r["name"] == "Выемка, шт").unwrap();
+        assert_eq!(zero["amount"]["current"], 0.);
+        assert!(unknown["amount"]["current"].is_null());
+        assert_eq!(unknown["count"]["current"], 1.);
+        let absent = read(Some(1), "2024-01-07", "2024-01-07", "day", 30.)?;
+        assert!(absent.rows[0]["amount"]["current"].is_null());
+        assert!(absent.rows[0]["count"]["current"].is_null());
+        let weekly_only = read(Some(1), "2024-01-08", "2024-01-14", "week", 30.)?;
+        assert!(weekly_only.rows[0]["amount"]["current"].is_null());
+        assert_eq!(read_head(&folder)?, head);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn daily_source_comparison_and_trends_share_scope_and_legacy_reads_still_use_week_reports() {
     use crate::storage::{
         AnalysisReadControl, AnalysisReadError, DailySummaryRequest, DailyTrendRequest,

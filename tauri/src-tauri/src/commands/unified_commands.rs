@@ -200,6 +200,7 @@ pub async fn unified_pattern_page(
     options: UnifiedPatternOptions,
     after: Option<String>,
     page_index: Option<usize>,
+    daily_data: Option<DailyDataScope>,
     workspace_token: Option<String>,
     control: Option<JavaScriptChannelId>,
 ) -> Result<PatternPage, AnalysisReadError> {
@@ -207,8 +208,10 @@ pub async fn unified_pattern_page(
         if page_index.is_some() && after.is_some() {
             return Err("Do not combine a cursor and a page index".into());
         }
-        request.with_scope(store, |analysis, revision, scope, query, grouping| {
-            let analysis = analysis.with_read_control(control);
+        if daily_data.is_some() && mode != "usual" {
+            return Err("A named-source window is supported only for deviations".into());
+        }
+        request.with_changes_scope(store, daily_data.as_ref(), control, |analysis, revision, scope, query, grouping| {
             if let Some(index) = page_index {
                 return analysis.unified_pattern_page_at_page(
                     revision, scope, query, grouping, &mode, window_size, &options, index,

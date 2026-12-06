@@ -38,7 +38,7 @@ impl AdvancedRequest {
         )
     }
 
-    /// Extend the adjacent-period commands with an explicit F-32 source choice.
+    /// Resolve an explicit F-32 source for adjacent changes or deviations.
     /// An omitted choice keeps the existing daily/legacy routing.
     pub(crate) fn with_changes_scope<T>(
         &self,

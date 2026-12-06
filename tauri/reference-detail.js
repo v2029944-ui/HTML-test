@@ -11,7 +11,7 @@
   let attached = false;
   function updateDataAvailability(scope) {
     const native = $('refNative');
-    const restricted = Boolean(scope?.data?.source_id) && ['usualPanel','regularityPanel'].includes(active);
+    const restricted = Boolean(scope?.data?.source_id) && active==='regularityPanel';
     native.toggleAttribute('data-daily-source-unavailable', restricted);
     let notice = $('nativeDailyDetailNotice');
     if (!notice && restricted) {

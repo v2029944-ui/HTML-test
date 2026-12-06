@@ -119,6 +119,23 @@ window.__TAURI__.core.invoke=async (name,args={})=>{
   return {rows,total,currentAvailable:total!==null,currentComplete:total!==null,
    baseAvailable:prior!==null,baseComplete:prior!==null,sharesValid:true};
  }
+ if(name==='unified_pattern_page'&&args.mode==='usual'){
+  const id=args.dailyData?.source_id, {query}=args.request;
+  if(id==='a'&&f.holdDeviations){
+   f.holdDeviations=false;
+   await new Promise(resolve=>{f.heldDeviations=resolve;});
+  }
+  const total=value(id,query), base=id==='a'?50:id==='b'?100:150;
+  const amount=measure(base,total);
+  amount.status=total===null?'insufficient':Math.abs(amount.percent)<query.percent?'normal':amount.delta>0?'high':'low';
+  const count={...measure(1,total===null?null:1),status:amount.status};
+  const row={...work,amount,count,average:amount};
+  const rows=[{...row,key:null,name:'Итого по выбранным работам'},row];
+  const days=1+(Date.parse(query.to)-Date.parse(query.from))/86400000;
+  return {rows,total_rows:rows.length,used:id==='b'?2:4,expected:args.windowSize,
+   current_complete:total!==null&&id!=='b',current_amount_incomplete:id==='a',
+   baseline_from:addDay(query.from,-args.windowSize*days),baseline_to:addDay(query.from,-1)};
+ }
  if(name==='native_daily_analysis_trends'){
   const req=args.request,t=series(req),kind=req.target.kind;
   if(req.data.source_id==='a'&&f.holdTrendA){
@@ -457,6 +474,59 @@ def run():
         expect(panel).not_to_contain_text('Итог: 190,00')
         pick(page, 'Общий итог')
         expect(panel).to_contain_text('Итог: 190,00')
+
+        page.evaluate('dailyFixture.missingB=false')
+        page.locator('#toolsPage .tool-tabs [data-section="usualPanel"]').click()
+        result = page.locator('#usualResults')
+        coverage = page.locator('#usualCoverage')
+        amount_table = result.locator('.metric-table').filter(has=page.get_by_role('heading', name='Сумма', exact=True))
+        current = amount_table.get_by_role('row', name='Итого по выбранным работам', exact=False).locator('td').nth(2)
+        expect(current).to_have_text('190,00')
+        pick(page, A_NAME)
+        expect(current).to_have_text('130,00')
+        expect(coverage).to_contain_text('4 из 4')
+        expect(coverage).to_contain_text('В некоторых строках сумма не указана')
+        expect(amount_table).to_contain_text('Необычно выше')
+        pick(page, 'Общий итог')
+        expect(current).to_have_text('190,00')
+        page.evaluate('dailyFixture.holdDeviations=true')
+        pick(page, A_NAME)
+        page.wait_for_function('typeof dailyFixture.heldDeviations === "function"')
+        expect(result).not_to_contain_text('190,00')
+        expect(coverage).not_to_contain_text('4 из 4')
+        pick(page, RENAMED)
+        expect(current).to_have_text('60,00')
+        expect(coverage).to_contain_text('2 из 4')
+        expect(coverage).to_contain_text('Анализируемый интервал неполон')
+        expect(coverage).not_to_contain_text('В некоторых строках сумма не указана')
+        expect(amount_table).to_contain_text('Необычно ниже')
+        page.evaluate('dailyFixture.heldDeviations()')
+        expect(current).to_have_text('60,00')
+        request = page.evaluate('dailyFixture.calls.findLast(c=>c.name==="unified_pattern_page").args')
+        assert request['dailyData'] == {'source_id': 'b'} and request['request']['revision'] == 7, request
+        assert request['request']['query']['from'] == request['request']['query']['to'] == second, request
+        assert request['options']['range_window'] and not request['options'].get('baseline'), request
+        amount_table.get_by_role('button', name='Синтетическая работа', exact=True).click()
+        expect(page.locator('#analyticsDetailContent')).to_contain_text('Динамика за')
+        trend = page.evaluate('dailyFixture.calls.findLast(c=>c.name==="native_daily_analysis_trends").args.request')
+        assert trend['data'] == {'source_id': 'b'} and trend['range']['to'] == second, trend
+        assert trend['range']['from'].endswith('-01-08'), trend
+        page.locator('#closeAnalyticsDetails').click()
+        page.locator('#usualPercent').fill('50')
+        expect(amount_table).to_contain_text('Обычный уровень')
+        page.locator('#usualMetrics').get_by_role('checkbox', name='Сумма', exact=True).uncheck()
+        expect(amount_table).to_have_count(0)
+        page.locator('#usualMetrics').get_by_role('checkbox', name='Сумма', exact=True).check()
+        expect(current).to_have_text('60,00')
+        expect(result.get_by_role('button', name='Скачать CSV', exact=True)).to_have_count(0)
+        expect(result.get_by_role('button', name='Печать текущей страницы', exact=True)).to_have_count(0)
+        pick(page, 'Общий итог')
+        page.evaluate('dailyFixture.missingB=true')
+        pick(page, RENAMED)
+        expect(current).to_have_text('—')
+        expect(amount_table).to_contain_text('Недостаточно данных')
+        pick(page, 'Общий итог')
+        expect(current).to_have_text('190,00')
         page.close()
 
         for mode in ('personal', 'legacy', 'empty'):
@@ -469,6 +539,9 @@ def run():
                 page.locator('#toolsPage .tool-tabs [data-section="structurePanel"]').click()
                 expect(page.locator('#structureResults')).to_contain_text('Итог: 190,00')
                 assert page.evaluate("!dailyFixture.calls.some(c=>c.name==='native_daily_structure')")
+                page.locator('#toolsPage .tool-tabs [data-section="usualPanel"]').click()
+                expect(page.locator('#usualResults')).to_contain_text('190,00')
+                assert page.evaluate("dailyFixture.calls.some(c=>c.name==='unified_pattern_page'&&!c.args.dailyData)")
             if mode=='empty':
                 note=page.locator('#summaryWeeklyReports')
                 expect(note).to_contain_text('Дневных отчётов пока нет')
@@ -491,7 +564,7 @@ def run():
               'stale summary and chart A, paired comparison and partial average, '
               'native CSV/print request parity, stale and cancelled saves, two dynamics print actions and CSV, '
               'missing reports, adjacent changes, separate 9000, scoped calendar and both legacy modes, '
-              'source-specific composition, late A, missing B, unknown baseline, and work history.')
+              'source-specific composition and deviations, late A, missing B, unknown baseline, and work history.')
 
 
 if __name__ == '__main__':
