@@ -979,7 +979,11 @@ impl Stage<'_> {
                     pending_amount = Some(col + 1);
                 }
             } else if day_cols[col as usize] == 2 {
-                sum.1 += number(Some(&value)).unwrap_or(0.);
+                if let Some(amount) = number(Some(&value)) {
+                    sum.1 += amount;
+                } else {
+                    missing_amount |= !blank(&value);
+                }
             }
         }
         finish(row, &work, &q, &a, sum, missing_amount || pending_amount.is_some())
