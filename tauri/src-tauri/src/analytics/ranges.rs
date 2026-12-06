@@ -165,6 +165,41 @@ pub(super) fn range_summary(c: &Connection, s: &AnalysisScope, slot: i64) -> Res
         )?,
     })
 }
+pub(super) fn organization_rows(
+    tx: &Connection,
+    scope: &AnalysisScope,
+    slot: i64,
+    after: Option<&str>,
+    limit: i64,
+) -> Result<Vec<OrganizationSummary>, AnalysisReadError> {
+    let mut statement = tx.prepare(
+        "SELECT f.item,(SELECT COUNT(*) FROM temp.an_missing m WHERE slot=?4 AND m.org=f.item),
+                COALESCE(SUM(v.count),0),CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,
+                SUM(v.known_amount),SUM(v.paired_count),
+                CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work)
+                     THEN MIN(v.source_work) END
+         FROM analysis_filter_items f LEFT JOIN temp.an_values v ON v.slot=?4 AND v.org=f.item
+         WHERE f.id=?1 AND (?2 IS NULL OR f.item>?2) GROUP BY f.item ORDER BY f.item LIMIT ?3",
+    )?;
+    let periods: i64 = tx.query_row("SELECT COUNT(*) FROM temp.an_periods WHERE slot=?1", [slot], |row| row.get(0))?;
+    let mut rows = statement.query(params![scope.organizations, after, limit, slot])?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        let missing: i64 = row.get(1)?;
+        let amount: Option<f64> = row.get(3)?;
+        result.push(OrganizationSummary {
+            org: row.get(0)?,
+            average_source_work: row.get(6)?,
+            complete: missing == 0,
+            missing,
+            amount_missing_rows: amount.is_none(),
+            total: totals(row.get(2)?, amount, missing == 0)?,
+            available_total: paired_observed_totals(row.get(2)?, amount, row.get(4)?, row.get(5)?, missing < periods)?,
+        });
+    }
+    Ok(result)
+}
+
 pub(super) fn org_check(c: &Connection, s: &AnalysisScope, org: Option<&str>) -> Result<(), String> {
     if let Some(o) = org {
         bounded(o)?;
@@ -348,29 +383,7 @@ impl Analytics<'_> {
         if let Some(a) = after {
             bounded(a)?;
         }
-        self.with_range_snapshot(expected, s, q, |tx| {
-            let mut stmt=tx.prepare("SELECT f.item,(SELECT COUNT(*) FROM temp.an_missing m WHERE slot=1 AND m.org=f.item),COALESCE(SUM(v.count),0),CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,SUM(v.known_amount),SUM(v.paired_count),CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN MIN(v.source_work) END FROM analysis_filter_items f LEFT JOIN temp.an_values v ON v.slot=1 AND v.org=f.item WHERE f.id=?1 AND (?2 IS NULL OR f.item>?2) GROUP BY f.item ORDER BY f.item LIMIT ?3")?;
-            let mut rows = stmt
-                .query(params![s.organizations, after, n])
-                ?;
-            let periods = count_sql(&tx, "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1")?;
-            let mut out = Vec::new();
-            while let Some(r) = rows.next()? {
-                let missing: i64 = r.get(1)?;
-                let amount: Option<f64> = r.get(3)?;
-                out.push(OrganizationSummary {
-                    org: r.get(0)?,
-                    average_source_work: r.get(6)?,
-                    complete: missing == 0,
-                    missing,
-                    amount_missing_rows: amount.is_none(),
-                    total: totals(r.get(2)?, amount, missing == 0)?,
-                    available_total: paired_observed_totals(r.get(2)?, amount,
-                        r.get(4)?, r.get(5)?, missing < periods)?,
-                })
-            }
-            Ok(out)
-        })
+        self.with_range_snapshot(expected, s, q, |tx| organization_rows(tx, s, 1, after, n))
     }
     pub(super) fn analysis_issue_page(
         &self,

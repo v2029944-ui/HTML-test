@@ -11,7 +11,7 @@ function fixture() {
   const create = tag => ({
     tagName: tag.toUpperCase(), children: [], dataset: {}, listeners: {}, hidden: false,
     disabled: false, open: false, value: '', title: '', textContent: '',
-    classList: {toggle(){}}, setAttribute(){}, focus(){},
+    classList: {toggle(){}}, setAttribute(){}, toggleAttribute(){}, focus(){},
     querySelector(){return null;},
     append(...children){this.children.push(...children);},
     addEventListener(name, callback){(this.listeners[name] ??= []).push(callback);},

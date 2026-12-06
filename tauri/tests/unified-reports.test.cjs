@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),vm=require(
 function mount(overrides={}){
  const nodes={};
  class E{
-  constructor(tag='div'){this.tag=tag;this.nodeType=1;this.children=[];this.events={};this.dataset={};this.attrs={};this.value='';this.checked=false;this.disabled=false;this.isConnected=true;}
+  constructor(tag='div'){this.tag=tag;this.nodeType=1;this.children=[];this.events={};this.dataset={};this.attrs={};this.style={};this.value='';this.checked=false;this.disabled=false;this.isConnected=true;}
   set id(v){this._id=v;nodes[v]=this;}get id(){return this._id;}
   append(...xs){for(const x of xs){if(x&&typeof x==='object'){if(x.parentElement)x.parentElement.children=x.parentElement.children.filter(child=>child!==x);x.parentElement=this;}this.children.push(x);}}
   prepend(x){x.parentElement=this;this.children.unshift(x);}after(x){x.parentElement=this.parentElement;this.parentElement?.children.push(x);}before(x){this.after(x);}
@@ -34,7 +34,7 @@ function mount(overrides={}){
  let snapshotHook;const viewHooks=new Map();const UI={api,$:id=>nodes[id],el:(tag,text,cls)=>{const e=new E(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;},tableHelp:(section,_table,headers,help)=>{section.headerHints=headers.filter((_,i)=>help[i]);},revision:1,snapshot:{org_names:['A','B','C','D']},fmt:v=>v??'—',onSnapshot:fn=>snapshotHook=fn,onView:(name,fn)=>viewHooks.set(name,fn),refresh:async()=>{UI.revision++;snapshotHook(UI.snapshot);}};
  const window={sqlRowScroll:require('./scroll-window-fixture.cjs'),unifiedUI:UI,confirm:()=>true};const document={createElement:t=>new E(t),getElementById:id=>nodes[id],head:new E('head')};vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../analysis-summary.js'),'utf8'),{window});
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../unified-confirmation.js'),'utf8'),{window});
- vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../unified-reports.js'),'utf8'),{window,document,console});window.unifiedReports.init(window.showDesktopConfirmation);return {nodes,UI,window,document,startFolder:async()=>{
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../unified-reports.js'),'utf8'),{window,document,console,AbortController});window.unifiedReports.init(window.showDesktopConfirmation);return {nodes,UI,window,document,startFolder:async()=>{
   window.desktopAPI=api;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../native-folder-status.js'),'utf8'),{window,document});
   await window.nativeFolderReady;
@@ -179,6 +179,98 @@ test('calendar shows source discrepancies as warnings and opens the day with its
  await feb.click();
  const invalid=calendar.querySelectorAll('button').find(item=>item.attrs['aria-label']?.includes('-02-05:'));
  assert.match(invalid.className,/calendar-error/);
+});
+test('F-32 calendar overlays saved daily quality only on the combined selection',async()=>{
+ const headersRead=[],scopedRead=[];
+ const ui=mount({
+  unifiedCalendar:async(revision,year)=>{
+   headersRead.push([revision,year]);
+   return {revision,year,days:[
+    {date:`${year}-01-05`,day_reports:1,day_warned:true,warnings:0},
+    {date:`${year}-02-05`,day_reports:1,day_invalid_reports:1},
+    {date:`${year}-04-05`,day_reports:1},
+    {date:`${year}-05-05`,day_reports:0,week_reports:1,warnings:3,warned:true,invalid_reports:1}
+   ]};
+  },
+  nativeDailySourceRollup:async({scope,grouping})=>{
+   scopedRead.push({scope,grouping});
+   const point=(stamp,amount)=>({start:`${scope.range.from.slice(0,4)}-${stamp}`,available_reports:1,
+    complete:true,missing:0,total:{count:amount,amount},available_total:{count:amount,amount}});
+   const points=scope.data.source_id==='b'?[]:grouping==='year'?[point('01-01',scope.data.source_id?0:5)]:[
+    ...(scope.data.source_id?[]:[point(grouping==='day'?'01-05':'01-01',5)]),
+    point(grouping==='day'?'03-11':'03-01',0)
+   ];
+   return {points,next_cursor:null};
+  }
+ });
+ const {window,nodes}=ui;
+ window.sharedWorkspace={state:{daily_source_filters:true,workspace_token:'test'}};
+ const select=id=>window.unifiedReports.refreshCalendarScope({
+  revision:1,workspaceToken:'test',data:{source_id:id},dataLabel:id||'Общий итог',organizations:['A']
+ });
+ select(null);
+ await window.unifiedReports.openView('calendar');
+ const year=Number(nodes.reportCalendar.children[0].dataset.month.slice(0,4));
+ assert.deepEqual(headersRead,[[1,year]]);
+ assert.equal(scopedRead.length,3);
+ assert.ok(scopedRead.every(({scope})=>scope.revision===1&&scope.data.source_id===null&&scope.organizations.join()==='A'));
+ const [jan,feb,mar,apr,may]=nodes.reportCalendar.children;
+ assert.match(jan.className,/calendar-warn/);
+ assert.match(text(jan),/Есть замечания по базе/);
+ assert.match(feb.className,/calendar-error/);
+ assert.match(text(feb),/Дней с отчётами: 0.*Ошибки в дневных отчётах по базе/);
+ assert.match(mar.className,/calendar-complete/);
+ assert.match(text(apr),/Нет данных по выбранным подразделениям/);
+ assert.match(may.className,/calendar-missing/);
+ assert.doesNotMatch(text(may),/Замечания|Ошибки/);
+ assert.match(text(nodes.calendarRange.parentElement),/Дневные итоги: 5.*Качество — по всем подразделениям базы/);
+ await feb.click();
+ const bad=nodes.calendarDetails.querySelectorAll('button').find(b=>b.attrs['aria-label']?.includes('-02-05:'));
+ assert.match(bad.attrs['aria-label'],/Ошибка в дневных данных по базе/);
+ await bad.click();
+ assert.match(text(nodes.calendarDetails),/Дневной отчёт сохранён по базе.*Пригодных данных по выбранным подразделениям нет/);
+ await apr.click();
+ const outside=nodes.calendarDetails.querySelectorAll('button').find(b=>b.attrs['aria-label']?.includes('-04-05:'));
+ assert.match(outside.attrs['aria-label'],/Нет данных по выбранным подразделениям/);
+ assert.doesNotMatch(outside.className,/calendar-error/);
+ select('a');await flush();
+ const [aj,af,am]=nodes.reportCalendar.children;
+ assert.match(aj.className,/calendar-missing/);
+ assert.match(af.className,/calendar-missing/);
+ assert.match(text(nodes.calendarRange.parentElement),/Дневные итоги: 0.*Качество по источнику недоступно/);
+ await am.click();
+ const zero=nodes.calendarDetails.querySelectorAll('button').find(b=>b.attrs['aria-label']?.includes('-03-11:'));
+ assert.match(zero.attrs['aria-label'],/Нулевые итоги/);
+ select('b');await flush();
+ assert.ok(nodes.reportCalendar.children.every(m=>m.className.includes('calendar-missing')));
+ assert.match(text(nodes.calendarRange.parentElement),/Нет дневных отчётов.*Качество по источнику недоступно/);
+ assert.deepEqual(headersRead,[[1,year]]);
+});
+test('a late combined quality response cannot replace the selected source calendar',async()=>{
+ let finish;
+ const ui=mount({
+  unifiedCalendar:(revision,year)=>new Promise(resolve=>{
+   finish=()=>resolve({revision,year,days:[{date:`${year}-01-02`,day_reports:1,day_warned:true}]});
+  }),
+  nativeDailySourceRollup:async()=>({points:[],next_cursor:null})
+ });
+ const {window,nodes}=ui;
+ window.sharedWorkspace={state:{daily_source_filters:true,workspace_token:'test'}};
+ const scope={revision:1,workspaceToken:'test',data:{source_id:null},dataLabel:'Общий итог',organizations:['A']};
+ window.unifiedReports.refreshCalendarScope(scope);
+ const old=window.unifiedReports.openView('calendar');
+ await flush();
+ assert.equal(typeof finish,'function');
+ assert.equal(nodes.reportCalendar.attrs['aria-busy'],'true');
+ window.unifiedReports.refreshCalendarScope({...scope,data:{source_id:'b'},dataLabel:'Источник Б'});
+ await flush();
+ const cards=nodes.reportCalendar.children.slice();
+ assert.equal(cards.length,12);
+ assert.equal(nodes.reportCalendar.attrs['aria-busy'],'false');
+ finish();await old;
+ assert.deepEqual(nodes.reportCalendar.children,cards);
+ assert.match(text(nodes.calendarRange.parentElement),/Данные: Источник Б/);
+ assert.doesNotMatch(text(nodes.reportCalendar),/замечания по базе/i);
 });
 test('old deferred calendar replies cannot replace a newer snapshot',async()=>{
  let resolve;const ui=mount({unifiedCalendar:(rev,year)=>rev===1?new Promise(r=>resolve=r):Promise.resolve({year,days:[]})});const pending=ui.refresh();await flush();ui.UI.revision=2;await ui.refresh();resolve({year:2024,days:[{date:'2024-02-29',day_reports:1,warnings:999}]});await pending;assert.equal(ui.nodes.reportCalendar.children.length,12);assert.doesNotMatch(text(ui.nodes.reportCalendar),/999/);
@@ -783,9 +875,25 @@ test('changing parameters clears displayed old numbers immediately, including wh
 test('daily rule action exists only for a checked file in connected folder',async()=>{
  for(const path of ['/outside/day.xlsx','/excel/day.xlsx']){const ui=mount({chooseWideXlsx:async()=>path,nativeImportFolderContext:async source=>source=== '/excel/day.xlsx'?{folder:'/excel',name:'day.xlsx',revision:1,nativeSignature:'sig',rule:null}:null,nativeSetRuleChecked:async()=>{},nativeWideImportPreview:async()=>({reviewToken:'a'.repeat(64),reportCount:1,quality:{},conflicts:{}})});await ui.nodes.excelFile.click();ui.nodes.importFormat.value='daily-wide';await ui.nodes.importFormat.fire('change');await ui.nodes.inspectFile.click();assert.equal(ui.nodes.saveDailyFolderRule.hidden,path.startsWith('/outside'));assert.equal(ui.nodes.sheetSelect.parentElement.hidden,true);assert.equal(ui.nodes.unifiedYearDetails,undefined);assert.equal(ui.nodes.dailyWideOptions.hidden,false);}
 });
-test('saved weekly import opens its exact native range through the shared filter seam',async()=>{
- const range={kind:'week',from:'2024-02-05',to:'2024-03-03'},opened=[],ui=mount({chooseWideXlsx:async()=>'/tmp/week.xlsx',nativeLegacyImportPreview:async()=>({reviewToken:'a'.repeat(64),reportCount:4,rowCount:4,quality:{},conflicts:{},periodRange:range})});ui.window.referenceFilters={openImportedPeriod:r=>opened.push(r)};ui.window.referenceDesktop={navigate:id=>opened.push(id)};await ui.nodes.excelFile.click();await ui.nodes.inspectFile.click();assert.match(text(ui.nodes.importPreview),/2024-02-05 — 2024-03-03/);await ui.nodes.saveImport.click();const action=ui.nodes.importPreview.querySelectorAll('button').find(b=>b.textContent==='Открыть загруженный период');assert.ok(action);await action.click();assert.deepEqual(opened,[range,'s1']);
+test('saved weekly and monthly imports open the report list and daily imports open analytics',async()=>{
+ for(const kind of ['day','week','month']){
+  const range={kind,from:'2024-02-05',to:'2024-03-03'},opened=[];
+  const ui=mount({chooseWideXlsx:async()=>'/tmp/report.xlsx',
+   nativeLegacyImportPreview:async()=>({reviewToken:'a'.repeat(64),reportCount:4,rowCount:4,quality:{},conflicts:{},periodRange:range})});
+  ui.window.referenceFilters={openImportedPeriod:r=>opened.push(r)};
+  ui.window.referenceDesktop={navigate:id=>opened.push(id)};
+  await ui.nodes.excelFile.click();await ui.nodes.inspectFile.click();
+  assert.match(text(ui.nodes.importPreview),/2024-02-05 — 2024-03-03/);
+  await ui.nodes.saveImport.click();
+  const buttons=ui.nodes.importPreview.querySelectorAll('button');
+  const action=buttons.find(b=>b.textContent===(kind==='day'?'Открыть загруженный период':'Открыть список отчётов'));
+  assert.ok(action,kind);
+  await action.click();
+  assert.deepEqual(opened,kind==='day'?[range,'s1']:[]);
+  if(kind!=='day')assert.equal(ui.nodes.upload.querySelectorAll('button').find(b=>b.id==='unifiedUploadList').attrs['aria-pressed'],'true');
+ }
 });
+
 test('saved report count wording remains grammatical for 1,2,5,11,21',async()=>{
  for(const reports of [1,2,5,11,21]){const ui=mount({chooseWideXlsx:async()=>'/tmp/count.xlsx',nativeLegacyImportApply:async()=>({reports,rows:reports,revision:2})});await ui.nodes.excelFile.click();await ui.nodes.inspectFile.click();await ui.nodes.saveImport.click();assert.match(ui.nodes.unifiedImportStatus.textContent,new RegExp('Сохранено отчётов: '+reports+' ·'));}
 });
@@ -1342,4 +1450,38 @@ test('report details seek from the last or first row of the visible neighboring 
   [1,'r1',0,50],[1,'r1',1,50,{after:98}],[1,'r1',2,50,{after:198}],
   [1,'r1',1,50,{before:200}],[1,'r1',0,50,{before:100}]
  ]);
+});
+
+test('daily F-32 uses the reviewed source and ordinary weeks keep their existing command',async()=>{
+ const calls=[];let conflict=false;
+ const ui=mount({chooseWideXlsx:async()=>'/tmp/parts.xlsx',
+  nativePartsImportSources:async()=>[{id:'a',name:'Подрядчик'},{id:'b',name:'Собственные работы'}],
+  nativePartsImportPreview:async args=>{
+   if(conflict)throw Error('2024-01-01: дневной отчёт без источника');
+   calls.push(['preview',args]);
+   return {reviewToken:'c'.repeat(128),source:{id:args.sourceId,name:'Подрядчик'},reportCount:1,
+    replacementCount:1,changedCount:1,otherSourceCount:1,quality:{},
+    sampleDays:[{day:'2024-01-01',replaces:true,previousAmount:100,sourceAmount:130,combinedAmount:190}]};
+  },nativePartsImportApply:async args=>{calls.push(['apply',args]);return {source:{id:'a',name:'Подрядчик'},changedCount:1};},
+  nativeLegacyImportPreview:async (source,options)=>{calls.push(['ordinary',options.kind]);return {reviewToken:'a'.repeat(64),reportCount:1,rowCount:2};}});
+ ui.window.sharedWorkspace={state:{mode:'shared',folder:'/tmp/shared',available:true,pending:false,report_parts:true,workspace_token:'parts',generation:2}};
+ ui.snapshot();
+ await ui.nodes.excelFile.click();ui.nodes.importFormat.value='legacy';await ui.nodes.importFormat.fire('change');await flush();
+ ui.nodes.importType.value='day';await ui.nodes.importType.fire('change');ui.nodes.importWeek.value='2024-01-01';
+ const source=ui.nodes.f32ImportSource;
+ assert.deepEqual(source.children.map(child=>child.textContent),['Выберите источник','Подрядчик','Собственные работы']);
+ source.value='a';await source.fire('change');
+ conflict=true;await ui.nodes.inspectFile.click();
+ assert.match(ui.nodes.unifiedImportStatus.textContent,/без источника/);assert.equal(ui.nodes.saveImport.disabled,true);
+ conflict=false;await ui.nodes.inspectFile.click();
+ assert.match(text(ui.nodes.importPreview),/100.*130.*190/);
+ source.value='b';await source.fire('change');assert.equal(ui.nodes.saveImport.disabled,true);
+ source.value='a';await source.fire('change');await ui.nodes.inspectFile.click();
+ ui.nodes.replaceExisting.checked=true;await ui.nodes.saveImport.click();assert.equal(calls.filter(([kind])=>kind==='apply').length,0);
+ ui.nodes.f32ImportOtherSource.checked=true;await ui.nodes.saveImport.click();
+ const applied=calls.find(([kind])=>kind==='apply')[1];
+ assert.equal(applied.sourceId,'a');assert.equal(applied.reviewToken,'c'.repeat(128));
+ assert.equal(applied.confirmation.replacePart,true);assert.equal(applied.confirmation.acceptOtherSource,true);
+ ui.nodes.importType.value='week';await ui.nodes.importType.fire('change');await ui.nodes.inspectFile.click();
+ assert.deepEqual(calls.at(-1),['ordinary','week']);assert.equal(source.parentElement.hidden,true);
 });

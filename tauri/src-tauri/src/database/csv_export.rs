@@ -1,5 +1,5 @@
 //! Shared formula-safe CSV encoding and atomic file publication.
-use super::{err, file_publish::write_new_file_before};
+use super::{err, file_publish::write_new_file_checked};
 use std::{fs, io::Write, path::Path};
 
 pub(super) enum Cell<'a> {
@@ -76,8 +76,19 @@ pub(super) fn export_before(
     write: impl FnOnce(&mut std::io::BufWriter<fs::File>) -> Result<(), String>,
     before: impl FnOnce(),
 ) -> Result<(), String> {
-    write_new_file_before(destination, |out| {
+    export_checked(destination, write, || {
+        before();
+        Ok(())
+    })
+}
+
+pub(super) fn export_checked<E: From<String>>(
+    destination: &Path,
+    write: impl FnOnce(&mut std::io::BufWriter<fs::File>) -> Result<(), E>,
+    before_publish: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    write_new_file_checked(destination, |out| {
         out.write_all(b"\xef\xbb\xbf").map_err(err)?;
         write(out)
-    }, before)
+    }, before_publish)
 }

@@ -34,6 +34,16 @@ function fixture(initial=personal) {
       assert.equal(args.workspaceToken,scenario.server.workspace_token);
       return scenario.server={...team,generation:4,workspace_token:'reset-4'};
     }
+    if(name==='shared_workspace_parts_activation_preview'){
+      assert.equal(args.workspaceToken,scenario.server.workspace_token);
+      return scenario.activationPreview ?? {folder:scenario.server.folder,generation:scenario.server.generation,revision:17,digest:'9'.repeat(64)};
+    }
+    if(name==='shared_workspace_parts_activation_apply'){
+      assert.equal(args.workspaceToken,scenario.server.workspace_token);
+      if(scenario.activationError)throw Error(scenario.activationError);
+      scenario.server={...scenario.server,generation:4,report_parts:true,workspace_token:'parts-4'};
+      return {status:scenario.server,backupPath:'C:/fixture/f32-activation-backups/first/legacy.sqlite3'};
+    }
     if(name==='shared_workspace_set_snapshot_retention'){
       assert.equal(args.workspaceToken,scenario.server.workspace_token);
       return scenario.server={...scenario.server,retention_enabled:args.enabled};
@@ -58,7 +68,11 @@ function fixture(initial=personal) {
     confirm:async message=>{scenario.confirmation=message;return scenario.accept;},unifiedUI:{snapshot:{revision:7},refreshWorkspace:async()=>refreshes.push(window.sharedWorkspace.state),notice:(message,error)=>notices.push({message,error})},
     addEventListener:(name,fn)=>handlers.set(name,fn),
     sqlRowScroll:{attach:(root,options)=>{root.pager=options;},reset:root=>{root.pager=null;}},
-    nativeFolderAutoImport:{stopForWorkspaceChange:async()=>{scenario.stops++;},forgetWorkspaceSession:()=>{scenario.revocations++;}}};
+    nativeFolderAutoImport:{
+      stopForWorkspaceChange:async()=>{scenario.stops++;},
+      forgetWorkspaceSession:preserve=>{scenario.revocations++;scenario.preserveLastImport=preserve;},
+      setPartsMode:enabled=>{scenario.partsMode=enabled;}
+    }};
   const context={window,document:{getElementById:node,createElement:tag=>({
       tagName:tag.toUpperCase(),children:[],listeners:{},dataset:{},
       addEventListener(name,fn){this.listeners[name]=fn;},
@@ -86,6 +100,53 @@ test('startup and normal SQL share one workspace identity; cancelled selection k
   assert.equal(f.node('sharedDatabasePath').textContent,team.folder);
   await f.window.desktopAPI.nativeRevision();assert.equal(f.calls.at(-1).args.workspaceToken,'team-0');
   assert.ok(!f.calls.some(c=>['save_data','load_data','set_folder'].includes(c.name)));
+});
+
+test('parts activation requires an exact shared preview and explicit confirmation',async()=>{
+  const f=fixture({...team,generation:3,workspace_token:'legacy-3'});
+  const button='sharedWorkspaceActivateParts';
+  await f.window.sharedWorkspace.init();
+  assert.equal(f.node(button).disabled,false);
+  await f.click(button);
+  assert.match(f.scenario.confirmation,/fixture\/team[\s\S]*Поколение 3, ревизия SQLite 17/);
+  assert.ok(f.scenario.confirmation.includes('SHA-256: '+'9'.repeat(64)));
+  assert.match(f.scenario.confirmation,/проверили обновление всех компьютеров/);
+  assert.ok(!f.calls.some(c=>c.name==='shared_workspace_parts_activation_apply'));
+  assert.equal(f.scenario.revocations,0);
+
+  f.scenario.accept=true;
+  f.scenario.activationPreview={folder:team.folder,generation:2,revision:17,digest:'9'.repeat(64)};
+  await f.click(button);
+  assert.ok(!f.calls.some(c=>c.name==='shared_workspace_parts_activation_apply'));
+  f.scenario.activationPreview=null;
+  f.scenario.activationError='Общая база изменилась. Повторите подтверждение активации F-32.';
+  await f.click(button);
+  assert.match(f.node('sharedWorkspaceMessage').textContent,/Повторите подтверждение/);
+  assert.equal(f.window.sharedWorkspace.state.generation,3);
+  assert.equal(f.scenario.revocations,0);
+
+  f.scenario.activationError=null;
+  await f.click(button);
+  const {args}=f.calls.filter(c=>c.name==='shared_workspace_parts_activation_apply').at(-1);
+  assert.equal(args.workspaceToken,'legacy-3');
+  assert.equal(args.clientsConfirmed,true);
+  assert.deepEqual({...args.preview},{folder:team.folder,generation:3,revision:17,digest:'9'.repeat(64)});
+  assert.equal(f.node(button).hidden,true);
+  assert.equal(f.scenario.partsMode,true);
+  assert.equal(f.scenario.preserveLastImport,true);
+  assert.equal(f.refreshes.at(-1).generation,4);
+  await f.tick();
+  assert.match(f.node('sharedPartsActivationBackup').textContent,/legacy\.sqlite3/);
+});
+
+test('parts activation is unavailable for personal, empty, offline and pending workspaces',async()=>{
+  for(const workspace of [personal,team,{...team,generation:2,available:false},{...team,generation:2,pending:true}]){
+    const f=fixture(workspace);
+    await f.window.sharedWorkspace.init();
+    assert.equal(f.node('sharedWorkspaceActivateParts').disabled,true);
+    await f.click('sharedWorkspaceActivateParts');
+    assert.ok(!f.calls.some(c=>c.name.startsWith('shared_workspace_parts_activation_')));
+  }
 });
 
 test('database paths open the indicated native folder and an unavailable folder can be retried',async()=>{

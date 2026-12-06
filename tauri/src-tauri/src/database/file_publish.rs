@@ -11,8 +11,19 @@ pub(super) fn write_new_file_before(
     write: impl FnOnce(&mut BufWriter<fs::File>) -> Result<(), String>,
     before_publish: impl FnOnce(),
 ) -> Result<(), String> {
+    write_new_file_checked(destination, write, || {
+        before_publish();
+        Ok(())
+    })
+}
+
+pub(super) fn write_new_file_checked<E: From<String>>(
+    destination: &Path,
+    write: impl FnOnce(&mut BufWriter<fs::File>) -> Result<(), E>,
+    before_publish: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
     if fs::symlink_metadata(destination).is_ok() {
-        return Err("Export destination already exists".into());
+        return Err("Export destination already exists".to_owned().into());
     }
     let parent = destination
         .parent()
@@ -29,8 +40,8 @@ pub(super) fn write_new_file_before(
     out.get_ref().sync_all().map_err(err)?;
     drop(out);
 
-    before_publish();
-    path.persist_noclobber(destination).map_err(|error| err(error.error))
+    before_publish()?;
+    path.persist_noclobber(destination).map_err(|error| err(error.error).into())
 }
 
 #[cfg(test)]
@@ -48,6 +59,25 @@ mod tests {
             Err("injected failure".into())
         }, || panic!("An incomplete export must not reach publication"));
         assert_eq!(result.unwrap_err(), "injected failure");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_final_cancellation_discards_the_synced_stage() {
+        use crate::storage::{AnalysisReadControl, AnalysisReadError};
+
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("changes.csv");
+        let control = AnalysisReadControl::default();
+        let result = write_new_file_checked(&destination, |out| {
+            out.write_all(b"finished CSV").map_err(err)?;
+            Ok(())
+        }, || {
+            control.cancel();
+            control.check()
+        });
+        assert_eq!(result.unwrap_err(), AnalysisReadError::Cancelled);
+        assert!(!destination.exists());
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 
