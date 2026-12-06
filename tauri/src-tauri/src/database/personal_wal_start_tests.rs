@@ -118,7 +118,11 @@ fn confirmed_activation_and_rollback_use_the_app_startup_and_keep_both_versions(
     let root = dir.path();
     let original_data = payload(100, "Исходная настройка");
     save(root, original_data.clone());
-    let outgoing = arm_from_live(root);
+    let outgoing = make_reviewed_reserve(root, "activation");
+    let (lease, _) = AppRestoreLock::acquire_for_startup(root).unwrap();
+    let review = lease.review_personal_activation("activation", &outgoing.digest).unwrap();
+    lease.confirm_personal_switch(&review).unwrap();
+    drop(lease);
     let activation = read_request(root).unwrap().unwrap();
     assert_old_refuses(root);
 
@@ -167,8 +171,10 @@ fn confirmed_activation_and_rollback_use_the_app_startup_and_keep_both_versions(
     let rollback = read_request(root).unwrap().unwrap();
     assert_old_refuses(root);
     run_child(root, "OutgoingSaved", 74);
-    assert!(request_file(root).is_file());
-    assert!(cancel_reviewed_switch(root).is_err());
+    let marker = fs::read(request_file(root)).unwrap();
+    assert!(cancel_reviewed_switch(root).unwrap_err().contains("Переключение уже началось"));
+    assert_eq!(fs::read(request_file(root)).unwrap(), marker);
+    assert_eq!(inspect(&root.join(LIVE)).unwrap(), reviewed_v5);
     assert_eq!(inspect(&root.join(&rollback.retained_file)).unwrap(), reviewed_v5);
     let (lease, result) = AppRestoreLock::acquire_for_startup(root).unwrap();
     assert!(result.unwrap().message.contains("v4 возвращена"));
@@ -188,6 +194,49 @@ fn confirmed_activation_and_rollback_use_the_app_startup_and_keep_both_versions(
     assert_eq!(Storage::new_personal(root.into()).unwrap().load().unwrap(), original_data);
     assert_eq!(inspect(&archive).unwrap(), reviewed_v5);
     assert_data(&root.join(&activation.retained_file), &outgoing, 100., "Исходная настройка");
+}
+
+#[test]
+fn personal_restore_card_backend_stays_on_v1_and_refuses_v2() {
+    use shared_runtime::Access;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let original = payload(100, "Личная база v4");
+    save(&root, original.clone());
+    let outgoing = make_reviewed_reserve(&root, "card-review");
+    let (lease, _) = AppRestoreLock::acquire_for_startup(&root).unwrap();
+    let runtime = shared_runtime::Runtime::with_cache(root.clone(), root.join("shared-runtime")).unwrap();
+    let status = runtime.status().unwrap();
+    let token = Some(status.workspace_token.as_str());
+    let review = lease.review_personal_activation("card-review", &outgoing.digest).unwrap();
+    let candidate = root.join(&review.0.incoming_file);
+    let reserve = reserve_for(&root, &review.0).unwrap();
+
+    // The existing card can inspect the copy, but its scheduling operation
+    // is the v1 path and may not activate the reviewed v5.
+    let preview = runtime.execute(token, Access::Read, |store| store.restore_preview(&candidate)).unwrap();
+    assert_eq!(preview.verification, review.0.incoming.digest);
+    let rejected = runtime.execute(token, Access::PersonalOnly, |store| {
+        store.schedule_restore(&candidate, &preview.verification)
+    }).unwrap_err();
+    assert!(rejected.contains("Формат резервной копии пока не поддерживается"), "{rejected}");
+    assert!(!lease.cancel_personal_switch().unwrap());
+    assert!(!runtime.execute(token, Access::PersonalOnly, Storage::restore_is_pending).unwrap());
+    assert!(!request_file(&root).exists());
+
+    lease.confirm_personal_switch(&review).unwrap();
+    let marker = fs::read(request_file(&root)).unwrap();
+    assert!(runtime.execute(token, Access::PersonalOnly, Storage::restore_is_pending).is_err());
+    assert!(runtime.execute(token, Access::PersonalOnly, Storage::cancel_scheduled_restore).is_err());
+    assert_eq!(fs::read(request_file(&root)).unwrap(), marker);
+    assert!(lease.cancel_personal_switch().unwrap());
+    assert!(!request_file(&root).exists());
+    assert!(!runtime.execute(token, Access::PersonalOnly, Storage::restore_is_pending).unwrap());
+    assert_eq!(runtime.execute(token, Access::Read, Storage::load).unwrap(), original);
+    assert_eq!(inspect(&reserve).unwrap(), outgoing);
+    assert_eq!(inspect(&candidate).unwrap(), review.0.incoming);
+    assert!(!root.join(review.0.retained_file).exists());
 }
 
 #[test]
