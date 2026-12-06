@@ -7,6 +7,11 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+// The personal switch protocol is internal until startup and UI integration.
+#[allow(dead_code)]
+#[path = "personal_switch.rs"]
+mod personal_switch;
+
 const REQUEST: &str = ".analiz-restore-pending.json";
 
 fn check_personal_restore_version(path: &Path) -> Result<(), String> {
