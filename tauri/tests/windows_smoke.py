@@ -28,6 +28,7 @@ from reference_print_probe import probe_reference_print
 from reference_print_changes import check_print_all_changes
 from reference_print_periods import check_period_comparison_print
 from reference_file_dialogs import OwnedFileDialogs, check_reference_file_dialogs, check_reference_data_file_dialogs
+from reference_personal_switch_smoke import check_personal_v2_installed
 
 def diagnostics(error):
     output=ROOT/'tauri/test-artifacts';output.mkdir(exist_ok=True)
@@ -2245,6 +2246,7 @@ def run():
         # not from an environment flag ignored by elevated modern WebView2.
         env=dict(os.environ,WEBVIEW2_USER_DATA_FOLDER=str(tmp/'webview'))
         env.pop('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS',None)
+        env.pop('ANALIZ_SMOKE_PERSONAL_V2', None)
         env['NO_PROXY']=env.get('NO_PROXY','')+',127.0.0.1,localhost'
         subprocess.run([str(gui_installer),'/S','/D='+str(destination)],check=True,timeout=240,env=env)
         executables=list(destination.rglob('analiz-rabot-tauri.exe'))
@@ -2259,10 +2261,13 @@ def run():
         print('INSTALLER_AUTOSTART_INSTANCES='+str(len(owned)),flush=True)
         for pid in owned:subprocess.run(['taskkill','/PID',str(pid),'/T','/F'],check=True,capture_output=True)
         direct=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        def start(data_root):
+        def start(data_root, personal_v2_token):
             run_env = env if data_root is None else dict(
                 env, ANALIZ_SMOKE_DATA_ROOT=str(data_root), ANALIZ_SMOKE_CDP_PORT='9227',
                 WEBVIEW2_USER_DATA_FOLDER=str(data_root / 'webview'))
+            if personal_v2_token is not None:
+                assert data_root is not None and (data_root / '.analiz-ci-personal-v2').is_file()
+                run_env['ANALIZ_SMOKE_PERSONAL_V2'] = personal_v2_token
             process=subprocess.Popen([str(executables[0])],env=run_env)
             try:
                 deadline=time.monotonic()+90
@@ -2308,8 +2313,8 @@ def run():
                 raise RuntimeError(f'Application exited with status {exit_code} after the normal close request')
         with sync_playwright() as pw:
             @contextmanager
-            def installed_page(*, print_probe_phase=False, data_root=None):
-                process,engine=start(data_root);browser=page=None
+            def installed_page(*, print_probe_phase=False, data_root=None, personal_v2_token=None):
+                process,engine=start(data_root, personal_v2_token);browser=page=None
                 try:
                     browser=pw.chromium.connect_over_cdp('http://127.0.0.1:9227')
                     page=wait_for_webview_page(browser)
@@ -2584,6 +2589,11 @@ def run():
                 ready(page,0)
                 check_folder_autoimport_write_failure(page,pid,fault_data,fault_folder,output)
                 report['checks'].append('Folder autoimport attempted a native save, reported a refused file and preserved the previous reports, rows, revision, receipts and successful import time')
+            with independent('Personal v2 confirmation, restart and rollback'):
+                with windows_test_workspace(Path(os.environ['RUNNER_TEMP'])) as personal_workspace:
+                    report['personalV2'] = check_personal_v2_installed(
+                        personal_workspace, installed_page, ready, navigate, api, NativeConfirmations)
+                report['checks'].append('Installed private v2 confirms and cancels before restart, restarts twice, and retains modified v5 on return to v4')
             with installed_page() as (page,_,pid):
                 wait_for_app_state(page,'Boolean(window.unifiedUI?.snapshot)','Department name test')
                 confirmations=NativeConfirmations(pid,Path(api(page,'info')['dataFile']))
