@@ -74,12 +74,30 @@ pub struct LegacyReplacementReview {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct IncompletePreviewAmount {
+    pub known_amount: Option<f64>,
+}
+
+fn incomplete_amount(full: Option<f64>, known: Option<f64>) -> Option<IncompletePreviewAmount> {
+    full.is_none().then_some(IncompletePreviewAmount {
+        known_amount: known.filter(|amount| amount.is_finite()),
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PartsDayReview {
     pub day: String,
     pub replaces: bool,
     pub previous_amount: Option<f64>,
     pub source_amount: Option<f64>,
     pub combined_amount: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_incomplete_amount: Option<IncompletePreviewAmount>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_incomplete_amount: Option<IncompletePreviewAmount>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combined_incomplete_amount: Option<IncompletePreviewAmount>,
 }
 
 #[derive(Serialize)]
@@ -97,9 +115,13 @@ pub struct PartsImportReview {
     pub sample_days: Vec<PartsDayReview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legacy_replacement: Option<LegacyReplacementReview>,
+    // Presentation metadata stays outside the legacy replacement token payload.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_previous_incomplete_amount: Option<IncompletePreviewAmount>,
 }
 
-fn replacement_review(conn: &Connection, day: &str, selected_id: &str) -> Result<LegacyReplacementReview, String> {
+fn replacement_review(conn: &Connection, day: &str, selected_id: &str)
+    -> Result<(LegacyReplacementReview, Option<IncompletePreviewAmount>), String> {
     let mut rows = conn.prepare(
         "SELECT id, EXISTS(SELECT 1 FROM report_source_diagnostic_links l WHERE l.anchor_id=r.id OR l.report_id=r.id)
             OR json_type(CAST(r.json AS TEXT),'$.sourceDiagnosticsReport') IS NOT NULL
@@ -119,14 +141,15 @@ fn replacement_review(conn: &Connection, day: &str, selected_id: &str) -> Result
         return Err("Прежний отчёт связан с общими замечаниями Excel. Замена остановлена, чтобы сохранить замечания других дней.".into());
     }
     read_model::index_raw_report_in(conn, report_id, || {})?;
-    let previous_amount: Option<f64> = conn.query_row(
-        "SELECT CASE WHEN count(*)=0 THEN 0.0 WHEN count(amount)=count(*) THEN sum(amount) END
-         FROM report_rows WHERE report_id=?1", [report_id], |r| r.get(0),
+    let (previous_amount, known): (Option<f64>, Option<f64>) = conn.query_row(
+        "SELECT CASE WHEN count(*)=0 THEN 0.0 WHEN count(amount)=count(*) THEN sum(amount) END, sum(amount)
+         FROM report_rows WHERE report_id=?1", [report_id], |r| Ok((r.get(0)?, r.get(1)?)),
     ).map_err(err)?;
+    let previous_amount = previous_amount.filter(|value| value.is_finite());
     let missing_source = conn.query_row("SELECT name FROM report_data_sources WHERE id<>?1",
         [selected_id], |r| r.get(0)).map_err(err)?;
-    Ok(LegacyReplacementReview { report_id: report_id.clone(), day: day.into(),
-        previous_amount: previous_amount.filter(|value| value.is_finite()), active_amount: None, missing_source })
+    Ok((LegacyReplacementReview { report_id: report_id.clone(), day: day.into(),
+        previous_amount, active_amount: None, missing_source }, incomplete_amount(previous_amount, known)))
 }
 
 fn report_digest(conn: &Connection, replacement: &LegacyReplacementReview) -> Result<[u8; 32], String> {
@@ -177,12 +200,14 @@ fn with_workbook<T>(
     action(&prepared, &options_key, &cancel)
 }
 
-fn part_amount(conn: &Connection, day: &str, source_id: &str) -> Result<Option<f64>, String> {
-    conn.query_row(
-        "SELECT CASE WHEN count(*)=count(amount) THEN total(amount) END
+fn part_amount(conn: &Connection, day: &str, source_id: &str)
+    -> Result<(Option<f64>, Option<IncompletePreviewAmount>), String> {
+    let (full, known) = conn.query_row(
+        "SELECT CASE WHEN count(*)=count(amount) THEN total(amount) END, sum(amount)
          FROM daily_report_part_rows WHERE day=?1 AND source_id=?2",
-        [day, source_id], |row| row.get(0),
-    ).map_err(err)
+        [day, source_id], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).map_err(err)?;
+    Ok((full, incomplete_amount(full, known)))
 }
 
 struct WorkbookReview<'a> {
@@ -260,6 +285,7 @@ impl WorkbookReview<'_> {
             review_token: String::new(), revision, source, source_name: prepared.source_name().to_owned(),
             report_count: prepared.report_count(), changed_count: 0, replacement_count: 0, other_source_count: 0,
             quality: prepared.quality().clone(), sample_days: Vec::new(), legacy_replacement: None,
+            legacy_previous_incomplete_amount: None,
         };
         if review.report_count == 0 { return Err("В файле нет дневных отчётов.".into()); }
         if self.replace_legacy && review.report_count != 1 {
@@ -285,7 +311,9 @@ impl WorkbookReview<'_> {
             }
             let day = report.start.as_str();
             if self.replace_legacy {
-                review.legacy_replacement = Some(replacement_review(conn, day, self.selected_id)?);
+                let (legacy, incomplete) = replacement_review(conn, day, self.selected_id)?;
+                review.legacy_replacement = Some(legacy);
+                review.legacy_previous_incomplete_amount = incomplete;
             }
             let (replaces, other): (bool, bool) = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM daily_report_parts WHERE day=?1 AND source_id=?2),
@@ -293,7 +321,9 @@ impl WorkbookReview<'_> {
                 rusqlite::params![day, self.selected_id, &file_hash], |row| Ok((row.get(0)?, row.get(1)?)),
             ).map_err(err)?;
             let sampled = review.sample_days.len() < 12;
-            let previous_amount = if sampled && replaces { part_amount(conn, day, self.selected_id)? } else { None };
+            let (previous_amount, previous_incomplete_amount) = if sampled && replaces {
+                part_amount(conn, day, self.selected_id)?
+            } else { (None, None) };
             let organizations = prepared.organizations(&report).map_err(err)?;
             let names: Vec<_> = organizations.iter().map(|row| row.organization.as_str()).collect();
             let part = DayPart { day, source_id: self.selected_id, file_sha256: file_hash, organizations: &names, rows: &[] };
@@ -338,15 +368,24 @@ impl WorkbookReview<'_> {
             ).map_err(err)?;
             serde_json::to_writer(&mut contents, &(day, payload)).map_err(err)?;
             if sampled {
-                let combined_amount = conn.query_row(
+                let combined_amount: Option<f64> = conn.query_row(
                     "SELECT json_extract(CAST(r.json AS TEXT),'$.amount') FROM composed_report_days c
                      JOIN reports r ON r.id=c.report_id WHERE c.day=?1", [day], |row| row.get(0),
                 ).map_err(err)?;
                 if let Some(replacement) = &mut review.legacy_replacement {
                     replacement.active_amount = combined_amount;
                 }
+                let combined_incomplete_amount = if combined_amount.is_none() {
+                    let known = conn.query_row(
+                        "SELECT sum(amount) FROM daily_report_part_rows WHERE day=?1",
+                        [day], |row| row.get(0),
+                    ).map_err(err)?;
+                    incomplete_amount(combined_amount, known)
+                } else { None };
+                let (source_amount, source_incomplete_amount) = part_amount(conn, day, self.selected_id)?;
                 review.sample_days.push(PartsDayReview { day: day.to_owned(), replaces, previous_amount,
-                    source_amount: part_amount(conn, day, self.selected_id)?, combined_amount });
+                    source_amount, combined_amount, previous_incomplete_amount,
+                    source_incomplete_amount, combined_incomplete_amount });
             }
         }
         if let Some(replacement) = &review.legacy_replacement {

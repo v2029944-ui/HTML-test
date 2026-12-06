@@ -80,6 +80,7 @@ const structures = [
   ['MissingPeriod', ranges],
   ['AnalysisTotals', analytics],
   ['PartsSource', partsImport],
+  ['IncompletePreviewAmount', partsImport],
   ['PartsDayReview', partsImport],
   ['LegacyReplacementReview', partsImport],
   ['PartsImportReview', partsImport],

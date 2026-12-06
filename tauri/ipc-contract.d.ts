@@ -774,12 +774,19 @@ export interface PartsSource {
   name: string;
 }
 
+export interface IncompletePreviewAmount {
+  knownAmount: number | null;
+}
+
 export interface PartsDayReview {
   day: string;
   replaces: boolean;
   previousAmount: number | null;
   sourceAmount: number | null;
   combinedAmount: number | null;
+  previousIncompleteAmount?: IncompletePreviewAmount;
+  sourceIncompleteAmount?: IncompletePreviewAmount;
+  combinedIncompleteAmount?: IncompletePreviewAmount;
 }
 
 export interface LegacyReplacementReview {
@@ -802,6 +809,7 @@ export interface PartsImportReview {
   quality: QualityCounts;
   sampleDays: Array<PartsDayReview>;
   legacyReplacement?: LegacyReplacementReview;
+  legacyPreviousIncompleteAmount?: IncompletePreviewAmount;
 }
 
 export interface PartsImportConfirmation {

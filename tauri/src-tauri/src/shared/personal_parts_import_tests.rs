@@ -111,9 +111,18 @@ fn personal_excel_applies_a_and_b_independently_and_preserves_the_pair_rules_aft
         assert_eq!(preview.changed_count, applied.changed_count);
         applied
     };
-    assert_eq!(save(&a, DAY, 0).changed_count, 1);
+    let first = save(&a, DAY, 0);
+    assert_eq!(first.changed_count, 1);
+    let day = &first.sample_days[0];
+    assert_eq!((day.source_amount, day.combined_amount), (None, None));
+    assert_eq!(day.source_incomplete_amount.as_ref().unwrap().known_amount, Some(100.));
+    assert_eq!(day.combined_incomplete_amount.as_ref().unwrap().known_amount, Some(100.));
     let rejected = invoke(&runtime, &lease, &token, &b, &[DAY], &sources[1].id, None).unwrap();
     assert_eq!(rejected.quality.issues, 1);
+    let day = &rejected.sample_days[0];
+    assert_eq!((day.source_amount, day.combined_amount), (Some(60.), None));
+    assert!(day.source_incomplete_amount.is_none());
+    assert_eq!(day.combined_incomplete_amount.as_ref().unwrap().known_amount, Some(160.));
     let unchanged = revision(&runtime, &token);
     let no_ack = PartsImportConfirmation { accept_quality: false, ..CONFIRM };
     assert!(invoke(&runtime, &lease, &token, &b, &[DAY], &sources[1].id,
@@ -133,7 +142,29 @@ fn personal_excel_applies_a_and_b_independently_and_preserves_the_pair_rules_aft
     assert_eq!((saved_b.0, saved_b.1), (None, 60.));
     assert!(saved_b.2.contains("Количество не указано: сумма учтена"));
     assert_eq!(save(&replacement, DAY, 0).replacement_count, 1);
-    assert_eq!(save(&zero, NEXT, 0).changed_count, 1);
+    let increased = profile.join("a-increased.xlsx");
+    workbook(&increased, &[&[[ORG,"15","130"],["Монтаж","10","130"],["Монтаж","5",""]]]);
+    let unchanged = revision(&runtime, &token);
+    let preview = invoke(&runtime, &lease, &token, &increased, &[DAY], &sources[0].id, None).unwrap();
+    let day = &preview.sample_days[0];
+    assert_eq!((day.previous_amount, day.source_amount, day.combined_amount), (None, None, None));
+    assert_eq!(day.previous_incomplete_amount.as_ref().unwrap().known_amount, Some(100.));
+    assert_eq!(day.source_incomplete_amount.as_ref().unwrap().known_amount, Some(130.));
+    assert_eq!(day.combined_incomplete_amount.as_ref().unwrap().known_amount, Some(190.));
+    let unknown = profile.join("unknown.xlsx");
+    workbook(&unknown, &[&[[ORG,"1",""],["Монтаж","1",""]]]);
+    let preview = invoke(&runtime, &lease, &token, &unknown, &[NEXT], &sources[0].id, None).unwrap();
+    let day = &preview.sample_days[0];
+    assert_eq!((day.source_amount, day.combined_amount), (None, None));
+    assert!(day.source_incomplete_amount.as_ref().unwrap().known_amount.is_none());
+    assert!(day.combined_incomplete_amount.as_ref().unwrap().known_amount.is_none());
+    assert_eq!(revision(&runtime, &token), unchanged);
+
+    let zero = save(&zero, NEXT, 0);
+    assert_eq!(zero.changed_count, 1);
+    let day = &zero.sample_days[0];
+    assert_eq!((day.source_amount, day.combined_amount), (Some(0.), Some(0.)));
+    assert!(day.source_incomplete_amount.is_none() && day.combined_incomplete_amount.is_none());
     let latest = revision(&runtime, &token);
     assert_eq!(save(&replacement, DAY, 0).changed_count, 0);
     assert_eq!(revision(&runtime, &token), latest);

@@ -1449,6 +1449,18 @@ function init(showConfirmation){
    for(let i=0;i<result.reportCount;i++){const date=new Date(base+'T12:00:00Z');if(kind==='month')date.setUTCMonth(date.getUTCMonth()+i);else date.setUTCDate(date.getUTCDate()+i*(kind==='week'?7:1));const initial=options.periodDates?.[i]||date.toISOString().slice(0,10),label=el('label','Набор '+(i+1)),input=el('input');input.type='date';input.value=initial;input.dataset.ordinal=String(i);input.dataset.original=options.periodDates?date.toISOString().slice(0,10):initial;input.addEventListener('change',changed);label.append(input);$('importPeriodDates').append(label);}
   }
  }
+ function previewAmount(full,incomplete){
+  if(full!=null||!incomplete)return show(full);
+  return incomplete.knownAmount==null?'— (нет известных сумм)':
+   '— (известная сумма: '+show(incomplete.knownAmount)+', данные неполные)';
+ }
+ function replacementTotals(review){
+  const legacy=review.legacyReplacement;
+  return {
+   previous:previewAmount(legacy.previousAmount,review.legacyPreviousIncompleteAmount),
+   active:previewAmount(legacy.activeAmount,review.sampleDays[0]?.combinedIncompleteAmount),
+  };
+ }
  function renderPartsReview(result){
   syncReplacement(result);
   const root=$('importPreview');root.replaceChildren(el('p','Источник: '+result.source.name),
@@ -1456,15 +1468,19 @@ function init(showConfirmation){
   const rows=el('div');
   page(rows,result.reportCount>result.sampleDays.length?'Первые дни предпросмотра':'Вклад по дням',
    ['День','Прежний вклад, сумма','Новый вклад, сумма','Общий итог, сумма'],
-   result.sampleDays.map(day=>[day.day,day.replaces?day.previousAmount:'Нет части',day.sourceAmount,day.combinedAmount]));
+   result.sampleDays.map(day=>[day.day,
+    day.replaces?previewAmount(day.previousAmount,day.previousIncompleteAmount):'Нет части',
+    previewAmount(day.sourceAmount,day.sourceIncompleteAmount),
+    previewAmount(day.combinedAmount,day.combinedIncompleteAmount)]));
   root.append(rows);
   if(result.otherSourceCount)root.append(el('p','Тот же Excel уже использован для другого источника. Проверьте выбор перед сохранением.'));
   const quality=result.quality;
   if(quality.issues||quality.mismatch_reports||quality.relevant_source_issues)root.append(el('p','Есть замечания к качеству Excel. Их нужно подтвердить при сохранении.'));
   const legacy=result.legacyReplacement;
   if(legacy){
+   const totals=replacementTotals(result);
    root.append(el('h3','Замена отчёта без источника за '+legacy.day),
-    el('p','Прежний итог: '+show(legacy.previousAmount)+'. Итог после замены: '+show(legacy.activeAmount)+
+    el('p','Прежний итог: '+totals.previous+'. Итог после замены: '+totals.active+
      '. Источник «'+legacy.missingSource+'» пока отсутствует. Прежний отчёт перестанет входить в общий итог.'));
    const backup=el('fieldset');backup.append(el('legend','Выберите, сохранять ли копию прежнего отчёта'));
    for(const [value,text] of [['with_backup','С проверенной копией'],['without_backup','Без копии. Восстановление прежнего отчёта не гарантировано.']]){
@@ -1555,7 +1571,8 @@ function init(showConfirmation){
      legacyChoice={kind:'with_backup',destination};legacyWarning=' Сначала будет записана и проверена копия '+destination+'.';
     }
     if(!current())throw Error('Данные, файл или параметры изменились. Проверьте Excel заново.');
-    legacyWarning=' Замена за '+legacy.day+': прежний итог '+show(legacy.previousAmount)+', новый итог '+show(legacy.activeAmount)+
+    const totals=replacementTotals(checked.review);
+    legacyWarning=' Замена за '+legacy.day+': прежний итог '+totals.previous+', новый итог '+totals.active+
      '. Источник «'+legacy.missingSource+'» пока отсутствует.'+legacyWarning;
    }
    if(await window.confirm('Повторно проверить Excel и атомарно сохранить '+checked.review.reportCount+' '+reportNoun(checked.review.reportCount)+(checked.review.catalogEntries>0?' и новые названия из справочника Excel':'')+(workspaceState()?.mode==='shared'?' в общую базу':' в личную базу')+(parts?' · источник «'+checked.review.source.name+'»'+(checked.review.quality?.issues||checked.review.quality?.mismatch_reports||checked.review.quality?.relevant_source_issues?' · с замечаниями к Excel':''):'')+'?'+legacyWarning)!==true){status('unifiedImportStatus','Сохранение отменено.');

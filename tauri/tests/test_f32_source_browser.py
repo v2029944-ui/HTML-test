@@ -23,7 +23,14 @@ window.__TAURI__.core.invoke=async (cmd,args={})=>{
  if(cmd==='native_parts_import_preview'){
    if(args.source==='/fixture/wide-invalid.xlsx')throw Error('Проверьте столбцы Excel.');
    const day=args.options.kind==='wide'?(args.source==='/fixture/wide-rest.xlsx'?'2024-01-07':'2024-01-06'):args.options.options.start;
-   if(args.replaceLegacy)return {reviewToken:'e'.repeat(128),source:{id:args.sourceId,name:parts.names[0]},reportCount:1,replacementCount:0,otherSourceCount:0,changedCount:1,quality:{},sampleDays:[{day,replaces:false,sourceAmount:100,combinedAmount:100}],legacyReplacement:{reportId:'legacy-day',day,previousAmount:160,activeAmount:100,missingSource:parts.names[1]}};
+   if(args.replaceLegacy)return {
+    reviewToken:'e'.repeat(128),source:{id:args.sourceId,name:parts.names[0]},reportCount:1,
+    replacementCount:0,otherSourceCount:0,changedCount:1,quality:{},
+    sampleDays:[{day,replaces:false,sourceAmount:null,sourceIncompleteAmount:{knownAmount:100},
+       combinedAmount:null,combinedIncompleteAmount:{knownAmount:100}}],
+    legacyReplacement:{reportId:'legacy-day',day,previousAmount:null,activeAmount:null,missingSource:parts.names[1]},
+    legacyPreviousIncompleteAmount:{knownAmount:160}
+   };
    if(parts.conflict&&day==='2024-01-06')throw Error('2024-01-06: За эту дату уже есть дневной отчёт без источника.');
    return {reviewToken:'f'.repeat(128),source:{id:args.sourceId,name:parts.names[args.sourceId==='a'?0:1]},reportCount:1,replacementCount:1,otherSourceCount:1,changedCount:1,quality:{},sampleDays:[{day,replaces:true,previousAmount:100,sourceAmount:130,combinedAmount:190}]};
  }
@@ -159,7 +166,9 @@ with tempfile.TemporaryDirectory() as prepared, sync_playwright() as pw:
     picker.select_option('a')
     page.locator('#inspectFile').click()
     page.get_by_role('button', name='Проверить замену за этот день').click()
-    expect(page.locator('#importPreview')).to_contain_text('Прежний итог: 160. Итог после замены: 100.')
+    expect(page.locator('#importPreview')).to_contain_text(
+        'Прежний итог: — (известная сумма: 160, данные неполные). '
+        'Итог после замены: — (известная сумма: 100, данные неполные).')
     expect(page.locator('#importPreview')).to_contain_text('Источник «Собственные работы» пока отсутствует.')
     save = page.locator('#saveImport')
     save.click()
@@ -177,7 +186,11 @@ with tempfile.TemporaryDirectory() as prepared, sync_playwright() as pw:
     page.evaluate('partsFixture.confirm=false')
     save.click()
     expect(page.locator('#unifiedImportStatus')).to_have_text('Сохранение отменено.')
-    assert 'Восстановление прежнего отчёта не гарантировано.' in page.evaluate('partsFixture.confirmText')
+    confirmation = page.evaluate('partsFixture.confirmText')
+    assert 'Восстановление прежнего отчёта не гарантировано.' in confirmation
+    assert ('прежний итог — (известная сумма: 160, данные неполные), '
+            'новый итог — (известная сумма: 100, данные неполные)') in confirmation
+    assert 'Источник «Собственные работы» пока отсутствует.' in confirmation
     assert page.evaluate("partsFixture.calls.filter(([name])=>name==='native_parts_import_apply').length") == 1
     page.evaluate('partsFixture.confirm=true')
     save.click()

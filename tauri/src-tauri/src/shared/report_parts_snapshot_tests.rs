@@ -3433,13 +3433,17 @@ fn f32_nullable_quantity_preserves_amount_and_quality_from_actual_excel() {
     assert_eq!(old.revision().unwrap(),old_revision);
 }
 
-fn legacy_replacement_fixture(linked: bool) -> (tempfile::TempDir, PathBuf, Runtime, WorkspaceStatus) {
+fn legacy_replacement_fixture(linked: bool, incomplete: bool) -> (tempfile::TempDir, PathBuf, Runtime, WorkspaceStatus) {
     let root = tempfile::tempdir().unwrap();
     let folder = directory_at(root.path(), "replacement-share");
     let seed = Checkout::open(&folder, &directory_at(root.path(), "replacement-seed")).unwrap();
     let day = |id: &str, day: &str| json!({"id":id,"type":"day","start":day,"end":day,
         "rows":[{"organization":"СМУ16","work":"Работа","count":1,"amount":160}]});
     let mut reports = vec![day("legacy-day", DAY)];
+    if incomplete {
+        reports[0]["rows"].as_array_mut().unwrap()
+            .push(json!({"organization":"СМУ16","work":"Без суммы","count":1,"amount":null}));
+    }
     if linked {
         reports[0]["sourceIssues"] = json!([{"kind":"mismatch","reason":"Замечание соседнего дня"}]);
         let mut next = day("adjacent", "2024-01-07");
@@ -3472,7 +3476,7 @@ fn legacy_replacement_confirmation() -> crate::storage::shared_runtime::PartsImp
 #[test]
 fn legacy_replacement_without_backup_requires_review_and_keeps_one_active_day() {
     use crate::storage::shared_runtime::LegacyReplacementChoice::WithoutBackup;
-    let (root, folder, runtime, active) = legacy_replacement_fixture(false);
+    let (root, folder, runtime, active) = legacy_replacement_fixture(false, true);
     let ws = &active.workspace_token;
     let sources = runtime.parts_import_sources(ws).unwrap();
     let a = root.path().join("replacement-a.xlsx");
@@ -3488,8 +3492,16 @@ fn legacy_replacement_without_backup_requires_review_and_keeps_one_active_day() 
     let review = runtime.preview_legacy_replacement(ws, file, &options, &sources[0].id).unwrap();
     let legacy = review.legacy_replacement.unwrap();
     assert_eq!((legacy.report_id.as_str(), legacy.day.as_str(), legacy.previous_amount, legacy.active_amount),
-        ("legacy-day", DAY, Some(160.), Some(100.)));
+        ("legacy-day", DAY, None, Some(100.)));
+    assert_eq!(review.legacy_previous_incomplete_amount.as_ref().unwrap().known_amount, Some(160.));
+    assert!(review.sample_days[0].combined_incomplete_amount.is_none());
     assert_eq!(legacy.missing_source, sources[1].name);
+
+    let unknown = root.path().join("replacement-unknown.xlsx");
+    manual_workbook(&unknown, "СМУ16", &[("Работа", None)]);
+    let incomplete = runtime.preview_legacy_replacement(ws, unknown.to_str().unwrap(), &options, &sources[0].id).unwrap();
+    assert_eq!(incomplete.legacy_replacement.as_ref().unwrap().active_amount, None);
+    assert!(incomplete.sample_days[0].combined_incomplete_amount.as_ref().unwrap().known_amount.is_none());
     assert_eq!(read_head(&folder).unwrap(), before);
     assert_eq!(runtime.execute(Some(ws), Access::Read, |store| store.revision()).unwrap(), revision);
     let confirmation = legacy_replacement_confirmation();
@@ -3537,7 +3549,7 @@ fn legacy_replacement_without_backup_requires_review_and_keeps_one_active_day() 
 #[test]
 fn legacy_replacement_wide_backup_must_survive_until_publication() {
     use crate::storage::shared_runtime::{LegacyReplacementChoice::WithBackup, PartsWorkbook};
-    let (root, folder, runtime, active) = legacy_replacement_fixture(false);
+    let (root, folder, runtime, active) = legacy_replacement_fixture(false, false);
     let ws = &active.workspace_token;
     let a = runtime.parts_import_sources(ws).unwrap().remove(0).id;
     let file = root.path().join("replacement-wide.xlsx");
@@ -3594,7 +3606,7 @@ fn legacy_replacement_wide_backup_must_survive_until_publication() {
 
 #[test]
 fn legacy_replacement_cannot_remove_a_surviving_diagnostics_anchor() {
-    let (root, folder, runtime, active) = legacy_replacement_fixture(true);
+    let (root, folder, runtime, active) = legacy_replacement_fixture(true, false);
     let ws = &active.workspace_token;
     let a = runtime.parts_import_sources(ws).unwrap().remove(0).id;
     let file = root.path().join("anchored-wide.xlsx");

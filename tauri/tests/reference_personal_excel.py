@@ -106,7 +106,7 @@ def check_personal_excel(page, profile, database, confirmations, sources, orgs):
     dialogs = OwnedFileDialogs(confirmations)
     title = 'Выберите XLSX для нативного импорта'
 
-    def inspect(file, source, expected_source_amount, *, replacement=False):
+    def inspect(file, source, expected_source_amount, expected_known_total, *, replacement=False):
         navigate(page, 'upload')
         page.locator('#unifiedUploadImport').click()
         page.locator('#uploadSourceFile').click()
@@ -128,9 +128,8 @@ def check_personal_excel(page, profile, database, confirmations, sources, orgs):
         preview = page.locator('#importPreview')
         row = preview.get_by_role('row').filter(has=page.get_by_text(DAY, exact=True))
         expect(row.get_by_role('cell').nth(2)).to_have_text(expected_source_amount)
-        # Each preview includes A's row without an amount. The full total is
-        # unknown, while saved_parts checks the numeric sum of available amounts.
-        expect(row.get_by_role('cell').last).to_have_text('—')
+        expect(row.get_by_role('cell').last).to_have_text(
+            f'— (известная сумма: {expected_known_total}, данные неполные)')
         if replacement:
             page.locator('#replaceExisting').check()
         return next(name for _, source_id, name in sources if source_id == source)
@@ -143,25 +142,25 @@ def check_personal_excel(page, profile, database, confirmations, sources, orgs):
         expected = f'Источник «{name}». Изменено дней: {changed}.' if accept else 'Сохранение отменено'
         wait_for_text(page, '#unifiedImportStatus', expected, 90_000)
 
-    first = inspect('a.xlsx', a, '—')
+    first = inspect('a.xlsx', a, '— (известная сумма: 100, данные неполные)', 100)
     save(first, 0, accept=False)
     assert saved_parts(database, a, b) == (None, None, None, None)
     save(first, 1)
     assert saved_parts(database, a, b) == (15, 100, 100, None)
 
-    second = inspect('b.xlsx', b, '60')
+    second = inspect('b.xlsx', b, '60', 160)
     expect(page.locator('#importPreview')).to_contain_text('Есть замечания к качеству Excel.')
     save(second, 1)
     with_b = saved_parts(database, a, b)
     assert with_b[:3] == (15, 160, 100)
     assert with_b[3][:2] == (None, 60) and 'Количество не указано: сумма учтена' in with_b[3][2]
 
-    replaced_name = inspect('a-replacement.xlsx', a, '—', replacement=True)
+    replaced_name = inspect('a-replacement.xlsx', a, '— (известная сумма: 130, данные неполные)', 190, replacement=True)
     save(replaced_name, 1)
     replaced = saved_parts(database, a, b)
     assert replaced == (15, 190, 130, with_b[3])
     before_repeat = confirmations.revision()
-    save(inspect('a-replacement.xlsx', a, '—'), 0)
+    save(inspect('a-replacement.xlsx', a, '— (известная сумма: 130, данные неполные)', 190), 0)
     assert confirmations.revision() == before_repeat
     assert saved_parts(database, a, b) == replaced
     return with_b, replaced
