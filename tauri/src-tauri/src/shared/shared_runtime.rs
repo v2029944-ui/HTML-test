@@ -20,7 +20,7 @@ use std::{
 
 #[path = "shared_parts_import.rs"]
 mod parts_import;
-pub use parts_import::{PartsDayReview, PartsImportConfirmation, PartsImportReview, PartsSource, PartsWorkbook};
+pub use parts_import::{LegacyReplacementChoice, LegacyReplacementReview, PartsDayReview, PartsImportConfirmation, PartsImportReview, PartsSource, PartsWorkbook};
 
 const READ_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const PARTS_RETENTION: &str = "Для F-32 очистка приостановлена. Маркер, снимок активации и цепочка поколений сохраняются.";
@@ -116,6 +116,7 @@ struct Pending {
 enum PendingReserve {
     Activation(PathBuf),
     Reset { path: PathBuf, verification: String },
+    Replacement(shared_folder::ReplacementBackup),
 }
 struct State {
     personal: Storage,
@@ -782,13 +783,16 @@ impl Runtime {
                 .candidate
                 .as_ref()
                 .ok_or("Рабочая копия публикации недоступна.")?;
-            let publication = match &pending.reserve {
+            let mut publication = match &pending.reserve {
                 Some(PendingReserve::Activation(_)) => candidate.snapshot.prepare_parts_activation(&candidate.storage)?,
                 Some(PendingReserve::Reset { verification, .. }) => {
                     candidate.snapshot.prepare_parts_reset(&candidate.storage, verification.clone())?
                 }
-                None => candidate.snapshot.prepare_publication(&candidate.storage)?,
+                None | Some(PendingReserve::Replacement(_)) => candidate.snapshot.prepare_publication(&candidate.storage)?,
             };
+            if let Some(PendingReserve::Replacement(backup)) = &pending.reserve {
+                publication.replacement_backup = Some(backup.clone());
+            }
             if publication.is_parts() {
                 let parent = directory.parent().ok_or("Не найдена папка ожидающей публикации.")?;
                 let staging = tempfile::tempdir_in(parent).map_err(err)?;
@@ -796,7 +800,7 @@ impl Runtime {
                 match &pending.reserve {
                     Some(PendingReserve::Activation(path)) => fs::hard_link(path, staging.path().join("legacy.sqlite3")).map_err(err)?,
                     Some(PendingReserve::Reset { path, .. }) => fs::hard_link(path, staging.path().join("before-reset.sqlite3")).map_err(err)?,
-                    None => {}
+                    None | Some(PendingReserve::Replacement(_)) => {}
                 }
                 publication.persist(staging.path())?;
                 #[cfg(not(windows))]
@@ -1080,10 +1084,14 @@ impl Runtime {
     }
 
     fn publish_candidate(&self, state: &mut State, candidate: Checkout) -> Result<(), String> {
+        self.publish_candidate_with_reserve(state, candidate, None)
+    }
+
+    fn publish_candidate_with_reserve(&self, state: &mut State, candidate: Checkout, reserve: Option<PendingReserve>) -> Result<(), String> {
         state.pending = Some(Pending {
             candidate: Some(candidate),
             publication: None,
-            reserve: None,
+            reserve,
         });
         if let Err(error) = self.finish_pending(state) {
             Self::unavailable(state, error.clone());

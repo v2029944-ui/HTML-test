@@ -96,6 +96,7 @@ export interface NativePartsImportPreviewArgs {
   options: PartsWorkbook;
   sourceId: string;
   workspaceToken: string;
+  replaceLegacy?: boolean | null;
 }
 
 export interface NativePartsImportApplyArgs {
@@ -105,6 +106,7 @@ export interface NativePartsImportApplyArgs {
   reviewToken: string;
   confirmation: PartsImportConfirmation;
   workspaceToken: string;
+  legacyChoice?: LegacyReplacementChoice | null;
 }
 
 export interface UnifiedNameOptionsArgs {
@@ -777,6 +779,14 @@ export interface PartsDayReview {
   combinedAmount: number | null;
 }
 
+export interface LegacyReplacementReview {
+  reportId: string;
+  day: string;
+  previousAmount: number | null;
+  activeAmount: number | null;
+  missingSource: string;
+}
+
 export interface PartsImportReview {
   reviewToken: string;
   revision: number;
@@ -788,6 +798,7 @@ export interface PartsImportReview {
   otherSourceCount: number;
   quality: QualityCounts;
   sampleDays: Array<PartsDayReview>;
+  legacyReplacement?: LegacyReplacementReview;
 }
 
 export interface PartsImportConfirmation {
@@ -1079,6 +1090,10 @@ export type DailyTrendResult =
 export type PartsWorkbook =
   | { kind: 'legacy'; options: LegacyOptions }
   | { kind: 'wide'; options: WideOptions };
+
+export type LegacyReplacementChoice =
+  | { kind: 'without_backup' }
+  | { kind: 'with_backup'; destination: string };
 
 export type UnifiedReportDeletion =
   | { kind: 'selected'; ids: Array<string> }
