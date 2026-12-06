@@ -268,8 +268,11 @@ pub struct Storage {
     gate: Mutex<()>,
     local_connections: Arc<analysis_connection::LocalConnections>,
     parts_checkout: bool,
+    personal_parts_read_only: bool,
 }
 
+#[path = "database/personal_projection.rs"]
+mod personal_projection;
 #[path = "database/analysis_connection.rs"]
 mod analysis_connection;
 pub use analysis_connection::{AnalysisCacheDiagnostics, AnalysisReadControl};
@@ -595,7 +598,33 @@ impl Storage {
             folder_import: Arc::new(Mutex::new(None)),
             folder_import_serial: AtomicU64::new(0),
             parts_checkout: false,
+            personal_parts_read_only: false,
         })
+    }
+
+    fn new_personal(root: PathBuf) -> Result<Self, String> {
+        use rusqlite::OpenFlags;
+
+        let mut store = Self::new(root)?;
+        let path = store.db_path();
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file())
+            && shared_runtime::check_local_cache(&store.root).is_ok()
+        {
+            // Inspect an existing local file without CREATE. Leave ordinary
+            // initialization and storage errors to the existing legacy open.
+            store.personal_parts_read_only = Connection::open_with_flags(
+                path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            ).and_then(|conn| conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)))
+                .is_ok_and(|version| version == report_parts::PARTS_SCHEMA_VERSION);
+        }
+        Ok(store)
+    }
+
+    fn ensure_personal_writable(&self) -> Result<(), String> {
+        if self.personal_parts_read_only {
+            return Err("Личная база F-32 открыта только для чтения.".into());
+        }
+        Ok(())
     }
 
     fn db_path(&self) -> PathBuf {
@@ -604,13 +633,15 @@ impl Storage {
 
     fn connect(&self) -> Result<Connection, String> {
         let mut conn = self.connect_initialized()?;
-        self.local_connections.migrate_once(|| self.migrate_legacy(&mut conn))?;
+        if !self.personal_parts_read_only {
+            self.local_connections.migrate_once(|| self.migrate_legacy(&mut conn))?;
+        }
         Ok(conn)
     }
 
     fn check_schema_version(&self, conn: &Connection) -> Result<(), String> {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
-        if self.parts_checkout {
+        if self.parts_checkout || self.personal_parts_read_only {
             if version != report_parts::PARTS_SCHEMA_VERSION {
                 return Err("Некорректная схема рабочей копии F-32.".into());
             }
@@ -621,6 +652,14 @@ impl Storage {
     }
 
     fn connect_initialized(&self) -> Result<Connection, String> {
+        if self.personal_parts_read_only {
+            let conn = Connection::open_with_flags(
+                self.db_path(),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            ).map_err(err)?;
+            self.check_schema_version(&conn)?;
+            return Ok(conn);
+        }
         if !self.parts_checkout {
             return new_connection(&self.db_path());
         }
@@ -834,6 +873,9 @@ impl Storage {
     }
 
     pub fn set_folder_import_session(&self, owner: &str, enabled: bool) -> Result<Option<String>, String> {
+        if enabled {
+            self.ensure_personal_writable()?;
+        }
         if enabled && self.parts_checkout {
             return Err("Автоимпорт недоступен для общей базы с источниками. Загрузите Excel вручную.".into());
         }

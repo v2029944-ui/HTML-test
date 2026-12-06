@@ -317,7 +317,7 @@ fn index_management_report_in(c: &Connection, id: &str, job: &ManagementJob) -> 
     Ok(())
 }
 
-fn index_startup_report_in(c: &Connection, header: &ReportHeader, job: &ManagementJob) -> Result<(), String> {
+pub(in crate::storage) fn index_startup_report_in(c: &Connection, header: &ReportHeader, job: &ManagementJob) -> Result<(), String> {
     job.check()?;
     let raw_eligible = crate::storage::analytics::index_analysis_report_in(c, &header.id, || job.check())?;
     let indexed: bool = c.query_row(
@@ -363,14 +363,20 @@ impl Storage {
         }
         let filter = ReadFilter { report_type: Some(report_type), ..ReadFilter::default() };
         let _guard = self.gate.lock().map_err(err)?;
+        let pending_page = |tx: &Connection| {
+            check_revision(tx, revision)?;
+            check_metadata_bounds(tx)?;
+            read_model::read_report_page_in(tx, &filter, after, size, true)
+        };
+        if self.personal_parts_read_only {
+            return personal_projection::index_reports(self, revision, &filter, after, size, job);
+        }
         let c = self.connect()?;
         // Keep projection writes in this batch's short-lived page cache.
         c.pragma_update(None, "cache_size", -32_768_i64).map_err(err)?;
         job.run(&c, || {
             let tx = c.unchecked_transaction().map_err(err)?;
-            check_revision(&tx, revision)?;
-            check_metadata_bounds(&tx)?;
-            let headers = read_model::read_report_page_in(&tx, &filter, after, size, true)?;
+            let headers = pending_page(&tx)?;
             for header in &headers {
                 index_startup_report_in(&tx, header, job)
                     .map_err(|error| format!("Пакет индексации не сохранён (отчёт {}): {error}", header.id))?;

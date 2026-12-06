@@ -1,0 +1,446 @@
+use super::*;
+
+pub(super) fn startup_child_action(root: &Path, action: &str) {
+    use shared_runtime::Access;
+
+    if matches!(action, "ordinary-v5" | "ordinary-v5-clean" | "ordinary-v4") {
+        assert_ordinary_start(root, action);
+        process::exit(75);
+    }
+    if action == "interrupt-preparation" {
+        let (_lease, _, runtime) = ordinary_runtime(root);
+        let status = runtime.status().unwrap();
+        let token = Some(status.workspace_token.as_str());
+        let bootstrap = runtime.execute(token, Access::Read, Storage::prepare_management_bootstrap).unwrap();
+        let headers = runtime.execute(token, Access::CachedIndex, |store| {
+            store.index_unified_startup_page(bootstrap.revision, "day".into(), None, 20, &ManagementJob::new())
+        }).unwrap();
+        assert_eq!(headers.len(), 20);
+        process::exit(76);
+    }
+}
+
+fn v5_with_compound_day(root: &Path) {
+    save(root, payload(100, "Исходное имя"));
+    // Ordinary v4 can prepare its indexes before the reviewed snapshot.
+    let legacy = Storage::new(root.into()).unwrap();
+    let revision = legacy.revision().unwrap();
+    legacy.index_unified_startup_page(revision, "day".into(), None, 20, &ManagementJob::new()).unwrap();
+    legacy.analysis_index_settings(revision).unwrap();
+    drop(legacy);
+    arm_from_live(root);
+    let (lease, outcome) = startup(root).unwrap();
+    assert!(matches!(outcome, Startup::PersonalReady(5)));
+    assert!(!request_file(root).exists());
+    let mut conn = Connection::open(root.join(LIVE)).unwrap();
+    let source = |slot| conn.query_row(
+        "SELECT id FROM report_data_sources WHERE slot=?1", [slot], |r| r.get::<_, String>(0),
+    ).unwrap();
+    let (a, b) = (source(1), source(2));
+    for (id, amount, file) in [(&a, 130., 1), (&b, 60., 2)] {
+        let revision = read_model::revision(&conn).unwrap();
+        let part = report_parts::DayPart {
+            day: "2024-01-02",
+            source_id: id,
+            file_sha256: [file; 32],
+            organizations: &["СМУ16"],
+            rows: &[report_parts::PartRow {organization: "СМУ16", work: "Ремонт", count: 1., amount: Some(amount)}],
+        };
+        assert_eq!(report_parts::apply_day_part(&mut conn, revision, &part, false).unwrap(),
+            report_parts::PartChange::Published);
+    }
+    let (total, count): (f64, i64) = conn.query_row(
+        "SELECT sum(amount),count(DISTINCT report_id) FROM report_rows WHERE report_id=(
+            SELECT report_id FROM composed_report_days WHERE day='2024-01-02')",
+        [], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).unwrap();
+    assert_eq!((total, count), (190., 1));
+    drop(conn);
+    drop(lease);
+}
+
+
+fn ordinary_runtime(root: &Path) -> (AppRestoreLock, Option<RestoreLaunchResult>, shared_runtime::Runtime) {
+    let (lease, restored) = AppRestoreLock::acquire_for_startup(root).unwrap();
+    let runtime = shared_runtime::Runtime::with_cache(root.to_owned(), root.join("shared-runtime")).unwrap();
+    (lease, restored, runtime)
+}
+
+fn assert_ordinary_start(root: &Path, action: &str) {
+    use shared_runtime::Access;
+
+    let v5 = action != "ordinary-v4";
+    let (_lease, restored, runtime) = ordinary_runtime(root);
+    assert!(restored.is_none());
+    assert!(AppRestoreLock::acquire(root).is_err());
+    let status = runtime.status().unwrap();
+    let token = Some(status.workspace_token.as_str());
+    assert_eq!(status.mode, "personal");
+    assert!(!status.report_parts && !status.daily_source_filters);
+    assert!(!request_file(root).exists());
+    let expected = payload(100, "Исходное имя");
+    runtime.execute(token, Access::Read, |store| {
+        let data = store.load()?;
+        assert_eq!(data["reports"][0], expected["reports"][0]);
+        assert_eq!(data["settings"], expected["settings"]);
+        let conn = store.connect()?;
+        assert_eq!(read_schema_version(&conn)?, if v5 { 5 } else { 4 });
+        assert_eq!(conn.is_readonly("main").map_err(err)?, v5);
+        Ok(())
+    }).unwrap();
+    let (_, indexed) = prepare_like_frontend(&runtime);
+    if !v5 {
+        return;
+    }
+    assert_eq!(indexed, usize::from(action == "ordinary-v5"));
+    assert_eq!(personal_projection::writer_opens(), if action == "ordinary-v5" { [1, 0, 1] } else { [0; 3] });
+
+    runtime.execute(token, Access::CachedRead, |store| {
+        let revision = store.revision()?;
+        let conn = store.connect()?;
+        let source = |slot| conn.query_row(
+            "SELECT id FROM report_data_sources WHERE slot=?1", [slot], |r| r.get::<_, String>(0),
+        ).map_err(err);
+        for (id, amount) in [(Some(source(1)?), 130.), (Some(source(2)?), 60.), (None, 190.)] {
+            let request: analytics::DailySummaryRequest = serde_json::from_value(json!({
+                "revision":revision, "data":{"source_id":id}, "organizations":["СМУ16"],
+                "base":{"from":"2024-01-02","to":"2024-01-02"},
+                "current":{"from":"2024-01-01","to":"2024-01-01"}
+            })).map_err(err)?;
+            let summary = store.analysis_daily_summary(&request, &[], &[], None).map_err(err)?;
+            assert_eq!(summary.base.total.amount, Some(amount));
+            assert_eq!(summary.base.available_reports, 1);
+            let legacy_amount = if request.data.source_id.is_none() { Some(100.) } else { None };
+            assert_eq!(summary.current.total.amount, legacy_amount);
+        }
+        Ok(())
+    }).unwrap();
+
+    for operation in [Access::Write, Access::Local, Access::ManualPeriodWrite] {
+        assert!(runtime.execute::<()>(token, operation, |_| panic!("personal v5 must not dispatch writes"))
+            .unwrap_err().contains("только для чтения"));
+    }
+    assert!(runtime.execute(token, Access::CachedIndex, |store| {
+        store.set_folder(root.to_str().unwrap().into())
+    }).is_err());
+    assert!(runtime.execute(token, Access::Read, Storage::invalidate_import_previews_after_restore)
+        .unwrap_err().contains("только для чтения"));
+}
+
+#[test]
+fn prepared_personal_v5_reads_twice_through_runtime_after_v2() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    v5_with_compound_day(root);
+    let live = root.join(LIVE);
+    let confirmed = protected_rows(&live);
+    run_child(root, "ordinary-v5", 75);
+    assert_eq!(protected_rows(&live), confirmed);
+    let file = fs::read(&live).unwrap();
+    run_child(root, "ordinary-v5-clean", 75);
+    assert_eq!(fs::read(&live).unwrap(), file);
+    assert_eq!(protected_rows(&live), confirmed);
+
+    // Simulate a later update through the existing part writer on the fixture.
+    let mut writer = Connection::open(&live).unwrap();
+    let source: String = writer.query_row("SELECT id FROM report_data_sources WHERE slot=1", [], |row| row.get(0)).unwrap();
+    let revision = read_model::revision(&writer).unwrap();
+    let part = report_parts::DayPart {
+        day: "2024-01-02", source_id: &source, file_sha256: [3; 32], organizations: &["СМУ16"],
+        rows: &[report_parts::PartRow {organization: "СМУ16", work: "Ремонт", count: 1., amount: Some(140.)}],
+    };
+    assert_eq!(report_parts::apply_day_part(&mut writer, revision, &part, false).unwrap(), report_parts::PartChange::Published);
+    drop(writer);
+    let after_import = protected_rows(&live);
+    let (_lease, _, runtime) = ordinary_runtime(root);
+    assert_eq!(prepare_like_frontend(&runtime).1, 1);
+    assert_eq!(protected_rows(&live), after_import);
+}
+
+#[test]
+fn ordinary_personal_v4_reopens_after_rollback_and_b_remains_in_archived_v5() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    v5_with_compound_day(root);
+    let suffix = format!("{}confirmation.sqlite3", profile_prefix(&fs::canonicalize(root).unwrap()));
+    let reserve = root.join(format!("{RESERVE_PREFIX}{suffix}"));
+    let incoming_file = format!("{CANDIDATE_PREFIX}rollback-test.sqlite3");
+    let retained_file = format!("{RETAINED_PREFIX}rollback-test.sqlite3");
+    let incoming_path = root.join(&incoming_file);
+    fs::copy(&reserve, &incoming_path).unwrap();
+    let outgoing = inspect(&root.join(LIVE)).unwrap();
+    let incoming = inspect(&incoming_path).unwrap();
+    begin(root, &Request { version: VERSION, incoming_file, retained_file: retained_file.clone(), outgoing, incoming }).unwrap();
+    for _ in 0..2 {
+        run_child(root, "ordinary-v4", 75);
+    }
+    let archived = root.join(retained_file);
+    let conn = personal_parts::open_sealed_snapshot(&archived).unwrap();
+    assert_eq!(read_schema_version(&conn).unwrap(), 5);
+    let part_b: f64 = conn.query_row(
+        "SELECT sum(x.amount) FROM daily_report_part_rows x
+         JOIN report_data_sources s ON s.id=x.source_id WHERE s.slot=2", [], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(part_b, 60.);
+}
+
+#[test]
+fn ordinary_entry_preserves_v1_empty_profiles_and_fail_closed_v2() {
+    use shared_runtime::Access;
+
+    let directory = tempfile::tempdir().unwrap();
+    let empty = directory.path().join("empty-profile");
+    let (lease, restored, runtime) = ordinary_runtime(&empty);
+    assert!(restored.is_none());
+    assert!(!empty.join(LIVE).exists());
+    let status = runtime.status().unwrap();
+    runtime.execute(Some(&status.workspace_token), Access::Write, |store| store.save(payload(100, "Авто"))).unwrap();
+    drop(runtime);
+    drop(lease);
+
+    let store = Storage::new(empty.clone()).unwrap();
+    let v1 = fs::canonicalize(directory.path()).unwrap().join("v1-test.sqlite3");
+    store.backup_sqlite_verified(&v1).unwrap();
+    let review = store.restore_preview(&v1).unwrap();
+    store.save(payload(170, "Авто")).unwrap();
+    store.schedule_restore(&v1, &review.verification).unwrap();
+    drop(store);
+
+    let (lease, restored, runtime) = ordinary_runtime(&empty);
+    assert!(restored.is_some_and(|result| result.restored));
+    let status = runtime.status().unwrap();
+    assert_eq!(runtime.execute(Some(&status.workspace_token), Access::Read, Storage::load).unwrap(),
+        payload(100, "Авто"));
+    drop(runtime);
+    drop(lease);
+
+    arm_from_live(&empty);
+    fs::rename(empty.join(LIVE), empty.join("displaced-for-test.sqlite3")).unwrap();
+    assert!(AppRestoreLock::acquire_for_startup(&empty).is_err());
+    assert!(request_file(&empty).exists());
+    assert!(!empty.join(LIVE).exists());
+}
+
+#[test]
+fn personal_v5_does_not_change_the_shared_checkout() {
+    use shared_runtime::Access;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    v5_with_compound_day(root);
+    let (_lease, _, runtime) = ordinary_runtime(root);
+    let team = tempfile::tempdir().unwrap();
+    runtime.grant(team.path().to_owned()).unwrap();
+    let shared = runtime.connect(team.path()).unwrap();
+    assert_eq!(shared.mode, "shared");
+    assert!(!shared.report_parts && !shared.daily_source_filters);
+    let token = Some(shared.workspace_token.as_str());
+    let team_data = payload(80, "Общая настройка");
+    runtime.execute(token, Access::Write, |store| store.save(team_data.clone())).unwrap();
+    assert_eq!(runtime.execute(token, Access::Read, Storage::load).unwrap(), team_data);
+
+    let personal = runtime.disconnect(token).unwrap();
+    let token = Some(personal.workspace_token.as_str());
+    runtime.execute(token, Access::Read, |store| {
+        assert_eq!(read_schema_version(&store.connect()?)?, 5);
+        Ok(())
+    }).unwrap();
+}
+
+fn prepare_like_frontend(runtime: &shared_runtime::Runtime) -> (i64, usize) {
+    use shared_runtime::Access;
+    let status = runtime.status().unwrap();
+    let token = Some(status.workspace_token.as_str());
+    let bootstrap = runtime.execute(token, Access::Read, Storage::prepare_management_bootstrap).unwrap();
+    let mut processed = 0;
+    for kind in ["day", "week", "month"] {
+        let mut after: Option<(String, String)> = None;
+        loop {
+            let page = runtime.execute(token, Access::CachedIndex, |store| {
+                store.index_unified_startup_page(
+                    bootstrap.revision, kind.into(),
+                    after.as_ref().map(|(start, id)| (start.as_str(), id.as_str())),
+                    20, &ManagementJob::new(),
+                )
+            }).unwrap();
+            processed += page.len();
+            if page.len() < 20 {
+                break;
+            }
+            let last = page.last().unwrap();
+            after = Some((last.period_start.clone(), last.id.clone()));
+        }
+    }
+    runtime.execute(token, Access::CachedIndex, |store| store.analysis_index_settings(bootstrap.revision)).unwrap();
+    (bootstrap.revision, processed)
+}
+
+fn protected_rows(path: &Path) -> impl PartialEq + std::fmt::Debug {
+    use rusqlite::types::Value as SqlValue;
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let tables = [
+        "SELECT * FROM reports ORDER BY id",
+        "SELECT * FROM kv ORDER BY name",
+        "SELECT * FROM storage_revision",
+        "SELECT * FROM report_data_sources ORDER BY id",
+        "SELECT * FROM composed_report_days ORDER BY day",
+        "SELECT * FROM daily_report_parts ORDER BY day,source_id",
+        "SELECT * FROM daily_report_part_organizations ORDER BY day,source_id,organization",
+        "SELECT * FROM daily_report_part_rows ORDER BY day,source_id,row_no",
+        "SELECT * FROM sqlite_schema ORDER BY name",
+    ].map(|sql| {
+        let mut query = conn.prepare(sql).unwrap();
+        let columns = query.column_count();
+        query.query_map([], |row| (0..columns).map(|i| row.get::<_, SqlValue>(i)).collect::<rusqlite::Result<Vec<_>>>())
+            .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    });
+    (read_schema_version(&conn).unwrap(), tables)
+}
+
+fn seed_reports(root: &Path, days: usize) {
+    let start = chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+    let mut data = payload(100, "Авто");
+    let report = data["reports"][0].clone();
+    data["reports"] = Value::Array((0..days).map(|offset| {
+        let mut report = report.clone();
+        let date = (start + chrono::Duration::days(offset as i64)).to_string();
+        report["id"] = format!("day-{offset:04}").into();
+        report["start"] = date.clone().into();
+        report["end"] = date.into();
+        report
+    }).collect());
+    save(root, data);
+    arm_from_live(root);
+    assert!(matches!(startup(root).unwrap().1, Startup::PersonalReady(5)));
+}
+
+#[test]
+fn personal_preparation_resumes_between_batches_and_handles_restored_projections() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    seed_reports(root, 45);
+    let live = root.join(LIVE);
+    let original = protected_rows(&live);
+    run_child(root, "interrupt-preparation", 76);
+
+    let (_lease, _, runtime) = ordinary_runtime(root);
+    assert_eq!(prepare_like_frontend(&runtime).1, 25);
+    assert_eq!(protected_rows(&live), original);
+    drop(runtime);
+    drop(_lease);
+
+    let writer = Connection::open(&live).unwrap();
+    writer.execute("DELETE FROM management_report_meta WHERE report_id='day-0021'", []).unwrap();
+    drop(writer);
+    let copied = tempfile::tempdir().unwrap();
+    let path = fs::canonicalize(copied.path()).unwrap().join(LIVE);
+    let target = Storage::new_personal(root.into()).unwrap();
+    let backup = fs::canonicalize(root).unwrap().join("reviewed-for-test.sqlite3");
+    target.backup_sqlite_verified(&backup).unwrap();
+    let review = target.restore_preview(&backup).unwrap();
+    target.restore_verified_copy(&backup, &review.verification, &path).unwrap();
+    let (_lease, _, runtime) = ordinary_runtime(copied.path());
+    assert_eq!(prepare_like_frontend(&runtime).1, 1);
+    assert_eq!(protected_rows(&path), original);
+}
+
+#[test]
+fn personal_projection_scopes_refuse_original_writes_and_rollback_a_batch() {
+    use shared_runtime::Access;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    seed_reports(root, 2);
+    let (_lease, _, runtime) = ordinary_runtime(root);
+    let status = runtime.status().unwrap();
+    let token = Some(status.workspace_token.as_str());
+    runtime.execute(token, Access::Read, |store| personal_projection::assert_denied_sql(store, &[
+        "UPDATE reports SET json='{}'", "DELETE FROM kv", "UPDATE storage_revision SET revision=0",
+        "DELETE FROM report_data_sources", "DELETE FROM composed_report_days",
+        "UPDATE daily_report_parts SET file_sha256=zeroblob(32)",
+        "DELETE FROM daily_report_part_organizations", "DELETE FROM daily_report_part_rows",
+        "CREATE TABLE anything(id)", "PRAGMA writable_schema=1", "ATTACH ':memory:' AS other",
+    ])).unwrap();
+
+    let live = root.join(LIVE);
+    let synthetic = Connection::open(&live).unwrap();
+    synthetic.execute_batch(
+        "CREATE TRIGGER synthetic_forbidden BEFORE INSERT ON management_report_meta
+        WHEN NEW.report_id='day-0001' BEGIN UPDATE kv SET json='{}' WHERE name='settings'; END;",
+    ).unwrap();
+    let original = protected_rows(&live);
+    let status = runtime.status().unwrap();
+    let token = Some(status.workspace_token.as_str());
+    let revision = runtime.execute(token, Access::Read, Storage::revision).unwrap();
+    let error = runtime.execute(token, Access::CachedIndex, |store| {
+        store.index_unified_startup_page(revision, "day".into(), None, 20, &ManagementJob::new())
+    }).unwrap_err();
+    assert!(error.contains("not authorized"), "{error}");
+    let metadata: i64 = synthetic.query_row("SELECT count(*) FROM management_report_meta", [], |row| row.get(0)).unwrap();
+    assert_eq!(metadata, 0);
+    assert_eq!(protected_rows(&live), original);
+}
+
+#[test]
+fn personal_startup_measurement_indexes_only_what_changed() {
+    use std::{io::Write, time::Instant};
+    use shared_runtime::Access;
+
+    const DAYS: usize = 1096;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    seed_reports(root, DAYS);
+    let live = root.join(LIVE);
+    let original = protected_rows(&live);
+    let measure = || {
+        let start = Instant::now();
+        let (_lease, _, runtime) = ordinary_runtime(root);
+        let (revision, processed) = prepare_like_frontend(&runtime);
+        let startup = start.elapsed();
+        let token = runtime.status().unwrap().workspace_token;
+        let filter = Instant::now();
+        let amount = runtime.execute(Some(&token), Access::CachedRead, |store| {
+            let request: analytics::DailySummaryRequest = serde_json::from_value(json!({
+                "revision":revision, "data":{"source_id":null}, "organizations":["СМУ16"],
+                "base":{"from":"2020-01-01","to":"2020-01-31"},
+                "current":{"from":"2020-02-01","to":"2020-02-29"}
+            })).map_err(err)?;
+            Ok(store.analysis_daily_summary(&request, &[], &[], None).map_err(err)?.base.total.amount)
+        }).unwrap();
+        assert_eq!(amount, Some(3100.));
+        (processed, startup, filter.elapsed())
+    };
+
+    let first = measure();
+    assert_eq!(first.0, DAYS);
+    assert_eq!(personal_projection::writer_opens(), [DAYS.div_ceil(20), 1, 1]);
+    assert_eq!(protected_rows(&live), original);
+    let sealed = fs::read(&live).unwrap();
+    let repeat = measure();
+    assert_eq!(repeat.0, 0);
+    assert_eq!(personal_projection::writer_opens(), [DAYS.div_ceil(20), 1, 1]);
+    assert_eq!(fs::read(&live).unwrap(), sealed);
+
+    let writer = Connection::open(&live).unwrap();
+    writer.execute("UPDATE reports SET json=json_set(CAST(json AS TEXT),'$.rows[0].amount',125)
+        WHERE id='day-0100'", []).unwrap();
+    drop(writer);
+    let changed_report = protected_rows(&live);
+    let changed = measure();
+    assert_eq!(changed.0, 1);
+    assert_eq!(personal_projection::writer_opens(), [DAYS.div_ceil(20) + 1, 1, 1]);
+    assert_eq!(protected_rows(&live), changed_report);
+
+    let writer = Connection::open(&live).unwrap();
+    writer.execute("UPDATE kv SET json=json_set(CAST(json AS TEXT),'$.orgNames[1]','Переименовано')
+        WHERE name='settings'", []).unwrap();
+    drop(writer);
+    let changed_settings = protected_rows(&live);
+    let settings = measure();
+    assert_eq!(settings.0, 0);
+    assert_eq!(personal_projection::writer_opens(), [DAYS.div_ceil(20) + 1, 2, 2]);
+    assert_eq!(protected_rows(&live), changed_settings);
+    writeln!(std::io::stderr(),
+        "F32_PERSONAL_STARTUP {} reports={DAYS} first={first:?} repeat={repeat:?} one_day={changed:?} settings={settings:?}",
+        std::env::consts::OS).unwrap();
+}

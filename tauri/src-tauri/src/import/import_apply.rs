@@ -304,6 +304,7 @@ impl Storage {
     // Import calls must not trigger the legacy full-history migration/load path.
     // Normal startup (or revision()) initializes first; import only opens that DB.
     fn import_connection(&self) -> Result<Connection, String> {
+        self.ensure_personal_writable()?;
         let conn = Connection::open_with_flags(
             self.db_path(),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
