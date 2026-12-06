@@ -158,12 +158,12 @@ fn large_adjacent_search_keeps_filtered_totals_with_bounded_sql_work() {
         ticks += 1;
         ticks >= 8000
     }));
-    prepare_unified(&conn, &scope, &query, None, &options)
+    prepare_unified(&conn, &scope, &query, None, &options, false)
         .expect("adjacent-period search exceeded its SQLite instruction budget");
     let summary = changes_summary(&conn, &query).unwrap();
     assert_eq!(summary.rows, 1110);
-    assert_eq!(summary.count.base, 1110.);
-    assert_eq!(summary.count.current, 2220.);
+    assert_eq!(summary.count.as_ref().unwrap().base, 1110.);
+    assert_eq!(summary.count.as_ref().unwrap().current, 2220.);
     assert_eq!(count_sql(&conn, "SELECT count(*) FROM unified_visible").unwrap(), 1110);
 }
 

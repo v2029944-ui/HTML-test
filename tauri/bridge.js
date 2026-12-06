@@ -150,7 +150,7 @@
       if(cancelled)restoreOpener(opener,expectedInteraction);
     }
   }
-  async function referenceChangesPrint(request,onRows,signal){
+  async function streamChangesPrint(args,onRows,signal){
     /** @type {TauriIpcChannel<{kind:'ready',control:string}|{kind:'done'}|{kind:'rows',offset:number,rows:unknown[]}>} */
     const batches=new tauri.core.Channel();
     /** @type {string|null} */
@@ -175,13 +175,13 @@
     });
     signal?.addEventListener('abort',abort,{once:true});
     try{
-      const [comparable]=await Promise.all([tracked('reference_changes_print',{request,batches},'reads'),delivered]);
+      const [comparable]=await Promise.all([tracked('reference_changes_print',{...args,batches},'reads'),delivered]);
       return comparable;
     }finally{signal?.removeEventListener('abort',abort);}
   }
-  async function cancellableRead(command,args,signal){
+  async function cancellableRead(command,args,signal,kind='reads'){
     if(signal?.aborted)throw signal.reason;
-    if(!signal)return tracked(command,args,'reads');
+    if(!signal)return tracked(command,args,kind);
     /** @type {TauriIpcChannel<string>} */
     const control=new tauri.core.Channel();
     let eventName=null;
@@ -196,11 +196,22 @@
     };
     signal.addEventListener('abort',abort,{once:true});
     try{
-      return await tracked(command,{...args,control},'reads');
+      return await tracked(command,{...args,control},kind);
     }finally{
       signal.removeEventListener('abort',abort);
       control.onmessage=()=>{};
     }
+  }
+  /**
+   * @template {keyof IpcCommands} Command
+   * @param {Command} command
+   * @param {IpcCommands[NoInfer<Command>]['args']} args
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<IpcCommands[Command]['result']>}
+   * @param {'reads' | 'saves'} [kind]
+   */
+  function checkedCancellableCall(command,args,signal,kind='reads'){
+    return /** @type {Promise<IpcCommands[Command]['result']>} */ (cancellableRead(command,args,signal,kind));
   }
   function workTimelines(revision,reportType,from,to,organizations,keys,grouping=null,selectedNames=null,signal){
     if(signal?.aborted)return Promise.resolve([]);
@@ -220,9 +231,23 @@
     return checkedCall(command,{...args,progress},'saves').finally(()=>{progress.onmessage=()=>{};});
   }
   window.desktopAPI=Object.freeze({
-    referenceChangesPrint,
+    referenceChangesPrint:(request,onRows,signal)=>streamChangesPrint({request},onRows,signal),
+    /** @param {IpcCommands['native_daily_changes']['args']['request']} dailyRequest */
+    nativeDailyChangesPrint:(dailyRequest,onRows,signal)=>streamChangesPrint({dailyRequest},onRows,signal),
+    /** @param {IpcCommands['native_daily_changes']['args']['request']} request @param {AbortSignal} [signal] */
+    nativeDailyChanges:(request,signal)=>checkedCancellableCall('native_daily_changes',{request},signal),
     referenceChanges:(request,signal)=>cancellableRead('reference_changes',{request},signal),
     /** @param {ReferenceChangesRequest} request @param {string} destination */
+    /**
+     * @param {IpcCommands['native_daily_changes_csv']['args']['request']} request
+     * @param {string} destination
+     * @param {AbortSignal} [signal]
+     */
+    nativeDailyChangesCsv:(request,destination,signal)=>
+      checkedCancellableCall('native_daily_changes_csv',{request,destination},signal,'saves'),
+    /** @param {IpcCommands['native_daily_summary_csv']['args']['request']} request @param {string} destination @param {AbortSignal} [signal] */
+    nativeDailySummaryCsv:(request,destination,signal)=>
+      checkedCancellableCall('native_daily_summary_csv',{request,destination},signal,'saves'),
     referenceChangesCsv:(request,destination)=>checkedCall('reference_changes_csv',{request,destination},'saves'),
     /** @param {ReferenceChangesRequest} request @param {string} destination */
     referenceSummaryCsv:(request,destination)=>checkedCall('reference_summary_csv',{request,destination},'saves'),
@@ -248,12 +273,25 @@
     },
     unifiedChangesPage:(request,options,after=null,signal)=>cancellableRead('unified_changes_page',{request,options,after},signal),
     unifiedChangesPageAtPage:(request,options,pageIndex=0,signal)=>cancellableRead('unified_changes_page',{request,options,after:null,pageIndex},signal),
+    /**
+     * @param {IpcCommands['unified_changes_page']['args']} args
+     * @param {AbortSignal} [signal]
+     */
+    unifiedDailyChangesPage:({request,options,pageIndex,dailyData},signal)=>
+      checkedCancellableCall('unified_changes_page',{request,options,pageIndex,dailyData},signal),
     analysisCacheDiagnostics:()=>tracked('analysis_cache_diagnostics',{},'reads'),
     unifiedChangesCsv:(request,options,destination)=>tracked('unified_changes_csv',{request,options,destination},'saves'),
+    /** @param {IpcCommands['unified_changes_csv']['args']} args @param {AbortSignal} [signal] */
+    unifiedDailyChangesCsv:({request,options,dailyData,destination},signal)=>
+      checkedCancellableCall('unified_changes_csv',{request,options,dailyData,destination},signal,'saves'),
     referenceTrendCsv:(request,options,destination)=>tracked('reference_trend_csv',{request,options,destination},'saves'),
     referenceDetailCsv:(payload,destination)=>tracked('reference_detail_csv',{payload,destination},'saves'),
     unifiedPatternPage:(request,mode,windowSize,options,after=null,signal)=>cancellableRead('unified_pattern_page',{request,mode,windowSize,options,after},signal),
     unifiedPatternPageAtPage:(request,mode,windowSize,options,pageIndex=0,signal)=>cancellableRead('unified_pattern_page',{request,mode,windowSize,options,after:null,pageIndex},signal),
+    /** @param {Omit<IpcCommands['unified_pattern_page']['args'], 'mode'>} args @param {AbortSignal} [signal] */
+    unifiedDailyDeviationsPage:(args,signal)=>checkedCancellableCall('unified_pattern_page',{...args,mode:'usual'},signal),
+    /** @param {Omit<IpcCommands['unified_pattern_page']['args'], 'mode'>} args @param {AbortSignal} [signal] */
+    unifiedDailyFrequencyPage:(args,signal)=>checkedCancellableCall('unified_pattern_page',{...args,mode:'regularity'},signal),
     unifiedComparisonPage:(request,before,organization=null,after=null,limit=50)=>tracked('unified_comparison_page',{request,before,organization,after,limit},'reads'),
     unifiedOrganizationWorkWindow:(request,pageIndex=0,limit=50,selectedKeys=null,signal)=>cancellableRead(
       'unified_organization_work_window',{request,pageIndex,limit,...(selectedKeys?{selectedKeys}:{})},signal),
@@ -338,6 +376,26 @@
       'native_analysis_index_settings',{revision},'reads'),
     nativeAnalysisRange:(revision,reportType,from,to,organizations,selectedName=null,selectedNames=null,signal)=>cancellableRead(
       'native_analysis_range',{revision,reportType,from,to,organizations,selectedName,selectedNames},signal),
+    /**
+     * @param {IpcCommands['native_daily_analysis_summary']['args']['request']} request
+     * @param {IpcCommands['native_daily_analysis_summary']['args']['selectedNames']} selectedNames
+     * @param {AbortSignal} [signal]
+     */
+    nativeDailyAnalysisSummary:(request,selectedNames=null,signal)=>
+      checkedCancellableCall('native_daily_analysis_summary',{request,selectedNames},signal),
+    /** @param {IpcCommands['native_daily_filter_context']['args']['request']} request @param {AbortSignal} [signal] */
+    nativeDailyFilterContext:(request,signal)=>checkedCancellableCall('native_daily_filter_context',{request},signal),
+    /** @param {IpcCommands['native_daily_source_rollup']['args']['request']} request @param {AbortSignal} [signal] */
+    nativeDailySourceRollup:(request,signal)=>
+      checkedCancellableCall('native_daily_source_rollup',{request,selectedNames:null},signal),
+    /** @param {IpcCommands['native_daily_analysis_compare']['args']} args @param {AbortSignal} [signal] */
+    nativeDailyAnalysisCompare:(args,signal)=>checkedCancellableCall('native_daily_analysis_compare',args,signal),
+    /** @param {IpcCommands['native_daily_structure']['args']} args @param {AbortSignal} [signal] */
+    nativeDailyStructure:(args,signal)=>checkedCancellableCall('native_daily_structure',args,signal),
+    /** @param {IpcCommands['native_daily_analysis_compare_window']['args']} args @param {AbortSignal} [signal] */
+    nativeDailyAnalysisCompareWindow:(args,signal)=>checkedCancellableCall('native_daily_analysis_compare_window',args,signal),
+    /** @param {IpcCommands['native_daily_analysis_trends']['args']} args @param {AbortSignal} [signal] */
+    nativeDailyAnalysisTrends:(args,signal)=>checkedCancellableCall('native_daily_analysis_trends',args,signal),
     nativeAnalysisTimeline:(revision,reportType,from,to,organizations,selectedName=null,grouping=null,selectedNames=null)=>tracked(
       'native_analysis_timeline',{revision,reportType,from,to,organizations,selectedName,grouping,selectedNames},'reads'),
     nativeOrganizationTrends:(revision,reportType,from,to,organizations,selectedName=null,grouping=null,selectedNames=null)=>tracked(
@@ -382,6 +440,12 @@
     /** @param {string} source @param {WideOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] */
     nativeWideImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
       'native_wide_import_apply',{source,options,reviewToken,confirmation},onProgress),
+    /** @param {string} workspaceToken */
+    nativePartsImportSources:workspaceToken=>checkedCall('native_parts_import_sources',{workspaceToken}),
+    /** @param {IpcCommands['native_parts_import_preview']['args']} args */
+    nativePartsImportPreview:args=>checkedCall('native_parts_import_preview',args),
+    /** @param {IpcCommands['native_parts_import_apply']['args']} args */
+    nativePartsImportApply:args=>checkedCall('native_parts_import_apply',args,'saves'),
     nativeLegacyImportSheets:source=>tracked(
       'native_legacy_import_sheets',{source},'reads'),
     nativeImportFolderContext:source=>tracked('native_import_folder_context',{source},'reads'),

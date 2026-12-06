@@ -13,7 +13,7 @@ pub struct RestorePreview {
     pub verification: String,
 }
 
-fn validate_backup(live_database: &Path, source: &Path) -> Result<PathBuf, String> {
+pub(super) fn validate_backup(live_database: &Path, source: &Path) -> Result<PathBuf, String> {
     if !source.is_absolute() || !source.extension().and_then(|s| s.to_str())
         .is_some_and(|s| s.eq_ignore_ascii_case("sqlite3")) {
         return Err("Выберите резервную копию с расширением .sqlite3.".into());

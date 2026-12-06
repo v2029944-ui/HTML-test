@@ -569,7 +569,8 @@ def check_reference_data(page, output):
         page.set_viewport_size({'width': 1440, 'height': 1000})
         navigate('Сводка')
         fold()
-        page.locator('#referenceSource').select_option('daily')
+        expect(page.locator('#referenceData')).to_have_text('Общий итог')
+        expect(page.locator('#referenceData')).to_be_disabled()
         # Use the real organization picker to establish all four organizations.
         page.locator('#reportShell [data-pick="orgs"]').click()
         dialog = page.locator('#sheet')

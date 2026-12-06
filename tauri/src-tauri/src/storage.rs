@@ -40,6 +40,9 @@ pub use report_quality::{QualityScope, ReportQualityPage};
 mod unified_reports;
 pub use unified_reports::{UnifiedQualityFilter, UnifiedQualityPage, UnifiedCalendar};
 
+#[path = "reports/report_parts.rs"]
+mod report_parts;
+
 #[path = "shared/shared_runtime.rs"]
 pub mod shared_runtime;
 
@@ -205,6 +208,11 @@ struct FolderImportSession {
 pub(super) struct FolderImportCancellation(Arc<Mutex<Option<FolderImportSession>>>);
 
 impl FolderImportCancellation {
+    pub(super) fn stop(&self) -> Result<(), String> {
+        cancel_folder_import(&mut *self.0.lock().map_err(err)?);
+        Ok(())
+    }
+
     pub(super) fn close_window(&self, owner: &str) {
         if let Ok(mut session) = self.0.lock() {
             if session.as_ref().is_some_and(|current| current.owner == owner) {
@@ -257,6 +265,7 @@ pub struct Storage {
     root: PathBuf,
     gate: Mutex<()>,
     local_connections: Arc<analysis_connection::LocalConnections>,
+    parts_checkout: bool,
 }
 
 #[path = "database/analysis_connection.rs"]
@@ -368,14 +377,7 @@ fn new_connection(path: &Path) -> Result<Connection, String> {
     if version > STORAGE_SCHEMA_VERSION {
         return Err("Версия схемы SQLite новее поддерживаемой программой.".into());
     }
-    let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).map_err(err)?;
-    if !mode.eq_ignore_ascii_case("wal") {
-        let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).map_err(err)?;
-        if !mode.eq_ignore_ascii_case("wal") {
-            return Err("Не удалось включить WAL для SQLite.".into());
-        }
-    }
-    conn.execute_batch("PRAGMA synchronous=FULL; PRAGMA temp_store=FILE; PRAGMA cache_size=-2048; PRAGMA temp.cache_size=-2048;").map_err(err)?;
+    configure_connection(&conn)?;
     if version == STORAGE_SCHEMA_VERSION { return Ok(conn); }
     // A second opener may have initialized while we waited for the writer.
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
@@ -406,6 +408,17 @@ fn new_connection(path: &Path) -> Result<Connection, String> {
     }
     tx.commit().map_err(err)?;
     Ok(conn)
+}
+
+fn configure_connection(conn: &Connection) -> Result<(), String> {
+    let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).map_err(err)?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).map_err(err)?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err("Не удалось включить WAL для SQLite.".into());
+        }
+    }
+    conn.execute_batch("PRAGMA synchronous=FULL; PRAGMA temp_store=FILE; PRAGMA cache_size=-2048; PRAGMA temp.cache_size=-2048;").map_err(err)
 }
 
 fn default_settings() -> Value {
@@ -579,6 +592,7 @@ impl Storage {
             local_connections,
             folder_import: Arc::new(Mutex::new(None)),
             folder_import_serial: AtomicU64::new(0),
+            parts_checkout: false,
         })
     }
 
@@ -587,8 +601,33 @@ impl Storage {
     }
 
     fn connect(&self) -> Result<Connection, String> {
-        let mut conn = new_connection(&self.db_path())?;
+        let mut conn = self.connect_initialized()?;
         self.local_connections.migrate_once(|| self.migrate_legacy(&mut conn))?;
+        Ok(conn)
+    }
+
+    fn check_schema_version(&self, conn: &Connection) -> Result<(), String> {
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
+        if self.parts_checkout {
+            if version != report_parts::PARTS_SCHEMA_VERSION {
+                return Err("Некорректная схема рабочей копии F-32.".into());
+            }
+        } else if version > STORAGE_SCHEMA_VERSION {
+            return Err("Версия схемы SQLite новее поддерживаемой программой.".into());
+        }
+        Ok(())
+    }
+
+    fn connect_initialized(&self) -> Result<Connection, String> {
+        if !self.parts_checkout {
+            return new_connection(&self.db_path());
+        }
+        // Only a verified private shared checkout can enter this branch.
+        // Local preferences and derived indexes still use the usual SQLite paths.
+        let conn = Connection::open_with_flags(self.db_path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(err)?;
+        self.check_schema_version(&conn)?;
+        configure_connection(&conn)?;
+        conn.pragma_update(None, "foreign_keys", true).map_err(err)?;
         Ok(conn)
     }
 
@@ -793,6 +832,9 @@ impl Storage {
     }
 
     pub fn set_folder_import_session(&self, owner: &str, enabled: bool) -> Result<Option<String>, String> {
+        if enabled && self.parts_checkout {
+            return Err("Автоимпорт недоступен для общей базы с источниками. Загрузите Excel вручную.".into());
+        }
         let mut session = self.folder_import.lock().map_err(err)?;
         if session.as_ref().is_some_and(|current| current.owner != owner) {
             return Err("Auto import is controlled by another window.".into());

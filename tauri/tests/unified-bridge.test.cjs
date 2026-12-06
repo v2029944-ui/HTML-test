@@ -25,12 +25,24 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
   'src-tauri/src/commands/unified_commands.rs',
   'src-tauri/src/commands/native_management.rs',
   'src-tauri/src/commands/native_reference_changes.rs',
+  'src-tauri/src/commands/native_advanced_analysis.rs',
+  'src-tauri/src/analytics/analytics.rs',
+  'src-tauri/src/analytics/daily_source.rs',
+  'src-tauri/src/analytics/daily_filter_context.rs',
+  'src-tauri/src/commands/native_shared_runtime.rs',
+  'src-tauri/src/shared/shared_runtime.rs',
+  'src-tauri/src/analytics/ranges.rs',
+  'src-tauri/src/analytics/trends.rs',
+  'src-tauri/src/analytics/comparison.rs',
+  'src-tauri/src/analytics/changes.rs',
+  'src-tauri/src/analytics/presentation/advanced_analysis.rs',
   'src-tauri/src/analytics/presentation/unified_analytics.rs',
   'src-tauri/src/analytics/presentation/reference_changes.rs',
   'src-tauri/src/storage.rs',
   'src-tauri/src/management/management.rs',
   'src-tauri/src/database/recovery.rs',
   'src-tauri/src/database/activation.rs',
+  'src-tauri/src/shared/shared_parts_import.rs',
   'src-tauri/src/import/import_apply.rs',
   'import-core/src/prepared.rs',
   'import-core/src/wide.rs',
@@ -134,6 +146,86 @@ test('cache diagnostics read native counters and preserve a cancellation code',a
  assert.equal(m.events.at(-1).detail.reads,0);
 });
 
+test('daily summary sends both ranges with the same source and revision',async()=>{
+ const request={
+  revision:17,data:{source_id:'source-a'},organizations:['Север'],
+  base:{from:'2024-01-01',to:'2024-01-07'},current:{from:'2024-01-08',to:'2024-01-14'}
+ };
+ const selectedNames={excludeGroups:['group:g']};
+ const response={revision:17,data:request.data,base:{total:{amount:130}},current:{available_reports:0}};
+ const m=mount(async()=>response);
+ assert.equal(await m.api.nativeDailyAnalysisSummary(request,selectedNames),response);
+ assert.deepEqual(JSON.parse(JSON.stringify(m.calls)),[
+  {command:'native_daily_analysis_summary',args:{request,selectedNames}}
+ ]);
+ assert.equal(m.events.at(-1).detail.reads,0);
+});
+
+test('daily changes page and CSV use the same captured source, windows and filters',async()=>{
+ const request={
+  scope:{revision:17,data:{source_id:'source-a'},organizations:['Север'],
+   base:{from:'2024-01-01',to:'2024-01-07'},current:{from:'2024-01-08',to:'2024-01-14'}},
+  metric:'amount',percent:30,min_count:5,min_amount:1000,kind:'up',search:'Монтаж',sort:'percent',page:1
+ };
+ const destination='C:/Exports/changes.csv';
+ const {api,calls,events}=mount();
+ await api.nativeDailyChanges(request);
+ await api.nativeDailyChangesCsv(request,destination);
+ assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
+  {command:'native_daily_changes',args:{request}},
+  {command:'native_daily_changes_csv',args:{request,destination}}
+ ]);
+ assert.deepEqual(events.filter(event=>event.detail.saves>0).map(event=>event.detail.command),[
+  'native_daily_changes_csv'
+ ]);
+});
+
+test('daily comparison and group page forward the same source, revision and windows',async()=>{
+ const request={
+  revision:17,data:{source_id:'source-a'},organizations:['Север'],
+  base:{from:'2024-01-01',to:'2024-01-07'},current:{from:'2024-01-08',to:'2024-01-14'}
+ };
+ const args={request,selectedNames:['Группа']};
+ const page={...args,organization:'Север',pageIndex:0,limit:50};
+ const {api,calls}=mount();
+ await api.nativeDailyAnalysisCompare(args);
+ await api.nativeDailyAnalysisCompareWindow(page);
+ assert.deepEqual(calls,[
+  {command:'native_daily_analysis_compare',args},
+  {command:'native_daily_analysis_compare_window',args:page}
+ ]);
+});
+
+test('daily trends cancel the superseded source and deliver the other request independently',async()=>{
+ const pending=[];
+ const sent=[];
+ const window={__TAURI__:{
+  core:{Channel:class{},invoke:(command,args)=>new Promise((resolve,reject)=>pending.push({command,args,resolve,reject}))},
+  dialog:{open:async()=>null},
+  event:{emit:async name=>sent.push(name)}
+ }};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../bridge.js'),'utf8'),{window});
+ const request={
+  revision:17,data:{source_id:'source-a'},organizations:['Север'],
+  range:{from:'2024-01-01',to:'2024-01-07'},grouping:'week',target:{kind:'works',keys:['group:g']}
+ };
+ const first=new AbortController();
+ const previous=window.desktopAPI.nativeDailyAnalysisTrends({request,selectedNames:['Группа']},first.signal);
+ first.abort();
+ const next={...request,data:{source_id:'source-b'}};
+ const current=window.desktopAPI.nativeDailyAnalysisTrends({request:next,selectedNames:['Группа']});
+ assert.deepEqual(pending.map(call=>[call.command,call.args.request]),[
+  ['native_daily_analysis_trends',request],['native_daily_analysis_trends',next]
+ ]);
+ pending[0].args.control.onmessage('cancel-daily-trends-source-a');
+ assert.deepEqual(sent,['cancel-daily-trends-source-a']);
+ const result={kind:'works',timelines:[{key:'group:g',points:[{available_total:{amount:60}}]}]};
+ pending[1].resolve(result);
+ assert.equal(await current,result);
+ pending[0].reject({code:'cancelled'});
+ await assert.rejects(previous,error=>error.code==='cancelled');
+});
+
 test('work timelines send the ordered keys and scope in one read',async()=>{
  const m=mount(),keys=['group:g','work:Шины'],selectedNames=['Ремонт','Шины'];
  await m.api.nativeWorkTimelines(7,'day','2024-01-01','2024-01-07',['A'],keys,'week',selectedNames);
@@ -206,6 +298,13 @@ test('direct pages carry absolute indices and exact server filters without inven
  assert.ok(m.calls.slice(0,4).every(c=>c.args.after===null));
  assert.equal(m.calls[4].command,'unified_comparison_window');assert.equal(m.calls[5].command,'unified_report_window');assert.equal(m.calls[6].command,'unified_report_org_window');assert.equal(m.calls[7].command,'native_quality_matrix_reports_at_page');
  assert.equal(m.calls[0].args.limit,10);assert.equal(m.calls[4].args.limit,10);assert.equal(m.calls[3].args.structureLimit,null);assert.equal(m.events.at(-1).detail.saves,0);
+ const args={request,options:{search:'',status:'all',range_window:true},windowSize:4,pageIndex:3,dailyData:{source_id:'b'}};
+ await m.api.unifiedDailyDeviationsPage(args);
+ assert.deepEqual(JSON.parse(JSON.stringify(m.calls.at(-1))),{command:'unified_pattern_page',args:{...args,mode:'usual'}});
+ const frequency={...args,options:{search:'Группа',status:'all',baseline:before}};
+ await m.api.unifiedDailyFrequencyPage(frequency);
+ assert.deepEqual(JSON.parse(JSON.stringify(m.calls.at(-1))),{command:'unified_pattern_page',args:{...frequency,mode:'regularity'}});
+ assert.equal(m.calls[2].args.dailyData,undefined);
 });
 test('report detail cursor is optional and leaves the requested page and revision intact',async()=>{
  const m=mount();

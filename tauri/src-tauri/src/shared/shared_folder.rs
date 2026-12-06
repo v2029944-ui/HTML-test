@@ -13,6 +13,9 @@ const EXT: &str = ".snapshot";
 const MAGIC: &[u8; 8] = b"ANALIZ02";
 const RESET_MAGIC: &[u8; 8] = b"ANALIZR2";
 const PENDING: &str = "pending.snapshot";
+// Reserved in the generation namespace so older clients fail closed even
+// between publishing this marker and publishing the first F-32 generation.
+const FORMAT_FLOOR: &str = "analiz-generation-format.snapshot";
 #[path = "shared_folder_retention.rs"]
 pub(super) mod retention;
 #[path = "shared_folder_wire.rs"]
@@ -22,6 +25,11 @@ use wire::{export_wire, import_wire};
 mod blocks;
 #[path = "shared_folder_cache.rs"]
 mod cache;
+
+#[path = "report_parts_snapshot.rs"]
+mod report_parts_snapshot;
+pub(super) use report_parts_snapshot::READ_ONLY as PARTS_READ_ONLY;
+use report_parts_snapshot::PartsHeader;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ResetAnchor {
@@ -49,16 +57,43 @@ fn separate(shared: &Path, local: &Path) -> Result<(), String> {
 }
 
 pub fn head(folder: &Path) -> Result<u64, String> {
-    let mut latest = 0;
-    visit_generations(folder, |generation| latest = latest.max(generation))?;
-    Ok(latest)
+    head_with_format(folder).map(|(latest, _)| latest)
 }
 
-fn visit_generations(folder: &Path, mut visit: impl FnMut(u64)) -> Result<(), String> {
+pub(super) fn head_with_format(folder: &Path) -> Result<(u64, bool), String> {
+    let mut latest = 0;
+    let marked = scan_generations(folder, true, |generation| latest = latest.max(generation))?;
+    if marked {
+        let folder = directory(folder)?;
+        let floor = read_format_floor(&folder)?.ok_or("Маркер формата общей базы исчез.")?;
+        let activation = floor.number()?;
+        if latest < activation {
+            return Err("Активация F-32 не завершена. Возобновите её из исходного профиля.".into());
+        }
+        let mut file = open_regular(&path(&folder, activation))?;
+        if !matches!(SharedHeader::read(&mut file, activation)?, SharedHeader::Parts(header) if header == floor) {
+            return Err("Снимок активации не совпадает с маркером формата F-32.".into());
+        }
+        if latest != activation && !is_parts_head(&folder, latest)? {
+            return Err("Общая папка вернулась к прежнему формату. Восстановите снимок F-32.".into());
+        }
+    }
+    Ok((latest, marked))
+}
+
+fn scan_generations(folder: &Path, recognize_floor: bool, mut visit: impl FnMut(u64)) -> Result<bool, String> {
+    let mut marked = false;
     for entry in fs::read_dir(folder).map_err(err)? {
         let entry = entry.map_err(err)?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
+        if recognize_floor && name.eq_ignore_ascii_case(FORMAT_FLOOR) {
+            if name != FORMAT_FLOOR || !entry.file_type().map_err(err)?.is_file() {
+                return Err("Маркер формата общей базы повреждён.".into());
+            }
+            marked = true;
+            continue;
+        }
         if !name.starts_with(PREFIX) || !name.ends_with(EXT) {
             continue;
         }
@@ -72,6 +107,83 @@ fn visit_generations(folder: &Path, mut visit: impl FnMut(u64)) -> Result<(), St
             return Err("Повреждена запись поколения в общей папке.".into());
         }
         visit(generation);
+    }
+    Ok(marked)
+}
+
+fn read_format_floor(folder: &Path) -> Result<Option<PartsHeader>, String> {
+    let target = folder.join(FORMAT_FLOOR);
+    match fs::symlink_metadata(&target) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(err(error)),
+        Ok(_) => {}
+    }
+    let mut file = open_regular(&target)?;
+    let header = PartsHeader::read(&mut file)?;
+    if remaining(&mut file)? != 0 {
+        return Err("Маркер формата общей базы повреждён.".into());
+    }
+    Ok(Some(header))
+}
+
+fn check_parts_lineage(folder: &Path, mut current: PartsHeader) -> Result<(), String> {
+    let floor = read_format_floor(folder)?.ok_or("В общей папке отсутствует маркер активации F-32.")?;
+    let floor_generation = floor.number()?;
+    let mut generation = current.number()?;
+    while generation > floor_generation {
+        generation -= 1;
+        let mut prior = open_regular(&path(folder, generation))?;
+        match SharedHeader::read(&mut prior, generation)? {
+            SharedHeader::Parts(header) if header.digest == current.base_digest() => current = header,
+            _ => return Err("Цепочка снимков F-32 не совпадает с маркером активации.".into()),
+        }
+    }
+    if current != floor {
+        return Err("Цепочка снимков F-32 не совпадает с маркером активации.".into());
+    }
+    Ok(())
+}
+
+fn publish_format_floor(folder: &Path, expected: PartsHeader) -> Result<(), String> {
+    if let Some(floor) = read_format_floor(folder)? {
+        if floor != expected {
+            return Err("Общая папка уже привязана к другой активации F-32.".into());
+        }
+    } else {
+        let mut staged = NamedTempFile::new_in(folder).map_err(err)?;
+        if opened_file_path(staged.as_file())? != staged.path() {
+            return Err("Расположение общей папки изменилось.".into());
+        }
+        expected.write(staged.as_file_mut())?;
+        staged.as_file().sync_all().map_err(err)?;
+        let source = staged.into_temp_path();
+        let target = folder.join(FORMAT_FLOOR);
+        #[cfg(not(windows))]
+        source.persist_noclobber(&target).map_err(err)?;
+        #[cfg(windows)]
+        move_write_through(&source, &target).map_err(err)?;
+    }
+    #[cfg(unix)]
+    File::open(folder).and_then(|directory| directory.sync_all()).map_err(err)?;
+    if read_format_floor(folder)? != Some(expected) {
+        return Err("Общая папка не подтвердила маркер формата F-32.".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn move_write_through(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, replacement: *const u16, flags: u32) -> i32;
+    }
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+    let from = wide(source);
+    let to = wide(target);
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }
@@ -185,13 +297,20 @@ fn transfer_snapshot(source: &mut File, output: &mut impl Write, reset: Option<R
 
 fn snapshot_header(file: &mut File, generation: u64) -> Result<([u8; 32], Option<ResetAnchor>), String> {
     let mut magic = [0; 8];
-    let mut digest = [0; 32];
     file.read_exact(&mut magic).map_err(err)?;
+    legacy_header(file, &magic, generation)
+}
+
+fn legacy_header(file: &mut File, magic: &[u8; 8], generation: u64) -> Result<([u8; 32], Option<ResetAnchor>), String> {
+    if magic == report_parts_snapshot::MAGIC {
+        return Err(PARTS_READ_ONLY.into());
+    }
+    let mut digest = [0; 32];
     file.read_exact(&mut digest).map_err(err)?;
-    if &magic == MAGIC {
+    if magic == MAGIC {
         return Ok((digest, None));
     }
-    if &magic != RESET_MAGIC {
+    if magic != RESET_MAGIC {
         return Err("Неизвестный или устаревший формат общей базы.".into());
     }
     let mut base = [0; 8];
@@ -203,6 +322,43 @@ fn snapshot_header(file: &mut File, generation: u64) -> Result<([u8; 32], Option
         return Err("Некорректное поколение сброса общей базы.".into());
     }
     Ok((digest, Some(ResetAnchor { generation: base, digest: prior_digest })))
+}
+
+enum SharedHeader {
+    Legacy { digest: [u8; 32], reset: Option<ResetAnchor> },
+    Parts(report_parts_snapshot::PartsHeader),
+}
+
+impl SharedHeader {
+    fn read(file: &mut File, generation: u64) -> Result<Self, String> {
+        let mut magic = [0; 8];
+        file.read_exact(&mut magic).map_err(err)?;
+        if &magic == report_parts_snapshot::MAGIC {
+            let header = report_parts_snapshot::PartsHeader::read_after_magic(file)?;
+            if header.number()? != generation {
+                return Err("Некорректное поколение снимка F-32.".into());
+            }
+            Ok(Self::Parts(header))
+        } else {
+            let (digest, reset) = legacy_header(file, &magic, generation)?;
+            Ok(Self::Legacy { digest, reset })
+        }
+    }
+
+    fn digest(&self) -> [u8; 32] {
+        match self {
+            Self::Legacy { digest, .. } => *digest,
+            Self::Parts(header) => header.digest,
+        }
+    }
+}
+
+pub(super) fn is_parts_head(folder: &Path, generation: u64) -> Result<bool, String> {
+    if generation == 0 {
+        return Ok(false);
+    }
+    let mut file = open_regular(&path(folder, generation))?;
+    Ok(matches!(SharedHeader::read(&mut file, generation)?, SharedHeader::Parts(_)))
 }
 
 fn hex_digest(digest: [u8; 32]) -> String {
@@ -222,7 +378,17 @@ fn advertised(folder: &Path, generation: u64) -> Result<Option<[u8; 32]>, String
 }
 
 pub fn generation_digest(folder: &Path, generation: u64) -> Result<Option<String>, String> {
-    Ok(confirmed_digest(&directory(folder)?, generation)?.map(hex_digest))
+    let folder = directory(folder)?;
+    if generation == 0 { return Ok(None); }
+    let target = path(&folder, generation);
+    match open_regular(&target) {
+        Ok(mut file) => Ok(Some(hex_digest(SharedHeader::read(&mut file, generation)?.digest()))),
+        Err(error) if fs::symlink_metadata(&target)
+            .is_err_and(|failure| failure.kind() == std::io::ErrorKind::NotFound) => {
+            retention::archived_digest(&folder, generation)?.map(|digest| Some(hex_digest(digest))).ok_or(error)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn confirmed_digest(folder: &Path, generation: u64) -> Result<Option<[u8; 32]>, String> {
@@ -280,6 +446,31 @@ pub(super) struct LocalSnapshot {
 }
 
 impl Checkout {
+    pub(super) fn empty_parts_successor(&self, local_parent: &Path) -> Result<Self, String> {
+        let digest = self.snapshot.verified_digest();
+        let mut candidate = Self::empty_successor(
+            &self.snapshot.folder, local_parent, self.snapshot.generation(), digest.as_deref(), false,
+        )?;
+        let source = self.storage.connect()?;
+        let mut target = candidate.storage.connect()?;
+        crate::storage::report_parts::migrate_v4(&mut target)?;
+        let tx = target.transaction().map_err(err)?;
+        tx.execute("DELETE FROM report_data_sources", []).map_err(err)?;
+        let mut sources = source.prepare("SELECT id,slot,name,name_key FROM report_data_sources").map_err(err)?;
+        let mut rows = sources.query([]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let id: String = row.get(0).map_err(err)?;
+            let slot: i64 = row.get(1).map_err(err)?;
+            let name: String = row.get(2).map_err(err)?;
+            let key: String = row.get(3).map_err(err)?;
+            tx.execute("INSERT INTO report_data_sources(id,slot,name,name_key) VALUES(?1,?2,?3,?4)",
+                rusqlite::params![id, slot, name, key]).map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        candidate.storage.parts_checkout = true;
+        Ok(candidate)
+    }
+
     pub fn open(folder: &Path, local_parent: &Path) -> Result<Self, String> {
         let folder = directory(folder)?;
         let parent = directory(local_parent)?;
@@ -289,8 +480,26 @@ impl Checkout {
             None
         } else {
             let mut input = open_regular(&path(&folder, generation))?;
-            let (digest, reset) = snapshot_header(&mut input, generation)?;
-            Some((input, digest, reset))
+            let header = SharedHeader::read(&mut input, generation)?;
+            match header {
+                SharedHeader::Legacy { digest, reset } => Some((input, digest, reset)),
+                SharedHeader::Parts(parts) => {
+                    check_parts_lineage(&folder, parts)?;
+                    let local = cache::LocalDirectory::new(&parent)?;
+                    let mut storage = Storage::new(local.path().to_owned())?;
+                    check_space(&parent, remaining(&mut input)?)?;
+                    let mut payload = NamedTempFile::new_in(local.path()).map_err(err)?;
+                    parts.verify_payload(&mut input, payload.as_file_mut())?;
+                    payload.as_file().sync_all().map_err(err)?;
+                    let payload = payload.into_temp_path();
+                    report_parts_snapshot::import_parts(&mut storage, &payload)?;
+                    storage.revision()?;
+                    return Ok(Self {
+                        storage,
+                        snapshot: LocalSnapshot { folder, local, generation, digest: Some(parts.digest), reset_missing: false },
+                    });
+                }
+            }
         };
         let digest = remote.as_ref().map(|(_, digest, _)| *digest);
         let previous = match cache::SavedCheckout::read(&parent, &folder) {
@@ -395,10 +604,11 @@ impl LocalSnapshot {
         let parent = directory(local_parent)?;
         separate(&self.folder, &parent)?;
         let local = cache::LocalDirectory::new(&parent)?;
-        let storage = Storage::new(local.path().to_owned())?;
+        let mut storage = Storage::new(local.path().to_owned())?;
         // This fork is private. The outgoing wire database is validated by
         // export_wire before any journal or publication can expose its bytes.
         source.backup_sqlite(&storage.db_path())?;
+        storage.parts_checkout = source.parts_checkout;
         Ok(Checkout {
             storage,
             snapshot: Self {
@@ -441,12 +651,25 @@ impl LocalSnapshot {
             .ok_or("Не найдена папка локальной копии.")?;
         let scratch = tempfile::tempdir_in(parent).map_err(err)?;
         let source = scratch.path().join("data.sqlite3");
-        export_wire(storage, &source)?;
         let reset = self.reset_missing.then(|| ResetAnchor {
             generation: self.generation,
             digest: self.digest.expect("a reset candidate has a confirmed base digest"),
         });
-        let digest = transfer_snapshot(&mut open_regular(&source)?, &mut std::io::sink(), reset)?;
+        let parts_header = if storage.parts_checkout {
+            let base = self.digest.filter(|_| self.generation > 0 && reset.is_none())
+                .ok_or("Нет подтверждённого поколения F-32.")?;
+            report_parts_snapshot::export_parts(storage.connect()?, &source)?;
+            let header = PartsHeader::new(self.generation, base, [0; 32]);
+            let digest = header.copy_payload(&mut open_regular(&source)?, &mut std::io::sink())?;
+            Some(PartsHeader::new(self.generation, base, digest))
+        } else {
+            export_wire(storage, &source)?;
+            None
+        };
+        let digest = match parts_header {
+            Some(header) => header.digest,
+            None => transfer_snapshot(&mut open_regular(&source)?, &mut std::io::sink(), reset)?,
+        };
         Ok(Publication {
             _scratch: Some(scratch),
             folder: self.folder.clone(),
@@ -454,9 +677,30 @@ impl LocalSnapshot {
             next,
             digest,
             reset,
+            parts_header,
+            activation: false,
+            parts_reset_backup: None,
             source,
             offset: 0,
         })
+    }
+
+    pub(super) fn prepare_parts_activation(&self, storage: &Storage) -> Result<Publication, String> {
+        let mut publication = self.prepare_publication(storage)?;
+        if !publication.is_parts() {
+            return Err("Не подготовлена рабочая копия F-32.".into());
+        }
+        publication.activation = true;
+        Ok(publication)
+    }
+
+    pub(super) fn prepare_parts_reset(&self, storage: &Storage, verification: String) -> Result<Publication, String> {
+        let mut publication = self.prepare_publication(storage)?;
+        if !publication.is_parts() {
+            return Err("Для сброса F-32 нужна рабочая копия этого формата.".into());
+        }
+        publication.parts_reset_backup = Some(verification);
+        Ok(publication)
     }
 }
 
@@ -468,6 +712,16 @@ impl Checkout {
 }
 
 #[derive(Serialize, Deserialize)]
+enum JournalFormat {
+    #[serde(rename = "ANALIZ03")]
+    Parts,
+    #[serde(rename = "ANALIZ03-activation")]
+    PartsActivation,
+    #[serde(rename = "ANALIZ03-reset")]
+    PartsReset,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Journal {
     folder: PathBuf,
     base: Option<[u8; 32]>,
@@ -475,6 +729,10 @@ struct Journal {
     digest: [u8; 32],
     #[serde(default)]
     reset_missing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<JournalFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parts_reset_backup: Option<String>,
 }
 
 pub struct Publication {
@@ -484,6 +742,9 @@ pub struct Publication {
     base: Option<[u8; 32]>,
     digest: [u8; 32],
     reset: Option<ResetAnchor>,
+    parts_header: Option<PartsHeader>,
+    activation: bool,
+    parts_reset_backup: Option<String>,
     source: PathBuf,
     offset: u64,
 }
@@ -494,9 +755,29 @@ impl Publication {
     pub fn generation(&self) -> u64 {
         self.next
     }
+    pub(super) fn is_parts(&self) -> bool {
+        self.parts_header.is_some()
+    }
+    pub(super) fn is_parts_activation(&self) -> bool {
+        self.activation
+    }
+    pub(super) fn parts_reset_backup(&self) -> Option<&str> {
+        self.parts_reset_backup.as_deref()
+    }
+    pub(super) fn check_discard(&self) -> Result<(), String> {
+        if self.activation && read_format_floor(&self.folder)? == self.parts_header
+            && !self.confirmed(&path(&self.folder, self.next))?
+        {
+            return Err("Маркер активации F-32 уже опубликован. Возобновите исходную публикацию.".into());
+        }
+        Ok(())
+    }
     fn copy(&self, out: &mut impl Write) -> Result<(), String> {
         let mut input = open_regular(&self.source)?;
         input.seek(SeekFrom::Start(self.offset)).map_err(err)?;
+        if let Some(header) = self.parts_header {
+            return header.verify_payload(&mut input, out);
+        }
         if transfer_snapshot(&mut input, out, self.reset)? != self.digest {
             return Err("Подготовленная копия общей базы изменилась.".into());
         }
@@ -511,6 +792,10 @@ impl Publication {
             base: self.base,
             digest: self.digest,
             reset_missing: self.reset.is_some(),
+            format: if self.activation { Some(JournalFormat::PartsActivation) }
+                else if self.parts_reset_backup.is_some() { Some(JournalFormat::PartsReset) }
+                else { self.is_parts().then_some(JournalFormat::Parts) },
+            parts_reset_backup: self.parts_reset_backup.clone(),
         })
         .map_err(err)?;
         let len = u32::try_from(journal.len()).map_err(err)?;
@@ -544,7 +829,9 @@ impl Publication {
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
                 let prior = Self::resume(&self.folder, &parent)?;
                 if prior.next == self.next && prior.digest == self.digest && prior.base == self.base
-                    && prior.reset == self.reset
+                    && prior.reset == self.reset && prior.parts_header == self.parts_header
+                    && prior.activation == self.activation
+                    && prior.parts_reset_backup == self.parts_reset_backup
                 {
                     Ok(())
                 } else {
@@ -567,10 +854,17 @@ impl Publication {
         let mut header = vec![0; len];
         file.read_exact(&mut header).map_err(err)?;
         let journal: Journal = serde_json::from_slice(&header).map_err(err)?;
+        let parts = journal.format.is_some();
+        let activation = matches!(journal.format, Some(JournalFormat::PartsActivation));
+        let parts_reset = matches!(journal.format, Some(JournalFormat::PartsReset));
         if !folder.is_absolute()
             || journal.generation == 0
             || ((journal.generation == 1) != journal.base.is_none())
             || (journal.reset_missing && journal.generation == 1)
+            || (parts && (journal.generation < if activation { 2 } else { 3 } || journal.reset_missing))
+            || (parts_reset != journal.parts_reset_backup.is_some())
+            || journal.parts_reset_backup.as_ref().is_some_and(|value|
+                value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()))
             || (journal.folder != folder
                 && directory(folder).ok().as_ref() != Some(&journal.folder))
         {
@@ -586,7 +880,15 @@ impl Publication {
         } else {
             None
         };
-        if transfer_snapshot(&mut file, &mut std::io::sink(), reset)? != journal.digest {
+        let parts_header = if parts {
+            Some(PartsHeader::new(journal.generation - 1,
+                journal.base.ok_or("Не определена база ожидающей публикации F-32.")?, journal.digest))
+        } else {
+            None
+        };
+        if let Some(header) = parts_header {
+            header.verify_payload(&mut file, &mut std::io::sink())?;
+        } else if transfer_snapshot(&mut file, &mut std::io::sink(), reset)? != journal.digest {
             return Err("Неполная копия ожидающей публикации.".into());
         }
         Ok(Self {
@@ -596,6 +898,9 @@ impl Publication {
             base: journal.base,
             digest: journal.digest,
             reset,
+            parts_header,
+            activation,
+            parts_reset_backup: journal.parts_reset_backup,
             source,
             offset,
         })
@@ -608,6 +913,15 @@ impl Publication {
             Ok(_) => {}
         }
         let mut file = open_regular(target)?;
+        if let Some(expected) = self.parts_header {
+            match SharedHeader::read(&mut file, self.next)? {
+                SharedHeader::Parts(header) if header == expected => {
+                    header.verify_payload(&mut file, &mut std::io::sink())?;
+                    return Ok(true);
+                }
+                _ => return Err("Общая база изменилась. Обновите данные и повторите предпросмотр.".into()),
+            }
+        }
         let (digest, reset) = snapshot_header(&mut file, self.next)?;
         if digest != self.digest || reset != self.reset {
             return Err("Общая база изменилась. Обновите данные и повторите предпросмотр.".into());
@@ -622,14 +936,46 @@ impl Publication {
             if head(&self.folder)? != 0 {
                 return Err("Снимки общей базы снова доступны. Проверьте папку и повторите предпросмотр.".into());
             }
+        } else if self.is_parts() {
+            if head(&self.folder)? != self.next - 1 {
+                return Err("Исходное поколение общей базы изменилось.".into());
+            }
+            self.check_parts_base()?;
         } else if advertised(&self.folder, self.next - 1)? != self.base {
             return Err("Исходное поколение общей базы изменилось.".into());
         }
         Ok(())
     }
+    fn check_parts_base(&self) -> Result<(), String> {
+        if read_format_floor(&self.folder)?.is_none() {
+            return Err("В общей папке отсутствует маркер активации F-32.".into());
+        }
+        let generation = self.next - 1;
+        let mut file = open_regular(&path(&self.folder, generation))?;
+        match SharedHeader::read(&mut file, generation)? {
+            SharedHeader::Parts(header) if Some(header.digest) == self.base => {
+                if self.parts_reset_backup.is_some() {
+                    check_parts_lineage(&self.folder, header)?;
+                }
+                header.verify_payload(&mut file, &mut std::io::sink())
+            }
+            _ => Err("Исходный снимок F-32 изменился.".into()),
+        }
+    }
+
     pub fn publish(&self) -> Result<u64, String> {
+        self.publish_with(|| Ok(()))
+    }
+
+    fn publish_with(&self, after_floor: impl FnOnce() -> Result<(), String>) -> Result<u64, String> {
         let _lock = lock_publication(&self.folder)?;
-        if self.reset.is_none() && confirmed_digest(&self.folder, self.next - 1)? != self.base {
+        if self.activation {
+            return self.publish_activation(after_floor);
+        }
+        if self.is_parts() {
+            head(&self.folder)?;
+            self.check_parts_base()?;
+        } else if self.reset.is_none() && confirmed_digest(&self.folder, self.next - 1)? != self.base {
             return Err("Исходное поколение общей базы изменилось.".into());
         }
         let target = path(&self.folder, self.next);
@@ -639,34 +985,88 @@ impl Publication {
         let expected_head = if self.reset.is_some() { 0 } else { self.next - 1 };
         let found = head(&self.folder)?;
         if found != expected_head {
-            if self.confirmed(&target)? || (found > self.next &&
+            if self.confirmed(&target)? || (!self.is_parts() && found > self.next &&
                 retention::archived_digest(&self.folder,self.next)? == Some(self.digest)) {
                 return Ok(self.next);
             }
             return Err("Нарушена последовательность версий общей базы.".into());
         }
-        let mut staged = NamedTempFile::new_in(&self.folder).map_err(err)?;
-        if opened_file_path(staged.as_file())? != staged.path() {
-            return Err("Расположение общей папки изменилось.".into());
-        }
-        staged.write_all(if self.reset.is_some() { RESET_MAGIC } else { MAGIC }).map_err(err)?;
-        staged.write_all(&self.digest).map_err(err)?;
-        if let Some(anchor) = self.reset {
-            staged.write_all(&anchor.generation.to_le_bytes()).map_err(err)?;
-            staged.write_all(&anchor.digest).map_err(err)?;
-        }
-        self.copy(staged.as_file_mut())?;
-        staged.as_file().sync_all().map_err(err)?;
+        let staged = self.stage_snapshot()?;
         self.check_base()?;
         self.finish_publication(staged, &target)?;
         Ok(self.next)
     }
 
+    fn check_activation_base(&self) -> Result<(), String> {
+        let mut current = 0;
+        scan_generations(&self.folder, true, |number| current = current.max(number))?;
+        if current != self.next - 1 {
+            return Err("Общая база изменилась. Проверьте резерв и подтвердите активацию заново.".into());
+        }
+        let mut file = open_regular(&path(&self.folder, current))?;
+        let (digest, reset) = snapshot_header(&mut file, current)?;
+        if Some(digest) != self.base || transfer_snapshot(&mut file, &mut std::io::sink(), reset)? != digest {
+            return Err("Исходный снимок активации F-32 изменился.".into());
+        }
+        Ok(())
+    }
+
+    fn publish_activation(&self, after_floor: impl FnOnce() -> Result<(), String>) -> Result<u64, String> {
+        let expected = self.parts_header.ok_or("Ожидался заголовок активации F-32.")?;
+        let target = path(&self.folder, self.next);
+        let floor = read_format_floor(&self.folder)?;
+        if floor.is_some_and(|floor| floor != expected) {
+            return Err("Общая папка уже привязана к другой активации F-32.".into());
+        }
+        if self.confirmed(&target)? {
+            if floor != Some(expected) {
+                return Err("В общей папке отсутствует маркер активации F-32.".into());
+            }
+            head(&self.folder)?;
+            return Ok(self.next);
+        }
+        self.check_activation_base()?;
+        let staged = self.stage_snapshot()?;
+        publish_format_floor(&self.folder, expected)?;
+        after_floor()?;
+        self.check_activation_base()?;
+        self.finish_publication(staged, &target)?;
+        Ok(self.next)
+    }
+
+    fn stage_snapshot(&self) -> Result<NamedTempFile, String> {
+        let mut staged = NamedTempFile::new_in(&self.folder).map_err(err)?;
+        if opened_file_path(staged.as_file())? != staged.path() {
+            return Err("Расположение общей папки изменилось.".into());
+        }
+        if let Some(header) = self.parts_header {
+            header.write(staged.as_file_mut())?;
+        } else {
+            staged.write_all(if self.reset.is_some() { RESET_MAGIC } else { MAGIC }).map_err(err)?;
+            staged.write_all(&self.digest).map_err(err)?;
+            if let Some(anchor) = self.reset {
+                staged.write_all(&anchor.generation.to_le_bytes()).map_err(err)?;
+                staged.write_all(&anchor.digest).map_err(err)?;
+            }
+        }
+        self.copy(staged.as_file_mut())?;
+        staged.as_file().sync_all().map_err(err)?;
+        Ok(staged)
+    }
+
     fn finish_publication(&self, staged: NamedTempFile, target: &Path) -> Result<(), String> {
-        let persistence = staged.into_temp_path().persist_noclobber(target);
+        let staged = staged.into_temp_path();
+        #[cfg(not(windows))]
+        let persistence = staged.persist_noclobber(target).map_err(|failure| failure.error);
+        #[cfg(windows)]
+        let persistence = if self.is_parts() {
+            move_write_through(&staged, target)
+        } else {
+            staged.persist_noclobber(target).map_err(|failure| failure.error)
+        };
         if !self.confirmed(target)? {
             return Err(match persistence {
-                Err(failure)=>format!("Не удалось подтвердить публикацию. Повторите отправку подготовленной копии: {}",failure.error),
+                Err(failure)=>format!("Не удалось подтвердить публикацию. Повторите отправку подготовленной копии: {failure}"),
                 Ok(())=>"Общая папка не подтвердила публикацию. Повторите отправку подготовленной копии.".into()
             });
         }
@@ -675,7 +1075,7 @@ impl Publication {
             .and_then(|f| f.sync_all())
             .map_err(err)?;
         // The block index is optional and can refer only to a confirmed snapshot.
-        if blocks::publish_index(self).is_err() {
+        if !self.is_parts() && blocks::publish_index(self).is_err() {
             eprintln!("Не удалось сохранить индекс блоков общей базы.");
         }
         Ok(())

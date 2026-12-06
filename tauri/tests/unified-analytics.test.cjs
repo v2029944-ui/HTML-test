@@ -36,7 +36,7 @@ function matrixPage(revision,kind,from,to,organizations,missing=()=>true){
 }
 function fixture(overrides={}){
  const nodes=new Map();for(const m of original.matchAll(/<([a-z][\w-]*)\b[^>]*\bid="([^"]+)"[^>]*>/gi)){const n=new Element(m[1]);n.id=m[2];nodes.set(n.id,n);}
- for(const id of ['unifiedSource','hideEmptyPeriods','chartOrientation','chartOrientationLabel','analysisBasePeriod','workViewMode',
+ for(const id of ['hideEmptyPeriods','chartOrientation','chartOrientationLabel','analysisBasePeriod','workViewMode',
   'chartPeriodGrouping','chartPeriodSpacing','chartPeriodSpacingLabel','chartPeriodSpacingValue','chartPeriodSpacingTitle',
   'chartTablePeriods','chartTablePeriodPager',
   'chartHeight','chartHeightLabel','chartHeightValue','chartWorkMetric',
@@ -49,7 +49,7 @@ function fixture(overrides={}){
   Object.defineProperty(slider,'valueAsNumber',{get:()=>Number(slider.value)});
   const styles=new Map();slider.style={setProperty:(name,value)=>styles.set(name,value),getPropertyValue:name=>styles.get(name)};
  }
- for(const [id,v]of Object.entries({periodType:'day',unifiedSource:'daily',overviewMode:'single',chartBreakdown:'works',chartOrgScope:'all',chartSeriesLayout:'combined',chartOrientation:'vertical'}))nodes.get(id).value=v;
+ for(const [id,v]of Object.entries({periodType:'day',overviewMode:'single',chartBreakdown:'works',chartOrgScope:'all',chartSeriesLayout:'combined',chartOrientation:'vertical'}))nodes.get(id).value=v;
  const buttons=['line','bar','table'].map(chart=>{const n=new Element('button');n.dataset.chart=chart;return n;}),draws=[],tables=[],published=[],multi=new Map(),calls=[],notices=[];
  let snapshotHook,viewHook,prints=0;
  const totals={count:2,amount:20,average:10},summary={complete:true,periods:1,organizations:1,missing:0,values:1,total:totals,available_reports:1,available_total:totals,invalid_reports:0,duplicate_issues:0,overlap_issues:0,import_warning_reports:0};
@@ -259,7 +259,7 @@ test('incomplete coverage remains visible and opens a missing-org/day matrix',as
 });
 test('pending and empty sources immediately publish a null scope',async()=>{
  const wait=deferred();let reads=0;const f=fixture({unifiedPeriodOptions:()=>++reads===1?Promise.resolve({min:'2024-01-01',max:'2024-01-02',total_rows:2}):wait.promise});await f.bootstrap();assert.ok(f.published.at(-1));f.nodes.get('periodType').value='month';f.nodes.get('periodType').dispatch('change');assert.equal(f.published.at(-1),null);
- wait.resolve({min:null,max:null,total_rows:0});await settle();assert.equal(f.published.at(-1),null);assert.match(f.nodes.get('overviewAlerts').textContent,/нет отчётов/);
+ wait.resolve({min:null,max:null,total_rows:0});await settle();assert.equal(f.published.at(-1),null);assert.match(f.nodes.get('overviewAlerts').textContent,/Дневных отчётов пока нет/);
 });
 test('printed complete summaries include both captured driver tables',async()=>{
  const full={complete:true,periods:1,missing:0,total:{count:2,amount:20,average:10},available_reports:1,available_total:{count:2,amount:20,average:10},invalid_reports:0,duplicate_issues:0,overlap_issues:0,import_warning_reports:1};
@@ -290,19 +290,15 @@ test('charts default to columns and switch orientation without changing data gro
  assert.equal(f.draws.at(-1)[4].chart,'bar');assert.equal(f.draws.at(-1)[4].orientation,'horizontal');
 });
 
-test('missing daily reports offer existing weekly imports without inventing zeros',async()=>{
+test('an empty daily overview never queries weekly totals as fallback',async()=>{
  const f=fixture({unifiedPeriodOptions:async(_revision,kind,grouping)=>{
-  if(kind==='day'&&grouping==='week')return {rows:[],min:null,max:null,total_rows:0,next:null};
-  if(kind==='week')return {rows:[{start:'2024-01-01',end:'2024-01-07'}],min:'2024-01-01',max:'2024-01-01',total_rows:1,next:null};
-  throw Error('Unexpected period type');
+  assert.equal(kind,'day');assert.equal(grouping,'week');
+  return {rows:[],min:null,max:null,total_rows:0,next:null};
  }});
- f.nodes.get('periodType').value='week';await f.bootstrap();await settle();
+ f.nodes.get('periodType').value='week';await f.bootstrap();
  assert.match(f.nodes.get('overviewAlerts').textContent,/Дневных отчётов пока нет/);
- assert.match(f.nodes.get('overviewAlerts').textContent,/Открыть недельные отчёты/);
- const btn=descendants(f.nodes.get('overviewAlerts')).find(n=>n.tagName==='BUTTON');
- assert.ok(btn);btn.dispatch('click');await settle();
- assert.equal(f.nodes.get('unifiedSource').value,'imported');
- assert.equal(f.nodes.get('periodType').value,'week');
+ assert.equal(f.published.at(-1),null);
+ assert.ok(!f.calls.some(c=>c.key==='nativeAnalysisCompare'));
 });
 
 test('shared baseline changes the SQL comparison and is published to extended sections',async()=>{
@@ -318,10 +314,12 @@ test('shared baseline changes the SQL comparison and is published to extended se
  assert.match(f.nodes.get('overviewInsights').textContent,/базовым периодом/);
 });
 
-test('a weekly imported period shows its full calendar dates, not a repeated Monday',async()=>{
+test('a weekly display interval covers the whole week of daily reports',async()=>{
  const f=fixture({unifiedPeriodOptions:async()=>({rows:[{start:'2024-01-01',end:'2024-01-07'}],min:'2024-01-01',max:'2024-01-01',total_rows:1,next:null})});
- f.nodes.get('periodType').value='week';f.nodes.get('unifiedSource').value='imported';
- await f.bootstrap();assert.match(f.nodes.get('overviewPeriodText').textContent,/01\.01\.2024 — 07\.01\.2024/);
+ await f.bootstrap();
+ await f.window.unifiedAnalytics.applyReferenceScope({...f.published.at(-1),
+  source:'daily',type:'day',displayType:'week',from:'2024-01-01',to:'2024-01-07'});
+ assert.match(f.nodes.get('overviewPeriodText').textContent,/01\.01\.2024 — 07\.01\.2024/);
 });
 
 test('missing-month quality matrix shows the full native calendar period',async()=>{
@@ -331,10 +329,12 @@ test('missing-month quality matrix shows the full native calendar period',async(
   nativeAnalysisCompare:async()=>({summary:{before:full,after:{...full,complete:false,missing:1,total:{amount:null,count:null,average:null}}}}),
   nativeQualityMatrixPage:async(...args)=>matrixPage(...args)
  });
- f.nodes.get('periodType').value='month';f.nodes.get('unifiedSource').value='imported';
- await f.bootstrap();const details=descendants(f.nodes.get('overviewAlerts')).find(n=>n.tagName==='DETAILS');
+ await f.bootstrap();
+ await f.window.unifiedAnalytics.applyReferenceScope({...f.published.at(-1),
+  source:'daily',type:'day',displayType:'month',from:'2024-01-01',to:'2024-01-31'});
+ const details=descendants(f.nodes.get('overviewAlerts')).find(n=>n.tagName==='DETAILS');
  assert.ok(details);details.open=true;details.dispatch('toggle');await settle();
- assert.match(details.textContent,/01\.01\.2024 — 31\.01\.2024/);
+ assert.match(details.textContent,/01\.01\.2024[\s\S]*31\.01\.2024/);
 });
 
 test('daily missing-report matrix pages a long period without a whole-history query',async()=>{
@@ -410,9 +410,10 @@ test('weekly and monthly coverage pages retain exact year-crossing boundaries',a
    nativeAnalysisCompare:async()=>({summary:{before:full,after:{...full,complete:false,missing:1}}}),
    nativeQualityMatrixPage:async(revision,type,start,end,orgs)=>{queries.push([type,start,end]);return matrixPage(revision,type,start,end,orgs);}
   });
-  f.nodes.get('periodType').value=kind;f.nodes.get('unifiedSource').value='imported';await f.bootstrap();
-  f.nodes.get('overviewMode').value='range';f.nodes.get('rangeStart').value=from;f.nodes.get('rangeEnd').value=to;
-  f.nodes.get('overviewMode').dispatch('change');await settle();
+  await f.bootstrap();
+  await f.window.unifiedAnalytics.applyReferenceScope({...f.published.at(-1),
+   source:'imported',type:kind,displayType:kind,overviewMode:'range',from,to});
+  await settle();
   const details=descendants(f.nodes.get('overviewAlerts')).find(n=>n.tagName==='DETAILS');
   details.open=true;details.dispatch('toggle');await settle();
   assert.deepEqual(queries[0],[kind,from,pageEnd]);

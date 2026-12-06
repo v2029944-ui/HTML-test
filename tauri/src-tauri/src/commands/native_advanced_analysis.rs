@@ -38,6 +38,33 @@ impl AdvancedRequest {
         )
     }
 
+    /// Resolve an explicit F-32 source before opening the analysis snapshot.
+    /// An omitted choice keeps the existing daily/legacy routing.
+    pub(crate) fn with_changes_scope<T>(
+        &self,
+        store: &Storage,
+        daily_data: Option<&DailyDataScope>,
+        control: Option<&AnalysisReadControl>,
+        action: impl FnOnce(&Analytics<'_>, i64, &AnalysisScope, &ChangeQuery, Option<&str>) -> Result<T, AnalysisReadError>,
+    ) -> Result<T, AnalysisReadError> {
+        let Some(daily_data) = daily_data else {
+            return self.with_scope(store, |analysis, revision, scope, query, grouping| {
+                action(&analysis.with_read_control(control), revision, scope, query, grouping)
+            });
+        };
+        let display = self.display_type.as_str();
+        if self.source != "daily" || !matches!(display, "day" | "week" | "month" | "year") {
+            return Err("A named-source analysis requires a daily report scope".into());
+        }
+        let (names, excluded) =
+            native_name_selection::normalize_selection(None, Some(self.selected_names.clone()))?;
+        store.with_daily_analysis_scope(
+            self.revision, daily_data, &self.organizations, &[&self.range()],
+            (&names, &excluded), control,
+            |analysis, scope| action(analysis, self.revision, scope, &self.query, Some(display)),
+        )
+    }
+
     pub(crate) fn with_range_scope<T, E: From<String>>(
         &self,
         store: &Storage,

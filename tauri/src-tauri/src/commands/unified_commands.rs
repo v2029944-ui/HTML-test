@@ -1,6 +1,6 @@
 //! Bounded IPC adapters for the canonical interface. Domain methods retain
 //! revision checks, streaming, transaction and source-integrity ownership.
-use crate::native_analysis_queries::cancellable_read;
+use crate::native_analysis_queries::{cancellable_operation, cancellable_read};
 use crate::{native_advanced_analysis::AdvancedRequest, storage::*};
 use std::path::Path;
 use tauri::{ipc::JavaScriptChannelId, AppHandle, Webview};
@@ -120,6 +120,7 @@ pub async fn unified_changes_page(
     app: AppHandle,
     webview: Webview,
     request: AdvancedRequest,
+    daily_data: Option<DailyDataScope>,
     options: UnifiedChangeOptions,
     after: Option<String>,
     page_index: Option<usize>,
@@ -131,8 +132,7 @@ pub async fn unified_changes_page(
             return Err("Do not combine a cursor and a page index".into());
         }
         let store = routed_storage;
-        request.with_scope(store, |analysis, revision, scope, query, grouping| {
-            let analysis = analysis.with_read_control(control);
+        request.with_changes_scope(store, daily_data.as_ref(), control, |analysis, revision, scope, query, grouping| {
             if let Some(index) = page_index {
                 return analysis.unified_changes_page_at_page(
                     revision,
@@ -159,36 +159,35 @@ pub async fn unified_changes_page(
 #[tauri::command]
 pub async fn unified_changes_csv(
     app: AppHandle,
+    webview: Webview,
     request: AdvancedRequest,
+    daily_data: Option<DailyDataScope>,
     options: UnifiedChangeOptions,
     destination: String,
     workspace_token: Option<String>,
+    control: Option<JavaScriptChannelId>,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
-            |routed_storage| {
-                let path = Path::new(&destination);
-                if destination.len() > 32767
-                    || !path.is_absolute()
-                    || !path
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .is_some_and(|s| s.eq_ignore_ascii_case("csv"))
-                {
-                    return Err("Choose an absolute CSV file path".into());
-                }
-                let store = routed_storage;
-                request.with_scope(&store, |analysis, revision, scope, query, grouping| {
-                    analysis.unified_changes_csv(revision, scope, query, grouping, &options, path)
-                })
-            },
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let path = Path::new(&destination);
+    if destination.len() > 32767 || !path.is_absolute()
+        || !path.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("csv"))
+    {
+        return Err("Choose an absolute CSV file path".into());
+    }
+    let legacy = daily_data.is_none();
+    let export = move |store: &Storage, control: Option<&AnalysisReadControl>| {
+        request.with_changes_scope(store, daily_data.as_ref(), control, |analysis, revision, scope, query, grouping| {
+            analysis.unified_changes_csv(revision, scope, query, grouping, &options, Path::new(&destination))
+        })
+    };
+    if legacy {
+        return tauri::async_runtime::spawn_blocking(move || {
+            crate::native_shared_runtime::execute(
+                &app, workspace_token.as_deref(), crate::storage::shared_runtime::Access::Read,
+                |store| export(store, None).map_err(Into::into),
+            )
+        }).await.map_err(|e| e.to_string())?;
+    }
+    cancellable_operation(app, webview, control, workspace_token, false, export).await.map_err(Into::into)
 }
 
 #[tauri::command]
@@ -201,6 +200,7 @@ pub async fn unified_pattern_page(
     options: UnifiedPatternOptions,
     after: Option<String>,
     page_index: Option<usize>,
+    daily_data: Option<DailyDataScope>,
     workspace_token: Option<String>,
     control: Option<JavaScriptChannelId>,
 ) -> Result<PatternPage, AnalysisReadError> {
@@ -208,8 +208,7 @@ pub async fn unified_pattern_page(
         if page_index.is_some() && after.is_some() {
             return Err("Do not combine a cursor and a page index".into());
         }
-        request.with_scope(store, |analysis, revision, scope, query, grouping| {
-            let analysis = analysis.with_read_control(control);
+        request.with_changes_scope(store, daily_data.as_ref(), control, |analysis, revision, scope, query, grouping| {
             if let Some(index) = page_index {
                 return analysis.unified_pattern_page_at_page(
                     revision, scope, query, grouping, &mode, window_size, &options, index,
@@ -300,7 +299,7 @@ pub async fn unified_comparison_window(
                             organization,
                             page_index,
                             limit,
-                        )
+                        ).map_err(Into::into)
                     },
                 )
             },

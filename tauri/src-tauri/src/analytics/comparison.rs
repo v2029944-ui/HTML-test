@@ -62,9 +62,17 @@ pub struct WorkLeaders {
     pub down: Vec<WorkLeader>,
 }
 #[derive(Debug, Serialize)]
+pub struct OrganizationComparisonRanges {
+    pub before: Vec<OrganizationSummary>,
+    pub after: Vec<OrganizationSummary>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct ComparisonDashboard {
     pub summary: ComparisonSummary,
     pub divisions: Vec<DivisionPeriodChange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization_ranges: Option<OrganizationComparisonRanges>,
     pub top_amount: Vec<ComparisonValue>,
     pub top_count: Vec<ComparisonValue>,
     pub amount_leaders: WorkLeaders,
@@ -299,7 +307,20 @@ impl Analytics<'_> {
                 let amount = if let (Some(b), Some(a)) = (before.available_total.amount, after.available_total.amount) {
                     Some(measure(b, a, q.min_amount, q.percent)?)
                 } else { None };
-                let average = observed_average_change(&before, &after, q.percent)?;
+                let base_totals = &before.available_total;
+                let current_totals = &after.available_total;
+                let partial = !before.complete || !after.complete
+                    || base_totals.partial_average_quantity.is_some() || current_totals.partial_average_quantity.is_some();
+                let average = if self.daily_data.is_some() && partial
+                    && !same_priced_sample(tx, "SELECT slot,org,source_work name FROM temp.an_values WHERE known_amount IS NOT NULL")?
+                {
+                    AverageChange {
+                        base: base_totals.average, current: current_totals.average,
+                        delta: None, percent: None, flags: None,
+                    }
+                } else {
+                    observed_average_change(&before, &after, q.percent)?
+                };
                 let summary = ComparisonSummary {
                     before, after,
                     values: count_sql(&tx, "SELECT COUNT(*) FROM temp.an_comparison")?,
@@ -388,11 +409,22 @@ impl Analytics<'_> {
                 } else {
                     (WorkLeaders::default(), WorkLeaders::default())
                 };
-                Ok(ComparisonDashboard { summary, divisions, top_amount, top_count, top_average, amount_leaders, count_leaders })
+                let organization_ranges = if self.daily_data.is_some() {
+                    Some(OrganizationComparisonRanges {
+                        before: super::ranges::organization_rows(tx, s, 1, None, 100)?,
+                        after: super::ranges::organization_rows(tx, s, 2, None, 100)?,
+                    })
+                } else {
+                    None
+                };
+                Ok(ComparisonDashboard {
+                    summary, divisions, organization_ranges, top_amount, top_count,
+                    top_average, amount_leaders, count_leaders,
+                })
             },
         )
     }
-    pub(crate) fn analysis_comparison_window(&self,expected:i64,s:&AnalysisScope,q:&ComparisonQuery,org:Option<&str>,page_index:usize,size:usize)->Result<SqlPage<ComparisonValue>,String> {
+    pub(crate) fn analysis_comparison_window(&self,expected:i64,s:&AnalysisScope,q:&ComparisonQuery,org:Option<&str>,page_index:usize,size:usize)->Result<SqlPage<ComparisonValue>,AnalysisReadError> {
         let limit=cap(size)?;
         self.with_cached_snapshot(
             expected, s, json!(["comparison", q, org]),
@@ -404,10 +436,10 @@ impl Analytics<'_> {
                 let offset=crate::storage::direct_page_offset(page_index,size,total_rows)?;
                 let b_observed = observed_reports(&tx,1,org)?;
                 let a_observed = observed_reports(&tx,2,org)?;
-                let mut statement=tx.prepare(&format!("SELECT {COMPARISON_COLUMNS} FROM temp.an_comparison ORDER BY key LIMIT ?1 OFFSET ?2")).map_err(err)?;
-                let mut result=statement.query(params![limit,offset]).map_err(err)?;
+                let mut statement=tx.prepare(&format!("SELECT {COMPARISON_COLUMNS} FROM temp.an_comparison ORDER BY key LIMIT ?1 OFFSET ?2"))?;
+                let mut result=statement.query(params![limit,offset])?;
                 let mut rows=Vec::new();
-                while let Some(row)=result.next().map_err(err)? {
+                while let Some(row)=result.next()? {
                     let mut value = observed_comparison_value(row,q,b_observed,a_observed)?;
                     if !(before && after) {
                         value.status = None;
@@ -478,7 +510,7 @@ impl Storage {
     }
 
     pub fn analysis_comparison_window(&self,expected:i64,s:&AnalysisScope,q:&ComparisonQuery,org:Option<&str>,page_index:usize,size:usize)->Result<SqlPage<ComparisonValue>,String> {
-        self.analysis().analysis_comparison_window(expected, s, q, org, page_index, size)
+        self.analysis().analysis_comparison_window(expected, s, q, org, page_index, size).map_err(Into::into)
     }
 
     pub fn analysis_comparison_page(

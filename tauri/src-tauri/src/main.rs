@@ -8,7 +8,8 @@ mod storage;
 #[path = "commands/native_shared_runtime.rs"]
 mod native_shared_runtime;
 use native_shared_runtime::{shared_workspace_status,shared_workspace_choose_folder,shared_workspace_connect,shared_workspace_sync,shared_workspace_disconnect,shared_workspace_discard_pending,shared_workspace_transfer_preview,shared_workspace_transfer_apply};
-use native_shared_runtime::{shared_workspace_reset_apply, shared_workspace_reset_preview, shared_workspace_set_snapshot_retention};
+use native_shared_runtime::{shared_workspace_reset_apply, shared_workspace_reset_preview, shared_workspace_set_snapshot_retention, shared_workspace_rename_parts_source};
+use native_shared_runtime::{shared_workspace_parts_activation_apply, shared_workspace_parts_activation_preview};
 #[path = "commands/native_import.rs"]
 mod native_import;
 #[path = "commands/native_management.rs"]
@@ -34,7 +35,7 @@ mod native_pagination;
 use native_pagination::{unified_report_window, unified_report_org_window, unified_report_rows_window, native_quality_matrix_reports_at_page};
 #[path = "commands/native_reference_changes.rs"]
 mod native_reference_changes;
-use native_reference_changes::{reference_changes,reference_changes_csv,reference_changes_print,reference_summary_csv};
+use native_reference_changes::{native_daily_changes,native_daily_changes_csv,native_daily_summary_csv,reference_changes,reference_changes_csv,reference_changes_print,reference_summary_csv};
 use native_coverage::{native_quality_matrix_page,native_quality_matrix_reports};
 #[path = "commands/native_name_selection.rs"]
 mod native_name_selection;
@@ -49,6 +50,7 @@ use native_report_quality::native_report_quality_page;
 use native_management::{native_catalog_page, native_delete_report, native_member_page, native_settings_edit};
 
 use native_import::{
+    native_parts_import_sources, native_parts_import_preview, native_parts_import_apply,
     native_wide_import_preview, native_wide_import_apply, native_preview_quality_page, native_preview_quality_csv,
     native_folder_import_session, native_folder_import_preview, native_folder_import_apply,
     native_import_sheets, native_legacy_import_sheets, native_legacy_import_preview, native_legacy_import_apply,
@@ -344,26 +346,11 @@ async fn native_group_rename(
     workspace_token: Option<String>,
 ) -> Result<i64, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |routed_storage| {
-                if name.trim().is_empty() || name.len() > 1024 {
-                    return Err("Group name must contain 1..1024 UTF-8 bytes".to_string());
-                }
-                let handle = handle
-                    .parse::<i64>()
-                    .map_err(|_| "Invalid group handle".to_string())?;
-                let store = routed_storage;
-                let job = Arc::new(ManagementJob::new());
-                let mut editor =
-                    store.management_begin_settings(revision, 256 * 1024 * 1024, job)?;
-                editor.apply(crate::storage::SettingsEdit::RenameGroup { handle, name })?;
-                // Settings-only transactional publication. No report write or full load.
-                Ok(store.management_commit_settings(editor)?.revision)
-            },
-        )
+        use crate::storage::shared_runtime::{ReportIndependentEdit, Runtime};
+        let handle = handle.parse::<i64>().map_err(|_| "Invalid group handle".to_string())?;
+        app.state::<Runtime>().edit_report_independent_settings(
+            workspace_token.as_deref(), revision, ReportIndependentEdit::RenameGroup { handle, name },
+        ).map(|receipt| receipt.revision)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -836,13 +823,19 @@ fn main() {
             shared_workspace_discard_pending,
             shared_workspace_reset_preview,
             shared_workspace_reset_apply,
+            shared_workspace_parts_activation_preview,
+            shared_workspace_parts_activation_apply,
             shared_workspace_set_snapshot_retention,
+            shared_workspace_rename_parts_source,
             shared_workspace_transfer_preview,
             shared_workspace_transfer_apply,
             reference_changes,
+            native_daily_changes,
+            native_daily_changes_csv,
             reference_changes_csv,
             reference_changes_print,
             reference_summary_csv,
+            native_daily_summary_csv,
             unified_period_options,
             unified_name_options,
             unified_changes_page,
@@ -900,6 +893,11 @@ fn main() {
             native_analysis_index_settings,
             native_analysis_name_options,
             native_analysis_range,
+            native_daily_analysis_summary,
+            native_daily_analysis_compare,
+            native_daily_structure,
+            native_daily_analysis_compare_window,
+            native_daily_analysis_trends,
             native_analysis_timeline,
             native_analysis_ranking,
             native_analysis_organization_trends,
@@ -908,6 +906,8 @@ fn main() {
             analysis_cache_diagnostics,
             native_analysis_compare,
             native_daily_rollup,
+            native_daily_filter_context,
+            native_daily_source_rollup,
             native_changes_page,
             native_changes_csv,
             native_pattern_page,
@@ -927,6 +927,9 @@ fn main() {
             native_folder_import_session,
             native_folder_import_preview,
             native_folder_import_apply,
+            native_parts_import_sources,
+            native_parts_import_preview,
+            native_parts_import_apply,
             native_wide_import_preview,
             native_wide_import_apply,
             native_preview_quality_page,

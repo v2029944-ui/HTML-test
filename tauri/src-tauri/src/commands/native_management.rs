@@ -2,7 +2,8 @@
 use crate::storage::{ManagementJob, ManagementReceipt, SettingsEdit, Storage};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tauri::AppHandle;
+use crate::storage::shared_runtime::{ReportIndependentEdit, Runtime};
+use tauri::{AppHandle, Manager};
 
 const PAGE_LIMIT: usize = 50;
 const STAGE_QUOTA: u64 = 256 * 1024 * 1024;
@@ -158,6 +159,18 @@ pub async fn native_settings_edit(
     workspace_token: Option<String>,
 ) -> Result<NativeSettingsReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let action = match action {
+            SettingsAction::CreateCatalog { work, organization } => {
+                let receipt = app.state::<Runtime>().edit_report_independent_settings(
+                    workspace_token.as_deref(), revision, ReportIndependentEdit::AddCatalogEntry { work, organization },
+                )?;
+                return Ok(NativeSettingsReceipt {
+                    revision: receipt.revision,
+                    cleanup_warning: receipt.cleanup_error.is_some(),
+                });
+            }
+            other => other,
+        };
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),

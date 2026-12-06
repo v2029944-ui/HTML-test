@@ -1,0 +1,91 @@
+"""Check the prepared renderer using a synthetic desktop transport."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from urllib.parse import urlsplit
+from mimetypes import guess_type
+from playwright.sync_api import sync_playwright, expect
+
+root = Path(__file__).resolve().parents[2]
+fixture=(root/'tests/fixtures/period-dynamics-desktop.js').read_text()
+extra=r'''
+const oldInvoke=window.__TAURI__.core.invoke.bind(window.__TAURI__.core);
+const parts=window.partsFixture={mode:'shared',available:true,pending:false,report_parts:true,folder:'/fixture/team',generation:2,workspace_token:'fixture',calls:[],names:['Подрядчик','Собственные работы'],conflict:false};
+window.__TAURI__.core.invoke=async (cmd,args={})=>{
+ if(cmd.startsWith('native_parts_import')||cmd==='shared_workspace_rename_parts_source')parts.calls.push([cmd,args]);
+ if(cmd==='shared_workspace_status'||cmd==='shared_workspace_sync')return {...parts};
+ if(cmd==='native_parts_import_sources')return parts.names.map((name,i)=>({id:['a','b'][i],name}));
+ if(cmd==='shared_workspace_rename_parts_source'){
+   if(!args.name.trim()||parts.names.includes(args.name))throw Error('Такое название уже существует.');
+   parts.names[args.sourceId==='a'?0:1]=args.name;parts.generation++;parts.workspace_token='renamed';fixture.revision++;return {...parts};
+ }
+ if(cmd==='native_parts_import_preview'){
+   if(parts.conflict)throw Error('2024-01-06: дневной отчёт без источника');
+   return {reviewToken:'f'.repeat(128),source:{id:args.sourceId,name:parts.names[args.sourceId==='a'?0:1]},reportCount:1,replacementCount:1,otherSourceCount:1,changedCount:1,quality:{},sampleDays:[{day:'2024-01-06',replaces:true,previousAmount:100,sourceAmount:130,combinedAmount:190}]};
+ }
+ if(cmd==='native_parts_import_apply'){parts.generation++;fixture.revision++;return {source:{id:'a',name:parts.names[0]},changedCount:1};}
+ if(cmd==='native_import_sheets')return [{name:'Дни',component:'xl/worksheets/sheet1.xml'}];
+ if(cmd==='native_legacy_import_sheets')return ['xl/worksheets/sheet1.xml'];
+ if(cmd==='native_legacy_import_preview')return {reviewToken:'a'.repeat(64),reportCount:1,rowCount:1,conflicts:{},quality:{}};
+ if(cmd==='native_import_source_context')return null;
+ return oldInvoke(cmd,args);
+};
+window.__TAURI__.dialog.open=async()=>'/fixture/a.xlsx';
+window.confirm=()=>true;
+'''
+
+with tempfile.TemporaryDirectory() as prepared, sync_playwright() as pw:
+    web = Path(prepared)
+    subprocess.run(['node', '-e', 'require("./tauri/prepare.cjs").prepare({output:process.argv[1]})', prepared],
+                   cwd=root, check=True)
+    browser = pw.chromium.launch(executable_path=shutil.which('chromium'))
+    page=browser.new_page(viewport={'width':1360,'height':900})
+    def serve(route):
+        name=urlsplit(route.request.url).path.lstrip('/') or 'index.html'
+        path=(web/name).resolve()
+        if web in path.parents and path.is_file():route.fulfill(path=path,content_type=guess_type(path)[0] or 'application/octet-stream')
+        else:route.abort()
+    page.route('https://desktop.local.test/**',serve)
+    page.add_init_script(fixture+'\n'+extra)
+    page.goto('https://desktop.local.test/')
+    page.wait_for_function('window.appReady')
+    page.evaluate("referenceDesktop.openPanel('storage')")
+    expect(page.locator('#reportPartsSettings')).to_be_visible()
+    first=page.locator('#reportPartsNames input').first
+    expect(first).to_have_value('Подрядчик')
+    first.fill('Собственные работы')
+    page.locator('#reportPartsNames button').first.click()
+    expect(page.locator('#reportPartsSettingsStatus')).to_contain_text('уже существует')
+    first.fill('База A')
+    page.locator('#reportPartsNames button').first.click()
+    expect(page.locator('#reportPartsNames input').first).to_have_value('База A')
+    page.wait_for_function("sharedWorkspace.state.workspace_token === 'renamed'")
+    page.evaluate("referenceDesktop.openPanel('upload')")
+    page.evaluate("unifiedReports.openSource('/fixture/a.xlsx')")
+    page.evaluate('''() => { for (const [id,value] of [['importFormat','legacy'],['importType','day'],['importWeek','2024-01-06']]) {
+       const field=document.getElementById(id);field.value=value;field.dispatchEvent(new Event('change'));
+    }}''')
+    picker=page.locator('#f32ImportSource')
+    expect(picker.locator('option[value=a]')).to_have_text('База A')
+    picker.select_option('a')
+    page.evaluate('partsFixture.conflict=true')
+    page.locator('#inspectFile').click()
+    expect(page.locator('#unifiedImportStatus')).to_contain_text('без источника')
+    expect(page.locator('#saveImport')).to_be_disabled()
+    page.evaluate('partsFixture.conflict=false')
+    page.locator('#inspectFile').click()
+    expect(page.locator('#importPreview')).to_contain_text('190')
+    expect(page.locator('#importPreview')).to_contain_text('База A')
+    picker.select_option('b')
+    expect(page.locator('#saveImport')).to_be_disabled()
+    picker.select_option('a')
+    page.locator('#inspectFile').click()
+    page.locator('#replaceExisting').check()
+    page.locator('#f32ImportOtherSource').check()
+    page.locator('#saveImport').click()
+    page.wait_for_function("partsFixture.calls.some(([name])=>name==='native_parts_import_apply')")
+    request=page.evaluate("partsFixture.calls.find(([name])=>name==='native_parts_import_apply')[1]")
+    assert request['sourceId']=='a' and request['reviewToken']=='f'*128
+    assert request['confirmation']['replacePart'] and request['confirmation']['acceptOtherSource']
+    print('Prepared Chromium: rename, duplicate, source selection, conflict, 100/130/190, confirmation passed')
