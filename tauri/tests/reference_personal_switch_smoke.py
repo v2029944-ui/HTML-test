@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import closing
 
 from playwright.sync_api import expect
-from reference_personal_excel import check_personal_excel, saved_parts
+from reference_personal_excel import check_personal_excel, confirm_excel, review_excel, saved_parts
 
 
 MARKER = '.analiz-ci-personal-v2'
@@ -158,8 +158,8 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         sources = verified_sources(database, profile)
         assert 'v6 открыта' in api(page, 'nativeRestoreLaunchInfo')['message']
         expect(page.locator('#databaseRestoreStatus')).to_contain_text('v6 открыта')
-        imported = check_personal_excel(page, profile, database, confirmations_type(pid, database), sources, orgs)
-        b_id = sources[1][1]
+        initial_import, imported = check_personal_excel(page, profile, database, confirmations_type(pid, database), sources, orgs)
+        a_id, b_id = [source_id for _, source_id, _ in sources]
 
     with installed_page(data_root=profile, personal_v2_token=token) as (page, _, _):
         open_card(page, reports=1)
@@ -167,7 +167,7 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         assert reopened[0] == 6 and not pending.exists()
         assert api(page, 'nativeRestoreLaunchInfo') is None
         assert verified_sources(database, profile) == sources
-        assert saved_parts(database, b_id) == imported
+        assert saved_parts(database, a_id, b_id) == imported
         refusal = page.evaluate('''async () => {
           try {
             await window.__TAURI__.core.invoke('native_parts_import_sources', {
@@ -183,10 +183,18 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         open_card(page, reports=1)
         updated = snapshot(database, profile)
         assert updated[0] == 6 and updated[2] == settings_v6
+        confirmations = confirmations_type(pid, database)
+        # Restoring the first A file would really change 130 back to 100.
+        pending_excel = review_excel(page, confirmations, 'a.xlsx', a_id, orgs)
         assert ipc(page, 'review_rollback') is True
-        confirm_in_card(page, confirmations_type(pid, database), pending, ROLLBACK, accept=True)
+        confirm_in_card(page, confirmations, pending, ROLLBACK, accept=True)
         rollback = json.loads(require_fixture_file(pending, profile).read_text(encoding='utf-8'))
         assert rollback['version'] == 2 and snapshot(database, profile) == updated
+        marker_bytes = pending.read_bytes()
+        confirm_excel(page, confirmations, pending_excel, accept=True,
+                      expected_error='подтверждённое переключение личной базы')
+        assert pending.read_bytes() == marker_bytes and snapshot(database, profile) == updated
+        assert saved_parts(database, a_id, b_id) == imported
 
     with installed_page(data_root=profile, personal_v2_token=token) as (page, _, _):
         open_card(page)
@@ -196,14 +204,16 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         archived = snapshot(retained, profile)
         assert archived == updated
         assert verified_sources(retained, profile) == sources
-        assert saved_parts(retained, b_id) == imported
+        assert saved_parts(retained, a_id, b_id) == imported
         assert snapshot(profile / activation['retained_file'], profile) == before
         assert 'v4 возвращена' in api(page, 'nativeRestoreLaunchInfo')['message']
         expect(page.locator('#databaseRestoreStatus')).to_contain_text('v4 возвращена')
         return {'unconfirmedProfileDenied': True, 'nativeCancellationVerified': True,
                 'pendingCancellationVerified': True, 'v6Starts': 2,
                 'personalExcelSourcesDenied': True, 'sourceIdsRetained': True,
-                'diagnosticExcel': {'count': imported[0], 'amount': imported[1], 'bCount': imported[2][0],
-                                    'bAmount': imported[2][1], 'bWarningRetained': True},
+                'diagnosticExcel': {'initialAmount': initial_import[1], 'initialCount': initial_import[0],
+                                    'count': imported[0], 'amount': imported[1], 'aAmount': imported[2],
+                                    'bCount': imported[3][0], 'bAmount': imported[3][1],
+                                    'bWarningRetained': True, 'confirmedPendingDenied': True},
                 'restoredSchema': current[0], 'archivedSchema': archived[0],
                 'archivedRevision': archived[1], 'archivedSetting': archived[2]['orgNames'][1]}
