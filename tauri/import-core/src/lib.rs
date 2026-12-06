@@ -98,6 +98,13 @@ pub struct Stage<'a> {
     opened_source: Option<File>,
     bound_hash: String,
     limits: Limits,
+    retain_amount_without_quantity: bool,
+}
+impl Stage<'_> {
+    /// Enable nullable quantity for daily Excel converted for a compatible store.
+    pub fn retain_amount_without_quantity(&mut self) {
+        self.retain_amount_without_quantity = true;
+    }
 }
 impl StageArea {
     /// One manager owns a private staging root. Recovery runs under its OS lock.
@@ -211,6 +218,7 @@ impl StageArea {
             source_path,
             opened_source,
             limits,
+            retain_amount_without_quantity: false,
         };
         for info in &zip.entries {
             check_cancel(cancel)?;

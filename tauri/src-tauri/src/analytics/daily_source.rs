@@ -88,6 +88,12 @@ impl DailyDataScope {
                 JOIN main.composed_report_days d ON d.report_id=r.id
                 JOIN main.daily_report_parts p ON p.day=d.day
                 JOIN temp.an_daily_source s ON s.id=p.source_id;
+             CREATE TEMP VIEW analysis_reports AS
+                SELECT a.report_id,a.valid,a.issue,COALESCE(json_array_length(q.issues)>0,0) AS warned
+                FROM main.analysis_reports a
+                JOIN main.composed_report_days d ON d.report_id=a.report_id
+                CROSS JOIN temp.an_daily_source s
+                LEFT JOIN main.daily_report_part_quality q ON q.day=d.day AND q.source_id=s.id;
              CREATE TEMP VIEW analysis_orgs AS
                 SELECT d.report_id,o.organization AS org FROM main.composed_report_days d
                 JOIN main.daily_report_part_organizations o ON o.day=d.day
@@ -118,7 +124,7 @@ impl DailyDataScope {
 }
 
 pub(super) fn lease_object(name: &str) -> bool {
-    matches!(name, "reports" | "analysis_orgs" | "an_daily_rows" | "an_daily_source")
+    matches!(name, "reports" | "analysis_reports" | "analysis_orgs" | "an_daily_rows" | "an_daily_source")
 }
 
 impl Storage {

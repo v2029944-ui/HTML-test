@@ -209,42 +209,37 @@ fn finite(n: f64) -> Result<f64, String> {
 }
 // Report coverage and monetary completeness are independent. An absent work in
 // a covered report is zero, while a present row can have an unknown amount.
-fn totals(count: f64, amount: Option<f64>, complete: bool) -> Result<AnalysisTotals, String> {
-    finite(count)?;
+fn totals(count: Option<f64>, amount: Option<f64>, complete: bool) -> Result<AnalysisTotals, String> {
+    count.map(finite).transpose()?;
     amount.map(finite).transpose()?;
+    let (count, amount) = if complete { (count, amount) } else { (None, None) };
     Ok(AnalysisTotals {
-        count: complete.then_some(count),
+        count,
+        amount,
+        average: count.filter(|count| *count > 0.).zip(amount)
+            .map(|(count, amount)| finite(amount / count)).transpose()?,
         partial_average_quantity: None,
-        amount: if complete { amount } else { None },
-        average: if complete && count > 0. {
-            amount.map(|amount| finite(amount / count)).transpose()?
-        } else {
-            None
-        },
     })
 }
-// Partial absolute amounts only sum the known cells.
-fn observed_totals(count: f64, amount: Option<f64>, known_amount: Option<f64>, observed: bool) -> Result<AnalysisTotals, String> {
+fn observed_totals(count: Option<f64>, amount: Option<f64>, known_amount: Option<f64>, observed: bool) -> Result<AnalysisTotals, String> {
     let mut result = totals(count, amount, observed)?;
     if observed && amount.is_none() {
         result.amount = known_amount.map(finite).transpose()?;
     }
     Ok(result)
 }
-// Quantities are comparable for the same original work and report format.
-// Identity and quantity are both based on the rows with a known amount. At
-// each rollup, ignore groups without paired rows and reject mixed identities.
-fn paired_observed_totals(
-    count: f64,
-    amount: Option<f64>,
-    known_amount: Option<f64>,
-    paired_count: Option<f64>,
-    observed: bool,
+
+// Observation totals include all known cells. Comparisons may only divide
+// values taken from the same rows with both quantity and amount present.
+fn paired_quantity_totals(
+    count: Option<f64>, amount: Option<f64>, known_amount: Option<f64>,
+    pair: (Option<f64>, Option<f64>), quantity_incomplete: bool, observed: bool,
 ) -> Result<AnalysisTotals, String> {
     let mut result = observed_totals(count, amount, known_amount, observed)?;
-    if observed && amount.is_none() {
-        let denominator = paired_count.map(finite).transpose()?.filter(|count| *count > 0.);
-        if let Some((sum, quantity)) = result.amount.zip(denominator) {
+    if observed && (amount.is_none() || quantity_incomplete) {
+        result.average = None;
+        let denominator = pair.0.map(finite).transpose()?.filter(|count| *count > 0.);
+        if let Some((sum, quantity)) = pair.1.map(finite).transpose()?.zip(denominator) {
             result.average = Some(finite(sum / quantity)?);
             result.partial_average_quantity = Some(quantity);
         }

@@ -1023,6 +1023,29 @@ def check_reference(page, output, has_reports, *, screenshot_scope=None):
         expect(report_year).to_be_visible()
         expect(report_year).not_to_contain_text('загрузка')
         check_calendar_position()
+        if has_reports and not screenshot_scope:
+            grid = page.locator('#reportCalendar')
+            expect(grid.locator('button[data-month]')).to_have_count(12)
+            year = int(report_year.inner_text().split()[0])
+            forward = page.locator('#calendarNext')
+            forward.focus()
+            proof = forward.evaluate('''button => {
+                const grid = document.getElementById('reportCalendar');
+                const before = grid.getBoundingClientRect().height;
+                button.click();
+                return {before, during: grid.getBoundingClientRect().height,
+                        busy: grid.getAttribute('aria-busy'), cards: grid.children.length,
+                        focus: document.activeElement.id, width: innerWidth, height: innerHeight};
+            }''')
+            assert proof['before'] > 0 and abs(proof['during'] - proof['before']) <= 1, proof
+            assert (proof['busy'], proof['cards'], proof['focus']) == ('true', 0, 'calendarNext'), proof
+            expect(grid).to_have_attribute('aria-busy', 'false')
+            expect(grid.locator('button[data-month]').first).to_have_attribute('data-month', f'{year+1:04d}-01')
+            page.locator('#calendarPrev').press('Enter')
+            expect(grid).to_have_attribute('aria-busy', 'false')
+            expect(grid.locator('button[data-month]').first).to_have_attribute('data-month', f'{year:04d}-01')
+            (output / 'reference-calendar-loading-space.json').write_text(
+                json.dumps(proof, indent=2), encoding='utf-8')
         calendar(report_year, '06-report-calendar-year', 'years')
         close_panel(importer)
 

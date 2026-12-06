@@ -165,10 +165,11 @@ impl Calendar {
             _ => "1",
         };
         c.execute_batch(&format!("INSERT INTO adv_coverage SELECT label,org,max(warned),count(*)={expected} FROM adv_reports GROUP BY label,org;
-            CREATE TEMP TABLE adv_facts(label TEXT,org TEXT,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,known_amount REAL,active INTEGER,paired_count REAL,source_work TEXT,PRIMARY KEY(label,org,key)) WITHOUT ROWID;")).map_err(err)?;
+            CREATE TEMP TABLE adv_facts(label TEXT,org TEXT,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,known_amount REAL,active INTEGER,paired_count REAL,source_work TEXT,paired_amount REAL,quantity_incomplete INTEGER,PRIMARY KEY(label,org,key)) WITHOUT ROWID;")).map_err(err)?;
         c.execute("INSERT INTO adv_facts SELECT v.label,v.org,coalesce(g.key,'work:'||x.work),coalesce(g.name,x.work),
-            CASE WHEN g.key IS NULL THEN 'work' ELSE 'group' END,sum(x.count),CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END,SUM(x.amount),max(x.count<>0 OR x.amount IS NULL OR x.amount<>0),
-            SUM(x.count) FILTER (WHERE x.amount IS NOT NULL),CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL) THEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL) END
+            CASE WHEN g.key IS NULL THEN 'work' ELSE 'group' END,sum(x.count),CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END,SUM(x.amount),max(x.count IS NULL OR x.count<>0 OR x.amount IS NULL OR x.amount<>0),
+            SUM(x.count) FILTER (WHERE x.amount IS NOT NULL),CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL) THEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL) END,
+            SUM(x.amount) FILTER (WHERE x.count IS NOT NULL),COUNT(x.count)<COUNT(*)
             FROM adv_reports v JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org LEFT JOIN an_scope_groups g ON g.work=x.work
             WHERE (?1 IS NULL OR COALESCE(g.selected, EXISTS(SELECT 1 FROM analysis_filter_items f WHERE f.id=?1 AND f.item=coalesce(g.name,x.work))))
             GROUP BY v.label,v.org,coalesce(g.key,'work:'||x.work)",[&s.names]).map_err(err)?;
@@ -199,15 +200,15 @@ pub(super) fn prepare_calendar_changes(
     calendar.prepare_change_facts(c, s, q)?;
     c.execute_batch("CREATE TEMP TABLE an_currents(start TEXT PRIMARY KEY,base TEXT) WITHOUT ROWID;
         CREATE TEMP TABLE an_pairs(start TEXT,base TEXT,org TEXT,base_id TEXT,current_id TEXT,warned INTEGER,partial INTEGER,base_complete INTEGER,current_complete INTEGER,PRIMARY KEY(start,org)) WITHOUT ROWID;
-        CREATE TEMP TABLE an_period_values(start TEXT,org TEXT,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,known_amount REAL,paired_count REAL,source_work TEXT,PRIMARY KEY(start,org,key)) WITHOUT ROWID;
-        CREATE TEMP TABLE an_changes(start TEXT,base TEXT,org TEXT,key TEXT,name TEXT,kind TEXT,bc REAL,ba REAL,cc REAL,ca REAL,b_known REAL,a_known REAL,b_paired REAL,a_paired REAL,same_source_work INTEGER,base_observed INTEGER,current_observed INTEGER,PRIMARY KEY(start,org,key)) WITHOUT ROWID;").map_err(err)?;
+        CREATE TEMP TABLE an_period_values(start TEXT,org TEXT,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,known_amount REAL,paired_count REAL,source_work TEXT,paired_amount REAL,quantity_incomplete INTEGER,PRIMARY KEY(start,org,key)) WITHOUT ROWID;
+        CREATE TEMP TABLE an_changes(start TEXT,base TEXT,org TEXT,key TEXT,name TEXT,kind TEXT,bc REAL,ba REAL,cc REAL,ca REAL,b_known REAL,a_known REAL,b_paired REAL,a_paired REAL,same_source_work INTEGER,base_observed INTEGER,current_observed INTEGER,b_paired_amount REAL,a_paired_amount REAL,b_incomplete INTEGER,a_incomplete INTEGER,PRIMARY KEY(start,org,key)) WITHOUT ROWID;").map_err(err)?;
     calendar.fill_change_periods(c, q.method == "previous")?;
     c.execute("INSERT INTO an_pairs SELECT p.start,p.base,f.item,b.label,v.label,coalesce(b.warned,0) OR coalesce(v.warned,0),
         b.label IS NOT NULL AND v.label IS NOT NULL AND (NOT b.complete OR NOT v.complete),
         coalesce(b.complete,0),coalesce(v.complete,0)
         FROM an_currents p CROSS JOIN analysis_filter_items f LEFT JOIN adv_coverage b ON b.label=p.base AND b.org=f.item
         LEFT JOIN adv_coverage v ON v.label=p.start AND v.org=f.item WHERE f.id=?1",[&s.organizations]).map_err(err)?;
-    c.execute_batch("INSERT INTO an_period_values SELECT label,org,key,name,kind,count,amount,known_amount,paired_count,source_work FROM adv_facts WHERE label IN (SELECT start FROM an_currents UNION SELECT base FROM an_currents)").map_err(err)?;
+    c.execute_batch("INSERT INTO an_period_values SELECT label,org,key,name,kind,count,amount,known_amount,paired_count,source_work,paired_amount,quantity_incomplete FROM adv_facts WHERE label IN (SELECT start FROM an_currents UNION SELECT base FROM an_currents)").map_err(err)?;
     finish_changes(c, source_scoped)
 }
 
@@ -227,7 +228,7 @@ impl Analytics<'_> {
         let summary = changes_summary(&tx, q)?;
         let mut stmt = tx
             .prepare(
-                "SELECT start,base,org,key,name,kind,bc,ba,cc,ca,base_observed,current_observed FROM an_changes
+                "SELECT start,base,org,key,name,kind,bc,ba,cc,ca,base_observed,current_observed,b_incomplete,a_incomplete FROM an_changes
             WHERE ?1 IS NULL OR (start,org,key)>(?1,?2,?3) ORDER BY start,org,key LIMIT 51",
             )
             .map_err(err)?;
@@ -487,9 +488,9 @@ impl Analytics<'_> {
           CREATE TEMP TABLE adv_keys(key TEXT PRIMARY KEY,name TEXT,kind TEXT) WITHOUT ROWID;
           INSERT INTO adv_keys SELECT key,name,kind FROM adv_facts GROUP BY key;").map_err(err)?;
         if usual {
-            tx.execute_batch("CREATE TEMP TABLE adv_combined(key TEXT,label TEXT,count REAL,amount REAL,known_amount REAL,active INTEGER,paired_count REAL,source_work TEXT,PRIMARY KEY(key,label)) WITHOUT ROWID;
+            tx.execute_batch("CREATE TEMP TABLE adv_combined(key TEXT,label TEXT,count REAL,amount REAL,known_amount REAL,active INTEGER,paired_count REAL,source_work TEXT,paired_amount REAL,quantity_incomplete INTEGER,PRIMARY KEY(key,label)) WITHOUT ROWID;
                 INSERT INTO adv_combined SELECT key,label,sum(count),CASE WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,SUM(known_amount),max(active),SUM(paired_count),
-                    CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END FROM adv_facts GROUP BY key,label;").map_err(err)?;
+                    CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END,SUM(paired_amount),MAX(quantity_incomplete) FROM adv_facts GROUP BY key,label;").map_err(err)?;
         } else {
             tx.execute_batch("CREATE TEMP TABLE adv_combined(key TEXT,label TEXT,active INTEGER,PRIMARY KEY(key,label)) WITHOUT ROWID;
                 INSERT INTO adv_combined SELECT key,label,max(active) FROM adv_facts GROUP BY key,label;").map_err(err)?;
@@ -567,7 +568,7 @@ impl Analytics<'_> {
         if usual {
             tx.execute_batch("INSERT INTO adv_keys VALUES('','Итого по выбранным работам','total');
                 INSERT INTO adv_combined SELECT '',label,sum(count),CASE WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,SUM(known_amount),max(active),SUM(paired_count),
-                   CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END FROM adv_combined GROUP BY label;").map_err(err)?;
+                   CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END,SUM(paired_amount),MAX(quantity_incomplete) FROM adv_combined GROUP BY label;").map_err(err)?;
         } else {
             tx.execute_batch("CREATE TEMP TABLE adv_baseline_active(key TEXT,label TEXT,PRIMARY KEY(key,label)) WITHOUT ROWID").map_err(err)?;
             if clipped_baseline {

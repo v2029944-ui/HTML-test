@@ -533,7 +533,7 @@ fn write_comparison(
         emit("Итого по выбранным работам", &before.available_total, &after.available_total,
             comparable_pair.map(|(base, _)| base), comparable_pair.map(|(_, current)| current))?;
     }
-    let mut stmt = tx.prepare("SELECT name,bc,ba,cc,ca,kind,b_known,a_known,b_paired,a_paired,same_source_work FROM an_comparison ORDER BY key").map_err(err)?;
+    let mut stmt = tx.prepare("SELECT name,bc,ba,cc,ca,kind,b_known,a_known,b_paired,a_paired,same_source_work,b_paired_amount,a_paired_amount,b_incomplete,a_incomplete FROM an_comparison ORDER BY key").map_err(err)?;
     let mut rows = stmt.query([]).map_err(err)?;
     while let Some(r) = rows.next().map_err(err)? {
         let name = work_label(&r.get::<_, String>(0).map_err(err)?, &r.get::<_, String>(5).map_err(err)?);
@@ -541,22 +541,24 @@ fn write_comparison(
         let ba = r.get(2).map_err(err)?;
         let ac = r.get(3).map_err(err)?;
         let aa = r.get(4).map_err(err)?;
-        let base = paired_observed_totals(bc,ba,r.get(6).map_err(err)?,r.get(8).map_err(err)?,before_observed)?;
-        let current = paired_observed_totals(ac,aa,r.get(7).map_err(err)?,r.get(9).map_err(err)?,after_observed)?;
+        let b_incomplete: bool = r.get(13).map_err(err)?;
+        let a_incomplete: bool = r.get(14).map_err(err)?;
+        let base = paired_quantity_totals(bc,ba,r.get(6).map_err(err)?,(r.get(8).map_err(err)?,r.get(11).map_err(err)?),b_incomplete,before_observed)?;
+        let current = paired_quantity_totals(ac,aa,r.get(7).map_err(err)?,(r.get(9).map_err(err)?,r.get(12).map_err(err)?),a_incomplete,after_observed)?;
         if value(&base, metric).is_some() || value(&current, metric).is_some() {
             let same_work = r.get::<_, Option<bool>>(10).map_err(err)?.unwrap_or(false);
             let (old, new) = if metric == "average" && same_work {
                 (base.average, current.average)
             } else if metric == "average" {
-                (value(&totals(bc,ba,before_observed)?,metric),
-                 value(&totals(ac,aa,after_observed)?,metric))
+                (value(&totals(if b_incomplete {None} else {bc},ba,before_observed)?,metric),
+                 value(&totals(if a_incomplete {None} else {ac},aa,after_observed)?,metric))
             } else {
                 (value(&base, metric), value(&current, metric))
             };
             emit(&name, &base, &current, old, new)?;
         }
     }
-    if (before_observed && (!b || before.amount_missing_rows)) || (after_observed && (!a || after.amount_missing_rows)) {
+    if (before_observed && (!b || before.amount_missing_rows || before.quantity_missing_rows)) || (after_observed && (!a || after.amount_missing_rows || after.quantity_missing_rows)) {
         csv_record(w, &[Text("Качество данных"), Text("Частичные значения и изменения по доступным отчётам. Пропуски не считаются нулём.")])?;
     }
     Ok(())
@@ -573,7 +575,7 @@ fn ordered_organization_totals(
 ) -> Result<Vec<OrganizationSummary>, String> {
     let mut stmt = tx.prepare(
         "SELECT f.item,(SELECT count(*) FROM an_missing m WHERE m.slot=1 AND m.org=f.item),
-                coalesce(sum(v.count),0),CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,SUM(v.known_amount),SUM(v.paired_count),CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN MIN(v.source_work) END
+                CASE WHEN COUNT(v.key)=0 THEN 0.0 ELSE SUM(v.count) END,CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,SUM(v.known_amount),SUM(v.paired_count),CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN MIN(v.source_work) END,SUM(v.paired_amount),COALESCE(SUM(v.quantified_rows)<SUM(v.report_rows),0)
          FROM analysis_filter_items f LEFT JOIN an_values v ON v.slot=1 AND v.org=f.item
          WHERE f.id=?1 GROUP BY f.ordinal,f.item ORDER BY f.ordinal"
     ).map_err(err)?;
@@ -584,15 +586,17 @@ fn ordered_organization_totals(
         let missing = row.get(1).map_err(err)?;
         let complete = missing == 0;
         let amount: Option<f64> = row.get(3).map_err(err)?;
+        let quantity_missing_rows: bool = row.get(8).map_err(err)?;
         result.push(OrganizationSummary {
             org: row.get(0).map_err(err)?,
             average_source_work: row.get(6).map_err(err)?,
             complete,
             missing,
             amount_missing_rows: amount.is_none(),
-            total: totals(row.get(2).map_err(err)?, amount, complete)?,
-            available_total: paired_observed_totals(row.get(2).map_err(err)?, amount,
-                row.get(4).map_err(err)?, row.get(5).map_err(err)?, missing < periods)?,
+            quantity_missing_rows,
+            total: totals(if quantity_missing_rows {None} else {row.get(2).map_err(err)?}, amount, complete)?,
+            available_total: paired_quantity_totals(row.get(2).map_err(err)?,amount,row.get(4).map_err(err)?,
+                (row.get(5).map_err(err)?,row.get(7).map_err(err)?),quantity_missing_rows,missing < periods)?,
         });
     }
     Ok(result)
@@ -637,16 +641,16 @@ fn organization_work_statement(tx: &Connection, by_name: bool) -> Result<rusqlit
         // The manual filter has always pooled equal names in the flat settings
         // format. Preserve that behavior while avoiding one SQL snapshot per name.
         return tx.prepare(
-            "SELECT coalesce(sum(v.count),0),
+            "SELECT CASE WHEN COUNT(v.key)=0 THEN 0.0 ELSE SUM(v.count) END,
                     CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,
                     SUM(v.known_amount),SUM(v.paired_count),
-                    CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN MIN(v.source_work) END
+                    CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN MIN(v.source_work) END,SUM(v.paired_amount),COALESCE(SUM(v.quantified_rows)<SUM(v.report_rows),0)
              FROM analysis_filter_items f LEFT JOIN an_values v ON v.slot=1 AND v.org=f.item AND v.name=?2
              WHERE f.id=?1 GROUP BY f.ordinal,f.item ORDER BY f.ordinal"
         ).map_err(err);
     }
     tx.prepare(
-        "SELECT coalesce(v.count,0),CASE WHEN v.key IS NULL THEN 0 ELSE v.amount END,v.known_amount,CASE WHEN v.source_work IS NOT NULL THEN v.paired_count END,v.source_work
+        "SELECT CASE WHEN v.key IS NULL THEN 0.0 ELSE v.count END,CASE WHEN v.key IS NULL THEN 0 ELSE v.amount END,v.known_amount,CASE WHEN v.source_work IS NOT NULL THEN v.paired_count END,v.source_work,v.paired_amount,COALESCE(v.quantified_rows<v.report_rows,0)
          FROM analysis_filter_items f LEFT JOIN an_values v ON v.slot=1 AND v.org=f.item AND v.key=?2
          WHERE f.id=?1 ORDER BY f.ordinal"
     ).map_err(err)
@@ -665,15 +669,18 @@ fn organization_work_values(
     for org in organizations {
         let row = values.next().map_err(err)?.ok_or("Missing selected organization")?;
         let amount: Option<f64> = row.get(1).map_err(err)?;
+        let quantity_missing_rows: bool = row.get(6).map_err(err)?;
         rows.push(OrganizationSummary {
             org: org.org.clone(),
             average_source_work: row.get(4).map_err(err)?,
             complete: org.complete,
             missing: org.missing,
             amount_missing_rows: amount.is_none(),
-            total: totals(row.get(0).map_err(err)?, amount, org.complete)?,
-            available_total: paired_observed_totals(row.get(0).map_err(err)?, amount,
-                row.get(2).map_err(err)?, row.get(3).map_err(err)?, org.available_total.count.is_some())?,
+            quantity_missing_rows,
+            total: totals(if quantity_missing_rows {None} else {row.get(0).map_err(err)?}, amount, org.complete)?,
+            available_total: paired_quantity_totals(row.get(0).map_err(err)?,amount,row.get(2).map_err(err)?,
+                (row.get(3).map_err(err)?,row.get(5).map_err(err)?),quantity_missing_rows,
+                org.available_total.count.is_some() || org.available_total.amount.is_some())?,
         });
     }
     Ok(OrganizationWorkValues { entry, rows })
@@ -822,7 +829,7 @@ fn write_organizations(
             [],
         )
         .map_err(err)?;
-        let mut amounts=tx.prepare("SELECT f.ordinal,coalesce(sum(v.count),0),CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,SUM(v.known_amount),CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN SUM(v.paired_count) END,CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN MIN(v.source_work) END FROM analysis_filter_items f LEFT JOIN an_values v ON v.slot=1 AND v.org=f.item AND v.name=?2 WHERE f.id=?1 GROUP BY f.ordinal ORDER BY f.ordinal").map_err(err)?;
+        let mut amounts=tx.prepare("SELECT f.ordinal,CASE WHEN COUNT(v.key)=0 THEN 0.0 ELSE SUM(v.count) END,CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,SUM(v.known_amount),CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN SUM(v.paired_count) END,CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN MIN(v.source_work) END,SUM(v.paired_amount),COALESCE(SUM(v.quantified_rows)<SUM(v.report_rows),0) FROM analysis_filter_items f LEFT JOIN an_values v ON v.slot=1 AND v.org=f.item AND v.name=?2 WHERE f.id=?1 GROUP BY f.ordinal ORDER BY f.ordinal").map_err(err)?;
         while let Some(row) = names.next().map_err(err)? {
             let name: String = row.get(0).map_err(err)?;
             let mut cells = Vec::with_capacity(orgs.len());
@@ -831,12 +838,16 @@ fn write_organizations(
                 let org = organizations.get(cells.len()).ok_or("Unexpected organization")?;
                 let count = r.get(1).map_err(err)?;
                 let amount: Option<f64> = r.get(2).map_err(err)?;
+                let quantity_missing_rows: bool = r.get(7).map_err(err)?;
                 cells.push(OrganizationSummary {
                     org: org.org.clone(), complete: org.complete, missing: org.missing,
                     average_source_work: r.get(5).map_err(err)?,
                     amount_missing_rows: amount.is_none(),
-                    total: totals(count, amount, org.complete)?,
-                    available_total: paired_observed_totals(count, amount, r.get(3).map_err(err)?, r.get(4).map_err(err)?, org.available_total.count.is_some())?,
+                    quantity_missing_rows,
+                    total: totals(if quantity_missing_rows {None} else {count}, amount, org.complete)?,
+                    available_total: paired_quantity_totals(count,amount,r.get(3).map_err(err)?,
+                        (r.get(4).map_err(err)?,r.get(6).map_err(err)?),quantity_missing_rows,
+                        org.available_total.count.is_some() || org.available_total.amount.is_some())?,
                 });
             }
             if cells.len() != orgs.len() {

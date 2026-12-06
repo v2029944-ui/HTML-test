@@ -458,7 +458,7 @@ fn summary_csv_exports_observed_partial_values_and_leaves_unknown_cells_empty() 
     assert!(csv.lines().any(|row| row == r#""A";"20";"2";"100";"10";"частичные данные";"20""#));
     assert!(csv.lines().any(|row| row == r#""Empty";"0";"0";"0";"";"частичные данные";"0""#));
     assert!(csv.lines().any(|row| row == r#""Missing";"";"";"";"";"нет данных";"""#));
-    assert!(csv.lines().any(|r|r == r#""Итого";"20";"2";"100";"10";"";"20""#));
+    assert!(csv.lines().any(|r|r == r#""Итого";"20";"2";"100";"10";"По доступным данным";"20""#));
     let observed=csv.split("\"Подразделение\";\"Сумма\";").nth(1).unwrap();
     assert!(observed.find("\"A\";").unwrap()<observed.find("\"Empty\";").unwrap());
     assert!(observed.find("\"Empty\";").unwrap()<observed.find("\"Missing\";").unwrap());
@@ -734,4 +734,37 @@ fn incomplete_intervals_do_not_certify_new_or_gone_works() {
     q.to = q.from.clone();
     let complete = store.reference_changes(&q).unwrap();
     assert_eq!((complete.counts.new, complete.counts.gone), (1, 1));
+}
+
+
+#[test]
+fn summary_csv_overall_average_uses_all_known_values_without_changing_each_org() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let revision = prepare(&store, vec![
+        report("current", "2024-01-10", json!([
+            row("A", "Paired", 10., 100.),
+            {"organization":"A","work":"Unknown amount","count":5,"amount":null},
+            row("A", "Explicit zero count", 0., 60.),
+        ])),
+        report("negative", "2024-01-11", json!([row("A", "Correction", -2., 7.)])),
+    ]);
+    let mut q = request(revision);
+    q.to = q.from.clone();
+    q.organizations = vec!["A".into()];
+    let path = dir.path().join("overall-average.csv");
+    store.reference_summary_csv(&q, &path).unwrap();
+    let csv = fs::read_to_string(path).unwrap();
+    assert!(csv.contains(r#""A";"160";"15";"100";"16";"частичные данные, есть строки без суммы""#), "{csv}");
+    let expected = format!(r#""Итого";"160";"15";"100";"{}";"По доступным данным";"""#,
+        crate::storage::csv_export::number_text(160. / 15.));
+    assert!(csv.lines().any(|line| line == expected), "{csv}");
+
+    q.from = "2024-01-11".into();
+    q.to = q.from.clone();
+    let path = dir.path().join("negative-overall-average.csv");
+    store.reference_summary_csv(&q, &path).unwrap();
+    let csv = fs::read_to_string(path).unwrap();
+    assert!(csv.lines().any(|line| line == r#""Итого";"7";"-2";"100";"";"";"""#), "{csv}");
+    assert_eq!(store.revision().unwrap(), revision);
 }

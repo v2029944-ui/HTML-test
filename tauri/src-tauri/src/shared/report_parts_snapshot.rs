@@ -3,21 +3,18 @@ use super::{err, remaining, wire, Storage};
 #[cfg(test)]
 use super::{directory, head, lock_publication, open_regular, path, separate, snapshot_header, Checkout};
 use crate::storage::{analytics, management_tree, report_parts, valid_date};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
-use std::fs::File;
-#[cfg(test)]
-use std::fs;
+use std::fs::{self, File};
 use std::io::{Read, Write};
 #[cfg(test)]
 use std::io::{self, Seek};
 use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
-#[cfg(test)]
 use tempfile::NamedTempFile;
 
-pub(super) const MAGIC: &[u8; 8] = b"ANALIZ03";
+pub(super) const MAGIC: &[u8; 8] = b"ANALIZ04";
 #[cfg(test)]
 const RETRY: &str = "Поколение общей базы изменилось. Перечитайте его и повторите подтверждение.";
 pub(in crate::storage) const READ_ONLY: &str = "Общая база F-32 доступна только для чтения и резервного копирования.";
@@ -27,6 +24,7 @@ const PART_TABLES: &[(&str, &str)] = &[
     ("daily_report_parts", "day,source_id,file_sha256,content_sha256"),
     ("daily_report_part_organizations", "day,source_id,organization"),
     ("daily_report_part_rows", "day,source_id,row_no,organization,work,count,amount"),
+    ("daily_report_part_quality", "day,source_id,issues"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +144,7 @@ fn check_reviewed(folder: &Path, reviewed: Generation) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_parts(conn: &Connection) -> Result<(), String> {
+pub(super) fn validate_parts(conn: &Connection) -> Result<(), String> {
     let broken: bool = conn.query_row(
         "SELECT (SELECT count(*) FROM report_data_sources)<>2
          OR EXISTS(SELECT 1 FROM pragma_foreign_key_check)
@@ -160,9 +158,14 @@ fn validate_parts(conn: &Connection) -> Result<(), String> {
                  OR NOT EXISTS(SELECT 1 FROM daily_report_part_organizations o
                      WHERE o.day=p.day AND o.source_id=p.source_id))
          OR EXISTS(SELECT 1 FROM daily_report_part_rows
-             WHERE typeof(count)<>'real' OR abs(count)>?1
-                OR (amount IS NOT NULL AND (typeof(amount)<>'real' OR abs(amount)>?1)))",
-        [f64::MAX], |row| row.get(0),
+             WHERE (count IS NOT NULL AND (typeof(count)<>'real' OR abs(count)>?1))
+                OR (count IS NULL AND amount IS NULL)
+                OR (amount IS NOT NULL AND (typeof(amount)<>'real' OR abs(amount)>?1)))
+         OR EXISTS(SELECT 1 FROM daily_report_part_quality
+             WHERE octet_length(issues)>?2 OR NOT json_valid(issues) OR json_type(issues)<>'array')
+         OR EXISTS(SELECT 1 FROM daily_report_part_quality q, json_each(q.issues) j
+             WHERE j.type<>'object')",
+        rusqlite::params![f64::MAX, report_parts::MAX_PART_QUALITY_BYTES], |row| row.get(0),
     ).map_err(err)?;
     if broken {
         return Err("Не сходятся источники, части и дневные отчёты в снимке F-32.".into());
@@ -196,8 +199,62 @@ fn validate_parts(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+impl Storage {
+    /// Prepare an independent copy of SQLite v4 or the unreleased v5 format.
+    /// This does not register a profile, modify the source, or publish a snapshot.
+    pub fn prepare_report_parts_v6_copy(source: &Path, destination: &Path) -> Result<i64, String> {
+        if !source.is_absolute() || !destination.is_absolute()
+            || !fs::symlink_metadata(source).map_err(err)?.is_file()
+        {
+            return Err("Выберите обычный файл SQLite и отдельный абсолютный путь для копии.".into());
+        }
+        if fs::symlink_metadata(destination).is_ok() {
+            return Err("Файл назначения уже существует.".into());
+        }
+        let parent = destination.parent().ok_or("Нет каталога для проверенной копии.")?;
+        let original = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        original.execute_batch("BEGIN").map_err(err)?;
+        let version = original.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).map_err(err)?;
+        if !matches!(version, 4 | 5) {
+            return Err("Для переноса нужна SQLite v4 или экспериментальная v5.".into());
+        }
+        let revision = crate::storage::read_model::revision(&original)?;
+        let staging = NamedTempFile::new_in(parent).map_err(err)?;
+        let mut copy = Connection::open(staging.path()).map_err(err)?;
+        {
+            let backup = rusqlite::backup::Backup::new(&original, &mut copy).map_err(err)?;
+            backup.run_to_completion(64, std::time::Duration::from_millis(10), None).map_err(err)?;
+        }
+        drop(original);
+        // Publish one self-contained SQLite file, even if the source uses WAL.
+        let mode: String = copy.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0)).map_err(err)?;
+        if !mode.eq_ignore_ascii_case("delete") {
+            return Err("Не удалось собрать отдельный файл SQLite без журнала WAL.".into());
+        }
+        copy.pragma_update(None, "foreign_keys", true).map_err(err)?;
+        if version == 4 {
+            report_parts::migrate_v4(&mut copy)?;
+        }
+        let tx = copy.transaction().map_err(err)?;
+        if version == 5 {
+            report_parts::migrate_v5_copy(&tx)?;
+        }
+        validate_parts(&tx)?;
+        if crate::storage::read_model::revision(&tx)? != revision
+            || tx.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).map_err(err)? != "ok"
+        {
+            return Err("Проверка независимой копии SQLite v6 не пройдена.".into());
+        }
+        tx.commit().map_err(err)?;
+        copy.close().map_err(|(_, error)| err(error))?;
+        staging.as_file().sync_all().map_err(err)?;
+        fs::hard_link(staging.path(), destination).map_err(err)?;
+        Ok(revision)
+    }
+}
+
 pub(super) fn export_parts(conn: Connection, wire_file: &Path) -> Result<(), String> {
-    // The verified v5 checkout opens without SQLITE_OPEN_CREATE. SQLite's
+    // The verified checkout opens without SQLITE_OPEN_CREATE. SQLite's
     // attached database inherits that restriction.
     drop(File::options().write(true).create_new(true).open(wire_file).map_err(err)?);
     wire::export_tables(conn, wire_file, PART_TABLES, validate_parts)

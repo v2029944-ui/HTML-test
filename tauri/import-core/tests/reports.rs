@@ -206,7 +206,7 @@ fn legacy_reports_keep_all_rows_and_complete_totals_beyond_page_one() {
     let reports = stage.report_page(0, 1).unwrap();
     assert_eq!(reports[0].start, "2026-11-09");
     assert_eq!(reports[0].end, "2026-11-15");
-    assert_eq!(reports[0].count, 3.0);
+    assert_eq!(reports[0].count, Some(3.0));
     assert_eq!(reports[0].amount, Some(12.3));
     let p = stage.report_rows(&reports[0].id, 0, 1).unwrap();
     assert_eq!(p.len(), 1);
@@ -235,7 +235,7 @@ fn blank_amount_retains_numeric_quantity_and_distinguishes_explicit_zero() {
     let summary = stage.convert_legacy(&options("day", "2026-11-13"), &cancel, |_| {}).unwrap();
     assert_eq!(summary.rows, 3);
     let reports = stage.report_page(0, 1).unwrap();
-    assert_eq!(reports[0].count, 10.0);
+    assert_eq!(reports[0].count, Some(10.0));
     let id = &reports[0].id;
     let rows = stage.report_rows(id, 0, 10).unwrap();
     let rows = serde_json::to_value(rows).unwrap();
@@ -298,7 +298,7 @@ fn invalid_values_keep_source_coordinates_and_do_not_invent_zero() {
     assert_eq!(mismatch["expected_amount"], 12.3);
     assert_eq!(mismatch["actual_count"], 1.2);
     assert_eq!(mismatch["actual_amount"], 5.3);
-    assert_eq!(r[0].count, 1.2);
+    assert_eq!(r[0].count, Some(1.2));
     assert!(r[0].has_mismatch);
 }
 #[test]
@@ -410,7 +410,7 @@ fn total_labels_use_ecmascript_whitespace() {
             .unwrap();
         let report = stage.report_page(0, 1).unwrap().remove(0);
         assert_eq!(report.row_count, expected_rows, "separator {separator:?}");
-        assert_eq!(report.count, expected_count);
+        assert_eq!(report.count, Some(expected_count));
         assert_eq!(report.amount, Some(expected_count));
         assert_eq!(report.has_mismatch, separator == "\u{0085}");
     }
@@ -437,7 +437,7 @@ fn large_finite_rounded_totals_keep_matching_controls() {
         .convert_legacy(&options("day", "2026-11-13"), &cancel, |_| {})
         .unwrap();
     let report = stage.report_page(0, 1).unwrap().remove(0);
-    assert_eq!(report.count, 4503599627.370497);
+    assert_eq!(report.count, Some(4503599627.370497));
     assert_eq!(report.amount, Some(45035996273704.97));
     assert!(!report.has_mismatch);
     assert!(stage.report_issues(&report.id, 0, 100).unwrap().is_empty());
@@ -591,9 +591,9 @@ fn control_apis_expose_mapping_exact_cells_and_first_seen_organizations() {
     let orgs = stage.report_organizations(&report.id).unwrap();
     assert_eq!(orgs.len(), 2);
     assert_eq!(orgs[0].organization, "ТРАК");
-    assert_eq!((orgs[0].count, orgs[0].amount), (0.0, Some(0.0)));
+    assert_eq!((orgs[0].count, orgs[0].amount), (Some(0.0), Some(0.0)));
     assert_eq!(orgs[1].organization, "СМУ16");
-    assert_eq!((orgs[1].count, orgs[1].amount), (1.0, Some(2.0)));
+    assert_eq!((orgs[1].count, orgs[1].amount), (Some(1.0), Some(2.0)));
     assert!(stage.report_totals(&report.id, 0, 0).is_err());
     assert!(stage.report_totals(&report.id, 0, 101).is_err());
 }
@@ -650,7 +650,7 @@ fn omitted_detail_tag_does_not_mark_invalid_controls_or_included_unnamed_rows() 
     let area=StageArea::open(temp.path().join("stage")).unwrap();let cancel=AtomicBool::new(false);
     let mut stage=area.ingest(&source,Limits::default(),&cancel,|_|{}).unwrap();
     stage.convert_legacy(&options("day","2020-03-01"),&cancel,|_|{}).unwrap();
-    let report=stage.report_page(0,1).unwrap().remove(0);assert_eq!(report.row_count,2);assert_eq!(report.count,3.);assert_eq!(report.amount,Some(8.));
+    let report=stage.report_page(0,1).unwrap().remove(0);assert_eq!(report.row_count,2);assert_eq!(report.count,Some(3.));assert_eq!(report.amount,Some(8.));
     let notes=stage.report_issues(&report.id,0,50).unwrap();
     let find=|row|serde_json::to_value(notes.iter().find(|n|n.source_row==Some(row)).unwrap()).unwrap();
     assert_eq!(find(4)["skipped"],true);
@@ -740,7 +740,7 @@ fn reordered_manual_columns_keep_the_period_date_evidence() {
     let summary = stage.convert_legacy(&cfg, &cancel, |_| {}).unwrap();
     assert_eq!(summary.issues, 1);
     let report = stage.report_page(0, 1).unwrap().remove(0);
-    assert_eq!((report.count, report.amount), (1., Some(125.)));
+    assert_eq!((report.count, report.amount), (Some(1.), Some(125.)));
     let issue = stage.report_issues(&report.id, 0, 1).unwrap().remove(0);
     assert_eq!(issue.work_cell.as_deref(), Some("B1"));
 }
@@ -787,7 +787,7 @@ fn repeated_department_controls_are_checked_per_section() {
         let mut stage = area.ingest(&file, Limits::default(), &cancel, |_| {}).unwrap();
         let s = stage.convert_legacy(&options("day", "2024-02-29"), &cancel, |_| {}).unwrap();
         let orgs = stage.report_organizations("legacy-1").unwrap();
-        assert_eq!((orgs.len(), orgs[0].count, orgs[0].amount), (1, 3., Some(30.)));
+        assert_eq!((orgs.len(), orgs[0].count, orgs[0].amount), (1, Some(3.), Some(30.)));
         assert_eq!(s.issues, if valid { 0 } else { 1 });
         if !valid {
             let issue = stage.report_issues("legacy-1", 0, 1).unwrap().remove(0);

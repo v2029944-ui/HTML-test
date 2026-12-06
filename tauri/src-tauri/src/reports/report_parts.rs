@@ -6,7 +6,21 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
-pub(super) const PARTS_SCHEMA_VERSION: i64 = 5;
+pub(super) const PARTS_SCHEMA_VERSION: i64 = 6;
+pub(super) const MAX_PART_QUALITY_BYTES: usize = 16 * 1024 * 1024;
+
+const PART_ROWS_SCHEMA: &str = "CREATE TABLE daily_report_part_rows (
+            day TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            row_no INTEGER NOT NULL CHECK(row_no>=0),
+            organization TEXT NOT NULL,
+            work TEXT NOT NULL,
+            count REAL,
+            amount REAL,
+            PRIMARY KEY(day,source_id,row_no),
+            FOREIGN KEY(day,source_id,organization)
+                REFERENCES daily_report_part_organizations(day,source_id,organization) ON DELETE CASCADE
+        ) WITHOUT ROWID;";
 
 pub(super) fn migrate_v4(conn: &mut Connection) -> Result<(), String> {
     conn.pragma_update(None, "foreign_keys", true).map_err(err)?;
@@ -39,28 +53,40 @@ pub(super) fn migrate_v4(conn: &mut Connection) -> Result<(), String> {
             organization TEXT NOT NULL,
             PRIMARY KEY(day,source_id,organization),
             FOREIGN KEY(day,source_id) REFERENCES daily_report_parts(day,source_id) ON DELETE CASCADE
-        ) WITHOUT ROWID;
-        CREATE TABLE daily_report_part_rows (
-            day TEXT NOT NULL,
-            source_id TEXT NOT NULL,
-            row_no INTEGER NOT NULL CHECK(row_no>=0),
-            organization TEXT NOT NULL,
-            work TEXT NOT NULL,
-            count REAL NOT NULL,
-            amount REAL,
-            PRIMARY KEY(day,source_id,row_no),
-            FOREIGN KEY(day,source_id,organization)
-                REFERENCES daily_report_part_organizations(day,source_id,organization) ON DELETE CASCADE
         ) WITHOUT ROWID;",
     ).map_err(err)?;
+    tx.execute_batch(PART_ROWS_SCHEMA).map_err(err)?;
+    read_model::allow_missing_quantity(&tx)?;
     for (slot, name) in [(1, "Источник А"), (2, "Источник Б")] {
         tx.execute(
             "INSERT INTO report_data_sources VALUES(lower(hex(randomblob(16))),?1,?2,?3)",
             params![slot, name, management_tree::unified_normalized(name)],
         ).map_err(err)?;
     }
-    tx.pragma_update(None, "user_version", PARTS_SCHEMA_VERSION).map_err(err)?;
+    create_quality_table(&tx)?;
     tx.commit().map_err(err)
+}
+
+pub(super) fn migrate_v5_copy(tx: &Transaction<'_>) -> Result<(), String> {
+    tx.execute_batch("ALTER TABLE daily_report_part_rows RENAME TO daily_report_part_rows_v5;").map_err(err)?;
+    tx.execute_batch(PART_ROWS_SCHEMA).map_err(err)?;
+    tx.execute_batch("INSERT INTO daily_report_part_rows SELECT * FROM daily_report_part_rows_v5;
+        DROP TABLE daily_report_part_rows_v5;").map_err(err)?;
+    read_model::allow_missing_quantity(tx)?;
+    create_quality_table(tx)
+}
+
+fn create_quality_table(tx: &Transaction<'_>) -> Result<(), String> {
+    tx.execute_batch(
+        "CREATE TABLE daily_report_part_quality (
+            day TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            issues TEXT NOT NULL CHECK(json_valid(issues) AND json_type(issues)='array'),
+            PRIMARY KEY(day,source_id),
+            FOREIGN KEY(day,source_id) REFERENCES daily_report_parts(day,source_id) ON DELETE CASCADE
+        ) WITHOUT ROWID;",
+    ).map_err(err)?;
+    tx.pragma_update(None, "user_version", PARTS_SCHEMA_VERSION).map_err(err)
 }
 
 fn begin_write(conn: &mut Connection, revision: i64) -> Result<Transaction<'_>, String> {
@@ -107,7 +133,7 @@ pub(super) fn rename_source(conn: &mut Connection, revision: i64, source_id: &st
 pub struct PartRow<'a> {
     pub organization: &'a str,
     pub work: &'a str,
-    pub count: f64,
+    pub count: Option<f64>,
     pub amount: Option<f64>,
 }
 
@@ -129,13 +155,14 @@ pub enum PartChange {
 pub(super) fn apply_day_part(
     conn: &mut Connection, revision: i64, part: &DayPart<'_>, confirm_other_source: bool,
 ) -> Result<PartChange, String> {
-    apply_day_part_with_rows(conn, revision, part, confirm_other_source, |visit| {
+    apply_day_part_with_rows(conn, revision, part, confirm_other_source, None, |visit| {
         part.rows.iter().copied().try_for_each(visit)
     })
 }
 
 pub(super) fn apply_day_part_with_rows(
     conn: &mut Connection, revision: i64, part: &DayPart<'_>, confirm_other_source: bool,
+    issues: Option<&str>,
     visit_rows: impl Fn(&mut dyn FnMut(PartRow<'_>) -> Result<(), String>) -> Result<(), String>,
 ) -> Result<PartChange, String> {
     if !valid_date(part.day) || part.day.starts_with("0000-") {
@@ -155,7 +182,8 @@ pub(super) fn apply_day_part_with_rows(
     visit_rows(&mut |row| {
         management_tree::label(row.work)?;
         if row.work.trim().is_empty() || !organizations.contains(row.organization)
-            || !row.count.is_finite() || row.amount.is_some_and(|amount| !amount.is_finite())
+            || row.count.is_some_and(|count| !count.is_finite())
+            || (row.count.is_none() && row.amount.is_none()) || row.amount.is_some_and(|amount| !amount.is_finite())
         {
             return Err("Некорректная исходная строка части отчёта.".into());
         }
@@ -199,8 +227,9 @@ pub(super) fn apply_day_part_with_rows(
 
     let unchanged: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM daily_report_parts
-            WHERE day=?1 AND source_id=?2 AND file_sha256=?3 AND content_sha256=?4)",
-        params![part.day, part.source_id, &part.file_sha256, &content_sha256], |row| row.get(0),
+            WHERE day=?1 AND source_id=?2 AND file_sha256=?3 AND content_sha256=?4)
+            AND (SELECT issues FROM daily_report_part_quality WHERE day=?1 AND source_id=?2) IS ?5",
+        params![part.day, part.source_id, &part.file_sha256, &content_sha256, issues], |row| row.get(0),
     ).map_err(err)?;
     if unchanged {
         return Ok(PartChange::Unchanged);
@@ -225,6 +254,10 @@ pub(super) fn apply_day_part_with_rows(
                params![part.day, part.source_id]).map_err(err)?;
     tx.execute("INSERT INTO daily_report_parts VALUES(?1,?2,?3,?4)",
                params![part.day, part.source_id, &part.file_sha256, &content_sha256]).map_err(err)?;
+    if let Some(issues) = issues {
+        tx.execute("INSERT INTO daily_report_part_quality VALUES(?1,?2,?3)",
+                   params![part.day, part.source_id, issues]).map_err(err)?;
+    }
     for org in &organizations {
         tx.execute("INSERT INTO daily_report_part_organizations VALUES(?1,?2,?3)",
                    params![part.day, part.source_id, org]).map_err(err)?;
@@ -248,17 +281,21 @@ pub(super) fn apply_day_part_with_rows(
 fn rebuild_daily_report(tx: &Transaction<'_>, day: &str, report_id: &str) -> Result<(), String> {
     // Check both the full total and each covered organization's total for overflow.
     let mut totals = tx.prepare(
-        "SELECT total(count),sum(amount),count(amount) FROM daily_report_part_rows WHERE day=?1
+        "SELECT sum(count),count(count),sum(amount),count(amount)
+         FROM daily_report_part_rows WHERE day=?1
          UNION ALL
-         SELECT total(count),sum(amount),count(amount)
+         SELECT sum(count),count(count),sum(amount),count(amount)
          FROM daily_report_part_rows WHERE day=?1 GROUP BY organization",
     ).map_err(err)?;
     let mut totals = totals.query([day]).map_err(err)?;
     while let Some(row) = totals.next().map_err(err)? {
         let count: Option<f64> = row.get(0).map_err(err)?;
-        let amount: Option<f64> = row.get(1).map_err(err)?;
-        let priced: i64 = row.get(2).map_err(err)?;
-        if !count.is_some_and(f64::is_finite) || (priced > 0 && !amount.is_some_and(f64::is_finite)) {
+        let quantified: i64 = row.get(1).map_err(err)?;
+        let amount: Option<f64> = row.get(2).map_err(err)?;
+        let priced: i64 = row.get(3).map_err(err)?;
+        if (quantified > 0 && !count.is_some_and(f64::is_finite))
+            || (priced > 0 && !amount.is_some_and(f64::is_finite))
+        {
             return Err("Итоги частей отчёта выходят за допустимый диапазон.".into());
         }
     }
@@ -285,19 +322,33 @@ pub(super) fn daily_report_json(conn: &Connection, day: &str, report_id: &str) -
             FROM daily_report_part_rows r JOIN report_data_sources s ON s.id=r.source_id
             WHERE r.day=?1
         ), org_totals AS (
-            SELECT c.organization,total(f.count) AS count,
-                CASE WHEN count(f.count)=count(f.amount) THEN total(f.amount) END AS amount
+            SELECT c.organization,
+                CASE WHEN count(f.row_no)=0 THEN 0.0 ELSE sum(f.count) END AS count,
+                CASE WHEN count(f.row_no)=0 THEN 0.0
+                     WHEN count(f.row_no)=count(f.amount) THEN sum(f.amount) END AS amount
             FROM coverage c LEFT JOIN facts f USING(organization) GROUP BY c.organization
-        )
+        ), part_issues AS (
+            SELECT s.slot, j.key AS seq, json_set(j.value,'$.source_id',q.source_id) AS issue
+            FROM daily_report_part_quality q
+            JOIN report_data_sources s ON s.id=q.source_id
+            JOIN json_each(q.issues) j
+            WHERE q.day=?1
+        ), document AS (
         SELECT json_object(
             'id',?2,'type','day','start',?1,'end',?1,
-            'count',total(count),'amount',CASE WHEN count(*)=count(amount) THEN total(amount) END,
+            'count',CASE WHEN count(*)=0 THEN 0.0 ELSE sum(count) END,
+            'amount',CASE WHEN count(*)=0 THEN 0.0 WHEN count(*)=count(amount) THEN sum(amount) END,
             'organizations',json((SELECT json_group_array(organization ORDER BY organization) FROM coverage)),
             'organizationTotals',json((SELECT json_group_array(json_object(
                 'organization',organization,'count',count,'amount',amount) ORDER BY organization) FROM org_totals)),
             'rows',json_group_array(json_object('organization',organization,'work',work,
                 'count',count,'amount',amount) ORDER BY slot,row_no)
-        ) FROM facts",
+        ) AS payload FROM facts
+        )
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM part_issues) THEN json_set(payload,
+            '$.issues',json((SELECT json_group_array(json(issue) ORDER BY slot,seq) FROM part_issues)),
+            '$.warnings',json((SELECT json_group_array(json_extract(issue,'$.reason') ORDER BY slot,seq) FROM part_issues))
+        ) ELSE payload END FROM document",
         params![day, report_id], |row| row.get(0),
     ).map_err(err)
 }

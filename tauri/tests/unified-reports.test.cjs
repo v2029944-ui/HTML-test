@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),vm=require(
 function mount(overrides={}){
  const nodes={};
  class E{
-  constructor(tag='div'){this.tag=tag;this.nodeType=1;this.children=[];this.events={};this.dataset={};this.attrs={};this.value='';this.checked=false;this.disabled=false;this.isConnected=true;}
+  constructor(tag='div'){this.tag=tag;this.nodeType=1;this.children=[];this.events={};this.dataset={};this.attrs={};this.style={};this.value='';this.checked=false;this.disabled=false;this.isConnected=true;}
   set id(v){this._id=v;nodes[v]=this;}get id(){return this._id;}
   append(...xs){for(const x of xs){if(x&&typeof x==='object'){if(x.parentElement)x.parentElement.children=x.parentElement.children.filter(child=>child!==x);x.parentElement=this;}this.children.push(x);}}
   prepend(x){x.parentElement=this;this.children.unshift(x);}after(x){x.parentElement=this.parentElement;this.parentElement?.children.push(x);}before(x){this.after(x);}
@@ -179,6 +179,111 @@ test('calendar shows source discrepancies as warnings and opens the day with its
  await feb.click();
  const invalid=calendar.querySelectorAll('button').find(item=>item.attrs['aria-label']?.includes('-02-05:'));
  assert.match(invalid.className,/calendar-error/);
+});
+test('F-32 calendar distinguishes combined, source, and unavailable quality',async()=>{
+ const headersRead=[],scopedRead=[];
+ const ui=mount({
+  unifiedCalendar:async(revision,year)=>{
+   headersRead.push([revision,year]);
+   return {revision,year,days:[
+    {date:`${year}-01-05`,day_reports:1,day_warned:true,warnings:0},
+    {date:`${year}-02-05`,day_reports:1,day_invalid_reports:1},
+    {date:`${year}-04-05`,day_reports:1},
+    {date:`${year}-06-05`,day_reports:1,day_quality_unknown:true},
+    {date:`${year}-05-05`,day_reports:0,week_reports:1,warnings:3,warned:true,invalid_reports:1}
+   ]};
+  },
+  nativeDailySourceRollup:async({scope,grouping})=>{
+   scopedRead.push({scope,grouping});
+   const point=(stamp,amount)=>({start:`${scope.range.from.slice(0,4)}-${stamp}`,available_reports:1,
+    complete:true,missing:0,total:{count:amount,amount},available_total:{count:amount,amount}});
+   const points=scope.data.source_id==='b'?[]:grouping==='year'?[point('01-01',scope.data.source_id?0:5)]:[
+    ...(scope.data.source_id?[]:[point(grouping==='day'?'01-05':'01-01',5)]),
+    point(grouping==='day'?'03-11':'03-01',0)
+   ];
+   if(grouping==='day'&&scope.data.source_id==='a'){
+    points.push({...point('06-05',5),source_quality:'unknown'});
+    points.push({...point('07-05',5),source_quality:'warned'});
+   }
+   return {points,next_cursor:null};
+  }
+ });
+ const {window,nodes}=ui;
+ window.sharedWorkspace={state:{daily_source_filters:true,workspace_token:'test'}};
+ const select=id=>window.unifiedReports.refreshCalendarScope({
+  revision:1,workspaceToken:'test',data:{source_id:id},dataLabel:id||'Общий итог',organizations:['A']
+ });
+ select(null);
+ await window.unifiedReports.openView('calendar');
+ const year=Number(nodes.reportCalendar.children[0].dataset.month.slice(0,4));
+ assert.deepEqual(headersRead,[[1,year]]);
+ assert.equal(scopedRead.length,3);
+ assert.ok(scopedRead.every(({scope})=>scope.revision===1&&scope.data.source_id===null&&scope.organizations.join()==='A'));
+ const [jan,feb,mar,apr,may]=nodes.reportCalendar.children;
+ assert.match(jan.className,/calendar-warn/);
+ assert.match(text(jan),/Есть замечания по базе/);
+ assert.match(feb.className,/calendar-error/);
+ assert.match(text(feb),/Дней с отчётами: 0.*Ошибки в дневных отчётах по базе/);
+ assert.match(mar.className,/calendar-complete/);
+ assert.match(text(apr),/Нет данных по выбранным подразделениям/);
+ assert.match(may.className,/calendar-missing/);
+ assert.match(text(nodes.reportCalendar.children[5]),/Качество не подтверждено/);
+ assert.doesNotMatch(text(may),/Замечания|Ошибки/);
+ assert.match(text(nodes.calendarRange.parentElement),/Дневные итоги: 5.*Качество — по всем подразделениям базы/);
+ await feb.click();
+ const bad=nodes.calendarDetails.querySelectorAll('button').find(b=>b.attrs['aria-label']?.includes('-02-05:'));
+ assert.match(bad.attrs['aria-label'],/Ошибка в дневных данных по базе/);
+ await bad.click();
+ assert.match(text(nodes.calendarDetails),/Дневной отчёт сохранён по базе.*Пригодных данных по выбранным подразделениям нет/);
+ await apr.click();
+ const outside=nodes.calendarDetails.querySelectorAll('button').find(b=>b.attrs['aria-label']?.includes('-04-05:'));
+ assert.match(outside.attrs['aria-label'],/Нет данных по выбранным подразделениям/);
+ assert.doesNotMatch(outside.className,/calendar-error/);
+ select('a');await flush();
+ const [aj,af,am]=nodes.reportCalendar.children;
+ assert.match(aj.className,/calendar-missing/);
+ assert.match(af.className,/calendar-missing/);
+ assert.match(text(nodes.calendarRange.parentElement),/Дневные итоги: 0.*Качество — по выбранному источнику/);
+ await am.click();
+ const zero=nodes.calendarDetails.querySelectorAll('button').find(b=>b.attrs['aria-label']?.includes('-03-11:'));
+ assert.match(zero.attrs['aria-label'],/Нулевые итоги/);
+ const june=nodes.reportCalendar.children[5],july=nodes.reportCalendar.children[6];
+ assert.match(text(june),/Качество не подтверждено/);
+ assert.match(text(july),/Есть замечания по источнику/);
+ assert.doesNotMatch(text(july),/по базе/);
+ await july.click();
+ const warned=nodes.calendarDetails.querySelectorAll('button').find(b=>b.attrs['aria-label']?.includes('-07-05:'));
+ assert.match(warned.attrs['aria-label'],/Есть замечания по источнику/);
+ select('b');await flush();
+ assert.ok(nodes.reportCalendar.children.every(m=>m.className.includes('calendar-missing')));
+ assert.match(text(nodes.calendarRange.parentElement),/Нет дневных отчётов.*Качество по источнику недоступно/);
+ assert.deepEqual(headersRead,[[1,year]]);
+});
+test('a late combined quality response cannot replace the selected source calendar',async()=>{
+ let finish;
+ const ui=mount({
+  unifiedCalendar:(revision,year)=>new Promise(resolve=>{
+   finish=()=>resolve({revision,year,days:[{date:`${year}-01-02`,day_reports:1,day_warned:true}]});
+  }),
+  nativeDailySourceRollup:async()=>({points:[],next_cursor:null})
+ });
+ const {window,nodes}=ui;
+ window.sharedWorkspace={state:{daily_source_filters:true,workspace_token:'test'}};
+ const scope={revision:1,workspaceToken:'test',data:{source_id:null},dataLabel:'Общий итог',organizations:['A']};
+ window.unifiedReports.refreshCalendarScope(scope);
+ const old=window.unifiedReports.openView('calendar');
+ await flush();
+ assert.equal(typeof finish,'function');
+ assert.equal(nodes.reportCalendar.attrs['aria-busy'],'true');
+ window.unifiedReports.refreshCalendarScope({...scope,data:{source_id:'b'},dataLabel:'Источник Б'});
+ await flush();
+ const cards=nodes.reportCalendar.children.slice();
+ assert.equal(cards.length,12);
+ assert.equal(nodes.reportCalendar.attrs['aria-busy'],'false');
+ finish();await old;
+ assert.deepEqual(nodes.reportCalendar.children,cards);
+ assert.match(text(nodes.calendarRange.parentElement),/Данные: Источник Б/);
+ assert.doesNotMatch(text(nodes.reportCalendar),/замечания по базе/i);
 });
 test('old deferred calendar replies cannot replace a newer snapshot',async()=>{
  let resolve;const ui=mount({unifiedCalendar:(rev,year)=>rev===1?new Promise(r=>resolve=r):Promise.resolve({year,days:[]})});const pending=ui.refresh();await flush();ui.UI.revision=2;await ui.refresh();resolve({year:2024,days:[{date:'2024-02-29',day_reports:1,warnings:999}]});await pending;assert.equal(ui.nodes.reportCalendar.children.length,12);assert.doesNotMatch(text(ui.nodes.reportCalendar),/999/);

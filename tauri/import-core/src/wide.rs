@@ -771,6 +771,7 @@ impl Stage<'_> {
                         &legacy,
                         &mapping,
                         &id,
+                        self.retain_amount_without_quantity,
                         &cancel,
                         |s| {
                             progress(ConversionSummary {
