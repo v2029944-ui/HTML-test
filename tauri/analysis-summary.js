@@ -105,7 +105,7 @@
     return item?.available_total ?? item?.total ?? null;
   }
   function incomplete(item) {
-    return item?.complete === false || item?.missing > 0 || (Number.isFinite(observed(item)?.count) && item?.total?.amount == null);
+    return item?.complete === false || item?.quantity_missing_rows === true || item?.missing > 0 || (Number.isFinite(observed(item)?.count) && item?.total?.amount == null);
   }
   function averageNote(period) {
     const total = observed(period);
@@ -114,7 +114,7 @@
       const coverage = Number.isSafeInteger(period?.priced_rows) && Number.isSafeInteger(period?.report_rows)
         ? ' Покрытие суммы: ' + period.priced_rows + ' из ' + period.report_rows + ' строк.'
         : '';
-      return 'Частичное среднее рассчитано по строкам с указанной суммой. Количество в расчёте: ' + quantity + '.' + coverage;
+      return (period?.quantity_missing_rows?'Частичное среднее рассчитано по строкам с указанными суммой и количеством. Количество в расчёте: ':'Частичное среднее рассчитано по строкам с указанной суммой. Количество в расчёте: ') + quantity + '.' + coverage;
     }
     if (period?.amount_missing_rows && Number.isFinite(total?.count)) {
       return 'Для частичного среднего нужны строки с указанной суммой и положительным суммарным количеством.';

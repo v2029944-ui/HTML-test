@@ -155,9 +155,10 @@ fn prepare_reference_values(
     periods(c, s, &q.baseline(), 1)?;
     periods(c, s, &q.current(), 2)?;
     c.execute_batch("CREATE TEMP TABLE ref_orgs(org TEXT PRIMARY KEY) WITHOUT ROWID;
-        CREATE TEMP TABLE ref_values(slot INTEGER,org TEXT,name TEXT,count REAL,amount REAL,known_amount REAL,paired_count REAL,PRIMARY KEY(slot,org,name)) WITHOUT ROWID;").map_err(err)?;
+        CREATE TEMP TABLE ref_values(slot INTEGER,org TEXT,name TEXT,count REAL,amount REAL,known_amount REAL,paired_count REAL,paired_amount REAL,quantity_incomplete INTEGER,PRIMARY KEY(slot,org,name)) WITHOUT ROWID;").map_err(err)?;
     c.execute("INSERT INTO ref_orgs SELECT f.item FROM analysis_filter_items f WHERE f.id=?1 AND NOT EXISTS(SELECT 1 FROM an_missing m WHERE m.org=f.item)",[&s.organizations]).map_err(err)?;
-    c.execute_batch("INSERT INTO ref_values SELECT p.slot,v.org,x.work,sum(x.count),CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END,SUM(x.amount),SUM(x.count) FILTER (WHERE x.amount IS NOT NULL)
+    c.execute_batch("INSERT INTO ref_values SELECT p.slot,v.org,x.work,sum(x.count),CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END,SUM(x.amount),SUM(x.count) FILTER (WHERE x.amount IS NOT NULL),
+        SUM(x.amount) FILTER (WHERE x.count IS NOT NULL),COUNT(x.count)<COUNT(*)
         FROM an_valid v JOIN an_periods p ON p.start=v.start
         JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org GROUP BY p.slot,v.org,x.work;").map_err(err)?;
     validate_numbers(c, "SELECT count,amount FROM ref_values")?;
@@ -173,8 +174,8 @@ fn prepare_reference(c:&Connection,q:&ReferenceChangesRequest,s:&AnalysisScope)-
             ) AS complete
             FROM an_valid v JOIN an_periods p ON v.start=p.start GROUP BY p.slot,v.org
         )
-        SELECT k.name,k.org,coalesce(b.count,0.0),CASE WHEN b.name IS NULL THEN 0 ELSE b.amount END,
-               coalesce(a.count,0.0),CASE WHEN a.name IS NULL THEN 0 ELSE a.amount END,
+        SELECT k.name,k.org,CASE WHEN b.name IS NULL THEN 0.0 ELSE b.count END,CASE WHEN b.name IS NULL THEN 0 ELSE b.amount END,
+               CASE WHEN a.name IS NULL THEN 0.0 ELSE a.count END,CASE WHEN a.name IS NULL THEN 0 ELSE a.amount END,
                b.known_amount,a.known_amount,b.name IS NOT NULL OR coalesce(bp.complete,0),
                a.name IS NOT NULL OR coalesce(ap.complete,0),coalesce(bp.complete,0),coalesce(ap.complete,0)
         FROM keys k LEFT JOIN ref_values b ON b.org=k.org AND b.name=k.name AND b.slot=1
@@ -188,22 +189,22 @@ fn prepare_reference(c:&Connection,q:&ReferenceChangesRequest,s:&AnalysisScope)-
     while let Some(row) = rows.next().map_err(err)? {
         let name: String = row.get(0).map_err(err)?;
         let org: String = row.get(1).map_err(err)?;
-        let bc: f64 = row.get(2).map_err(err)?;
+        let bc: Option<f64> = row.get(2).map_err(err)?;
         let ba: Option<f64> = row.get(3).map_err(err)?;
-        let ac: f64 = row.get(4).map_err(err)?;
+        let ac: Option<f64> = row.get(4).map_err(err)?;
         let aa: Option<f64> = row.get(5).map_err(err)?;
         let before = observed_totals(bc,ba,row.get(6).map_err(err)?,row.get(8).map_err(err)?)?;
         let after = observed_totals(ac,aa,row.get(7).map_err(err)?,row.get(9).map_err(err)?)?;
         let before_complete: bool = row.get(10).map_err(err)?;
         let after_complete: bool = row.get(11).map_err(err)?;
         let (old, new, available_pair, minimum) = if q.metric == "count" {
-            (before.count, after.count, Some((bc,ac)), q.min_count)
+            (before.count, after.count, before.count.zip(after.count), q.min_count)
         } else {
             (before.amount, after.amount, before.amount.zip(after.amount), q.min_amount)
         };
         // A zero can only demonstrate absence on a side with observed reports.
-        let both_observed = before.count.is_some() && after.count.is_some();
-        let status = status_with_observed_amounts(bc, ba, ac, aa, before.amount, after.amount);
+        let both_observed = row.get::<_,bool>(8).map_err(err)? && row.get::<_,bool>(9).map_err(err)?;
+        let status = bc.zip(ac).map(|(bc,ac)| status_with_observed_amounts(bc, ba, ac, aa, before.amount, after.amount)).unwrap_or("");
         let lifecycle = if both_observed && matches!(status, "new" | "gone") { status } else { "" };
         let Some((b, a)) = available_pair.filter(|_| both_observed) else {
             put.execute(params![name, org, old, new, None::<f64>, None::<f64>, lifecycle])
@@ -306,11 +307,11 @@ fn comparison_csv_context(
         csv_record(writer,&[Text("Состав сравнения"),Text(org),Text(reason)])?;
     }
     let observed = |slot| -> Result<AnalysisTotals, String> {
-        let (count, amount, known_amount, paired_count) = c.query_row("SELECT coalesce(sum(count),0.0),
+        let (count, amount, known_amount, paired_count, paired_amount, incomplete) = c.query_row("SELECT CASE WHEN COUNT(*)=0 THEN 0.0 ELSE SUM(count) END,
             CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,
-            SUM(known_amount), SUM(paired_count) FROM ref_values WHERE slot=?1", [slot],
-            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).map_err(err)?;
-        paired_observed_totals(count, amount, known_amount, paired_count, observed_reports(c, slot, None)?)
+            SUM(known_amount), SUM(paired_count),SUM(paired_amount),COALESCE(MAX(quantity_incomplete),0) FROM ref_values WHERE slot=?1", [slot],
+            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).map_err(err)?;
+        paired_quantity_totals(count, amount, known_amount, (paired_count,paired_amount), incomplete, observed_reports(c, slot, None)?)
     };
     let before = observed(1)?;
     let after = observed(2)?;
@@ -318,7 +319,7 @@ fn comparison_csv_context(
         // Apply the existing single-work rule to partial means. The CSV
         // total spans organizations, so require the same priced sample there.
         let same_sample = same_priced_sample(
-            c, "SELECT slot,org,name FROM temp.ref_values WHERE known_amount IS NOT NULL",
+            c, "SELECT slot,org,name FROM temp.ref_values WHERE paired_count IS NOT NULL",
         ).map_err(err)?;
         comparable_averages(&before, &after, same_sample)
             .filter(|_| same_sample || members.iter().all(|(_, before, after)| *before && *after))
@@ -460,15 +461,18 @@ impl Analytics<'_> {
                 csv_record(writer,&[Cell::Text("Наблюдаемые итоги анализируемого интервала"),Cell::Text("Все выбранные подразделения"),Cell::Text("Доли от суммы заполненных ячеек")])?;
                 csv_record(writer,&[Cell::Text("Подразделение"),Cell::Text("Сумма"),Cell::Text("Количество"),Cell::Text("Доля суммы, %"),Cell::Text("Сумма / количество"),Cell::Text("Состояние"),Cell::Text(if q.metric=="count" {"Изменение · Количество"} else {"Изменение · Сумма"})])?;
                 let mut statement=tx.prepare(&format!("WITH observed AS (
-                    SELECT p.slot,v.org,count(DISTINCT v.report_id) reports,coalesce(sum(x.count),0.0) count,CASE WHEN COUNT(x.row_index)=0 THEN 0 WHEN COUNT(x.amount)=COUNT(x.row_index) THEN SUM(x.amount) END amount,SUM(x.amount) known_amount,
-                           SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) paired_count
+                    SELECT p.slot,v.org,count(DISTINCT v.report_id) reports,CASE WHEN COUNT(x.row_index)=0 THEN 0.0 ELSE SUM(x.count) END count,CASE WHEN COUNT(x.row_index)=0 THEN 0 WHEN COUNT(x.amount)=COUNT(x.row_index) THEN SUM(x.amount) END amount,SUM(x.amount) known_amount,
+                           SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) paired_count,
+                           SUM(x.amount) FILTER (WHERE x.count IS NOT NULL) paired_amount,
+                           COUNT(x.count)<COUNT(x.row_index) quantity_incomplete
                     FROM an_valid v JOIN an_periods p ON p.start=v.start
                     LEFT JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org GROUP BY p.slot,v.org)
                     SELECT f.item,coalesce(o.reports,0),o.count,o.amount,
                     NOT EXISTS(SELECT 1 FROM an_missing m WHERE m.slot=2 AND m.org=f.item),
                     (SELECT SUM(coalesce(amount,known_amount)) FROM observed WHERE slot=2),o.known_amount,o.paired_count,
                     CASE WHEN ?2='count' THEN o.count-b.count
-                         ELSE coalesce(o.amount,o.known_amount)-coalesce(b.amount,b.known_amount) END
+                         ELSE coalesce(o.amount,o.known_amount)-coalesce(b.amount,b.known_amount) END,
+                    o.paired_amount,COALESCE(o.quantity_incomplete,0)
                     FROM analysis_filter_items f LEFT JOIN observed o ON o.org=f.item AND o.slot=2
                     LEFT JOIN observed b ON b.org=f.item AND b.slot=1 WHERE f.id=?1
                     ORDER BY {order}"))?;
@@ -477,12 +481,13 @@ impl Analytics<'_> {
                     self.check_read_control()?;
                     let org:String=row.get(0).map_err(err)?;let available:i64=row.get(1).map_err(err)?;
                     let strict_amount:Option<f64>=row.get(3).map_err(err)?;
-                    let totals=paired_observed_totals(row.get::<_,Option<f64>>(2).map_err(err)?.unwrap_or(0.),
-                        strict_amount,row.get(6).map_err(err)?,row.get(7).map_err(err)?,available>0)?;
+                    let quantity_incomplete:bool=row.get(10).map_err(err)?;
+                    let totals=paired_quantity_totals(row.get(2).map_err(err)?,strict_amount,row.get(6).map_err(err)?,
+                        (row.get(7).map_err(err)?,row.get(9).map_err(err)?),quantity_incomplete,available>0)?;
                     let total=row.get::<_,Option<f64>>(5).map_err(err)?.map(finite).transpose()?;
                     let share=match (totals.amount,total) {(Some(a),Some(t)) if t>0.=>Some(finite(a/t*100.)?),_=>None};
                     let complete:bool=row.get(4).map_err(err)?;
-                    let state=if available==0 {"нет данных"} else if strict_amount.is_none() {"частичные данные, есть строки без суммы"} else if complete {"полные периоды"} else {"частичные данные"};
+                    let state=if available==0 {"нет данных"} else if quantity_incomplete && strict_amount.is_none() {"частичные данные, есть строки без количества и без суммы"} else if quantity_incomplete {"частичные данные, есть строки без количества"} else if strict_amount.is_none() {"частичные данные, есть строки без суммы"} else if complete {"полные периоды"} else {"частичные данные"};
                     csv_record(writer,&[Cell::Text(&org),Cell::Number(totals.amount),Cell::Number(totals.count),Cell::Number(share),Cell::Number(totals.average),Cell::Text(state),Cell::Number(row.get::<_,Option<f64>>(8).map_err(err)?.map(finite).transpose()?)])?;
                 }
                 let (old,new)=if q.metric=="count" {(before.count,after.count)} else {(before.amount,after.amount)};

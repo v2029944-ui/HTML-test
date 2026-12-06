@@ -428,6 +428,8 @@ export interface DailyRollupPoint {
   total: AnalysisTotals;
   available_total: AnalysisTotals;
   source_quality?: string;
+  quantity_missing_rows: boolean;
+  amount_missing_rows: boolean;
 }
 
 export interface WorkspaceStatus {
@@ -535,6 +537,7 @@ export interface OrganizationSummary {
   complete: boolean;
   missing: number;
   amount_missing_rows: boolean;
+  quantity_missing_rows: boolean;
   total: AnalysisTotals;
   available_total: AnalysisTotals;
 }
@@ -618,7 +621,7 @@ export interface ChangeValue {
   baseStart: string;
   currentStart: string;
   status: string;
-  count: ChangeMeasure;
+  count: ChangeMeasure | null;
   amount: ChangeMeasure | null;
   average: AverageChange;
   observedAmountBefore?: number;
@@ -733,6 +736,7 @@ export interface RangeSummary {
   available_reports: number;
   available_total: AnalysisTotals;
   amount_missing_rows: boolean;
+  quantity_missing_rows: boolean;
   report_rows: number;
   priced_rows: number;
   invalid_reports: number;

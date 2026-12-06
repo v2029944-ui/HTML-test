@@ -157,7 +157,7 @@ fn prepare_comparison(
     org_check(c, s, org)?;
     fill(c, s, &q.before, 1)?;
     fill(c, s, &q.after, 2)?;
-    c.execute_batch("CREATE TEMP TABLE an_comparison(key TEXT PRIMARY KEY,name TEXT,kind TEXT,bc REAL,ba REAL,cc REAL,ca REAL,b_known REAL,a_known REAL,b_paired REAL,a_paired REAL,same_source_work INTEGER) WITHOUT ROWID;").map_err(err)?;
+    c.execute_batch("CREATE TEMP TABLE an_comparison(key TEXT PRIMARY KEY,name TEXT,kind TEXT,bc REAL,ba REAL,cc REAL,ca REAL,b_known REAL,a_known REAL,b_paired REAL,a_paired REAL,same_source_work INTEGER,b_paired_amount REAL,a_paired_amount REAL,b_incomplete INTEGER,a_incomplete INTEGER) WITHOUT ROWID;").map_err(err)?;
     let table = if org.is_some() {
         "temp.an_values"
     } else {
@@ -169,13 +169,13 @@ fn prepare_comparison(
         "AND ?1 IS NULL"
     };
     // Group values use all priced pairs. Source identity still gates partial deltas.
-    c.execute(&format!("INSERT INTO temp.an_comparison WITH b AS (SELECT * FROM {table} WHERE slot=1 {predicate}),a AS (SELECT * FROM {table} WHERE slot=2 {predicate}),keys AS (SELECT key FROM b UNION SELECT key FROM a) SELECT keys.key,COALESCE(b.name,a.name),COALESCE(b.kind,a.kind),COALESCE(b.count,0),CASE WHEN b.key IS NULL THEN 0 ELSE b.amount END,COALESCE(a.count,0),CASE WHEN a.count IS NULL THEN 0 ELSE a.amount END,b.known_amount,a.known_amount,CASE WHEN b.kind='group' OR b.source_work IS NOT NULL THEN b.paired_count END,CASE WHEN a.kind='group' OR a.source_work IS NOT NULL THEN a.paired_count END,b.source_work IS NOT NULL AND b.source_work=a.source_work FROM keys LEFT JOIN b USING(key) LEFT JOIN a USING(key)"),[org]).map_err(err)?;
+    c.execute(&format!("INSERT INTO temp.an_comparison WITH b AS (SELECT * FROM {table} WHERE slot=1 {predicate}),a AS (SELECT * FROM {table} WHERE slot=2 {predicate}),keys AS (SELECT key FROM b UNION SELECT key FROM a) SELECT keys.key,COALESCE(b.name,a.name),COALESCE(b.kind,a.kind),CASE WHEN b.key IS NULL THEN 0.0 ELSE b.count END,CASE WHEN b.key IS NULL THEN 0 ELSE b.amount END,CASE WHEN a.key IS NULL THEN 0.0 ELSE a.count END,CASE WHEN a.key IS NULL THEN 0 ELSE a.amount END,b.known_amount,a.known_amount,CASE WHEN b.kind='group' OR b.source_work IS NOT NULL THEN b.paired_count END,CASE WHEN a.kind='group' OR a.source_work IS NOT NULL THEN a.paired_count END,b.source_work IS NOT NULL AND b.source_work=a.source_work,b.paired_amount,a.paired_amount,COALESCE(b.quantified_rows<b.report_rows,0),COALESCE(a.quantified_rows<a.report_rows,0) FROM keys LEFT JOIN b USING(key) LEFT JOIN a USING(key)"),[org]).map_err(err)?;
     if super::workspace::tree_indexed(c)? {
         c.execute_batch("INSERT INTO temp.an_comparison
-            SELECT s.key,s.name,s.kind,0,0,0,0,NULL,NULL,NULL,NULL,0 FROM an_scope_selections s
+            SELECT s.key,s.name,s.kind,0,0,0,0,NULL,NULL,NULL,NULL,0,NULL,NULL,0,0 FROM an_scope_selections s
             WHERE NOT EXISTS(SELECT 1 FROM an_comparison a WHERE a.key=s.key)").map_err(err)?;
     } else {
-        c.execute("INSERT INTO temp.an_comparison SELECT 'absent:'||f.item,f.item,'work',0,0,0,0,NULL,NULL,NULL,NULL,0 FROM analysis_filter_items f WHERE f.id=?1 AND NOT EXISTS(SELECT 1 FROM temp.an_comparison a WHERE a.name=f.item)",[&s.names]).map_err(err)?;
+        c.execute("INSERT INTO temp.an_comparison SELECT 'absent:'||f.item,f.item,'work',0,0,0,0,NULL,NULL,NULL,NULL,0,NULL,NULL,0,0 FROM analysis_filter_items f WHERE f.id=?1 AND NOT EXISTS(SELECT 1 FROM temp.an_comparison a WHERE a.name=f.item)",[&s.names]).map_err(err)?;
     }
     Ok(())
 }
@@ -185,23 +185,23 @@ pub(super) fn comparison_value(
     b: bool,
     a: bool,
 ) -> Result<ComparisonValue, String> {
-    let bc: f64 = r.get(3).map_err(err)?;
+    let bc: Option<f64> = r.get(3).map_err(err)?;
     let ba: Option<f64> = r.get(4).map_err(err)?;
-    let cc: f64 = r.get(5).map_err(err)?;
+    let cc: Option<f64> = r.get(5).map_err(err)?;
     let ca: Option<f64> = r.get(6).map_err(err)?;
-    let bt = totals(bc, ba, b)?;
-    let at = totals(cc, ca, a)?;
+    let bt = totals(if r.get::<_,bool>("b_incomplete").map_err(err)? {None} else {bc}, ba, b)?;
+    let at = totals(if r.get::<_,bool>("a_incomplete").map_err(err)? {None} else {cc}, ca, a)?;
     Ok(ComparisonValue {
         key: r.get(0).map_err(err)?,
         name: r.get(1).map_err(err)?,
         kind: r.get(2).map_err(err)?,
         status: if b && a {
-            Some(status(bc, ba, cc, ca))
+            bc.zip(cc).map(|(b,c)| status(b,ba,c,ca))
         } else {
             None
         },
         count: if b && a {
-            Some(measure(bc, cc, q.min_count, q.percent)?)
+            bc.zip(cc).map(|(b,c)| measure(b,c,q.min_count,q.percent)).transpose()?
         } else {
             None
         },
@@ -220,17 +220,17 @@ pub(super) fn comparison_value(
         },
     })
 }
-const COMPARISON_COLUMNS: &str =
-    "key,name,kind,bc,ba,cc,ca,b_known,a_known,b_paired,a_paired,same_source_work";
+pub(super) const COMPARISON_COLUMNS: &str =
+    "key,name,kind,bc,ba,cc,ca,b_known,a_known,b_paired,a_paired,same_source_work,b_paired_amount,a_paired_amount,b_incomplete,a_incomplete";
 
 fn observed_comparison_value(
     row: &rusqlite::Row<'_>, q: &ComparisonQuery, before_observed: bool, after_observed: bool,
 ) -> Result<ComparisonValue, String> {
     let mut value = comparison_value(row, q, before_observed, after_observed)?;
-    let base = paired_observed_totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?,
-        row.get(7).map_err(err)?, row.get(9).map_err(err)?, before_observed)?;
-    let current = paired_observed_totals(row.get(5).map_err(err)?, row.get(6).map_err(err)?,
-        row.get(8).map_err(err)?, row.get(10).map_err(err)?, after_observed)?;
+    let base = paired_quantity_totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?,
+        row.get(7).map_err(err)?, (row.get(9).map_err(err)?, row.get(12).map_err(err)?), row.get(14).map_err(err)?, before_observed)?;
+    let current = paired_quantity_totals(row.get(5).map_err(err)?, row.get(6).map_err(err)?,
+        row.get(8).map_err(err)?, (row.get(10).map_err(err)?, row.get(13).map_err(err)?), row.get(15).map_err(err)?, after_observed)?;
     if let (Some(bc), Some(cc)) = (base.count, current.count) {
         value.status = Some(status_with_observed_amounts(
             bc, row.get(4).map_err(err)?, cc, row.get(6).map_err(err)?, base.amount, current.amount,
@@ -312,7 +312,7 @@ impl Analytics<'_> {
                 let partial = !before.complete || !after.complete
                     || base_totals.partial_average_quantity.is_some() || current_totals.partial_average_quantity.is_some();
                 let average = if self.daily_data.is_some() && partial
-                    && !same_priced_sample(tx, "SELECT slot,org,source_work name FROM temp.an_values WHERE known_amount IS NOT NULL")?
+                    && !same_priced_sample(tx, "SELECT slot,org,source_work name FROM temp.an_values WHERE paired_count IS NOT NULL")?
                 {
                     AverageChange {
                         base: base_totals.average, current: current_totals.average,
@@ -335,21 +335,21 @@ impl Analytics<'_> {
                     if divisions.len()>=100 {return Err("Comparison exceeds 100 divisions".into());}
                     let org: String = row.get(0)?;
                     let get_totals = |slot: i64| -> Result<(AnalysisTotals, AnalysisTotals), AnalysisReadError> {
-                        let (count, amount, known): (f64, Option<f64>, Option<f64>) =
+                        let (count, amount, known, incomplete): (Option<f64>, Option<f64>, Option<f64>, bool) =
                             tx.query_row(
-                                "SELECT COALESCE(SUM(count),0),
+                                "SELECT CASE WHEN COUNT(*)=0 THEN 0.0 ELSE SUM(count) END,
                                     CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,
-                                    SUM(known_amount)
+                                    SUM(known_amount),COALESCE(SUM(quantified_rows)<SUM(report_rows),0)
                                  FROM temp.an_values WHERE slot=?1 AND org=?2",
                                 params![slot, &org],
-                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                             )?;
                         let observed: bool = tx.query_row(
                             "SELECT EXISTS(SELECT 1 FROM temp.an_valid v
                              JOIN temp.an_periods p ON p.slot=?1 AND p.start=v.start WHERE v.org=?2)",
                             params![slot, &org], |row| row.get(0),
                         )?;
-                        Ok((totals(count, amount, complete(&tx, slot, Some(&org))?)?,
+                        Ok((totals(if incomplete {None} else {count}, amount, complete(&tx, slot, Some(&org))?)?,
                             observed_totals(count, amount, known, observed)?))
                     };
                     let (before, observed_before) = get_totals(1)?;
@@ -384,14 +384,14 @@ impl Analytics<'_> {
                     }
                     let sql = format!("WITH averages AS (
                         SELECT {COMPARISON_COLUMNS},
-                               CASE WHEN ba IS NOT NULL AND bc>0 THEN ba/bc
-                                    WHEN ba IS NULL AND b_paired>0 THEN b_known/b_paired END AS before_average,
-                               CASE WHEN ca IS NOT NULL AND cc>0 THEN ca/cc
-                                    WHEN ca IS NULL AND a_paired>0 THEN a_known/a_paired END AS after_average
+                               CASE WHEN ba IS NOT NULL AND b_incomplete=0 AND bc>0 THEN ba/bc
+                                    WHEN b_paired>0 THEN b_paired_amount/b_paired END AS before_average,
+                               CASE WHEN ca IS NOT NULL AND a_incomplete=0 AND cc>0 THEN ca/cc
+                                    WHEN a_paired>0 THEN a_paired_amount/a_paired END AS after_average
                         FROM temp.an_comparison
                     )
                     SELECT {COMPARISON_COLUMNS} FROM averages
-                    WHERE ((ba IS NOT NULL AND ca IS NOT NULL) OR same_source_work)
+                    WHERE ((ba IS NOT NULL AND ca IS NOT NULL AND b_incomplete=0 AND a_incomplete=0) OR same_source_work)
                       AND before_average<>after_average
                     ORDER BY abs(after_average-before_average) DESC,key LIMIT 12");
                     let mut ranking = tx.prepare(&sql)?;
@@ -469,7 +469,7 @@ impl Analytics<'_> {
             |tx| prepare_comparison(tx, s, q, org, fill_cached_range),
             |tx| {
                 let (b, a) = (complete(tx, 1, org)?, complete(tx, 2, org)?);
-                let mut stmt=tx.prepare("SELECT key,name,kind,bc,ba,cc,ca FROM temp.an_comparison WHERE (?1 IS NULL OR key>?1) ORDER BY key LIMIT ?2").map_err(err)?;
+                let mut stmt=tx.prepare("SELECT key,name,kind,bc,ba,cc,ca,b_incomplete,a_incomplete FROM temp.an_comparison WHERE (?1 IS NULL OR key>?1) ORDER BY key LIMIT ?2").map_err(err)?;
                 let mut rows = stmt.query(params![after, n]).map_err(err)?;
                 let mut out = Vec::new();
                 while let Some(r) = rows.next().map_err(err)? {

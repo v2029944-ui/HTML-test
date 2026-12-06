@@ -573,7 +573,7 @@ test('missing baseline explains an unavailable comparison while preserving an ob
 
 test('summary uses all known amounts and counts only in the overall average',async()=>{
  const f=fixture(),known={amount:100,count:10,average:10},partial={amount:60,count:5,average:null};
- const current={...f.full,amount_missing_rows:true,available_total:{amount:160,count:15,average:10,partial_average_quantity:10}};
+ const current={...f.full,quantity_missing_rows:true,amount_missing_rows:true,available_total:{amount:160,count:15,average:10,partial_average_quantity:10}};
  const baseline={...f.full,available_total:{amount:64,count:8,average:8}};
  f.api.nativeAnalysisCompare=async()=>({summary:{before:baseline,after:current,average:{delta:2,percent:25}},divisions:[],top_amount:[],top_count:[]});
  f.api.nativeAnalysisOrganizations=async()=>[
@@ -598,9 +598,18 @@ test('summary uses all known amounts and counts only in the overall average',asy
  assert.equal(comparison.querySelector('.metric-base').textContent,'Было по сопоставимым строкам 8,00');
  assert.equal(f.s1.querySelector('tfoot tr').children[4].textContent,'10,67 По доступным данным');
  let printed;
- f.window.print=()=>{printed=f.document.getElementById('referencePrintDocument').querySelector('.print-observed').textContent;};
- await f.s1.querySelectorAll('button').find(button=>button.textContent==='Печать / PDF').click();
- assert.match(printed,/10,67 По доступным данным/);
+ f.window.print=()=>{const root=f.document.getElementById('referencePrintDocument');printed={
+  observed:root.querySelector('.print-observed').textContent, context:root.textContent
+ };};
+ const print=f.s1.querySelectorAll('button').find(button=>button.textContent==='Печать / PDF');
+ await print.click();
+ assert.match(printed.observed,/10,67 По доступным данным/);
+ assert.match(printed.context,/строкам с указанными суммой и количеством/);
+ current.available_total={amount:60,count:null,average:null};
+ await f.window.referenceResults.refresh(f.scope);
+ await print.click();
+ assert.match(printed.observed,/60,00/);
+ assert.doesNotMatch(printed.observed,/Количество0|По доступным данным/);
  for(const [amount,count,text] of [[0,9,'0,00'],[7,0,'—'],[7,-2,'—'],[null,5,'—'],[60,null,'—'],[null,null,'—']]){
   current.available_total={amount,count,average:null};
   await f.window.referenceResults.refresh(f.scope);

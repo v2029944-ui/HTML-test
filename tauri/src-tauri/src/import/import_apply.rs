@@ -309,6 +309,7 @@ impl Storage {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
         )
         .map_err(|e| format!("Initialize storage before importing: {e}"))?;
+        self.check_schema_version(&conn)?;
         conn.busy_timeout(Duration::from_millis(10)).map_err(err)?;
         conn.execute_batch(
             "PRAGMA synchronous=FULL; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE;",
@@ -662,7 +663,8 @@ fn apply_in_connection_inner(
             }
             for row in page {
                 if row.row_index != rows + 1
-                    || !row.count.is_finite()
+                    || row.count.is_some_and(|count| !count.is_finite())
+                    || (row.count.is_none() && row.amount.is_none())
                     || row.amount.is_some_and(|amount| !amount.is_finite())
                     || row.organization.len() > 65536
                     || row.work.len() > 65536

@@ -127,7 +127,7 @@ impl Scalar {
 struct ParsedRow {
     org: Option<String>,
     work: Option<String>,
-    count: Option<f64>,
+    count: Option<Option<f64>>,
     amount: Option<Option<f64>>,
 }
 impl<'de> Deserialize<'de> for ParsedRow {
@@ -154,7 +154,7 @@ impl<'de> Deserialize<'de> for ParsedRow {
                         match i {
                             0 => r.org = v.text(),
                             1 => r.work = v.text(),
-                            2 => r.count = v.number(),
+                            2 => r.count = match v { Scalar::Null => Some(None), _ => v.number().map(Some) },
                             _ => r.amount = match v { Scalar::Null => Some(None), _ => v.number().map(Some) },
                         }
                     } else {
@@ -212,7 +212,7 @@ impl<'de> Visitor<'de> for Rows<'_> {
             .map_err(A::Error::custom)?;
         while let Some(r) = a.next_element::<ParsedRow>()? {
             match (r.work, r.count, r.amount) {
-                (Some(w), Some(c), Some(m)) if c.is_finite() && m.is_none_or(f64::is_finite) => {
+                (Some(w), Some(c), Some(m)) if c.is_none_or(f64::is_finite) && m.is_none_or(f64::is_finite) && (c.is_some() || m.is_some()) => {
                     if let Some(o) = r.org {
                         bounded(&w)
                             .and_then(|_| bounded(&o))

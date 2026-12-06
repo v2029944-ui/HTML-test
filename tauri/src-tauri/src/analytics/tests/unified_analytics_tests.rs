@@ -939,7 +939,7 @@ fn changes_compare_the_available_pairs_for_one_original_work() {
     };
     let page = store.unified_changes_page(revision, &scope, &query(), None, &options, None).unwrap();
     let row = &page.rows[0];
-    assert_eq!(row.count.current, 6.);
+    assert_eq!(row.count.as_ref().unwrap().current, 6.);
     assert_eq!(row.amount.as_ref().unwrap().delta, 10.);
     assert_eq!(row.average.current, Some(47.));
     assert_eq!(row.average.delta, Some(-37.));

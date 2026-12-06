@@ -93,6 +93,9 @@ fn with_prepared<T>(
     let cancelled=Arc::new(AtomicBool::new(false));
     let mut stage=area.ingest(path, Limits::default(), &cancelled, |_|{})
         .map_err(|e|e.to_string())?;
+    if options.kind == "day" && store.supports_nullable_daily_quantity()? {
+        stage.retain_amount_without_quantity();
+    }
     stage.convert_wide(&options, cancelled.clone(), |_|{})
         .map_err(|e|e.to_string())?;
     let prepared=stage.prepare(&cancelled, |_|{})
@@ -331,6 +334,9 @@ fn with_legacy_prepared<T>(
     let cancelled=Arc::new(AtomicBool::new(false));
     let mut stage=area.ingest(path,Limits::default(),&cancelled,|_|{})
         .map_err(|e|e.to_string())?;
+    if options.kind == "day" && store.supports_nullable_daily_quantity()? {
+        stage.retain_amount_without_quantity();
+    }
     stage.convert_legacy(&options,&cancelled,|_|{})
         .map_err(|e|e.to_string())?;
     let prepared=stage.prepare(&cancelled,|_|{})

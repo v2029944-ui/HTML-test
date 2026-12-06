@@ -158,7 +158,8 @@ pub(super) fn validate_parts(conn: &Connection) -> Result<(), String> {
                  OR NOT EXISTS(SELECT 1 FROM daily_report_part_organizations o
                      WHERE o.day=p.day AND o.source_id=p.source_id))
          OR EXISTS(SELECT 1 FROM daily_report_part_rows
-             WHERE typeof(count)<>'real' OR abs(count)>?1
+             WHERE (count IS NOT NULL AND (typeof(count)<>'real' OR abs(count)>?1))
+                OR (count IS NULL AND amount IS NULL)
                 OR (amount IS NOT NULL AND (typeof(amount)<>'real' OR abs(amount)>?1)))
          OR EXISTS(SELECT 1 FROM daily_report_part_quality
              WHERE octet_length(issues)>?2 OR NOT json_valid(issues) OR json_type(issues)<>'array')
@@ -236,7 +237,7 @@ impl Storage {
         }
         let tx = copy.transaction().map_err(err)?;
         if version == 5 {
-            report_parts::create_quality_table(&tx)?;
+            report_parts::migrate_v5_copy(&tx)?;
         }
         validate_parts(&tx)?;
         if crate::storage::read_model::revision(&tx)? != revision

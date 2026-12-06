@@ -165,9 +165,9 @@ fn prepare_unified(
     }
     c.execute_batch(&format!("CREATE TEMP TABLE unified_values AS WITH averages AS (
         SELECT *, coalesce(ba,b_known) bamount,coalesce(ca,a_known) camount,
-        CASE WHEN ba IS NOT NULL AND bc>0 THEN ba/bc WHEN ba IS NULL AND b_paired>0 THEN b_known/b_paired END bavg,
-        CASE WHEN ca IS NOT NULL AND cc>0 THEN ca/cc WHEN ca IS NULL AND a_paired>0 THEN a_known/a_paired END cavg,
-        (ba IS NOT NULL AND ca IS NOT NULL) OR same_source_work average_comparable FROM an_changes
+        CASE WHEN ba IS NOT NULL AND b_incomplete=0 AND bc>0 THEN ba/bc WHEN b_paired>0 THEN b_paired_amount/b_paired END bavg,
+        CASE WHEN ca IS NOT NULL AND a_incomplete=0 AND cc>0 THEN ca/cc WHEN a_paired>0 THEN a_paired_amount/a_paired END cavg,
+        (ba IS NOT NULL AND ca IS NOT NULL AND b_incomplete=0 AND a_incomplete=0) OR same_source_work average_comparable FROM an_changes
     ) SELECT *,classic_normalized(name) normalized_name,(base_observed AND current_observed AND (bc=0 AND ba=0) AND (cc<>0 OR camount<>0)) is_new,(base_observed AND current_observed AND (bc<>0 OR bamount<>0) AND (cc=0 AND ca=0)) is_gone,{} FROM averages",expressions.join(","))).map_err(err)?;
     let direction = match o.direction.as_str() {
         "significant-up" => significant_direction(o, ">"),
@@ -225,7 +225,7 @@ fn unified_change_order(o: &UnifiedChangeOptions) -> String {
         format!("{section},{main},org COLLATE classic_ru,key,start")
     }
 }
-const COLS: &str = "start,base,org,key,name,kind,bc,ba,cc,ca,bamount,camount,bavg,cavg,average_comparable,base_observed,current_observed";
+const COLS: &str = "start,base,org,key,name,kind,bc,ba,cc,ca,bamount,camount,bavg,cavg,average_comparable,base_observed,current_observed,b_incomplete,a_incomplete";
 
 fn unified_change_value(row: &rusqlite::Row<'_>, q: &ChangeQuery) -> Result<ChangeValue, String> {
     let mut value = change_value(row, q)?;
@@ -234,9 +234,11 @@ fn unified_change_value(row: &rusqlite::Row<'_>, q: &ChangeQuery) -> Result<Chan
     let after = number(11)?;
     if row.get::<_, bool>("base_observed").map_err(err)?
         && row.get::<_, bool>("current_observed").map_err(err)? {
-        value.status = status_with_observed_amounts(
-            value.count.base, number(7)?, value.count.current, number(9)?, before, after,
-        ).into();
+        if let Some(count) = &value.count {
+            value.status = status_with_observed_amounts(
+                count.base,number(7)?,count.current,number(9)?,before,after,
+            ).into();
+        }
     }
     value.amount = before.zip(after).map(|(b, a)| measure(b, a, q.min_amount, q.percent)).transpose()?;
     if value.amount.is_none() {

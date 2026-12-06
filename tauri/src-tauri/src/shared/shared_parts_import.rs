@@ -92,6 +92,7 @@ fn with_workbook<T>(
     }
     let cancel = Arc::new(AtomicBool::new(false));
     let mut stage = area.ingest(path, Limits::default(), &cancel, |_| {}).map_err(err)?;
+    stage.retain_amount_without_quantity();
     let options_key = match options {
         PartsWorkbook::Legacy { options } => {
             stage.convert_legacy(options, &cancel, |_| {}).map_err(err)?;
