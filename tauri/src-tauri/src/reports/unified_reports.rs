@@ -188,7 +188,10 @@ impl Storage {
                 SELECT org,kind,source,folder,date(d,step),last,step FROM expected
                 WHERE date(d,step)<=last
             )
-            SELECT org,kind,source,d FROM expected e
+            SELECT org,kind,source,d,
+                   ROW_NUMBER() OVER (same_name ORDER BY folder),
+                   COUNT(*) OVER same_name
+            FROM expected e
             WHERE (?3 IS NULL OR d>=?3) AND (?4 IS NULL OR d<=?4)
               AND NOT EXISTS(
                   SELECT 1 FROM reports r
@@ -198,10 +201,27 @@ impl Storage {
                   WHERE o.org=e.org AND r.report_type=e.kind AND r.period_start=e.d
                     AND r.source_name=e.source AND owner.folder=e.folder
               )
+            WINDOW same_name AS (PARTITION BY org,kind,source,d)
             ORDER BY d DESC,org,kind,source,folder",
         ).map_err(err)?;
-        let mut rows=gaps.query(params![filter.report_type,filter.source,filter.from,filter.to]).map_err(err)?;
-        while let Some(row)=rows.next().map_err(err)? {let date:String=row.get(3).map_err(err)?;let source:Option<String>=row.get(2).map_err(err)?;accept(json!({"kind":"missing","organization":row.get::<_,String>(0).map_err(err)?,"report_type":row.get::<_,String>(1).map_err(err)?,"date":date,"reason":"Пропущен период внутри сохранённого источника. Это не нулевой показатель."}),"",&date,&date,&source,Value::Null)?;}
+        let mut rows = gaps.query(params![filter.report_type,filter.source,filter.from,filter.to]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let date: String = row.get(3).map_err(err)?;
+            let source: Option<String> = row.get(2).map_err(err)?;
+            let position: i64 = row.get(4).map_err(err)?;
+            let sources: i64 = row.get(5).map_err(err)?;
+            let mut reason = "Пропущен период внутри сохранённого источника. Это не нулевой показатель.".to_owned();
+            if sources > 1 {
+                reason.push_str(&format!(" Одноимённый источник {position} из {sources}."));
+            }
+            accept(json!({
+                "kind": "missing",
+                "organization": row.get::<_,String>(0).map_err(err)?,
+                "report_type": row.get::<_,String>(1).map_err(err)?,
+                "date": date,
+                "reason": reason
+            }), "", &date, &date, &source, Value::Null)?;
+        }
         drop(accept);
         // The revision recheck also rejects writes between independently opened
         // streaming report snapshots rather than presenting mixed results.
@@ -305,6 +325,10 @@ mod tests {
         ("u1", "day", "2024-05-01", "2024-05-01", "unknown.xlsx", Some("first")),
         ("u2", "day", "2024-05-02", "2024-05-02", "unknown.xlsx", Some("first")),
         ("u3", "day", "2024-05-03", "2024-05-03", "unknown.xlsx", Some("first")),
+        ("collision-a1", "day", "2024-06-01", "2024-06-01", "similar.xlsx", Some("first")),
+        ("collision-a2", "day", "2024-06-03", "2024-06-03", "similar.xlsx", Some("first")),
+        ("collision-b1", "day", "2024-05-31", "2024-05-31", "similar.xlsx", Some("second")),
+        ("collision-b2", "day", "2024-06-04", "2024-06-04", "similar.xlsx", Some("second")),
     ] {
         let (count, amount) = match id {
             "z2" => (0, Some(0)),
@@ -331,7 +355,16 @@ mod tests {
     let gaps: Vec<_> = page.issues.iter().map(|issue|
         (issue["source_name"].as_str().unwrap(), issue["date"].as_str().unwrap())
     ).collect();
-    assert_eq!(gaps, [("weekly.xlsx","2024-03-11"),("real.xlsx","2024-01-11")]);
+    assert_eq!(gaps, [
+        ("similar.xlsx","2024-06-03"),
+        ("similar.xlsx","2024-06-02"),("similar.xlsx","2024-06-02"),
+        ("similar.xlsx","2024-06-01"),
+        ("weekly.xlsx","2024-03-11"),("real.xlsx","2024-01-11"),
+    ]);
+    for (row, suffix) in [(1, "Одноимённый источник 1 из 2."), (2, "Одноимённый источник 2 из 2.")] {
+        assert!(page.issues[row]["reason"].as_str().unwrap().ends_with(suffix));
+    }
+    assert!(!page.issues[0]["reason"].as_str().unwrap().contains("Одноимённый источник"));
  }
  #[test] fn conflict_pairs_survive_either_member_date_and_source_filters(){
   let d=tempfile::tempdir().unwrap();let s=Storage::new(d.path().into()).unwrap();let c=s.connect().unwrap();
