@@ -699,9 +699,16 @@ async function structure(){
  }catch(error){task.error(error);}finally{task.done();}
 }
 async function patterns(mode,index=0,paging=false){
- if(scope?.data?.source_id)return;
+ const sourceId=scope?.data?.source_id??null;
+ if(sourceId&&mode!=='usual')return;
  if(emptyDatabase(mode+'Panel'))return;
- const name=mode==='usual'?'usual':'regularity',task=loading(name,[name+'Results',name+'Coverage'],paging);
+ const name=mode==='usual'?'usual':'regularity',ids=[name+'Results',name+'Coverage'];
+ if(mode==='usual'){
+  const state=slot(name);
+  if((state.sourceId??null)!==sourceId)for(const id of ids)clear(id);
+  state.sourceId=sourceId;
+ }
+ const task=loading(name,ids,paging);
  try{if(!scope||!selected()){if(scope&&window.referenceDetail?.setEmpty?.(name+'Panel','selection','Отметьте работы или группы в общих фильтрах.'))return;throw Error('Отметьте услуги или группы в списке работ.');}const normal=referencePanel(mode==='usual'?'usualPanel':'regularityPanel'),range=mode==='usual'&&!normal?fieldsRange('usualPeriod'):scope,s=scopeFor(range),windowSize=Number(value(mode==='usual'?'usualWindow':'regularityGap'));
   const opts={search:mode==='usual'?'':value('regularitySearch'),status:mode==='usual'?'all':value('regularityStatus')};
   if(!Number.isInteger(windowSize)||windowSize<1||windowSize>120)throw Error('Введите целое число периодов от 1 до 120.');
@@ -710,7 +717,9 @@ async function patterns(mode,index=0,paging=false){
    else if(($('regularityUseBaseline')?.checked??true)&&scope.baseFrom&&scope.baseTo)opts.baseline={from:scope.baseFrom,to:scope.baseTo};
   }
   const req=request(s,{method:'range',percent:mode==='usual'?number('usualPercent'):0,min_count:0,min_amount:0});
-  const page=await api.unifiedPatternPageAtPage(req,mode,windowSize,opts,index,task.signal);if(!task.valid())return;clear(name+'Results','',false);clear(name+'Coverage','',false);
+  const page=sourceId?await api.unifiedDailyDeviationsPage({request:req,windowSize,options:opts,pageIndex:index,dailyData:s.data},task.signal):
+   await api.unifiedPatternPageAtPage(req,mode,windowSize,opts,index,task.signal);
+  if(!task.valid())return;clear(name+'Results','',false);clear(name+'Coverage','',false);
   const coverage=$(name+'Coverage');
   if(s.excludedGroupKeys?.length)coverage.append(UI.el('p',excludedWorksLabel+'.','muted small'));
   const baselineCaption=opts.baseline?caption({...s,...opts.baseline}):sampleCaption(page.baseline_from,page.baseline_to,s.displayType);
@@ -741,8 +750,8 @@ async function patterns(mode,index=0,paging=false){
     null,
     'Для оценки нужны хотя бы два предыдущих окна с данными по показателю. Отклонение отмечается при достижении порога, а при нулевой базе — при любом ненулевом изменении.'
    ],
-   csvContext:fullExport(task,req,'usual',metric,{options:opts,window:windowSize}),csvRows:page.rows.map(row=>{const m=row[metric];return [entryLabel(row),m.base,m.current,m.delta,m.percent,usualLabels[m.status]||m.status];})});
-   UI.addTablePrint?.(root,'Отклонения · '+titles[metric],dates+' · '+coverage.textContent,headers,rows,task.valid);
+   csvContext:sourceId?{unavailable:true}:fullExport(task,req,'usual',metric,{options:opts,window:windowSize}),csvRows:page.rows.map(row=>{const m=row[metric];return [entryLabel(row),m.base,m.current,m.delta,m.percent,usualLabels[m.status]||m.status];})});
+   if(!sourceId)UI.addTablePrint?.(root,'Отклонения · '+titles[metric],dates+' · '+coverage.textContent,headers,rows,task.valid);
   }
   else {const raw=page.rows.map(row=>[entryLabel(row),page.used?row.hits:null,row.frequency,page.previous_used?row.previousHits:null,row.previousFrequency,Number.isFinite(row.frequency)&&Number.isFinite(row.previousFrequency)?row.frequency-row.previousFrequency:null,row.first,row.last,row.trailing,(row.statuses||[]).map(s=>regularLabels[s]||s).join('; ')]);const rows=raw.map((row,i)=>[itemButton(page.rows[i],historyScope),row[1]??'—',percent(row[2]),row[3]??'—',percent(row[4]),Number.isFinite(row[5])?fmt(row[5],'count')+' п. п.':'—',row[6]||'—',row[7]||'—',row[8]??'—',row[9]]);const headers=['Услуга / группа','Была в периодах','Частота сейчас, %','Была раньше','Частота раньше, %','Разница частоты, п. п.','Впервые в истории','Последний раз','Подряд без активности','Что это значит'];UI.table(root,'count',caption(s),headers,rows,{title:'Как часто выполнялись услуги',totalRow:false,csvRows:raw,
    headerHelp:[

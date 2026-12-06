@@ -288,6 +288,8 @@
     referenceDetailCsv:(payload,destination)=>tracked('reference_detail_csv',{payload,destination},'saves'),
     unifiedPatternPage:(request,mode,windowSize,options,after=null,signal)=>cancellableRead('unified_pattern_page',{request,mode,windowSize,options,after},signal),
     unifiedPatternPageAtPage:(request,mode,windowSize,options,pageIndex=0,signal)=>cancellableRead('unified_pattern_page',{request,mode,windowSize,options,after:null,pageIndex},signal),
+    /** @param {Omit<IpcCommands['unified_pattern_page']['args'], 'mode'>} args @param {AbortSignal} [signal] */
+    unifiedDailyDeviationsPage:(args,signal)=>checkedCancellableCall('unified_pattern_page',{...args,mode:'usual'},signal),
     unifiedComparisonPage:(request,before,organization=null,after=null,limit=50)=>tracked('unified_comparison_page',{request,before,organization,after,limit},'reads'),
     unifiedOrganizationWorkWindow:(request,pageIndex=0,limit=50,selectedKeys=null,signal)=>cancellableRead(
       'unified_organization_work_window',{request,pageIndex,limit,...(selectedKeys?{selectedKeys}:{})},signal),

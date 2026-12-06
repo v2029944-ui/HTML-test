@@ -7,6 +7,7 @@ const rust = path.join(__dirname, 'src-tauri/src');
 const output = path.join(__dirname, 'ipc-contract.d.ts');
 const unifiedCommands = 'commands/unified_commands.rs';
 const unifiedResponses = 'analytics/presentation/unified_analytics.rs';
+const advancedResponses = 'analytics/presentation/advanced_analysis.rs';
 const importCommands = 'commands/native_import.rs';
 const analysisCommands = 'commands/native_analysis_queries.rs';
 const advancedCommands = 'commands/native_advanced_analysis.rs';
@@ -57,6 +58,8 @@ const structures = [
   ['OrganizationComparisonRanges', comparison],
   ['OrganizationSummary', ranges],
   ['AdvancedRequest', advancedCommands, 'Deserialize'],
+  ['UnifiedPatternOptions', advancedResponses, 'Deserialize'],
+  ['PatternPage', advancedResponses],
   ['UnifiedChangeOptions', unifiedResponses, 'Serialize, Deserialize'],
   ['UnifiedChangeSummary', unifiedResponses],
   ['UnifiedChangesPage', unifiedResponses],
@@ -131,6 +134,7 @@ const commands = [
   ['native_daily_analysis_trends', analysisCommands, 'NativeDailyAnalysisTrendsArgs', 'storage::DailyTrendResult', 'AnalysisReadError'],
   ['native_daily_analysis_summary', analysisCommands, 'NativeDailyAnalysisSummaryArgs', 'storage::DailySummary', 'AnalysisReadError'],
   ['native_daily_structure', analysisCommands, 'NativeDailyStructureArgs', 'serde_json::Value', 'AnalysisReadError'],
+  ['unified_pattern_page', unifiedCommands, 'UnifiedPatternPageArgs', 'PatternPage', 'AnalysisReadError'],
   ['native_parts_import_sources', importCommands, 'NativePartsImportSourcesArgs', 'Vec<PartsSource>'],
   ['native_parts_import_preview', importCommands, 'NativePartsImportPreviewArgs', 'PartsImportReview'],
   ['native_parts_import_apply', importCommands, 'NativePartsImportApplyArgs', 'PartsImportReview'],
@@ -204,7 +208,8 @@ const qualifiedTypes = {
   'native_name_selection::Selection': 'string[] | { excludeGroups: string[] }',
   JavaScriptChannelId: 'TauriIpcChannel<ImportProgress>',
   'tauri::ipc::Channel<PrintEvent>': 'TauriIpcChannel<PrintEvent>',
-  'serde_json::Value': 'unknown'
+  'serde_json::Value': 'unknown',
+  Value: 'unknown'
 };
 const readRust = file => fs.readFileSync(path.join(rust, file), 'utf8').replace(/\r\n/g, '\n');
 const camelCase = name => name.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());

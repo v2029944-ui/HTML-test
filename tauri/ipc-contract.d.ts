@@ -68,6 +68,18 @@ export interface NativeDailyStructureArgs {
   control?: TauriIpcChannel<string> | null;
 }
 
+export interface UnifiedPatternPageArgs {
+  request: AdvancedRequest;
+  mode: string;
+  windowSize: number;
+  options: UnifiedPatternOptions;
+  after?: string | null;
+  pageIndex?: number | null;
+  dailyData?: DailyDataScope | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
 export interface NativePartsImportSourcesArgs {
   workspaceToken: string;
 }
@@ -533,6 +545,28 @@ export interface AdvancedRequest {
   organizations: Array<string>;
   selectedNames: string[] | { excludeGroups: string[] };
   query: ChangeQuery;
+}
+
+export interface UnifiedPatternOptions {
+  range_window?: boolean;
+  baseline?: RangeQuery | null;
+  search: string;
+  status: string;
+}
+
+export interface PatternPage {
+  total_rows: number;
+  rows: Array<unknown>;
+  next: string | null;
+  used: number;
+  expected: number;
+  previous_used: number;
+  baseline_from: string;
+  baseline_to: string;
+  current_from: string;
+  current_to: string;
+  current_complete: boolean;
+  current_amount_incomplete: boolean;
 }
 
 export interface UnifiedChangeOptions {
@@ -1054,6 +1088,7 @@ export interface IpcCommands {
   native_daily_analysis_trends: { args: NativeDailyAnalysisTrendsArgs; result: DailyTrendResult };
   native_daily_analysis_summary: { args: NativeDailyAnalysisSummaryArgs; result: DailySummary };
   native_daily_structure: { args: NativeDailyStructureArgs; result: unknown };
+  unified_pattern_page: { args: UnifiedPatternPageArgs; result: PatternPage };
   native_parts_import_sources: { args: NativePartsImportSourcesArgs; result: Array<PartsSource> };
   native_parts_import_preview: { args: NativePartsImportPreviewArgs; result: PartsImportReview };
   native_parts_import_apply: { args: NativePartsImportApplyArgs; result: PartsImportReview };

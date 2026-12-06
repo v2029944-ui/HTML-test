@@ -35,6 +35,7 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
   'src-tauri/src/analytics/trends.rs',
   'src-tauri/src/analytics/comparison.rs',
   'src-tauri/src/analytics/changes.rs',
+  'src-tauri/src/analytics/presentation/advanced_analysis.rs',
   'src-tauri/src/analytics/presentation/unified_analytics.rs',
   'src-tauri/src/analytics/presentation/reference_changes.rs',
   'src-tauri/src/storage.rs',
@@ -297,6 +298,10 @@ test('direct pages carry absolute indices and exact server filters without inven
  assert.ok(m.calls.slice(0,4).every(c=>c.args.after===null));
  assert.equal(m.calls[4].command,'unified_comparison_window');assert.equal(m.calls[5].command,'unified_report_window');assert.equal(m.calls[6].command,'unified_report_org_window');assert.equal(m.calls[7].command,'native_quality_matrix_reports_at_page');
  assert.equal(m.calls[0].args.limit,10);assert.equal(m.calls[4].args.limit,10);assert.equal(m.calls[3].args.structureLimit,null);assert.equal(m.events.at(-1).detail.saves,0);
+ const args={request,options:{search:'',status:'all',range_window:true},windowSize:4,pageIndex:3,dailyData:{source_id:'b'}};
+ await m.api.unifiedDailyDeviationsPage(args);
+ assert.deepEqual(JSON.parse(JSON.stringify(m.calls.at(-1))),{command:'unified_pattern_page',args:{...args,mode:'usual'}});
+ assert.equal(m.calls[2].args.dailyData,undefined);
 });
 test('report detail cursor is optional and leaves the requested page and revision intact',async()=>{
  const m=mount();

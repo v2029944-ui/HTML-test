@@ -165,12 +165,17 @@ impl Analytics<'_> {
     ) -> Result<T, E> {
         let mut connection = self.database.connect_with_control(self.control)?;
         let transaction = connection.transaction().map_err(AnalysisReadError::from)?;
-        if let Some(data) = self.daily_data {
-            super::read_model::check_analysis_revision(&transaction, revision)?;
-            data.install(&transaction)?;
-        }
-        workspace(&transaction, revision, scope)?;
+        self.prepare_read_scope(&transaction, revision, scope)?;
         read(&transaction)
+    }
+
+    fn prepare_read_scope(&self, transaction: &Connection, revision: i64, scope: &AnalysisScope) -> Result<(), AnalysisReadError> {
+        if let Some(data) = self.daily_data {
+            super::read_model::check_analysis_revision(transaction, revision)?;
+            data.install(transaction)?;
+        }
+        workspace(transaction, revision, scope)?;
+        Ok(())
     }
 }
 

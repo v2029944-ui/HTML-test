@@ -904,6 +904,38 @@ test('deviations explain missing reports and insufficient historical windows',as
  assert.match(message,/минимум два исторических окна с отчётами/i);
 });
 
+test('deviations replace the previous source table and coverage together',async()=>{
+ const delayed=deferred(),reads=[];
+ const result=(amount,used)=>({total_rows:1,used,expected:4,current_complete:used===4,
+  baseline_from:'2023-12-24',baseline_to:'2023-12-31',rows:[{
+   key:null,name:'Итого',count:{current:2,status:'normal'},amount:{current:amount,status:'normal'},average:{current:amount/2,status:'normal'}
+  }]});
+ const f=fixture({unifiedPatternPageAtPage:async()=>result(190,4),
+  unifiedDailyDeviationsPage:async(args,signal)=>{
+   reads.push({args,signal});
+   return args.dailyData.source_id==='a'?delayed.promise:result(60,2);
+  }});
+ f.window.referenceDetail={active:'usualPanel'};
+ f.nodes.get('advancedAnalytics').open=true;
+ f.publish({baseFrom:'2023-01-01',baseTo:'2023-01-02'});await settle();
+ const rows=f.nodes.get('usualResults'),coverage=f.nodes.get('usualCoverage');
+ assert.match(rows.textContent,/190/);
+ f.publish({data:{source_id:'a'}});await settle();
+ assert.equal(rows.textContent,'');
+ assert.equal(coverage.textContent,'');
+ f.publish({data:{source_id:'b'}});await settle();
+ assert.equal(reads[0].signal.aborted,true);
+ assert.deepEqual(reads.map(({args})=>[args.dailyData.source_id,args.request.query.from,args.request.query.to,args.windowSize,args.options.range_window]),[
+  ['a','2024-01-01','2024-01-02',4,true],['b','2024-01-01','2024-01-02',4,true]
+ ]);
+ assert.match(rows.textContent,/60/);
+ assert.match(coverage.textContent,/2 из 4/);
+ delayed.resolve(result(130,4));await settle();
+ assert.doesNotMatch(rows.textContent,/130|190/);
+ assert.match(coverage.textContent,/2 из 4/);
+ assert.equal(f.tables.at(-1).options.csvContext.unavailable,true);
+});
+
 test('one metric and one work can be compared across three selected departments',async()=>{
  const calls=[],charts=[];
  const f=fixture({nativeAnalysisOrganizations:async(...args)=>{

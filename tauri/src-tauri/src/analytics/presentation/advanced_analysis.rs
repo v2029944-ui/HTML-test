@@ -466,10 +466,15 @@ impl Analytics<'_> {
         // ordinary connection so retained range snapshots are left intact.
         let mut conn = self.database.connect_with_control(self.control)?;
         let tx = conn.transaction().map_err(err)?;
-        workspace(&tx, revision, s)?;
+        self.prepare_read_scope(&tx, revision, s).map_err(err)?;
         let fingerprint=if let Some(options)=options {
             analysis_presentation::presentation_functions(&tx)?;
-            Some(analysis_presentation::fingerprint(&tx,revision,s,json!([q,grouping,mode,window,options]))?)
+            let input = json!([q, grouping, mode, window, options]);
+            let input = match self.daily_data {
+                Some(data) => json!([input, data]),
+                None => input,
+            };
+            Some(analysis_presentation::fingerprint(&tx, revision, s, input)?)
         }else{None};
         let cursor_offset=if let Some(fingerprint)=fingerprint.as_deref() {
             analysis_presentation::page_offset(after,fingerprint)?

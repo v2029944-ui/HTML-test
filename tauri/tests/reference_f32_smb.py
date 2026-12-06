@@ -322,6 +322,31 @@ def check_installed_structure(page, note):
     note('f32-installed-structure-by-source', date=FIRST_DAY, totals=[190, 130, 60])
 
 
+def check_installed_deviations(page, note):
+    open_summary(page)
+    page.locator('#toolsPage .tool-tabs [data-section="usualPanel"]').click()
+    common_period(page, 'День', FIRST_DAY)
+    result = page.locator('#usualResults')
+    amounts = result.locator('.metric-table').filter(has=page.get_by_role('heading', name='Сумма', exact=True))
+    total = amounts.get_by_role('row').filter(has_text='Итого по выбранным работам').locator('td').nth(2)
+    coverage = page.locator('#usualCoverage')
+    for name, amount in [('Общий итог', '190,00'), (SOURCE_A, '130,00'), (SOURCE_B, '60,00')]:
+        choose_data(page, name)
+        expect(amounts).to_be_visible()
+        expect(total).to_have_text(amount, timeout=90_000)
+        expect(coverage).to_contain_text('Исторических окон с отчётами:')
+    expect(result.get_by_role('button', name='Скачать CSV', exact=True)).not_to_be_visible()
+    expect(result.get_by_role('button', name='Печать текущей страницы', exact=True)).not_to_be_visible()
+    common_period(page, 'День', SECOND_DAY)
+    expect(total).to_have_text('0,00', timeout=90_000)
+    common_period(page, 'День', THIRD_DAY)
+    expect(total).to_have_text('—', timeout=90_000)
+    expect(coverage).to_contain_text('Анализируемый интервал неполон')
+    choose_data(page, 'Общий итог')
+    note('f32-installed-deviations-by-source', date=FIRST_DAY, totals=[190, 130, 60],
+         source_b_zero=SECOND_DAY, source_b_missing=THIRD_DAY)
+
+
 def check_installed_group_move(writer, observer, folder, generations, note):
     page = writer.page
     expect_first_day_totals(page)
@@ -513,6 +538,7 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
         expect_amount(page, '190,00')
 
     check_installed_structure(page, note)
+    check_installed_deviations(page, note)
     check_installed_group_move(client, observer, folder, generations, note)
     before_restart = client.state()
     preserved = generations(folder)
