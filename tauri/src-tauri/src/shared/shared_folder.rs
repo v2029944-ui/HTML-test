@@ -713,11 +713,11 @@ impl Checkout {
 
 #[derive(Serialize, Deserialize)]
 enum JournalFormat {
-    #[serde(rename = "ANALIZ03")]
+    #[serde(rename = "ANALIZ04")]
     Parts,
-    #[serde(rename = "ANALIZ03-activation")]
+    #[serde(rename = "ANALIZ04-activation")]
     PartsActivation,
-    #[serde(rename = "ANALIZ03-reset")]
+    #[serde(rename = "ANALIZ04-reset")]
     PartsReset,
 }
 

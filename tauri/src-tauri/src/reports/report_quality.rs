@@ -63,6 +63,8 @@ struct QualityIssue {
     relevant: Option<bool>,
     scope: Option<String>,
     skipped: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_id: Option<String>,
 }
 
 fn clip(mut text: String, max_bytes: usize) -> String {
@@ -313,6 +315,7 @@ impl<'de> Visitor<'de> for EntryRead {
                     }
                 }
                 "sheet" => issue.sheet = label(map.next_value_seed(scalar)?.text()),
+                "source_id" => issue.source_id = label(map.next_value_seed(scalar)?.text()),
                 "organization" => issue.organization = label(map.next_value_seed(scalar)?.text()),
                 "date" => {
                     match map.next_value_seed(scalar)?.nullable_text() {

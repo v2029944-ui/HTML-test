@@ -26,10 +26,11 @@ PARENT_GROUP = 'f32-move-parent'
 PARENT_NAME = 'Родитель F-32'
 
 
-def workbook(path, organization, amounts):
+def workbook(path, organization, amounts, *, control_amounts=None):
     rows = [
         ['Работа', 'Количество', 'Сумма'] * len(amounts),
-        [cell for amount in amounts for cell in (organization, 1, amount)],
+        [cell for amount in (amounts if control_amounts is None else control_amounts)
+         for cell in (organization, 1, amount)],
         [cell for amount in amounts for cell in ('Монтаж, м', 1, amount)],
     ]
     path.write_bytes(quality_evidence_xlsx(rows))
@@ -121,7 +122,8 @@ def wait_for_renamed_sources(page, before, expected_sources):
 
 
 def import_book(client, path, native_select, *, kind, start, source=None, combined=None,
-                replace=False, changed=None, cancel=False, record_publication=None):
+                replace=False, changed=None, cancel=False, record_publication=None,
+                expected_warning=False):
     page = client.page
     navigate(page, 'upload')
     page.locator('#unifiedUploadImport').click()
@@ -142,6 +144,8 @@ def import_book(client, path, native_select, *, kind, start, source=None, combin
     preview = page.locator('#importPreview')
     if source:
         expect(preview).to_contain_text('Источник: ' + source)
+        if expected_warning:
+            expect(preview).to_contain_text('Есть замечания к качеству Excel.')
         row = preview.get_by_role('row').filter(has=page.get_by_text(start, exact=True))
         assert _number(row.get_by_role('cell').last.inner_text()) == combined
         if replace:
@@ -497,16 +501,23 @@ def check_installed_calendar_quality(page, first, second, note):
         expect(selected.locator('.calendar-missing')).to_have_count(12)
         expect(selected).not_to_contain_text('Есть замечания по базе')
 
+    combined = open_calendar('Общий итог', 2024, [first, second])
+    expect(combined.locator('[data-month="2024-01"]')).to_contain_text('Есть замечания по базе')
     for source, day_text in ((SOURCE_A, 'Сум.: —'), (SOURCE_B, 'Нет отчёта')):
         selected = open_calendar(source, 2024, [first, second])
         selected.locator('[data-month="2024-01"]').click()
+        first_day = page.locator(f'#calendarDetails button[aria-label^="{FIRST_DAY}:"]')
+        if source == SOURCE_B:
+            expect(first_day).to_have_attribute('aria-label', re.compile('Есть замечания по источнику'))
+        else:
+            expect(first_day).not_to_have_attribute('aria-label', re.compile('Есть замечания'))
         zero = page.locator(f'#calendarDetails button[aria-label^="{SECOND_DAY}:"]')
         expect(zero).to_contain_text('Сум.: 0,00')
         day = page.locator(f'#calendarDetails button[aria-label^="{THIRD_DAY}:"]')
         expect(day).to_contain_text(day_text)
     note('f32-calendar-quality-keeps-combined-warning-and-source-coverage-separate',
-         legacyWarning=legacy_text, sourceA='confirmed zero and unknown amount',
-         sourceB='confirmed zero and missing report')
+         legacyWarning=legacy_text, sourceA='no B warning, confirmed zero and unknown amount',
+         sourceB='own warning after A replacement and restart, confirmed zero and missing report')
 
 
 def check_f32_share(client, observer, folder, connect_shared, native_select, generations, note, observe_legacy):
@@ -598,7 +609,7 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
     expect(names.locator('input')).to_have_count(2)
     source_rows = read_sources(page, read_workspace_context(page)['token'])
     path_a = workbook(directory / 'f32-a.xlsx', first, [100, 0, None])
-    path_b = workbook(directory / 'f32-b.xlsx', second, [60, 0])
+    path_b = workbook(directory / 'f32-b.xlsx', second, [60, 0], control_amounts=[65, 0])
     name_a, name_b = (source['name'] for source in source_rows)
     import_book(client, path_a, native_select, kind='day', start=FIRST_DAY,
                 source=name_a, combined=100, changed=3, cancel=True)
@@ -616,7 +627,7 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
         wait_for_renamed_sources(page, before_rename, renamed)
 
     import_book(client, path_b, native_select, kind='day', start=FIRST_DAY,
-                source=SOURCE_B, combined=160, changed=2)
+                source=SOURCE_B, combined=160, changed=2, expected_warning=True)
     open_summary(page)
     expect_amount(page, '160,00')
     workbook(path_a, first, [130, 0, None])

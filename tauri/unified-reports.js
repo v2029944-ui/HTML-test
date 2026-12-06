@@ -670,23 +670,29 @@ function init(showConfirmation){
    // still come from the selected organizations' rollups.
    const observed=daily.filter(p=>p.available_reports>0);
    const headers=combined?{days:stored.days.filter(day=>day.day_reports>0)}:
-    stored??{days:observed.map(p=>({date:p.start,day_reports:p.available_reports}))};
+    stored??{days:daily.filter(p=>p.source_quality||p.available_reports>0).map(p=>({
+     date:p.start,day_reports:1,day_warned:p.source_quality==='warned',day_quality_unknown:!p.source_quality||p.source_quality==='unknown'
+    }))};
    calendarData=headers;monthPoints=monthly;dayPoints=new Map(daily.map(p=>[p.start,p]));
    const y=annual[0],exists=y?.available_reports>0;
    const total=exists?(y.complete?'Дневные итоги: ':'Дневные, доступная часть: ')+UI.fmt((y.complete?y.total:y.available_total)?.amount,'amount'):
     scoped?'Нет дневных отчётов за выбранный год.':'';
-   const quality=combined?'Качество — по всем подразделениям базы':'Качество по источнику недоступно';
+   const knownQuality=daily.some(p=>p.source_quality==='warned'||p.source_quality==='reviewed');
+   const quality=combined?'Качество — по всем подразделениям базы':
+    knownQuality?'Качество — по выбранному источнику':'Качество по источнику недоступно';
    calendarStatus(scoped?'Данные: '+selection.dataLabel+' · '+total+' · '+quality:total);
    for(let n=0;n<12;n++){
     const [start,end]=monthBounds(n),p=monthly.find(x=>x.start===start),days=headers.days.filter(x=>x.date>=start&&x.date<=end);
     const warnings=scoped?0:days.reduce((s,d)=>s+d.warnings,0);
     const loaded=scoped?observed.filter(p=>p.start>=start&&p.start<=end).length:days.filter(d=>d.day_reports>0).length;
     const complete=p?.complete===true,hasSources=days.length>0||loaded>0;
-    const hasError=days.some(day=>combined?day.day_invalid_reports>0:day.invalid_reports>0||calendarDayError(day,dayPoints.get(day.date)));
-    const hasWarnings=combined?days.some(day=>day.day_warned):warnings>0||days.some(day=>day.warned);
-    const kind=!hasSources?'missing':hasError?'error':complete&&!hasWarnings?'complete':'warn';
+    const hasError=days.some(day=>combined?day.day_invalid_reports>0:!scoped&&(day.invalid_reports>0||calendarDayError(day,dayPoints.get(day.date))));
+    const hasWarnings=scoped?days.some(day=>day.day_warned):warnings>0||days.some(day=>day.warned);
+    const unknownQuality=scoped&&days.some(day=>day.day_quality_unknown);
+    const kind=!hasSources?'missing':hasError?'error':complete&&!hasWarnings&&!unknownQuality?'complete':'warn';
     const label={missing:'Нет отчётов',error:combined?'Ошибки в дневных отчётах по базе':'Есть ошибки в отчётах',
-     warn:combined&&hasWarnings?'Есть замечания по базе':combined&&!loaded?'Нет данных по выбранным подразделениям':
+     warn:scoped&&hasWarnings?(combined?'Есть замечания по базе':'Есть замечания по источнику'):
+      unknownQuality?'Качество не подтверждено':scoped&&!loaded?'Нет данных по выбранным подразделениям':
       complete?'Есть замечания':'Полнота не подтверждена',complete:'Полнота подтверждена'}[kind];
     const details=[];
     const b=button('',()=>void openMonth(n,b,label,details));b.className='calendar-period calendar-'+kind;b.dataset.month=start.slice(0,7);b.setAttribute('aria-expanded','false');b.setAttribute('aria-controls','calendarDetails');
@@ -705,7 +711,7 @@ function init(showConfirmation){
       details.push((complete?'Дневные итоги: ':'Дневные, доступная часть: ')+UI.fmt(totals?.count,'count')+' · '+UI.fmt(totals?.amount,'amount'));
      }
     }
-    b.append(el('small',label));
+    b.append(el('small',unknownQuality&&(hasWarnings||hasError)?label+' · Качество части отчётов не подтверждено':label));
     if(hasSources){const action=el('span','Открыть месяц →','calendar-month-action');action.setAttribute('aria-hidden','true');b.append(action);}
     $('reportCalendar').append(b);
    }
@@ -766,13 +772,16 @@ function init(showConfirmation){
    const date=from.slice(0,8)+String(d).padStart(2,'0'),point=dayPoints.get(date),header=calendarData.days.find(h=>h.date===date),exists=point?.available_reports>0;
    const stored=exists||header?.day_reports>0,complete=point?.complete===true,totals=complete?point.total:point?.available_total;
    const warned=header?.day_warned??(header?.warnings>0);
-   const error=combined?header?.day_invalid_reports>0:calendarDayError(header,point);
-   const outsideSelection=combined&&stored&&!exists;
-   const kind=!stored?'missing':error?'error':complete&&!warned?'complete':'warn';
+   const error=combined?header?.day_invalid_reports>0:!scoped&&calendarDayError(header,point);
+   const outsideSelection=scoped&&stored&&!exists;
+   const unknownQuality=scoped&&header?.day_quality_unknown;
+   const kind=!stored?'missing':error?'error':complete&&!warned&&!unknownQuality?'complete':'warn';
    const zero=(combined||kind!=='error')&&complete&&totals?.count===0&&totals.amount===0;
-   const label={missing:'Нет дневного отчёта',error:combined?'Ошибка в дневных данных по базе':'Ошибка в дневных данных',
-    warn:combined&&warned?'Есть замечания по базе':outsideSelection?'Нет данных по выбранным подразделениям':'Неполнота или замечания',
+   const status={missing:'Нет дневного отчёта',error:combined?'Ошибка в дневных данных по базе':'Ошибка в дневных данных',
+    warn:scoped&&warned?(combined?'Есть замечания по базе':'Есть замечания по источнику'):
+     unknownQuality?'Качество не подтверждено':outsideSelection?'Нет данных по выбранным подразделениям':'Неполнота или замечания',
     complete:'Полнота подтверждена'}[kind];
+   const label=unknownQuality&&(warned||error)?status+' · Качество части отчёта не подтверждено':status;
    const b=button('',()=>{
     selectedDay?.setAttribute('aria-expanded','false');
     selectedDay=b;
@@ -796,7 +805,8 @@ function init(showConfirmation){
    b.setAttribute('aria-expanded','false');
    b.setAttribute('aria-controls','calendarDayDetails');
    b.append(el('strong',d),el('small',kind==='error'?(combined?'Ошибка по базе':'Ошибка'):zero?'Ноль':
-    {missing:'Нет отчёта',warn:combined&&warned?'Замечания по базе':outsideSelection?'Нет данных':complete?'Замечания':'Неполнота',complete:'Есть данные'}[kind]));
+    {missing:'Нет отчёта',warn:scoped&&warned?(combined?'Замечания по базе':'Замечания по источнику'):
+     unknownQuality?'Качество не подтверждено':outsideSelection?'Нет данных':complete?'Замечания':'Неполнота',complete:'Есть данные'}[kind]));
    b.setAttribute('aria-label',date+': '+(zero?'Нулевые итоги. ':'')+label);
    if(exists)b.append(el('small','Кол.: '+UI.fmt(totals?.count,'count')),el('small','Сум.: '+UI.fmt(totals?.amount,'amount')));grid.append(b);
   }

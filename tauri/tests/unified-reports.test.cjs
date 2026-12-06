@@ -180,7 +180,7 @@ test('calendar shows source discrepancies as warnings and opens the day with its
  const invalid=calendar.querySelectorAll('button').find(item=>item.attrs['aria-label']?.includes('-02-05:'));
  assert.match(invalid.className,/calendar-error/);
 });
-test('F-32 calendar overlays saved daily quality only on the combined selection',async()=>{
+test('F-32 calendar distinguishes combined, source, and unavailable quality',async()=>{
  const headersRead=[],scopedRead=[];
  const ui=mount({
   unifiedCalendar:async(revision,year)=>{
@@ -189,6 +189,7 @@ test('F-32 calendar overlays saved daily quality only on the combined selection'
     {date:`${year}-01-05`,day_reports:1,day_warned:true,warnings:0},
     {date:`${year}-02-05`,day_reports:1,day_invalid_reports:1},
     {date:`${year}-04-05`,day_reports:1},
+    {date:`${year}-06-05`,day_reports:1,day_quality_unknown:true},
     {date:`${year}-05-05`,day_reports:0,week_reports:1,warnings:3,warned:true,invalid_reports:1}
    ]};
   },
@@ -200,6 +201,10 @@ test('F-32 calendar overlays saved daily quality only on the combined selection'
     ...(scope.data.source_id?[]:[point(grouping==='day'?'01-05':'01-01',5)]),
     point(grouping==='day'?'03-11':'03-01',0)
    ];
+   if(grouping==='day'&&scope.data.source_id==='a'){
+    points.push({...point('06-05',5),source_quality:'unknown'});
+    points.push({...point('07-05',5),source_quality:'warned'});
+   }
    return {points,next_cursor:null};
   }
  });
@@ -222,6 +227,7 @@ test('F-32 calendar overlays saved daily quality only on the combined selection'
  assert.match(mar.className,/calendar-complete/);
  assert.match(text(apr),/Нет данных по выбранным подразделениям/);
  assert.match(may.className,/calendar-missing/);
+ assert.match(text(nodes.reportCalendar.children[5]),/Качество не подтверждено/);
  assert.doesNotMatch(text(may),/Замечания|Ошибки/);
  assert.match(text(nodes.calendarRange.parentElement),/Дневные итоги: 5.*Качество — по всем подразделениям базы/);
  await feb.click();
@@ -237,10 +243,17 @@ test('F-32 calendar overlays saved daily quality only on the combined selection'
  const [aj,af,am]=nodes.reportCalendar.children;
  assert.match(aj.className,/calendar-missing/);
  assert.match(af.className,/calendar-missing/);
- assert.match(text(nodes.calendarRange.parentElement),/Дневные итоги: 0.*Качество по источнику недоступно/);
+ assert.match(text(nodes.calendarRange.parentElement),/Дневные итоги: 0.*Качество — по выбранному источнику/);
  await am.click();
  const zero=nodes.calendarDetails.querySelectorAll('button').find(b=>b.attrs['aria-label']?.includes('-03-11:'));
  assert.match(zero.attrs['aria-label'],/Нулевые итоги/);
+ const june=nodes.reportCalendar.children[5],july=nodes.reportCalendar.children[6];
+ assert.match(text(june),/Качество не подтверждено/);
+ assert.match(text(july),/Есть замечания по источнику/);
+ assert.doesNotMatch(text(july),/по базе/);
+ await july.click();
+ const warned=nodes.calendarDetails.querySelectorAll('button').find(b=>b.attrs['aria-label']?.includes('-07-05:'));
+ assert.match(warned.attrs['aria-label'],/Есть замечания по источнику/);
  select('b');await flush();
  assert.ok(nodes.reportCalendar.children.every(m=>m.className.includes('calendar-missing')));
  assert.match(text(nodes.calendarRange.parentElement),/Нет дневных отчётов.*Качество по источнику недоступно/);

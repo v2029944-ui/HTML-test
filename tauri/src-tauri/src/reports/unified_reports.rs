@@ -82,7 +82,12 @@ impl Storage {
         if invalid{return Err("Invalid calendar report headers".into());}
         // The analytics index already recognizes legacy hasMismatch values and
         // distinguishes those warnings from invalid report data.
-        let mut statement = tx.prepare("SELECT r.period_start,
+        let quality_unknown = if self.parts_checkout {
+            "EXISTS(SELECT 1 FROM composed_report_days d JOIN daily_report_parts p ON p.day=d.day
+              LEFT JOIN daily_report_part_quality q ON q.day=p.day AND q.source_id=p.source_id
+              WHERE d.day=r.period_start AND q.day IS NULL)"
+        } else { "0" };
+        let mut statement = tx.prepare(&format!("SELECT r.period_start,
                 SUM(r.report_type='day'), SUM(r.report_type='week'), SUM(r.report_type='month'),
                 COALESCE(SUM(m.warnings),0),
                 (SELECT COUNT(DISTINCT o.org) FROM management_report_orgs o
@@ -90,18 +95,20 @@ impl Storage {
                 MAX(COALESCE(a.warned,0)<>0 OR COALESCE(m.warnings,0)>0),
                 MAX(r.report_type='day' AND (COALESCE(a.warned,0)<>0 OR COALESCE(m.warnings,0)>0)),
                 COUNT(*) FILTER (WHERE a.valid=0),
-                COUNT(*) FILTER (WHERE r.report_type='day' AND a.valid=0)
+                COUNT(*) FILTER (WHERE r.report_type='day' AND a.valid=0),
+                {quality_unknown}
             FROM reports r
             LEFT JOIN management_report_meta m ON m.report_id=r.id
             LEFT JOIN analysis_reports a ON a.report_id=r.id
             WHERE r.period_start BETWEEN ?1 AND ?2
-            GROUP BY r.period_start ORDER BY r.period_start LIMIT 366").map_err(err)?;
+            GROUP BY r.period_start ORDER BY r.period_start LIMIT 366")).map_err(err)?;
         let days = statement.query_map(params![format!("{year:04}-01-01"),format!("{year:04}-12-31")], |row| Ok(json!({
             "date":row.get::<_,String>(0)?, "day_reports":row.get::<_,i64>(1)?,
             "week_reports":row.get::<_,i64>(2)?, "month_reports":row.get::<_,i64>(3)?,
             "warnings":row.get::<_,i64>(4)?, "organizations":row.get::<_,i64>(5)?,
             "warned":row.get::<_,bool>(6)?, "day_warned":row.get::<_,bool>(7)?,
-            "invalid_reports":row.get::<_,i64>(8)?, "day_invalid_reports":row.get::<_,i64>(9)?, "complete":null
+            "invalid_reports":row.get::<_,i64>(8)?, "day_invalid_reports":row.get::<_,i64>(9)?,
+            "day_quality_unknown":row.get::<_,bool>(10)?, "complete":null
         }))).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
         Ok(UnifiedCalendar{revision,year,days})
     }
