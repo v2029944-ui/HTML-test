@@ -278,9 +278,9 @@ def seed_move_groups(page):
     read_workspace_context(page)
 
 
-def stored_report_parts(client):
-    path = Path(api(client.page, 'info')['dataFile']).resolve()
-    assert path.is_relative_to(client.data.resolve()) and path.is_file(), path
+def stored_report_parts(observer):
+    path = observer.private_database_path()
+    assert path.is_file(), path
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as database:
         return tuple(database.execute(query).fetchall() for query in (
             'SELECT * FROM reports ORDER BY id',

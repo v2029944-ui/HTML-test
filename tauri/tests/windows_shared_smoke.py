@@ -267,6 +267,12 @@ class InstalledClient:
             reports:window.unifiedUI.snapshot?.reports,revision:window.unifiedUI.revision};
         }''')
 
+    def private_database_path(self):
+        reported = api(self.page, 'info')['dataFile']
+        path = Path(require_private_database(reported, self.data))
+        # Resolve junctions only after rejecting UNC and paths outside this profile.
+        return Path(require_private_database(path.resolve(), self.data.resolve()))
+
 
 def native_select(client, path, kind, step):
     """Known test paths only; exact HWND/PID/title and factual Win32 control IDs."""
