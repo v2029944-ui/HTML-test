@@ -198,6 +198,31 @@ impl Storage {
         )
     }
 
+    pub fn analysis_daily_structure(
+        &self,
+        request: &DailySummaryRequest,
+        selection: (&[String], &[String]),
+        metric: &str,
+        limit: usize,
+        control: Option<&AnalysisReadControl>,
+    ) -> Result<Value, AnalysisReadError> {
+        let current = ChangeQuery {
+            method: "range".into(),
+            from: request.current.from.clone(),
+            to: request.current.to.clone(),
+            percent: 0.,
+            min_count: 0.,
+            min_amount: 0.,
+        };
+        self.with_daily_analysis_scope(
+            request.revision, &request.data, &request.organizations, &[&request.base, &request.current],
+            selection, control,
+            |analysis, scope| Ok(analysis.advanced_composition_limit(
+                request.revision, scope, &current, Some("day"), &request.base, "structure", metric, None, limit,
+            )?),
+        )
+    }
+
     pub fn analysis_daily_comparison(
         &self,
         request: &DailySummaryRequest,

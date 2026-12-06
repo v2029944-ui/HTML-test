@@ -386,6 +386,8 @@
       checkedCancellableCall('native_daily_source_rollup',{request,selectedNames:null},signal),
     /** @param {IpcCommands['native_daily_analysis_compare']['args']} args @param {AbortSignal} [signal] */
     nativeDailyAnalysisCompare:(args,signal)=>checkedCancellableCall('native_daily_analysis_compare',args,signal),
+    /** @param {IpcCommands['native_daily_structure']['args']} args @param {AbortSignal} [signal] */
+    nativeDailyStructure:(args,signal)=>checkedCancellableCall('native_daily_structure',args,signal),
     /** @param {IpcCommands['native_daily_analysis_compare_window']['args']} args @param {AbortSignal} [signal] */
     nativeDailyAnalysisCompareWindow:(args,signal)=>checkedCancellableCall('native_daily_analysis_compare_window',args,signal),
     /** @param {IpcCommands['native_daily_analysis_trends']['args']} args @param {AbortSignal} [signal] */

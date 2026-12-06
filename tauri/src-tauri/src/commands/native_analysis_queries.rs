@@ -236,6 +236,23 @@ pub async fn native_daily_analysis_summary(
 }
 
 #[tauri::command]
+pub async fn native_daily_structure(
+    app: AppHandle,
+    webview: Webview,
+    request: storage::DailySummaryRequest,
+    selected_names: Option<native_name_selection::Selection>,
+    metric: String,
+    structure_limit: usize,
+    workspace_token: Option<String>,
+    control: Option<JavaScriptChannelId>,
+) -> Result<serde_json::Value, AnalysisReadError> {
+    cancellable_read(app, webview, control, workspace_token, move |store, control| {
+        let (names, excluded) = native_name_selection::normalize_selection(None, selected_names)?;
+        store.analysis_daily_structure(&request, (&names, &excluded), &metric, structure_limit, control)
+    }).await
+}
+
+#[tauri::command]
 pub async fn native_daily_analysis_compare(
     app: AppHandle,
     webview: Webview,

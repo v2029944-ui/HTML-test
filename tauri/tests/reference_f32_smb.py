@@ -1,6 +1,7 @@
 """Installed F-32 acceptance with ordinary XLSX and a disposable UNC workspace."""
 import csv
 import hashlib
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -303,6 +304,24 @@ def expect_first_day_totals(page):
         expect_amount(page, amount)
 
 
+def check_installed_structure(page, note):
+    open_summary(page)
+    page.locator('#toolsPage .tool-tabs [data-section="structurePanel"]').click()
+    common_period(page, 'День', FIRST_DAY, base=FIRST_DAY)
+    page.locator('#structureScopeButtons [data-value="all"]').click()
+    page.locator('#structureMetricButtons [data-value="amount"]').click()
+    result = page.locator('#structureResults')
+    for name, amount in [(SOURCE_A, '130,00'), (SOURCE_B, '60,00'), ('Общий итог', '190,00')]:
+        choose_data(page, name)
+        expect(result).to_be_visible()
+        expect(result.locator(':scope > p.small').first).to_have_text(
+            re.compile(rf'^(?:Итог|Частичный итог): {re.escape(amount)}$'), timeout=90_000)
+        if name != 'Общий итог':
+            expect(result).to_contain_text('CSV для выбранного источника пока недоступен.')
+        expect(result.get_by_role('button', name='Скачать CSV', exact=True)).not_to_be_visible()
+    note('f32-installed-structure-by-source', date=FIRST_DAY, totals=[190, 130, 60])
+
+
 def check_installed_group_move(writer, observer, folder, generations, note):
     page = writer.page
     expect_first_day_totals(page)
@@ -493,6 +512,7 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
         open_summary(page)
         expect_amount(page, '190,00')
 
+    check_installed_structure(page, note)
     check_installed_group_move(client, observer, folder, generations, note)
     before_restart = client.state()
     preserved = generations(folder)

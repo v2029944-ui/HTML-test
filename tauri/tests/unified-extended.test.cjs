@@ -275,6 +275,40 @@ test('composition loads on selection without disclosure and keeps SQL requests b
  assert.equal(queries.at(-1).request.query.to,'2024-01-03');
 });
 
+test('composition keeps a named source and both ranges while discarding a late result',async()=>{
+ const late=deferred(),requests=[],legacy=[];
+ const page=total=>({total,currentComplete:true,baseComplete:false,sharesValid:true,
+  rows:[{key:'work:Work',name:'Work',kind:'work',current:total,share:100,cumulative:100}]});
+ const f=fixture({
+  nativeCompositionPage:async(...args)=>{legacy.push(args);return page(190);},
+  nativeDailyStructure:({request,selectedNames,metric,structureLimit},signal)=>{
+   requests.push({request,selectedNames,metric,structureLimit,signal});
+   return request.data.source_id==='a'?late.promise:Promise.resolve(page(60));
+  }
+ });
+ const panel=()=>f.nodes.get('structureResults').textContent;
+ f.publish({baseFrom:'2023-12-30',baseTo:'2023-12-31'});
+ f.nodes.get('workViewMode').value='composition';f.nodes.get('workViewMode').dispatch('change');await settle();
+ assert.match(panel(),/190/);
+ f.window.referenceDetail={active:'structurePanel'};f.nodes.get('advancedAnalytics').open=true;
+ f.publish({data:{source_id:'a'},dataLabel:'Источник A'});await settle();
+ assert.doesNotMatch(panel(),/190/);
+ f.publish({data:{source_id:'b'},dataLabel:'Новое имя B'});await settle();
+ assert.equal(requests.length,2);assert.equal(legacy.length,1);
+ assert.equal(requests[0].signal.aborted,true);
+ assert.deepEqual({...requests[1].request.base},{from:'2023-12-30',to:'2023-12-31'});
+ assert.deepEqual({...requests[1].request.current},{from:'2024-01-01',to:'2024-01-02'});
+ assert.equal(requests[1].request.revision,1);assert.equal(requests[1].request.data.source_id,'b');
+ assert.equal(requests[1].structureLimit,10);assert.equal(requests[1].metric,'amount');
+ assert.deepEqual(Array.from(requests[1].selectedNames),['Work']);
+ assert.equal(f.tables.at(-1).options.csvContext.unavailable,true);
+ assert.match(panel(),/60/);assert.match(panel(),/CSV/);
+ late.resolve(page(130));await settle();
+ assert.match(panel(),/60/);assert.doesNotMatch(panel(),/130/);
+ f.publish({data:{source_id:null},dataLabel:'Общий итог'});await settle();
+ assert.match(panel(),/190/);assert.equal(legacy.length,2);
+});
+
 test('department comparison dynamics include selected organizations beyond eight',async()=>{
  const organizations=Array.from({length:10},(_,i)=>'Org '+i),plots=[],queries=[];
  const f=fixture({

@@ -895,6 +895,7 @@ fn main() {
             native_analysis_range,
             native_daily_analysis_summary,
             native_daily_analysis_compare,
+            native_daily_structure,
             native_daily_analysis_compare_window,
             native_daily_analysis_trends,
             native_analysis_timeline,

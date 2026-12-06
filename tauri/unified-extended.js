@@ -647,19 +647,26 @@ async function contributions(index=0,paging=false){
  }catch(error){task.error(error);}finally{task.done();}
 }
 async function structure(){
- if(scope?.data?.source_id)return;
  if(emptyDatabase('structurePanel'))return;
+ const sourceId=scope?.data?.source_id??null,state=slot('structure');
+ if((state.sourceId??null)!==sourceId)clear('structureResults');
+ state.sourceId=sourceId;
  const task=loading('structure',['structureResults']);
  try{if(!scope)throw Error('Выберите период.');if(value('structureScope')!=='all'&&!selected()){if(window.referenceDetail?.setEmpty?.('structurePanel','selection'))return;throw Error('Отметьте работы или выберите все выполненные работы.');}
   const useShared=referencePanel('structurePanel'),shared=useShared?sharedRanges():null;
   const before=shared?.before.from?shared.before:fieldsRange('structureBase');
   const after=shared?shared.after:fieldsRange('structureCurrent');
   const metric=value('structureMetric'),s=scopeFor(after,value('structureScope')==='all'?{selectedNames:[],selectedKeys:[],excludedGroupKeys:[],allNames:true}:{});
-  const page=await api.nativeCompositionPage(compositionRequest(s,{percent:0,min_count:0,min_amount:0}),{from:before.from,to:before.to},'structure',metric,null,Number(value('structureLimit')));
+  const selectedLimit=Number(value('structureLimit'));
+  const page=sourceId?await api.nativeDailyStructure({
+   request:A.dailyPair({...s,baseFrom:before.from,baseTo:before.to}),selectedNames:workSelection(s),
+   metric,structureLimit:selectedLimit
+  },task.signal):await api.nativeCompositionPage(compositionRequest(s,{percent:0,min_count:0,min_amount:0}),{from:before.from,to:before.to},'structure',metric,null,selectedLimit);
   if(!task.valid())return;clear('structureResults');const root=$('structureResults');
   if(!page.currentComplete&&!page.currentAvailable){if(window.referenceDetail?.setEmpty?.('structurePanel','range'))return;clear('structureResults','Нет доступных значений за анализируемый период.');return;}
   if(s.excludedGroupKeys?.length)root.append(UI.el('p',excludedWorksLabel+'.','muted small'));
   root.append(UI.el('p',(page.currentComplete?'Итог: ':'Частичный итог: ')+fmt(page.total,metric),'small'));
+  if(sourceId)root.append(UI.el('p','CSV для выбранного источника пока недоступен.','muted small'));
   const warnings=[];
   const baselineAvailable=page.baseAvailable||page.baseComplete;
   if(!page.currentComplete||(baselineAvailable&&!page.baseComplete))warnings.push(page.sharesValid?'Доли рассчитаны от доступного итога каждого периода.':'Показаны доступные значения.');
@@ -667,7 +674,6 @@ async function structure(){
   if(!baselineAvailable)warnings.push('За базовый период нет доступных значений.');
   if(warnings.length)root.append(UI.el('p',warnings.join(' '),'warn small'));
   const visible=page.rows.filter(row=>Number.isFinite(row.current)&&row.current!==0);
-  const selectedLimit=Number(value('structureLimit'));
   if(visible.length<selectedLimit)root.append(UI.el('p','Показано '+visible.length+' из '+selectedLimit+': у остальных нет ненулевых значений за этот период.','muted small'));
   if(!visible.length){root.append(UI.el('p','Нет ненулевых значений за выбранный период. Нулевые строки рейтинга скрыты.','muted small'));return;}
   const baselineValid=baselineAvailable;
@@ -684,7 +690,7 @@ async function structure(){
   help.append(UI.el('summary','ⓘ Как читать состав работ'),UI.el('p','Доля показывает вклад работы в итог своего периода. Накопленная доля складывается из долей до текущей строки включительно. Изменение доли выражается в процентных пунктах. Строка «Остальные услуги» объединяет работы за пределами выбранного топа.'));
   root.append(help);
   UI.table(root,metric,caption(before)+' / '+caption(after),headers,rows,{totalRow:false,csvRows:raw,
-   csvContext:fullExport(task,compositionRequest(s),'structure',metric,{before:{from:before.from,to:before.to},limit:selectedLimit})});
+   csvContext:sourceId?{unavailable:true}:fullExport(task,compositionRequest(s),'structure',metric,{before:{from:before.from,to:before.to},limit:selectedLimit})});
   const plot=UI.el('div',null,'metric-plot');root.append(plot);
   const key=row=>row.other?'others':row.key;
   UI.drawChart([{type:s.displayType,start:after.from,end:visibleEnd(after)}],new Set(s.organizations),metric,plot,

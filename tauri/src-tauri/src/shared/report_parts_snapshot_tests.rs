@@ -1608,6 +1608,92 @@ fn daily_source_summary_uses_one_revision_and_keeps_part_coverage_separate() {
 }
 
 #[test]
+fn daily_structure_uses_only_the_selected_source_in_both_ranges() {
+    use crate::storage::{DailySummaryRequest, RangeQuery};
+
+    let (_root, folder, runtime, workspace) = daily_analysis_fixture_with_parts(|conn| {
+        let id: String = conn.query_row(
+            "SELECT id FROM report_data_sources WHERE slot=1", [], |row| row.get(0),
+        ).map_err(err)?;
+        for (day, marker, member, namesake) in [
+            ("2024-01-26", 71, 5., None), ("2024-01-27", 72, 7., Some(3.)),
+        ] {
+            let rows = [
+                PartRow { organization: "Север", work: "Работа", count: 1., amount: Some(member) },
+                PartRow { organization: "Север", work: "Группа", count: 1., amount: namesake },
+            ];
+            apply_day_part(conn, read_model::revision(conn)?, &DayPart {
+                day, source_id: &id, file_sha256: [marker; 32], organizations: &["Север"], rows: &rows,
+            }, false)?;
+        }
+        Ok(())
+    });
+    runtime.execute_cached_read(Some(&workspace.workspace_token), None, |store| {
+        let head = read_head(&folder)?;
+        let revision = store.revision()?;
+        let conn = store.connect()?;
+        let source = |slot| conn.query_row(
+            "SELECT id, name FROM report_data_sources WHERE slot=?1", [slot],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        );
+        let (a, _) = source(1)?;
+        let (b, name) = source(2)?;
+        assert_eq!(name, "Бригада");
+        let dates = |from: &str, to: &str| RangeQuery { from: from.into(), to: to.into() };
+        let mut request: DailySummaryRequest = serde_json::from_value(json!({
+            "revision":revision,"data":{},"organizations":["Север"],
+            "base":{"from":"2024-01-01","to":"2024-01-07"},"current":{"from":DAY,"to":DAY}
+        })).unwrap();
+        let group = ["Группа".into()];
+        for (source, amount) in [(None, 190.), (Some(a.clone()), 130.), (Some(b.clone()), 60.)] {
+            request.data.source_id = source;
+            let page = store.analysis_daily_structure(&request, (&group, &[]), "amount", 10, None)?;
+            assert_eq!(page["total"], amount, "{page}");
+            assert_eq!(page["rows"][0]["key"], "group:g");
+            assert_eq!(page["rows"][0]["base"], amount, "{page}");
+            assert_eq!(page["rows"][0]["share"], 100.);
+        }
+        request.current = dates("2024-01-22", "2024-01-22");
+        let missing = store.analysis_daily_structure(&request, (&group, &[]), "amount", 10, None)?;
+        assert_eq!(missing["rows"], json!([]), "{missing}");
+        assert!(missing["total"].is_null());
+        request.current = dates("2024-01-08", "2024-01-14");
+        request.data.source_id = None;
+        let weekly_only = store.analysis_daily_structure(&request, (&group, &[]), "amount", 10, None)?;
+        assert_eq!(weekly_only["rows"], json!([]), "{weekly_only}");
+        assert!(weekly_only["total"].is_null());
+
+        request.data.source_id = Some(a);
+        request.base = dates("2024-01-26", "2024-01-26");
+        request.current = dates("2024-01-27", "2024-01-27");
+        let namesake = store.analysis_daily_structure(&request, (&[], &[]), "amount", 10, None)?;
+        assert_eq!(namesake["total"], 10.);
+        let rows = namesake["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{namesake}");
+        assert_eq!(rows[0]["key"], "group:g");
+        assert_eq!(rows[0]["base"], 5.);
+        assert_eq!(rows[1]["key"], "work:Группа");
+        assert!(rows[1]["base"].is_null(), "{namesake}");
+
+        request.base = dates("2024-01-24", "2024-01-24");
+        request.current = dates("2024-01-25", "2024-01-25");
+        for limit in [10, 20] {
+            let page = store.analysis_daily_structure(&request, (&[], &[]), "count", limit, None)?;
+            let rows = page["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), limit + 1, "{page}");
+            assert_eq!(rows[limit]["other"], true);
+            assert_eq!(rows[limit]["current"], (53 - limit) as f64);
+            assert_eq!(page["total"], 53.);
+            assert!(page["next"].is_null());
+        }
+        request.revision -= 1;
+        assert!(store.analysis_daily_structure(&request, (&[], &[]), "count", 10, None).is_err());
+        assert_eq!(read_head(&folder)?, head);
+        Ok(())
+    }).unwrap();
+}
+
+#[test]
 fn daily_source_comparison_and_trends_share_scope_and_legacy_reads_still_use_week_reports() {
     use crate::storage::{
         AnalysisReadControl, AnalysisReadError, DailySummaryRequest, DailyTrendRequest,
