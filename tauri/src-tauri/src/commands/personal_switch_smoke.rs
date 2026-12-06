@@ -232,17 +232,28 @@ impl Profile {
         runtime.diagnostic_personal_excel_sources(workspace, |store| self.require_store(store))
     }
 
-    pub(crate) fn import_excel(
-        &self, app: &AppHandle, webview: Webview, control: Option<JavaScriptChannelId>,
-        workspace: &str, source: &str, options: &PartsWorkbook, source_id: &str,
-        confirmed: Option<(&str, &PartsImportConfirmation)>,
-    ) -> Result<PartsImportReview, String> {
+    pub(crate) fn checked_period_workbook(&self, store: &Storage, source: &str) -> Result<PathBuf, String> {
+        self.verify()?;
+        self.require_store(store)?;
+        self.checked_workbook_path(source)
+    }
+
+    fn checked_workbook_path(&self, source: &str) -> Result<PathBuf, String> {
         let supplied = Path::new(source);
         let file = supplied.file_name().and_then(|name| name.to_str()).ok_or(UNAVAILABLE)?;
         let workbook = self.workbook(file)?;
         if !supplied.is_absolute() || fs::canonicalize(supplied).map_err(|_| UNAVAILABLE.to_string())? != workbook {
             return Err(UNAVAILABLE.into());
         }
+        Ok(workbook)
+    }
+
+    pub(crate) fn import_excel(
+        &self, app: &AppHandle, webview: Webview, control: Option<JavaScriptChannelId>,
+        workspace: &str, source: &str, options: &PartsWorkbook, source_id: &str,
+        confirmed: Option<(&str, &PartsImportConfirmation)>,
+    ) -> Result<PartsImportReview, String> {
+        let workbook = self.checked_workbook_path(source)?;
         let job = Arc::new(ImportJob::new());
         let run = || self.run_excel(app, workspace, &workbook, options, source_id, confirmed, &job);
         let Some(control) = control else { return run(); };

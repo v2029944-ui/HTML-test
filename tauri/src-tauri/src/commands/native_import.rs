@@ -73,9 +73,60 @@ pub struct NativeWideConfirmation {
     // When requested, verify the SQLite snapshot before applying a replacement.
     backup_destination: Option<String>,
 }
+enum ManualStage<'a> {
+    Standard(&'a str),
+    #[cfg(feature = "ci-webview2")]
+    PersonalPeriod(&'a Path),
+}
+
+impl ManualStage<'_> {
+    fn open(&self, store: &Storage) -> Result<StageArea, String> {
+        let root = match self {
+            Self::Standard(directory) => store.root().join(directory),
+            #[cfg(feature = "ci-webview2")]
+            Self::PersonalPeriod(path) => path.to_path_buf(),
+        };
+        StageArea::open(root).map_err(|error| error.to_string())
+    }
+
+    fn preview(&self, store: &Storage, prepared: &PreparedImport<'_>) -> Result<ImportPreview, String> {
+        match self {
+            Self::Standard(_) => store.preview_import(prepared),
+            #[cfg(feature = "ci-webview2")]
+            Self::PersonalPeriod(_) => store.preview_personal_period_import(prepared),
+        }
+    }
+}
+
+fn manual_preview(
+    app: &tauri::AppHandle,
+    workspace: Option<&str>,
+    source: &str,
+    _period: bool,
+    run: impl FnOnce(&Storage, ManualStage<'_>, &str) -> Result<NativeWideReview, String>,
+) -> Result<NativeWideReview, String> {
+    use crate::native_shared_runtime::execute;
+    use crate::storage::shared_runtime::Access;
+
+    #[cfg(feature = "ci-webview2")]
+    if _period {
+        if let Some(profile) = crate::personal_switch_smoke::excel_profile(app)? {
+            return execute(app, workspace, Access::PersonalOnly, |store| {
+                let workbook = profile.checked_period_workbook(store, source)?;
+                let workbook = workbook.to_str().ok_or("Недопустимый путь к Excel.")?;
+                let staging = tempfile::tempdir_in(store.root()).map_err(|error| error.to_string())?;
+                let result = run(store, ManualStage::PersonalPeriod(staging.path()), workbook)?;
+                profile.checked_period_workbook(store, workbook)?;
+                Ok(result)
+            });
+        }
+    }
+    execute(app, workspace, Access::Read, |store| run(store, ManualStage::Standard("native-import-stages"), source))
+}
+
 fn with_prepared<T>(
     store: &Storage,
-    stage_directory: &str,
+    stage_directory: ManualStage<'_>,
     source: &str,
     options: WideOptions,
     action: impl FnOnce(&PreparedImport<'_>, &ImportPreview, &WideOptions) -> Result<T,String>,
@@ -88,8 +139,7 @@ fn with_prepared<T>(
     // First initialize / migrate the owner's database through the normal safe
     // path; raw import_connection is intentionally not allowed to migrate.
     store.revision()?;
-    let area=StageArea::open(store.root().join(stage_directory))
-        .map_err(|e|e.to_string())?;
+    let area=stage_directory.open(store)?;
     let cancelled=Arc::new(AtomicBool::new(false));
     let mut stage=area.ingest(path, Limits::default(), &cancelled, |_|{})
         .map_err(|e|e.to_string())?;
@@ -100,7 +150,7 @@ fn with_prepared<T>(
         .map_err(|e|e.to_string())?;
     let prepared=stage.prepare(&cancelled, |_|{})
         .map_err(|e|e.to_string())?;
-    let preview=store.preview_import(&prepared)?;
+    let preview=stage_directory.preview(store, &prepared)?;
     action(&prepared,&preview,&options)
 }
 fn review<T: serde::Serialize>(
@@ -202,29 +252,12 @@ pub async fn native_wide_import_preview(
     workspace_token: Option<String>,
 ) -> Result<NativeWideReview, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
-            |routed_storage| {
-                let storage = routed_storage;
-                with_prepared(
-                    &storage,
-                    "native-import-stages",
-                    &source,
-                    options,
-                    |prepared, preview, options| {
-                        review(
-                            prepared,
-                            preview,
-                            options,
-                            b"wide-manual-review-v1\0",
-                            &options.organizations,
-                        )
-                    },
-                )
-            },
-        )
+        let period = matches!(options.kind.as_str(), "week" | "month");
+        manual_preview(&app, workspace_token.as_deref(), &source, period, |store, staging, source| {
+            with_prepared(store, staging, source, options, |prepared, preview, options| {
+                review(prepared, preview, options, b"wide-manual-review-v1\0", &options.organizations)
+            })
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -272,7 +305,7 @@ pub async fn native_wide_import_apply(
             return Err("Invalid import review token".into());
         }
         let storage=routed_storage;
-        with_prepared(&storage,"native-import-stages",&source,options,|prepared,preview,options| {
+        with_prepared(&storage,ManualStage::Standard("native-import-stages"),&source,options,|prepared,preview,options| {
             let current=review(prepared,preview,options,b"wide-manual-review-v1\0",&options.organizations)?;
             if current.review_token!=review_token {
                 return Err("Source, report quality, conflicts or database changed. Preview again.".into());
@@ -318,7 +351,7 @@ pub async fn native_wide_import_apply(
 /// disk-backed native import, with a separately domain-bound review token.
 fn with_legacy_prepared<T>(
     store: &Storage,
-    stage_directory: &str,
+    stage_directory: ManualStage<'_>,
     source: &str,
     options: LegacyOptions,
     action: impl FnOnce(&PreparedImport<'_>, &ImportPreview, &LegacyOptions) -> Result<T,String>,
@@ -329,8 +362,7 @@ fn with_legacy_prepared<T>(
         return Err("Choose an absolute .xlsx file".into());
     }
     store.revision()?;
-    let area=StageArea::open(store.root().join(stage_directory))
-        .map_err(|e|e.to_string())?;
+    let area=stage_directory.open(store)?;
     let cancelled=Arc::new(AtomicBool::new(false));
     let mut stage=area.ingest(path,Limits::default(),&cancelled,|_|{})
         .map_err(|e|e.to_string())?;
@@ -341,7 +373,7 @@ fn with_legacy_prepared<T>(
         .map_err(|e|e.to_string())?;
     let prepared=stage.prepare(&cancelled,|_|{})
         .map_err(|e|e.to_string())?;
-    let preview=store.preview_import(&prepared)?;
+    let preview=stage_directory.preview(store, &prepared)?;
     action(&prepared,&preview,&options)
 }
 
@@ -466,29 +498,12 @@ pub async fn native_legacy_import_preview(
     workspace_token: Option<String>,
 ) -> Result<NativeWideReview, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
-            |routed_storage| {
-                let storage = routed_storage;
-                with_legacy_prepared(
-                    &storage,
-                    "native-import-stages",
-                    &source,
-                    options,
-                    |prepared, preview, options| {
-                        review(
-                            prepared,
-                            preview,
-                            options,
-                            b"legacy-manual-review-v1\0",
-                            &options.organizations,
-                        )
-                    },
-                )
-            },
-        )
+        let period = matches!(options.kind.as_str(), "week" | "month");
+        manual_preview(&app, workspace_token.as_deref(), &source, period, |store, staging, source| {
+            with_legacy_prepared(store, staging, source, options, |prepared, preview, options| {
+                review(prepared, preview, options, b"legacy-manual-review-v1\0", &options.organizations)
+            })
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -512,7 +527,7 @@ pub async fn native_legacy_import_apply(
             return Err("Invalid import review token".into());
         }
         let storage=routed_storage;
-        with_legacy_prepared(&storage,"native-import-stages",&source,options,|prepared,preview,options| {
+        with_legacy_prepared(&storage,ManualStage::Standard("native-import-stages"),&source,options,|prepared,preview,options| {
             let current=review(prepared,preview,options,b"legacy-manual-review-v1\0",&options.organizations)?;
             if current.review_token!=review_token {
                 return Err("Excel, report quality, conflicts or SQLite changed. Preview again.".into());
@@ -735,8 +750,8 @@ impl ReviewedQualityQuery {
         static READING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = READING.lock().map_err(|_| "Quality staging is unavailable")?;
         match self.selection{
-            QualityImportOptions::Wide(options)=>with_prepared(store,"native-quality-stages",&self.source,options,|p,v,o|accept(p,v,review(p,v,o,b"wide-manual-review-v1\0",&o.organizations)?)),
-            QualityImportOptions::Legacy(options)=>with_legacy_prepared(store,"native-quality-stages",&self.source,options,|p,v,o|accept(p,v,review(p,v,o,b"legacy-manual-review-v1\0",&o.organizations)?)),
+            QualityImportOptions::Wide(options)=>with_prepared(store,ManualStage::Standard("native-quality-stages"),&self.source,options,|p,v,o|accept(p,v,review(p,v,o,b"wide-manual-review-v1\0",&o.organizations)?)),
+            QualityImportOptions::Legacy(options)=>with_legacy_prepared(store,ManualStage::Standard("native-quality-stages"),&self.source,options,|p,v,o|accept(p,v,review(p,v,o,b"legacy-manual-review-v1\0",&o.organizations)?)),
         }
     }
 }
@@ -825,7 +840,7 @@ mod reviewed_quality_tests {
             organizations:["СМУ16".into(),"АВТО".into(),"ТРАК".into(),"ЦЕНТР".into()],
             mappings:Some(vec![analiz_import_core::TripleMapping{header_row:1,work_col:1,count_col:2,amount_col:3}]),
         };
-        let reviewed=with_legacy_prepared(&store,"native-import-stages",source,options(),|p,v,o|review(p,v,o,b"legacy-manual-review-v1\0",&o.organizations)).unwrap();
+        let reviewed=with_legacy_prepared(&store,ManualStage::Standard("native-import-stages"),source,options(),|p,v,o|review(p,v,o,b"legacy-manual-review-v1\0",&o.organizations)).unwrap();
         // Six cells on the selected sheet plus the explicit empty cell on the unused sheet.
         assert_eq!(reviewed.processed_cell_count, 7);
         assert_eq!(reviewed.quality_period_months.get("day:2024-01"),Some(&1));

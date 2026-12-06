@@ -370,8 +370,38 @@ impl Storage {
         prepared.validate(cancel).map_err(err)?;
         let _guard = lock_import_gate(&self.gate, cancel)?;
         let conn = self.import_connection()?;
-        with_sql_cancel(&conn, cancel, || {
-            let tx = rusqlite::Transaction::new_unchecked(&conn, TransactionBehavior::Deferred)
+        self.inspect_import_snapshot(&conn, prepared, cancel)
+    }
+
+    #[cfg(any(test, feature = "ci-webview2"))]
+    pub(crate) fn preview_personal_period_import(&self, prepared: &PreparedImport<'_>) -> Result<ImportPreview, String> {
+        if !self.personal_parts_read_only || self.parts_checkout || prepared.mode() != ImportMode::Manual {
+            return Err("Предпросмотр периода доступен только для ручного импорта в диагностической личной v6.".into());
+        }
+        let cancel = &AtomicBool::new(false);
+        prepared.validate(cancel).map_err(err)?;
+        let mut after = 0;
+        while let Some(report) = prepared.next_report(after).map_err(err)? {
+            if !matches!(report.kind.as_str(), "week" | "month") {
+                return Err("Разрешён предпросмотр только недельных и месячных отчётов.".into());
+            }
+            after = report.ordinal;
+        }
+        let _guard = lock_import_gate(&self.gate, cancel)?;
+        // The conflict scan uses a TEMP table. The personal main database
+        // is opened read-only by connect().
+        let conn = self.connect()?;
+        self.inspect_import_snapshot(&conn, prepared, cancel)
+    }
+
+    fn inspect_import_snapshot(
+        &self,
+        conn: &Connection,
+        prepared: &PreparedImport<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<ImportPreview, String> {
+        with_sql_cancel(conn, cancel, || {
+            let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Deferred)
                 .map_err(err)?;
             let revision = read_model::revision(&tx)?;
             let generation = generation(&tx)?;

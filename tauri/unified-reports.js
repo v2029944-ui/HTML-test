@@ -1077,6 +1077,7 @@ function init(showConfirmation){
  let partsListKey=null,partsListRequest=null,partsWorkspace=null;
  const personalParts=()=>workspaceState()?.mode==='personal'&&workspaceState().diagnostic_personal_excel===true;
  const partsMode=()=>(workspaceState()?.report_parts===true||personalParts())&&$('importType').value==='day';
+ const personalPeriodReview=()=>Boolean(review&&personalParts()&&(options?.kind==='week'||options?.kind==='month'));
  function listPartSources(){
   const state=workspaceState(),key=state?.workspace_token+':'+(personalParts()?'personal':state?.generation);
   partsField.hidden=!partsMode();partsSelect.disabled=importBusy||!workspaceReady();
@@ -1182,15 +1183,18 @@ function init(showConfirmation){
   const confirmation=$('uploadConfirmation');
   if(confirmation)confirmation.hidden=!review;
   $('inspectFile').className='button '+(sourcePath&&layout&&!review?'primary':'secondary');
-  const save=$('saveImport');
-  save.disabled=importBusy||!review||!workspaceReady();
-  save.textContent=workspaceReady()?(workspaceState()?.mode==='shared'?'Сохранить в общую базу':'Сохранить в личную базу'):'База назначения недоступна';
+  const save=$('saveImport'),previewOnly=personalPeriodReview();
+  save.disabled=importBusy||!review||!workspaceReady()||previewOnly;
+  save.textContent=previewOnly?'Только предпросмотр':workspaceReady()?(workspaceState()?.mode==='shared'?'Сохранить в общую базу':'Сохранить в личную базу'):'База назначения недоступна';
+  const heading=$('uploadSaveHeading'),jump=$('uploadToConfirmation');
+  if(heading)heading.textContent=previewOnly?'Режим предпросмотра':'Сохранение отчётов';
+  if(jump)jump.hidden=previewOnly;
   for(const card of layoutCards.children){
    card.disabled=importBusy||!sourcePath;
    card.setAttribute('aria-pressed',String(card.dataset.layout===layout));
   }
  }
- function importLock(){partsOther.disabled=importBusy;showPartSources();for(const id of ['excelFile','importType','importWeek','importMonth','sheetSelect','dailyYear','importMappingMode','replaceExisting'])$(id).disabled=importBusy||(id==='sheetSelect'&&!sourcePath);$('inspectFile').disabled=importBusy||!sourcePath||!$('importFormat').value;$('addImportMapping').disabled=importBusy;$('saveDailyFolderRule').disabled=importBusy||!review;for(const root of [$('importColumnMappings'),$('importPeriodDates'),$('dailySheetChoices')])for(const control of root.querySelectorAll('input,select,textarea,button'))control.disabled=importBusy;updateImportStep();}
+ function importLock(){partsOther.disabled=importBusy;showPartSources();for(const id of ['excelFile','importType','importWeek','importMonth','sheetSelect','dailyYear','importMappingMode','replaceExisting'])$(id).disabled=importBusy||(id==='sheetSelect'&&!sourcePath);$('inspectFile').disabled=importBusy||!sourcePath||!$('importFormat').value;$('addImportMapping').disabled=importBusy;$('saveDailyFolderRule').disabled=importBusy||!review||personalPeriodReview();for(const root of [$('importColumnMappings'),$('importPeriodDates'),$('dailySheetChoices')])for(const control of root.querySelectorAll('input,select,textarea,button'))control.disabled=importBusy;updateImportStep();}
  function resetReview(message){outcome.hidden=true;review=null;options=null;$('importPreview').replaceChildren();if(uploadMode==='quality'&&$('qualitySource').value==='pending'){qualityOffset=0;syncQualityPeriods();void loadQuality();}$('saveDailyFolderRule').hidden=true;$('saveImport').disabled=true;syncReplacement();updateImportStep();if(message!==undefined)status('unifiedImportStatus',message);}
  function changed(){++parameterTicket;resetReview(sourceWasChecked?'Настройки изменены. Проверьте Excel заново.':'');}
  function periodLayoutChanged(){
@@ -1407,9 +1411,10 @@ function init(showConfirmation){
   return result;
  }
  function renderReview(result){
-  syncReplacement(result);
+  const previewOnly=personalPeriodReview();
+  syncReplacement(previewOnly?null:result);
   const destination=$('uploadConfirmationNote');
-  if(destination)destination.textContent=(workspaceState()?.mode==='shared'?'Общая база':'Личная база')+' · '+result.reportCount+' '+reportNoun(result.reportCount)+' · '+result.rowCount+' '+rowNoun(result.rowCount)+'. Перед сохранением Excel будет проверен повторно.';
+  if(destination)destination.textContent=(workspaceState()?.mode==='shared'?'Общая база':'Личная база')+' · '+result.reportCount+' '+reportNoun(result.reportCount)+' · '+result.rowCount+' '+rowNoun(result.rowCount)+(previewOnly?'. Сохранение отчётов недоступно.':'. Перед сохранением Excel будет проверен повторно.');
   const c=result.conflicts||{},q=result.quality||{},root=$('importPreview');root.replaceChildren();const summary=el('div',undefined,'kpi-grid');
   const cells=result.processedCellCount;
   const metrics=[
@@ -1426,21 +1431,21 @@ function init(showConfirmation){
   }
   root.append(summary);
   const rows=el('div');page(rows,'Найденные периоды — ограниченная выборка',['Период','До','Тип','Строк','Замечаний'],(result.sampleReports||[]).map(r=>[r.start,r.end,kinds[r.kind]||r.kind,r.rows,r.issues]));root.append(rows);if(result.periodRange)root.prepend(el('p','Распознаны периоды: '+result.periodRange.from+' — '+result.periodRange.to+' · '+(kinds[result.periodRange.kind]||result.periodRange.kind)));
-  root.append(button('Просмотреть все замечания',()=>{ $('qualitySource').value='pending';syncQualityPeriods();return openUploadView('quality');}));
+  if(!previewOnly)root.append(button('Просмотреть все замечания',()=>{ $('qualitySource').value='pending';syncQualityPeriods();return openUploadView('quality');}));
   const issues=[...(result.sampleReportIssues||[]),...(result.sampleSourceIssues||[])];
   if(issues.length){
    const details=el('div',undefined,'upload-review-issues');
-   page(details,'Замечания при проверке',['Лист','Строка Excel','Ячейка Excel','Замечание'],
+   page(details,previewOnly?'Замечания при проверке — выборка':'Замечания при проверке',['Лист','Строка Excel','Ячейка Excel','Замечание'],
     issues.map(issue=>[issue.sheet,issue.source_row??issue.row,[...new Set([...(issue.cells||[]),issue.work_cell,issue.count_cell,issue.amount_cell].filter(Boolean))].join(', ')||null,issue.reason||issue.type||'Замечание']));
    root.append(details);
   }
   renderImportDates(result);
   const sequential=Object.keys(options.sequential_periods||{}).length>0;
-  $('saveDailyFolderRule').hidden=$('importFormat').value!=='daily-wide'||!api.nativeSetRuleChecked||!sourceFolderContext||sequential;
+  $('saveDailyFolderRule').hidden=previewOnly||$('importFormat').value!=='daily-wide'||!api.nativeSetRuleChecked||!sourceFolderContext||sequential;
   if(sequential)root.append(el('p','Последовательные дневные колонки загружаются вручную после проверки. Настройка автоимпорта для них не сохраняется.','muted small'));
-  if(result.catalogEntries>0)root.append(el('p','Услуг в справочнике Excel: '+result.catalogEntries+'. Новые названия будут добавлены вместе с отчётами.'));
+  if(!previewOnly&&result.catalogEntries>0)root.append(el('p','Услуг в справочнике Excel: '+result.catalogEntries+'. Новые названия будут добавлены вместе с отчётами.'));
 
-  status('unifiedImportStatus','Проверка завершена. Просмотрите периоды, замены, пересечения и замечания до сохранения.');
+  status('unifiedImportStatus',previewOnly?'Проверка завершена. Отчёты не изменены.':'Проверка завершена. Просмотрите периоды, замены, пересечения и замечания до сохранения.');
  }
  function renderImportDates(result){
   $('importPeriodDates').replaceChildren();if($('importFormat').value!=='daily-wide'){
@@ -1544,7 +1549,7 @@ function init(showConfirmation){
   finally{finishPersonalImport();importBusy=false;importLock();}
  }
  $('saveImport').addEventListener('click',async()=>{
-  if(importBusy||!review||!sourcePath||!options||!workspaceReady())return;
+  if(importBusy||!review||!sourcePath||!options||!workspaceReady()||personalPeriodReview())return;
   const replace=$('replaceExisting').checked;
   const parts=Boolean(review.source);
   if(parts&&review.otherSourceCount>0&&!partsOther.checked){status('unifiedImportStatus','Подтвердите повторное использование Excel для другого источника.');return;}
@@ -1622,7 +1627,7 @@ function init(showConfirmation){
   }
  });
  $('saveDailyFolderRule').addEventListener('click',async()=>{
-  if(importBusy||!review||review.source||!options||!sourcePath)return;importBusy=true;importLock();
+  if(importBusy||!review||review.source||!options||!sourcePath||personalPeriodReview())return;importBusy=true;importLock();
   try{if(Object.keys(options.sequential_periods||{}).length)throw Error('Последовательные дневные колонки требуют ручной проверки перед импортом.');
    if(!sourceFolderContext)throw Error('Выбранный файл должен находиться в подключённой папке Excel.');
    const {name,revision,folder,nativeSignature}=sourceFolderContext;
@@ -1690,9 +1695,9 @@ function init(showConfirmation){
   parameters.append(layoutCards,layoutHint,fileGrid,$('importDateEvidence'),$('dailyWideOptions'),$('ordinaryImportHint'),$('importAdvanced'),partsField,inspectHint,inspect);
   const confirmArea=el('div',undefined,'upload-confirmation'),note=el('p',undefined,'muted');
   confirmArea.id='uploadConfirmation';note.id='uploadConfirmationNote';
-  const confirmHeading=el('h3','Сохранение отчётов');confirmHeading.tabIndex=-1;
+  const confirmHeading=el('h3','Сохранение отчётов');confirmHeading.id='uploadSaveHeading';confirmHeading.tabIndex=-1;
   const toConfirmation=button('Перейти к сохранению',()=>goToControl(confirmHeading));
-  toConfirmation.className='button secondary';
+  toConfirmation.id='uploadToConfirmation';toConfirmation.className='button secondary';
   const back=button('К структуре и листу',()=>goToControl($('importType')));
   const reviewButtons=el('div',undefined,'upload-review-actions');reviewButtons.append(back,toConfirmation);
   const confirmActions=el('div',undefined,'upload-review-actions');

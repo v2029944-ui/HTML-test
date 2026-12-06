@@ -70,6 +70,47 @@ test('both Excel previews show workbook cells independently of imported rows', a
   assert.equal(values['Обработано ячеек в книге'], (12345).toLocaleString('ru-RU'), format);
  }
 });
+test('a diagnostic personal week or month uses manual preview without enabling report or folder writes',async()=>{
+ for(const [kind,format,start,end] of [
+  ['week','legacy','2024-01-08','2024-01-14'],
+  ['month','daily-wide','2024-02-01','2024-02-29']
+ ]){
+  const calls=[];
+  const preview=layout=>async(_source,options)=>{
+   calls.push(layout);
+   assert.equal(options.kind,kind);
+   assert.equal(options.start,start);
+   return {reviewToken:'a'.repeat(64),reportCount:1,rowCount:1,conflicts:{replacements:1},
+    sampleReports:[{kind,start,end,rows:1,issues:1}],sampleReportIssues:[{reason:'Замечание из XLSX'}]};
+  };
+  const unexpected=()=>assert.fail('Preview dispatched an unrelated action');
+  const ui=mount({chooseWideXlsx:async()=>'/tmp/period.xlsx',nativeLegacyImportPreview:preview('legacy'),
+   nativeWideImportPreview:preview('daily-wide'),nativeLegacyImportApply:unexpected,
+   nativeWideImportApply:unexpected,nativeSetRuleChecked:unexpected,nativePartsImportSources:unexpected});
+  ui.window.sharedWorkspace={state:{mode:'personal',available:true,pending:false,workspace_token:'fixture',
+   diagnostic_personal_excel:true}};
+  ui.window.confirm=unexpected;
+  ui.nodes.importType.value=kind;
+  await ui.nodes.excelFile.click();
+  ui.nodes.importFormat.value=format;
+  await ui.nodes.importFormat.fire('change');
+  ui.nodes.importWeek.value=start;
+  ui.nodes.importMonth.value=start.slice(0,7);
+  await ui.nodes.inspectFile.click();
+  assert.deepEqual(calls,[format]);
+  assert.ok(text(ui.nodes.importPreview).includes(end));
+  assert.match(text(ui.nodes.importPreview),/Замечание из XLSX/);
+  assert.match(ui.nodes.unifiedImportStatus.textContent,/Отчёты не изменены/);
+  assert.equal(ui.nodes.saveImport.textContent,'Только предпросмотр');
+  assert.equal(ui.nodes.saveImport.disabled,true);
+  assert.equal(ui.nodes.replaceExisting.parentElement.hidden,true);
+  assert.equal(ui.nodes.saveDailyFolderRule.hidden,true);
+  assert.equal(ui.nodes.saveDailyFolderRule.disabled,true);
+  for(const id of ['saveImport','saveDailyFolderRule']){
+   await ui.nodes[id].events.click[0]();
+  }
+ }
+});
 test('wide import selects multiple named sheets and keeps legacy component identifiers',async()=>{
  const previews=[];const ui=mount({chooseWideXlsx:async()=>'/tmp/quarters.xlsx',nativeImportSheets:async()=>[
   {name:'Первый квартал',component:'xl/worksheets/sheet1.xml'},

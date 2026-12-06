@@ -127,6 +127,157 @@ fn assert_ordinary_start(root: &Path, action: &str) {
         .unwrap_err().contains("только для чтения"));
 }
 
+const ARCHIVED_PERIODS: [(&str, &str, &str, &str, f64); 2] = [
+    ("week", "old-week", "2024-01-08", "2024-01-14", 700.),
+    ("month", "old-month", "2024-02-01", "2024-02-29", 2900.),
+];
+
+fn save_period_archives(root: &Path) {
+    let mut data = payload(100, "Исходное имя");
+    for (kind, id, start, end, amount) in ARCHIVED_PERIODS {
+        data["reports"].as_array_mut().unwrap().push(json!({
+            "id": id, "type": kind, "start": start, "end": end,
+            "rows": [{"work": "Ремонт", "organization": "СМУ16", "count": 1, "amount": amount}],
+        }));
+    }
+    save(root, data);
+}
+
+#[test]
+fn personal_v6_keeps_period_archives_out_of_daily_summary() {
+    use crate::storage::ManagementReportFilter;
+    use shared_runtime::Access;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    save_period_archives(root);
+    arm_from_live(root);
+    let (lease, outcome) = startup(root).unwrap();
+    assert!(matches!(outcome, Startup::PersonalReady(6)));
+    drop(lease);
+
+    let live = root.join(LIVE);
+    let protected = protected_rows(&live);
+    for _ in 0..2 {
+        let (_lease, _, runtime) = ordinary_runtime(root);
+        let (revision, _) = prepare_like_frontend(&runtime);
+        let bytes = fs::read(&live).unwrap();
+        let status = runtime.status().unwrap();
+        let token = Some(status.workspace_token.as_str());
+        runtime.execute(token, Access::Read, |store| {
+            for (kind, id, start, end, amount) in ARCHIVED_PERIODS {
+                let filter = ManagementReportFilter {
+                    report_type: Some(kind.into()),
+                    ..ManagementReportFilter::default()
+                };
+                let archive = store.management_report_page(revision, &filter, None, 20)?;
+                assert_eq!(archive.len(), 1);
+                let header = &archive[0];
+                assert_eq!((header.id.as_str(), header.report_type.as_str()), (id, kind));
+                assert_eq!((header.start.as_str(), header.end.as_str()), (start, end));
+                assert_eq!(header.amount, Some(amount));
+                let details = store.management_report_rows_window(revision, id, 0, 20)?;
+                assert_eq!(details.total_rows, 1);
+                assert_eq!(details.rows[0].amount, Some(amount));
+
+                let request: analytics::DailySummaryRequest = serde_json::from_value(json!({
+                    "revision": revision, "data": {}, "organizations": ["СМУ16"],
+                    "base": {"from": "2024-01-01", "to": "2024-01-01"},
+                    "current": {"from": start, "to": end},
+                })).map_err(err)?;
+                let summary = store.analysis_daily_summary(&request, &[], &[], None).map_err(err)?;
+                assert_eq!((summary.base.available_reports, summary.base.total.amount), (1, Some(100.)));
+                assert_eq!((summary.current.available_reports, summary.current.total.amount), (0, None));
+            }
+            Ok(())
+        }).unwrap();
+        assert!(fs::read(&live).unwrap() == bytes, "archive reads changed reports.sqlite3");
+        assert_eq!(protected_rows(&live), protected);
+    }
+}
+
+#[test]
+fn personal_v6_period_workbook_preview_is_read_only_and_pinned_to_workspace() {
+    use crate::storage::{import_apply_tests, import_wide_apply_tests};
+    use analiz_import_core::{ImportMode, Limits, StageArea, WideOptions};
+    use shared_runtime::Access;
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    save_period_archives(root);
+    let scratch = tempfile::tempdir_in(root).unwrap();
+    let area = StageArea::open(scratch.path().to_owned()).unwrap();
+    let triple = root.join("triple.xlsx");
+    import_apply_tests::fixture(&triple, 1);
+
+    let legacy = Storage::new(root.into()).unwrap();
+    let archived_revision = legacy.revision().unwrap();
+    let triple_week = import_apply_tests::prepared(&area, &triple, "week", "2024-01-08");
+    assert_eq!(legacy.preview_import(&triple_week).unwrap().counts().replacements, 1);
+    assert!(legacy.preview_personal_period_import(&triple_week).is_err());
+    drop(legacy);
+
+    arm_from_live(root);
+    let (lease, outcome) = startup(root).unwrap();
+    assert!(matches!(outcome, Startup::PersonalReady(6)));
+    drop(lease);
+    let (_lease, _, runtime) = ordinary_runtime(root);
+    let status = runtime.status().unwrap();
+    let token = Some(status.workspace_token.as_str());
+    let live = root.join(LIVE);
+    let bytes = fs::read(&live).unwrap();
+    let protected = protected_rows(&live);
+    runtime.execute(token, Access::PersonalOnly, |store| {
+        assert!(store.connect()?.is_readonly("main").map_err(err)?);
+        assert!(store.preview_import(&triple_week).err().unwrap().contains("только для чтения"));
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pair = root.join("pairs.xlsx");
+        for (kind, _, start, end, _) in ARCHIVED_PERIODS {
+            let classic = import_apply_tests::prepared(&area, &triple, kind, start);
+            import_wide_apply_tests::fixture_at(&pair, 1, false, false, false, start, "Работа");
+            let mut stage = area.ingest(&pair, Limits::default(), &cancel, |_| {}).map_err(err)?;
+            stage.convert_wide(&WideOptions { kind: kind.into(), ..WideOptions::default() },
+                cancel.clone(), |_| {}).map_err(err)?;
+            let wide = stage.prepare(&cancel, |_| {}).map_err(err)?;
+            for book in [&classic, &wide] {
+                let head = book.next_report(0).map_err(err)?.unwrap();
+                assert_eq!((head.kind.as_str(), head.start.as_str(), head.end.as_str()), (kind, start, end));
+                assert!(head.rows > 0);
+                let review = store.preview_personal_period_import(book)?;
+                assert_eq!(review.revision(), archived_revision);
+                assert_eq!(review.counts().replacements, 1);
+                assert_eq!(review.counts().new_reports, 0);
+            }
+        }
+        let day = import_apply_tests::prepared(&area, &triple, "day", "2024-01-01");
+        assert!(store.preview_personal_period_import(&day).err().unwrap().contains("только недельных"));
+        let mut stage = area.ingest(&triple, Limits::default(), &cancel, |_| {}).map_err(err)?;
+        stage.convert_legacy(&analiz_import_core::LegacyOptions {
+            kind: "week".into(), start: "2024-01-08".into(), sheet: "xl/worksheets/sheet1.xml".into(),
+            organizations: WideOptions::default().organizations, period_dates: None,
+            mappings: Some(vec![analiz_import_core::TripleMapping {
+                header_row: 1, work_col: 1, count_col: 2, amount_col: 3,
+            }]),
+        }, &cancel, |_| {}).map_err(err)?;
+        let folder = stage.prepare_with_mode(ImportMode::Folder, &cancel, |_| {}).map_err(err)?;
+        assert!(store.preview_personal_period_import(&folder).is_err());
+        Ok(())
+    }).unwrap();
+
+    for access in [Access::Write, Access::ManualPeriodWrite, Access::Local] {
+        let error = runtime.execute::<()>(token, access, |_| panic!("personal write was dispatched")).unwrap_err();
+        assert!(error.contains("только для чтения"));
+    }
+    let updated = runtime.disconnect(token).unwrap();
+    assert_ne!(updated.workspace_token, status.workspace_token);
+    let error = runtime.execute::<()>(token, Access::PersonalOnly, |_| panic!("stale preview was dispatched")).unwrap_err();
+    assert!(error.contains("Выбранная база изменилась"));
+    assert!(fs::read(&live).unwrap() == bytes, "preview changed reports.sqlite3");
+    assert_eq!(protected_rows(&live), protected);
+}
+
 #[test]
 fn prepared_personal_v6_reads_twice_through_runtime_after_v2() {
     let directory = tempfile::tempdir().unwrap();
