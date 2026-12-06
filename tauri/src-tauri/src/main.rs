@@ -5,6 +5,8 @@ mod windows_taskbar;
 #[cfg(windows)]
 mod windows_caption;
 mod storage;
+#[path = "commands/guarded_updater.rs"]
+mod guarded_updater;
 #[cfg(feature = "ci-webview2")]
 #[path = "commands/personal_switch_smoke.rs"]
 mod personal_switch_smoke;
@@ -494,7 +496,9 @@ async fn native_restore_schedule(
                         return Err("Личная база изменилась. Проверьте копию ещё раз.".into());
                     }
                 }
-                routed_storage.schedule_restore(std::path::Path::new(&source), &verification)
+                app.state::<storage::AppRestoreLock>().schedule_legacy_restore(
+                    routed_storage, std::path::Path::new(&source), &verification,
+                )
             },
         )
     })
@@ -519,7 +523,7 @@ async fn native_restore_cancel(
             &app,
             workspace_token.as_deref(),
             crate::storage::shared_runtime::Access::PersonalOnly,
-            |routed_storage| routed_storage.cancel_scheduled_restore(),
+            |routed_storage| app.state::<storage::AppRestoreLock>().cancel_legacy_restore(routed_storage),
         )
     })
     .await
@@ -727,11 +731,9 @@ fn main() {
                 }
             }
         })
-        .plugin(
-            tauri_plugin_updater::Builder::new()
-                .pubkey(option_env!("ANALIZ_UPDATER_PUBLIC_KEY").unwrap_or(""))
-                .build(),
-        )
+        .plugin(guarded_updater::GuardedUpdater::new(
+            option_env!("ANALIZ_UPDATER_PUBLIC_KEY").unwrap_or(""),
+        ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
@@ -818,6 +820,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             #[cfg(feature = "ci-webview2")]
             personal_switch_smoke::smoke_personal_v2,
+            #[cfg(feature = "ci-webview2")]
+            personal_switch_smoke::smoke_personal_update_resource,
             #[cfg(feature = "ci-webview2")]
             personal_switch_smoke::smoke_personal_excel,
             set_window_caption,

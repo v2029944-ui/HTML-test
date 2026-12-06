@@ -41,6 +41,9 @@ impl AppRestoreLock {
         {
             return Err("Для записи Excel нужна подтверждённая личная v6.".into());
         }
+        // This is the transaction boundary. Workbook preparation still runs
+        // without the workspace lock or the install interlock.
+        let _operation = self.lock_install_or_restore()?;
         let intent = self.personal_confirmation.lock().map_err(err)?;
         if intent.is_some() {
             return Err("Завершите или отмените подтверждённое переключение личной базы.".into());
@@ -175,6 +178,7 @@ impl AppRestoreLock {
     fn confirm_personal_switch_with(
         &self, review: &PersonalSwitchReview, publish_marker: impl FnOnce(&Path, &Request) -> Result<(), String>,
     ) -> Result<(), String> {
+        let _operation = self.lock_install_or_restore()?;
         let root = &self.root;
         shared_runtime::check_local_cache(root)?;
         let mut intent = self.personal_confirmation.lock().map_err(err)?;
@@ -200,6 +204,7 @@ impl AppRestoreLock {
     /// live snapshot of the outgoing schema is safe to keep after a failed
     /// restart, even though it cannot be used to complete the old intent.
     pub(crate) fn cancel_personal_switch(&self) -> Result<bool, String> {
+        let _operation = self.lock_install_or_restore()?;
         let root = &self.root;
         shared_runtime::check_local_cache(root)?;
         let mut intent = self.personal_confirmation.lock().map_err(err)?;

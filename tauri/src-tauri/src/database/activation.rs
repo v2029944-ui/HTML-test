@@ -35,6 +35,7 @@ pub struct RestoreLaunchInfo(pub Option<RestoreLaunchResult>);
 
 pub struct AppRestoreLock {
     root: PathBuf,
+    install_or_restore: Mutex<()>,
     // Drop the SQLite reservation before the process releases the profile.
     personal_confirmation: Mutex<Option<personal_switch::wal_start::PersonalConfirmation>>,
     _file: fs::File,
@@ -67,7 +68,50 @@ impl AppRestoreLock {
         file.try_lock_exclusive().map_err(|_| {
             "Другой экземпляр приложения уже использует данные. Закройте его перед запуском.".to_string()
         })?;
-        Ok(Self { root, personal_confirmation: Mutex::new(None), _file: file })
+        Ok(Self { root, install_or_restore: Mutex::new(()), personal_confirmation: Mutex::new(None), _file: file })
+    }
+
+    // Never wait for an installer while holding the workspace lock.
+    fn lock_install_or_restore(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        self.install_or_restore.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock =>
+                "Дождитесь завершения установки обновления или операции с личной базой.".into(),
+            std::sync::TryLockError::Poisoned(_) =>
+                "Не удалось подтвердить состояние обновления и личной базы. Перезапустите приложение.".into(),
+        })
+    }
+
+    pub(crate) fn install_update<T>(&self, install: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let _operation = self.lock_install_or_restore()?;
+        let pending = personal_switch::present(&request_file(&self.root))?;
+        // The in-memory reservation also covers an uncertain marker removal.
+        let confirmed = self.personal_confirmation.try_lock().map_err(err)?.is_some();
+        if pending || confirmed {
+            return Err("Завершите или отмените восстановление или переключение личной базы перед обновлением.".into());
+        }
+        install()
+    }
+
+    pub(crate) fn schedule_legacy_restore(&self, store: &Storage, source: &Path, digest: &str) -> Result<ScheduledRestore, String> {
+        let _operation = self.lock_install_or_restore()?;
+        self.check_legacy_restore_target(store)?;
+        store.schedule_restore(source, digest)
+    }
+
+    pub(crate) fn cancel_legacy_restore(&self, store: &Storage) -> Result<bool, String> {
+        let _operation = self.lock_install_or_restore()?;
+        self.check_legacy_restore_target(store)?;
+        store.cancel_scheduled_restore()
+    }
+
+    fn check_legacy_restore_target(&self, store: &Storage) -> Result<(), String> {
+        if fs::canonicalize(store.root()).map_err(err)? != self.root {
+            return Err("Блокировка относится к другому личному профилю.".into());
+        }
+        if self.personal_confirmation.try_lock().map_err(err)?.is_some() {
+            return Err("Завершите или отмените подтверждённое переключение личной базы.".into());
+        }
+        Ok(())
     }
 }
 
