@@ -232,6 +232,9 @@
   #refRoot #sheet .filter-list-actions button {font-size:13px}
   #refRoot #sheet .filter-checkboxes {padding:4px var(--figma-gap-xs);border:0}
   #refRoot #sheet .filter-checkboxes label {padding:4px 0;gap:12px;min-height:42px;font-size:14px}
+  #refRoot[data-theme="light"] #sheet .filter-list-dialog > .filter-checkboxes:not([data-sql-scroll-host]) > label:hover {
+    background:var(--hover);
+  }
   #refRoot #sheet .filter-checkboxes input {
     appearance:none;flex:none;width:20px;height:20px;margin:0;
     border:1px solid var(--field-border);border-radius:4px;background-color:var(--field-bg);

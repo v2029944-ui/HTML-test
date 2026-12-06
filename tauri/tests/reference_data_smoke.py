@@ -19,6 +19,8 @@ import tempfile
 
 from playwright.sync_api import Error as PlaywrightError, expect
 
+from reference_organization_contrast import check_organization_contrast
+
 TIMEOUT = 90_000
 
 
@@ -583,6 +585,12 @@ def check_reference_data(page, output):
         expect(page.locator('#s1 .quality-notice')).not_to_be_visible()
         assert page.locator('#s1 table tbody tr').count() == 4
         assert all('частичные' not in text for text in page.locator('#s1 table tbody tr').all_text_contents())
+        filters = page.locator('#reportShell .filter-fold')
+        was_open = filters.evaluate('node => node.open')
+        fold()
+        check_organization_contrast(page, filters, output)
+        if not was_open:
+            page.keyboard.press('Escape')
         oracle = _api(page, 'referenceChanges', request())
         assert oracle['comparable'] == organizations and oracle['total'] == 4, oracle
         assert all(row['before'] == 5 and row['after'] == 5 and row['delta'] == 0 for row in oracle['rows']), oracle
