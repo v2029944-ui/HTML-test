@@ -11,13 +11,17 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: "Check keys without publishing, or publish an approved new version"
+        description: "Check keys, sign, publish a new version, or resume a verified publication"
         required: true
         type: choice
         default: check-keys
-        options: [check-keys, sign-only, publish]
+        options: [check-keys, sign-only, publish, resume-publish]
       version:
-        description: "For publish: new version, e.g. 0.1.6"
+        description: "Version to sign, publish or resume, e.g. 0.1.6"
+        type: string
+        required: false
+      signed_run_id:
+        description: "Verified signed run ID, required to resume and reusable for a new publication"
         type: string
         required: false
 
@@ -74,12 +78,13 @@ jobs:
             --pattern 'Analiz-rabot-Tauri-Windows-x64-setup.exe.sig' --dir historical
           node tauri/check-update-signing.cjs historical/Analiz-rabot-Tauri-Windows-x64-setup.exe.sig
           echo 'Public key identity matches signed 0.1.2.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Require new version, release notes and successful main Windows CI
-        if: (inputs.operation == 'publish' || inputs.operation == 'sign-only') && steps.keys.outputs.configured == 'true'
+      - name: Require exact version, release notes and successful main Windows CI
+        if: (inputs.operation == 'publish' || inputs.operation == 'sign-only' || inputs.operation == 'resume-publish') && steps.keys.outputs.configured == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_VERSION: ${{ inputs.version }}
+          OPERATION: ${{ inputs.operation }}
         run: |
           set -euo pipefail
           [[ "$EXPECTED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Enter new version"; exit 1; }
@@ -96,10 +101,7 @@ jobs:
             throw Error('Unexpected updater channel');
           NODE
           tag="tauri-v$EXPECTED_VERSION"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-             gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
-            echo "::error::Existing version/tag cannot be reused"; exit 1
-          fi
+          node -e 'require("./tauri/publish.cjs").preflight(process.env.OPERATION)'
           verified_windows_ci() {
             gh api "$1" | jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
               first(.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main"
@@ -116,7 +118,7 @@ jobs:
 
   build-and-publish:
     needs: signing-ready
-    if: (inputs.operation == 'publish' || inputs.operation == 'sign-only') && needs.signing-ready.outputs.configured == 'true'
+    if: (inputs.operation == 'sign-only' || (inputs.operation == 'publish' && inputs.signed_run_id == '')) && needs.signing-ready.outputs.configured == 'true'
     runs-on: windows-latest
     timeout-minutes: 75
     permissions:
@@ -158,30 +160,7 @@ jobs:
           if (!(Test-Path $exe) -or !(Test-Path "$exe.sig")) { throw 'Missing signed release files' }
           node tauri/check-update-signing.cjs "$exe.sig"
           if ($LASTEXITCODE -ne 0) { throw 'Signing key mismatch' }
-          # Verify the actual installer bytes with the configured updater public key.
-          @'
-          const fs = require('node:fs');
-          const crypto = require('node:crypto');
-          const path = require('node:path');
-          const exe = process.argv[2];
-          const signature = fs.readFileSync(exe + '.sig', 'utf8').trim();
-          const version = process.env.EXPECTED_VERSION;
-          const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(exe), 'tauri-latest.json'), 'utf8'));
-          const expectedUrl = 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/releases/download/tauri-v' + version + '/' + path.basename(exe);
-          const windows = manifest.platforms?.['windows-x86_64'];
-          if (manifest.version !== version || windows?.url !== expectedUrl || windows?.signature !== signature) throw Error('Update manifest differs from the signed installer');
-          const unpack = text => text.startsWith('untrusted comment:') ? text : Buffer.from(text, 'base64').toString('utf8');
-          const publicText = process.env.ANALIZ_UPDATER_PUBLIC_KEY.trim();
-          const raw = Buffer.from(publicText, 'base64');
-          const key = raw.length === 42 ? raw : Buffer.from(unpack(publicText).trim().split(/\r?\n/)[1], 'base64');
-          const sig = Buffer.from(unpack(signature).trim().split(/\r?\n/)[1], 'base64');
-          const alg = sig.subarray(0, 2).toString();
-          if (key.length !== 42 || sig.length !== 74 || !['ED','Ed'].includes(alg) || !key.subarray(2,10).equals(sig.subarray(2,10))) throw Error('Invalid updater signature');
-          const bytes = fs.readFileSync(exe);
-          const payload = alg === 'ED' ? crypto.createHash('blake2b512').update(bytes).digest() : bytes;
-          const der = Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),key.subarray(10)]);
-          if (!crypto.verify(null,payload,{key:der,format:'der',type:'spki'},sig.subarray(10))) throw Error('Invalid installer signature');
-          '@ | node - $exe
+          node -e "require('./tauri/publish.cjs').verifyBundle(require('node:path').dirname(process.argv[1]), process.env.EXPECTED_VERSION)" $exe
           if ($LASTEXITCODE -ne 0) { throw 'Signed installer verification failed' }
       - name: Install and launch the signed Windows installer
         env:
@@ -206,10 +185,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_VERSION: ${{ inputs.version }}
+          ANALIZ_UPDATER_PUBLIC_KEY: ${{ secrets.ANALIZ_UPDATER_PUBLIC_KEY }}
         run: |
-          $current = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha'
-          if ($LASTEXITCODE -ne 0 -or $current.Trim() -ne $env:GITHUB_SHA) { throw 'Main moved; release aborted' }
-          gh release view "tauri-v$env:EXPECTED_VERSION" --repo "$env:GITHUB_REPOSITORY" *> $null
-          if ($LASTEXITCODE -eq 0) { throw 'Existing release cannot be overwritten' }
           node tauri/publish.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Publication failed' }
+
+  publish-retained-bundle:
+    needs: signing-ready
+    if: (inputs.operation == 'resume-publish' || (inputs.operation == 'publish' && inputs.signed_run_id != '')) && needs.signing-ready.outputs.configured == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Continue publication using the retained signed installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_VERSION: ${{ inputs.version }}
+          SIGNED_RUN_ID: ${{ inputs.signed_run_id }}
+          OPERATION: ${{ inputs.operation }}
+          ANALIZ_UPDATER_PUBLIC_KEY: ${{ secrets.ANALIZ_UPDATER_PUBLIC_KEY }}
+        run: node tauri/publish.cjs "$OPERATION"

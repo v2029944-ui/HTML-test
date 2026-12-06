@@ -1,62 +1,292 @@
 'use strict';
-const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
-function fixture({existing=false,signature='signature',failInstaller=false,missingNotes=false,placeholderNotes=false}={}){
-  const commands=[],repo='v2029944-ui/HTML-test',version='0.1.1',installer='Analiz-rabot-Tauri-Windows-x64-setup.exe';
-  const api={readFileSync(file){
-    if(file.endsWith('tauri.conf.json'))return JSON.stringify({version});
-    if(file.endsWith('tauri-latest.json'))return JSON.stringify({version,platforms:{'windows-x86_64':{signature:'signature',url:`https://github.com/${repo}/releases/download/tauri-v${version}/${installer}`}}});
-    if(path.basename(file)===version+'.md' && file.includes('release-notes')){
-      if(missingNotes)throw Error('ENOENT');
-      return placeholderNotes?'# TODO\n- заполнить':'# Что изменилось\n- Исправлена обработка повторного ввода Excel.\n- Улучшена проверка резервного копирования пользовательской базы.';
-    }
-    return signature;
-  },statSync:()=>({size:1}),mkdtempSync:()=>'/tmp/test-release',rmSync(){}};
-  const spawnSync=(_bin,args)=>{
-    commands.push(args);
-    if(failInstaller&&args[0]==='release'&&args[1]==='create'&&args[2]==='tauri-v'+version)return {status:1,stderr:'Upload failed'};
-    let value='';
-    if(args[0]==='api')value=JSON.stringify(existing?[[{tag_name:'tauri-v'+version},{tag_name:'tauri-updates'}]]:[[]]);
-    if(args[0]==='release'&&args[1]==='view')value=JSON.stringify({assets:[{name:installer},{name:installer+'.sig'}]});
-    return {status:0,stdout:value};
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {githubFixture} = require('./fixtures/publish-github.cjs');
+const {signingFixture, installer, repository} = require('./fixtures/publish-signing.cjs');
+const {manifestName, channelTag} = require('../release-channel.cjs');
+const {verifyBundle} = require('../publish.cjs');
+
+const sha = 'a'.repeat(40);
+const version = '1.13.17';
+const tag = `tauri-v${version}`;
+const id = '152';
+const endpoint = `https://github.com/${repository}/releases/download/${channelTag}/${manifestName}`;
+const notes = '# Что изменилось\n- Исправлена обработка повторного ввода Excel.\n- Улучшена проверка резервного копирования.';
+const timing = {started_at: '2026-12-06T10:00:00Z', completed_at: '2026-12-06T10:00:10Z'};
+
+function fixture(t, options = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'manifest-release-fixture-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const {publicKey, signedBundle, writeBundle} = signingFixture();
+  const bundle = signedBundle(version);
+  const remote = githubFixture(sha);
+  const channel = remote.addRelease(channelTag);
+  const original = signedBundle(options.previous ?? '1.13.16', 'previous fixture').get(manifestName);
+  remote.addAsset(channel, manifestName, original);
+  const folder = path.join(root, 'release', tag);
+  fs.mkdirSync(path.join(root, 'src-tauri'));
+  fs.writeFileSync(path.join(root, 'src-tauri', 'tauri.conf.json'), JSON.stringify({
+    version, plugins: {updater: {endpoints: [endpoint]}},
+  }));
+  fs.mkdirSync(path.join(root, 'release-notes'));
+  if (!options.missingNotes) fs.writeFileSync(path.join(root, 'release-notes', `${version}.md`), options.notes ?? notes);
+  writeBundle(folder, bundle);
+  const env = {GITHUB_REPOSITORY: repository, GITHUB_REF: 'refs/heads/main', GITHUB_SHA: sha,
+    EXPECTED_VERSION: version, ANALIZ_UPDATER_PUBLIC_KEY: publicKey};
+  const module = {exports: {}};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../publish.cjs'), 'utf8'), {
+    module, __dirname: root, Buffer, process: {env}, console: {log() {}},
+    require(name) {
+      if (name === 'node:child_process') return {spawnSync: remote.spawnSync};
+      if (name === './release-channel.cjs') return require('../release-channel.cjs');
+      return require(name);
+    },
+  });
+  const {publish, preflight} = module.exports;
+  function trustedRun({head = sha, windows = 'success', expired = false} = {}) {
+    remote.addAttempt(id, {head_sha: head, head_branch: 'main', head_repository: {id: 56, full_name: repository},
+      workflow_id: 42, event: 'workflow_dispatch', status: 'completed', conclusion: 'failure', run_attempt: 1},
+    [{name: 'build-and-publish', head_sha: sha, steps: [
+      {name: 'Sign release with the existing key', conclusion: 'success'},
+      {name: 'Verify the signed installer and update manifest', conclusion: 'success'},
+      {name: 'Install and launch the signed Windows installer', conclusion: windows},
+      {name: 'Retain signed artifacts', conclusion: 'success', ...timing},
+    ]}], new Map([...bundle].map(([leaf, bytes]) => [path.join('release', tag, leaf), bytes])),
+    [{name: 'Tauri-signed-Windows', expired, created_at: '2026-12-06T10:00:05Z', workflow_run: {id: Number(id), head_sha: head, head_branch: 'main', head_repository_id: 56}}]);
+  }
+  function existing() {
+    const release = remote.addRelease(tag);
+    release.target_commitish = sha;
+    remote.addAsset(release, installer, bundle.get(installer));
+    remote.addAsset(release, `${installer}.sig`, bundle.get(`${installer}.sig`));
+    return release;
+  }
+  if (options.existing) existing();
+  trustedRun(options.run);
+  return {
+    ...remote, publish, preflight, trustedRun, channel, original, bundle, folder, env, existing,
+    resume: () => publish('resume-publish', id),
+    canonical: () => remote.spawnSync('curl', ['--fail', endpoint]).stdout,
   };
-  const module={exports:{}},ctx={module,__dirname:'/repo/tauri',console:{log(){}},process:{env:{GITHUB_SHA:'commit'}},require:name=>({
-    'node:fs':api,'node:path':path,'node:os':{tmpdir:()=>'/tmp'},'node:child_process':{spawnSync}
-  })[name]};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../publish.cjs'),'utf8'),ctx);
-  return {run:module.exports.publish,commands};
 }
-test('publish versioned installer before advancing the separate update channel',()=>{
-  const f=fixture();f.run();
-  const create=f.commands.findIndex(x=>x[1]==='create'&&x[2]==='tauri-v0.1.1');
-  const advance=f.commands.findIndex(x=>x[1]==='upload'&&x[2]==='tauri-updates');assert.ok(create<advance);
-  assert.ok(f.commands.filter(x=>x[1]==='create').every(x=>x.includes('--prerelease')&&x.includes('--latest=false')));
-});
-test('failed installer publication must not change the update channel',()=>{
-  const f=fixture({failInstaller:true});assert.throws(f.run,/Upload failed/);
-  assert.equal(f.commands.some(x=>x[1]==='upload'),false);
-});
-test('retry never replaces an installer already published with another signature',()=>{
-  const f=fixture({existing:true,signature:'different'});assert.throws(f.run,/другой подписью/);
-  assert.equal(f.commands.some(x=>x[1]==='upload'),false);
-  const same=fixture({existing:true});same.run();assert.equal(same.commands.filter(x=>x[1]==='create').length,0);
+
+function noVersionWrites(writes) {
+  assert.ok(writes.every(([, affected]) => affected !== tag));
+}
+
+function assertCanonical(f, expected = f.bundle.get(manifestName)) {
+  assert.deepEqual(f.canonical(), expected);
+}
+
+function promotionFault(f, applied = false) {
+  f.faults.push({operation: 'rename', applied, message: 'promotion response lost',
+    identify: ({oldName, newName}) => oldName.includes('.pending-') && newName === manifestName});
+}
+
+function uploadFault(f, overrides = {}) {
+  f.faults.push({operation: 'upload', message: '502 Bad Gateway',
+    identify: ({name}) => name.includes('.pending-'), ...overrides});
+}
+
+test('new release publishes verified versioned files before advancing the channel', t => {
+  const f = fixture(t);
+  f.publish();
+  assertCanonical(f);
+  assert.deepEqual([...f.releases.get(tag).assets.keys()], [installer, `${installer}.sig`]);
+  assert.deepEqual(f.writes[0], ['create', tag]);
+  assert.ok(f.writes[1][2].includes('.pending-'));
+  assert.ok(f.writes[2][2].includes('.backup-'));
+  const create = f.commands.find(args => args[1] === 'create' && args[2] === tag);
+  assert.ok(create.includes('--prerelease') && create.includes('--latest=false'));
+  assert.match(create[create.indexOf('--notes-file') + 1], /release-notes[\\/]1\.13\.17\.md$/);
+  assert.equal(create.includes('--notes'), false);
+  assert.equal(f.commands.some(args => args.includes('--clobber')), false);
 });
 
-test('release publication refuses missing notes before contacting GitHub',()=>{
- const f=fixture({missingNotes:true});
- assert.throws(f.run,/необходим tauri\/release-notes/);
- assert.equal(f.commands.length,0);
+test('a retained sign-only bundle can publish a new version without rebuilding it', t => {
+  const f = fixture(t);
+  fs.rmSync(f.folder, {recursive: true});
+  f.publish('publish', id);
+  assert.deepEqual(f.writes[0], ['create', tag]);
+  assertCanonical(f);
 });
-test('release publication refuses placeholder-only notes',()=>{
- const f=fixture({placeholderNotes:true});
- assert.throws(f.run,/Release notes должны/);
- assert.equal(f.commands.length,0);
+
+test('installer publication failure keeps the canonical manifest', t => {
+  const f = fixture(t);
+  f.faults.push({operation: 'create', identify: ({tag: name}) => name === tag, message: 'Upload failed'});
+  assert.throws(f.publish, /Upload failed/);
+  assertCanonical(f, f.original);
+  assert.deepEqual(f.writes, []);
 });
-test('versioned release uses the exact changelog file rather than generic notes',()=>{
- const f=fixture();f.run();
- const creation=f.commands.find(x=>x[1]==='create'&&x[2]==='tauri-v0.1.1');
- assert.ok(creation);
- const index=creation.indexOf('--notes-file');
- assert.ok(index>0);
- assert.match(creation[index+1],/release-notes[\\/]0\.1\.1\.md$/);
- assert.equal(creation.includes('--notes'),false);
+
+test('manifest upload failure leaves old bytes and allows verified continuation of that release', t => {
+  const f = fixture(t);
+  uploadFault(f, {starter: true});
+  assert.throws(f.publish, /502 Bad Gateway/);
+  assertCanonical(f, f.original);
+  const stranded = [...f.channel.assets.values()].find(asset => asset.state === 'starter');
+  assert.equal(stranded.size, 0);
+  assert.ok(stranded.name.includes('.pending-'));
+  const retry = f.writes.length;
+  f.resume();
+  assertCanonical(f);
+  noVersionWrites(f.writes.slice(retry));
+  assert.deepEqual(f.writes.filter(([operation]) => operation === 'delete'), [['delete', channelTag, stranded.name]]);
+});
+
+test('backup upload failure leaves the previous canonical asset and its bytes intact', t => {
+  const f = fixture(t, {existing: true});
+  const prior = f.channel.assets.get(manifestName).id;
+  f.faults.push({operation: 'upload', identify: ({name}) => name.includes('.backup-'), message: 'Backup failed'});
+  assert.throws(f.resume, /Backup failed/);
+  assert.equal(f.channel.assets.get(manifestName).id, prior);
+  assertCanonical(f, f.original);
+  noVersionWrites(f.writes);
+});
+
+test('failure after vacating the canonical name restores the original bytes and allows retry', t => {
+  const f = fixture(t, {existing: true});
+  promotionFault(f);
+  assert.throws(f.resume, /promotion response lost/);
+  assertCanonical(f, f.original);
+  const backup = [...f.channel.assets.values()].find(asset => asset.name.includes('.backup-'));
+  assert.deepEqual(backup.bytes, f.original);
+  f.resume();
+  assertCanonical(f);
+  noVersionWrites(f.writes);
+});
+
+test('retry reads already-applied promotion after lost reply and does not replace the manifest again', t => {
+  const f = fixture(t, {existing: true});
+  promotionFault(f, true);
+  f.resume();
+  assertCanonical(f);
+  const writes = f.writes.slice();
+  const initial = f.commands.length;
+  f.resume();
+  assert.deepEqual(f.writes, writes);
+  assert.ok(f.commands.slice(initial).some(args => args.at(-1) === endpoint));
+  assertCanonical(f);
+});
+
+test('interruption between renames is recoverable from verified durable assets', t => {
+  const f = fixture(t, {existing: true});
+  promotionFault(f);
+  f.faults.push({operation: 'rename', message: 'interruption during recovery',
+    identify: ({oldName, newName}) => oldName.includes('.previous-') && newName === manifestName});
+  assert.throws(f.resume, /Продвижение не подтверждено/);
+  assert.equal(f.channel.assets.has(manifestName), false);
+  const writes = f.writes.length;
+  f.resume();
+  assertCanonical(f);
+  assert.ok(f.writes[writes][2].includes('.previous-'));
+  assert.equal(f.writes[writes][3], manifestName);
+});
+
+test('refuses a downgrade and refuses to reuse a version with a different signature', t => {
+  const higher = fixture(t, {existing: true, previous: '1.13.18'});
+  assert.throws(higher.resume, /более новую версию/);
+  assertCanonical(higher, higher.original);
+  assert.deepEqual(higher.writes, []);
+  const same = fixture(t, {existing: true, previous: version});
+  assert.throws(same.resume, /другой подписью/);
+  assertCanonical(same, same.original);
+  assert.deepEqual(same.writes, []);
+});
+
+test('existing Release metadata is insufficient if the actual lightweight or annotated tag points elsewhere', t => {
+  const f = fixture(t, {existing: true});
+  f.tags.set(tag, {type: 'commit', sha: 'b'.repeat(40)});
+  assert.throws(f.resume, /фактический тег/);
+  const annotation = 'c'.repeat(40);
+  f.tags.set(tag, {type: 'tag', sha: annotation});
+  f.annotatedTags.set(annotation, {type: 'commit', sha: 'b'.repeat(40)});
+  assert.throws(f.resume, /фактический тег/);
+  assertCanonical(f, f.original);
+  assert.deepEqual(f.writes, []);
+  f.annotatedTags.set(annotation, {type: 'commit', sha});
+  f.resume();
+  assertCanonical(f);
+});
+
+test('continuation checks the published installer and SIG bytes independently', t => {
+  const f = fixture(t, {existing: true});
+  const assets = f.releases.get(tag).assets;
+  assets.get(installer).bytes = Buffer.from('other executable');
+  assert.throws(f.resume, /Опубликованные байты/);
+  assets.get(installer).bytes = f.bundle.get(installer);
+  assets.get(`${installer}.sig`).bytes = Buffer.from('other signature');
+  assert.throws(f.resume, /Опубликованные байты.*\.sig/);
+  assertCanonical(f, f.original);
+  assert.deepEqual(f.writes, []);
+});
+
+test('rejects damaged local installer or SIG before publishing the version', t => {
+  const f = fixture(t);
+  fs.appendFileSync(path.join(f.folder, installer), 'damaged');
+  assert.throws(f.publish, /Подпись не подтверждает/);
+  fs.writeFileSync(path.join(f.folder, installer), f.bundle.get(installer));
+  fs.appendFileSync(path.join(f.folder, `${installer}.sig`), 'invalid');
+  assert.throws(f.publish, /SIG/);
+  assert.deepEqual(f.writes, []);
+});
+
+test('changing the trusted comment invalidates a SIG even if the manifest repeats it', t => {
+  const f = fixture(t);
+  const signature = f.bundle.get(`${installer}.sig`).toString();
+  const text = Buffer.from(signature, 'base64').toString('utf8');
+  const tampered = Buffer.from(text.replace('timestamp:0', 'timestamp:1')).toString('base64');
+  const manifest = JSON.parse(f.bundle.get(manifestName));
+  manifest.platforms['windows-x86_64'].signature = tampered;
+  fs.writeFileSync(path.join(f.folder, `${installer}.sig`), tampered);
+  fs.writeFileSync(path.join(f.folder, manifestName), JSON.stringify(manifest));
+  assert.throws(() => verifyBundle(f.folder, version, f.env.ANALIZ_UPDATER_PUBLIC_KEY), /доверенный комментарий/);
+});
+
+test('missing Release with an orphaned version tag stops both operations', t => {
+  const f = fixture(t);
+  f.tags.set(tag, {type: 'commit', sha});
+  assert.throws(f.publish, /уже существуют/);
+  assert.throws(f.resume, /опубликованный Release/);
+  assertCanonical(f, f.original);
+  assert.deepEqual(f.writes, []);
+});
+
+test('continuation requires a verified archive from the approved attempt and current main', t => {
+  const f = fixture(t, {existing: true});
+  f.trustedRun({head: 'b'.repeat(40)});
+  assert.throws(f.resume, /точного коммита main/);
+  f.trustedRun({windows: 'failure'});
+  assert.throws(f.resume, /установленного запуска/);
+  f.trustedRun({expired: true});
+  assert.throws(f.resume, /отсутствует или истёк/);
+  f.env.GITHUB_SHA = 'c'.repeat(40);
+  assert.throws(f.resume, /текущего коммита main/);
+  assert.deepEqual(f.writes, []);
+  assertCanonical(f, f.original);
+});
+
+test('normal and sign-only modes refuse an existing version and sign-only cannot publish', t => {
+  const f = fixture(t);
+  f.preflight('sign-only');
+  assert.throws(() => f.publish('sign-only'), /не публикует/);
+  f.existing();
+  assert.throws(() => f.preflight('sign-only'), /уже существуют/);
+  assert.throws(f.publish, /уже существуют/);
+  assertCanonical(f, f.original);
+  assert.deepEqual(f.writes, []);
+});
+
+test('release publication refuses missing or placeholder notes before GitHub operations', t => {
+  const missing = fixture(t, {missingNotes: true});
+  assert.throws(missing.publish, /необходим tauri\/release-notes/);
+  assert.deepEqual(missing.commands, []);
+  const placeholder = fixture(t, {notes: '# TODO\n- заполнить'});
+  assert.throws(placeholder.publish, /Release notes должны/);
+  assert.deepEqual(placeholder.commands, []);
 });
