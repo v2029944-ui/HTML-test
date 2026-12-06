@@ -206,6 +206,46 @@ fn raw_pairs_keep_null_zero_and_source_coverage_distinct() {
 }
 
 #[test]
+fn projection_uses_actual_rows_for_amount_completeness_and_preserves_unknown_count() {
+    let (_root, _store, mut conn) = fixture();
+    migrate_v4(&mut conn).unwrap();
+    // Exercise the production projection with a private nullable input.
+    // The real v6 column remains unchanged until import and analytics are ready.
+    conn.execute_batch("CREATE TEMP TABLE daily_report_part_rows AS
+        SELECT * FROM main.daily_report_part_rows;
+        CREATE TEMP TABLE daily_report_part_organizations AS
+        SELECT * FROM main.daily_report_part_organizations;").unwrap();
+    let (a, b) = sources(&conn);
+    for day in ["2024-01-06", "2024-01-07", "2024-01-08", "2024-01-09"] {
+        conn.execute("INSERT INTO temp.daily_report_part_organizations VALUES(?1,?2,'Север')",
+                     params![day, a]).unwrap();
+    }
+    for (day, source, row_no, count, amount) in [
+        ("2024-01-06", &a, 0, Some(10.), Some(100.)),
+        ("2024-01-06", &a, 1, Some(5.), None),
+        ("2024-01-06", &b, 0, None, Some(60.)),
+        ("2024-01-07", &b, 0, None, Some(60.)),
+        ("2024-01-08", &a, 0, Some(0.), Some(0.)),
+    ] {
+        conn.execute("INSERT INTO temp.daily_report_part_rows VALUES(?1,?2,?3,'Север','Монтаж',?4,?5)",
+                     params![day, source, row_no, count, amount]).unwrap();
+    }
+    for (day, count, amount, rows) in [
+        ("2024-01-06", json!(15.), json!(null), 3),
+        ("2024-01-07", json!(null), json!(60.), 1),
+        ("2024-01-08", json!(0.), json!(0.), 1),
+        ("2024-01-09", json!(0.), json!(0.), 0),
+    ] {
+        let report: serde_json::Value =
+            serde_json::from_str(&daily_report_json(&conn, day, "projection").unwrap()).unwrap();
+        assert_eq!((&report["count"], &report["amount"]), (&count, &amount), "{day}");
+        let org = &report["organizationTotals"][0];
+        assert_eq!((&org["count"], &org["amount"]), (&count, &amount), "{day}");
+        assert_eq!(report["rows"].as_array().unwrap().len(), rows);
+    }
+}
+
+#[test]
 fn publication_failure_rolls_back_parts_indexes_and_revision() {
     let (_root, _store, mut conn) = fixture();
     migrate_v4(&mut conn).unwrap();
