@@ -5,6 +5,9 @@ mod windows_taskbar;
 #[cfg(windows)]
 mod windows_caption;
 mod storage;
+#[cfg(feature = "ci-webview2")]
+#[path = "commands/personal_switch_smoke.rs"]
+mod personal_switch_smoke;
 #[path = "commands/native_shared_runtime.rs"]
 mod native_shared_runtime;
 use native_shared_runtime::{shared_workspace_status,shared_workspace_choose_folder,shared_workspace_connect,shared_workspace_sync,shared_workspace_disconnect,shared_workspace_discard_pending,shared_workspace_transfer_preview,shared_workspace_transfer_apply};
@@ -732,6 +735,9 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
+            #[cfg(feature = "ci-webview2")]
+            let personal_smoke = personal_switch_smoke::confirmed_profile(smoke.as_ref().map(|(root, _)| root.as_path()))
+                .map_err(std::io::Error::other)?;
             let root = app.path().document_dir()?.join("Анализ работ");
             #[cfg(feature = "ci-webview2")]
             let root = smoke.as_ref().map(|(root, _)| root.clone()).unwrap_or(root);
@@ -755,6 +761,10 @@ fn main() {
             app.manage(LastBackup::default());
             app.manage(lease);
             app.manage(runtime);
+            #[cfg(feature = "ci-webview2")]
+            if let Some(profile) = personal_smoke {
+                app.manage(profile);
+            }
             app.manage(storage::RestoreLaunchInfo(restored));
             #[cfg(any(windows, feature = "ci-webview2"))]
             {
@@ -805,6 +815,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(feature = "ci-webview2")]
+            personal_switch_smoke::smoke_personal_v2,
             set_window_caption,
             shared_workspace_status,
             native_shared_runtime::open_database_folder,

@@ -31,6 +31,45 @@ pub(in crate::storage::activation) struct PersonalConfirmation {
 }
 
 impl AppRestoreLock {
+    #[cfg(feature = "ci-webview2")]
+    pub(crate) fn review_smoke_personal_switch(
+        &self, store: &Storage, confirmation: &str, rollback: bool,
+    ) -> Result<PersonalSwitchReview, String> {
+        let root = &self.root;
+        if store.parts_checkout || fs::canonicalize(store.root()).map_err(err)? != *root {
+            return Err("Диагностическая база не совпадает с заблокированным личным профилем.".into());
+        }
+        let previous_v4 = if rollback {
+            let prefix = format!("{RETAINED_PREFIX}{}", profile_prefix(root));
+            let mut previous = None;
+            for entry in fs::read_dir(root).map_err(err)? {
+                let entry = entry.map_err(err)?;
+                let file = entry.file_name();
+                let Some(name) = file.to_str().filter(|name| name.starts_with(&prefix) && name.ends_with(".sqlite3")) else {
+                    continue;
+                };
+                let reviewed = inspect(&entry.path())?;
+                if reviewed.schema == 4 && previous.replace((name.to_owned(), reviewed.digest)).is_some() {
+                    return Err("В диагностическом профиле больше одной исходной v4.".into());
+                }
+            }
+            Some(previous.ok_or("В диагностическом профиле нет сохранённой v4.")?)
+        } else {
+            None
+        };
+        let scratch = tempfile::tempdir_in(root).map_err(err)?;
+        let snapshot = scratch.path().join("online.sqlite3");
+        store.backup_sqlite_verified(&snapshot)?;
+        let verification = store.restore_preview(&snapshot)?.verification;
+        let reserve = root.join(format!("{RESERVE_PREFIX}{}{confirmation}.sqlite3", profile_prefix(root)));
+        store.restore_verified_copy(&snapshot, &verification, &reserve)?;
+        if let Some((file, digest)) = previous_v4 {
+            self.review_personal_rollback(confirmation, &verification, &file, &digest)
+        } else {
+            self.review_personal_activation(confirmation, &verification)
+        }
+    }
+
     pub(crate) fn review_personal_activation(
         &self, confirmation: &str, reviewed_digest: &str,
     ) -> Result<PersonalSwitchReview, String> {
