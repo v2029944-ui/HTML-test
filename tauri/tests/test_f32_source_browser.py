@@ -23,6 +23,7 @@ window.__TAURI__.core.invoke=async (cmd,args={})=>{
  if(cmd==='native_parts_import_preview'){
    if(args.source==='/fixture/wide-invalid.xlsx')throw Error('Проверьте столбцы Excel.');
    const day=args.options.kind==='wide'?(args.source==='/fixture/wide-rest.xlsx'?'2024-01-07':'2024-01-06'):args.options.options.start;
+   if(args.replaceLegacy)return {reviewToken:'e'.repeat(128),source:{id:args.sourceId,name:parts.names[0]},reportCount:1,replacementCount:0,otherSourceCount:0,changedCount:1,quality:{},sampleDays:[{day,replaces:false,sourceAmount:100,combinedAmount:100}],legacyReplacement:{reportId:'legacy-day',day,previousAmount:160,activeAmount:100,missingSource:parts.names[1]}};
    if(parts.conflict&&day==='2024-01-06')throw Error('2024-01-06: За эту дату уже есть дневной отчёт без источника.');
    return {reviewToken:'f'.repeat(128),source:{id:args.sourceId,name:parts.names[args.sourceId==='a'?0:1]},reportCount:1,replacementCount:1,otherSourceCount:1,changedCount:1,quality:{},sampleDays:[{day,replaces:true,previousAmount:100,sourceAmount:130,combinedAmount:190}]};
  }
@@ -34,7 +35,8 @@ window.__TAURI__.core.invoke=async (cmd,args={})=>{
  return oldInvoke(cmd,args);
 };
 window.__TAURI__.dialog.open=async()=>parts.selectedPath;
-window.confirm=()=>parts.confirm;
+window.__TAURI__.dialog.save=async()=>{parts.backupPickers=(parts.backupPickers||0)+1;return parts.backupDestination;};
+window.confirm=message=>{parts.confirmText=message;return parts.confirm;};
 '''
 
 with tempfile.TemporaryDirectory() as prepared, sync_playwright() as pw:
@@ -151,4 +153,36 @@ with tempfile.TemporaryDirectory() as prepared, sync_playwright() as pw:
     assert page.evaluate("partsFixture.calls.filter(([name])=>name==='native_parts_import_apply').length") == 1
     last_preview = page.evaluate("partsFixture.calls.filter(([name])=>name==='native_parts_import_preview').at(-1)[1]")
     assert last_preview['options']['kind'] == 'wide' and last_preview['sourceId'] == 'b'
-    print('Prepared Chromium: legacy and wide day conflicts, cancel, new preview, confirmation passed')
+
+    page.evaluate("unifiedReports.openSource('/fixture/wide-conflict.xlsx')")
+    expect(page.get_by_text('wide-conflict.xlsx', exact=True).first).to_be_visible()
+    picker.select_option('a')
+    page.locator('#inspectFile').click()
+    page.get_by_role('button', name='Проверить замену за этот день').click()
+    expect(page.locator('#importPreview')).to_contain_text('Прежний итог: 160. Итог после замены: 100.')
+    expect(page.locator('#importPreview')).to_contain_text('Источник «Собственные работы» пока отсутствует.')
+    save = page.locator('#saveImport')
+    save.click()
+    expect(page.locator('#unifiedImportStatus')).to_contain_text('Укажите, сохранять ли копию')
+    page.get_by_role('radio', name='С проверенной копией').check()
+    save.click()
+    expect(page.locator('#unifiedImportStatus')).to_have_text('Сохранение отменено.')
+    assert page.evaluate('partsFixture.backupPickers') == 1
+    page.evaluate("partsFixture.backupDestination='/fixture/before.sqlite3';partsFixture.confirm=false")
+    save.click()
+    expect(page.locator('#unifiedImportStatus')).to_have_text('Сохранение отменено.')
+    assert 'записана и проверена копия /fixture/before.sqlite3' in page.evaluate('partsFixture.confirmText')
+
+    page.get_by_role('radio', name='Без копии', exact=False).check()
+    page.evaluate('partsFixture.confirm=false')
+    save.click()
+    expect(page.locator('#unifiedImportStatus')).to_have_text('Сохранение отменено.')
+    assert 'Восстановление прежнего отчёта не гарантировано.' in page.evaluate('partsFixture.confirmText')
+    assert page.evaluate("partsFixture.calls.filter(([name])=>name==='native_parts_import_apply').length") == 1
+    page.evaluate('partsFixture.confirm=true')
+    save.click()
+    page.wait_for_function("partsFixture.calls.filter(([name])=>name==='native_parts_import_apply').length===2")
+    replacement = page.evaluate("partsFixture.calls.filter(([name])=>name==='native_parts_import_apply').at(-1)[1]")
+    assert replacement['legacyChoice'] == {'kind': 'without_backup'} and replacement['reviewToken'] == 'e' * 128
+    assert page.evaluate('partsFixture.backupPickers') == 2
+    print('Prepared Chromium: legacy and wide day conflicts, replacement totals, optional copy, cancellation and confirmation passed')

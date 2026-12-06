@@ -846,7 +846,7 @@ mod reviewed_quality_tests {
 
 // F-32 uses a separate confirmation contract. Existing manual and automatic
 // imports keep their existing requests and results.
-use crate::storage::shared_runtime::{PartsImportConfirmation, PartsImportReview, PartsSource, PartsWorkbook, Runtime};
+use crate::storage::shared_runtime::{LegacyReplacementChoice, PartsImportConfirmation, PartsImportReview, PartsSource, PartsWorkbook, Runtime};
 
 #[tauri::command]
 pub async fn native_parts_import_sources(
@@ -864,10 +864,16 @@ pub async fn native_parts_import_preview(
     options: PartsWorkbook,
     source_id: String,
     workspace_token: String,
+    replace_legacy: Option<bool>,
 ) -> Result<PartsImportReview, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<Runtime>().preview_parts_import(
-        &workspace_token, &source, &options, &source_id,
-    )).await.map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let runtime = app.state::<Runtime>();
+        if replace_legacy == Some(true) {
+            runtime.preview_legacy_replacement(&workspace_token, &source, &options, &source_id)
+        } else {
+            runtime.preview_parts_import(&workspace_token, &source, &options, &source_id)
+        }
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -879,8 +885,14 @@ pub async fn native_parts_import_apply(
     review_token: String,
     confirmation: PartsImportConfirmation,
     workspace_token: String,
+    legacy_choice: Option<LegacyReplacementChoice>,
 ) -> Result<PartsImportReview, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<Runtime>().apply_parts_import(
-        &workspace_token, &source, &options, &source_id, &review_token, &confirmation,
-    )).await.map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let runtime = app.state::<Runtime>();
+        if let Some(choice) = &legacy_choice {
+            runtime.apply_legacy_replacement(&workspace_token, &source, &options, &source_id, &review_token, &confirmation, choice)
+        } else {
+            runtime.apply_parts_import(&workspace_token, &source, &options, &source_id, &review_token, &confirmation)
+        }
+    }).await.map_err(|error| error.to_string())?
 }

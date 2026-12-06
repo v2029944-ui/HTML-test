@@ -1,8 +1,9 @@
 //! Manual workbook review and publication for an activated shared F-32 folder.
 use super::*;
+use super::super::{read_model, recovery};
 use analiz_import_core::{LegacyOptions, Limits, PreparedImport, QualityCounts, StageArea, WideOptions};
 use rusqlite::Connection;
-use std::{io::Write, sync::{atomic::AtomicBool, Arc}};
+use std::{io::{Read, Write}, sync::{atomic::AtomicBool, Arc}};
 
 // Match the limit enforced by verification of the serialized snapshot.
 struct QualityJson(Vec<u8>);
@@ -48,6 +49,23 @@ pub struct PartsImportConfirmation {
     pub accept_quality: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LegacyReplacementChoice {
+    WithoutBackup,
+    WithBackup { destination: String },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyReplacementReview {
+    pub report_id: String,
+    pub day: String,
+    pub previous_amount: Option<f64>,
+    pub active_amount: Option<f64>,
+    pub missing_source: String,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PartsDayReview {
@@ -71,6 +89,53 @@ pub struct PartsImportReview {
     pub other_source_count: u64,
     pub quality: QualityCounts,
     pub sample_days: Vec<PartsDayReview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_replacement: Option<LegacyReplacementReview>,
+}
+
+fn replacement_review(conn: &Connection, day: &str, selected_id: &str) -> Result<LegacyReplacementReview, String> {
+    let mut rows = conn.prepare(
+        "SELECT id, EXISTS(SELECT 1 FROM report_source_diagnostic_links l WHERE l.anchor_id=r.id OR l.report_id=r.id)
+            OR json_type(CAST(r.json AS TEXT),'$.sourceDiagnosticsReport') IS NOT NULL
+            OR json_type(CAST(r.json AS TEXT),'$.sourceDiagnostics') IS NOT NULL
+            OR json_type(CAST(r.json AS TEXT),'$.sourceIssues') IS NOT NULL
+            OR EXISTS(SELECT 1 FROM reports other WHERE other.id<>r.id
+                AND json_extract(CAST(other.json AS TEXT),'$.sourceDiagnosticsReport')=r.id)
+         FROM reports r WHERE report_type='day' AND period_start=?1 AND period_end=?1
+           AND NOT EXISTS(SELECT 1 FROM composed_report_days WHERE day=?1) LIMIT 2",
+    ).map_err(err)?;
+    let reports = rows.query_map([day], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))
+        .map_err(err)?.collect::<Result<Vec<_>, _>>().map_err(err)?;
+    let [(report_id, linked)] = reports.as_slice() else {
+        return Err("Замена возможна только для одного существующего отчёта без источника за эту дату.".into());
+    };
+    if *linked {
+        return Err("Прежний отчёт связан с общими замечаниями Excel. Замена остановлена, чтобы сохранить замечания других дней.".into());
+    }
+    read_model::index_raw_report_in(conn, report_id, || {})?;
+    let previous_amount: Option<f64> = conn.query_row(
+        "SELECT CASE WHEN count(*)=0 THEN 0.0 WHEN count(amount)=count(*) THEN sum(amount) END
+         FROM report_rows WHERE report_id=?1", [report_id], |r| r.get(0),
+    ).map_err(err)?;
+    let missing_source = conn.query_row("SELECT name FROM report_data_sources WHERE id<>?1",
+        [selected_id], |r| r.get(0)).map_err(err)?;
+    Ok(LegacyReplacementReview { report_id: report_id.clone(), day: day.into(),
+        previous_amount: previous_amount.filter(|value| value.is_finite()), active_amount: None, missing_source })
+}
+
+fn report_digest(conn: &Connection, replacement: &LegacyReplacementReview) -> Result<[u8; 32], String> {
+    let rowid = conn.query_row(
+        "SELECT rowid FROM reports WHERE id=?1 AND report_type='day' AND period_start=?2 AND period_end=?2",
+        rusqlite::params![replacement.report_id, replacement.day], |row| row.get(0),
+    ).map_err(err)?;
+    let mut blob = conn.blob_open("main", "reports", "json", rowid, true).map_err(err)?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let bytes = blob.read(&mut buffer).map_err(err)?;
+        if bytes == 0 { return Ok(digest.finalize().into()); }
+        digest.update(&buffer[..bytes]);
+    }
 }
 
 fn with_workbook<T>(
@@ -120,6 +185,7 @@ struct WorkbookReview<'a> {
     workspace: &'a str,
     source: &'a str,
     selected_id: &'a str,
+    replace_legacy: bool,
 }
 
 impl WorkbookReview<'_> {
@@ -137,7 +203,7 @@ impl WorkbookReview<'_> {
         hash.update(b"f32-manual-workbook-review-v1\0");
         serde_json::to_writer(&mut hash, &(
             self.workspace, self.checkout.snapshot.generation(), self.checkout.snapshot.verified_digest(),
-            revision, &source.id, self.source, prepared.source_hash(), options_key,
+            revision, &source.id, self.source, prepared.source_hash(), options_key, self.replace_legacy,
         )).map_err(err)?;
         let base_token = format!("{:x}", hash.finalize());
         if expected.is_some_and(|(token, _)| !token.starts_with(&base_token)) {
@@ -146,9 +212,12 @@ impl WorkbookReview<'_> {
         let mut review = PartsImportReview {
             review_token: String::new(), revision, source, source_name: prepared.source_name().to_owned(),
             report_count: prepared.report_count(), changed_count: 0, replacement_count: 0, other_source_count: 0,
-            quality: prepared.quality().clone(), sample_days: Vec::new(),
+            quality: prepared.quality().clone(), sample_days: Vec::new(), legacy_replacement: None,
         };
         if review.report_count == 0 { return Err("В файле нет дневных отчётов.".into()); }
+        if self.replace_legacy && review.report_count != 1 {
+            return Err("Для замены выберите Excel только за один конфликтный день.".into());
+        }
         let mut file_hash = [0; 32];
         let sha = prepared.source_hash();
         if sha.len() != 64 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -166,6 +235,9 @@ impl WorkbookReview<'_> {
                 return Err("F-32 принимает только отчёты за отдельные дни.".into());
             }
             let day = report.start.as_str();
+            if self.replace_legacy {
+                review.legacy_replacement = Some(replacement_review(conn, day, self.selected_id)?);
+            }
             let (replaces, other): (bool, bool) = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM daily_report_parts WHERE day=?1 AND source_id=?2),
                         EXISTS(SELECT 1 FROM daily_report_parts WHERE day=?1 AND source_id<>?2 AND file_sha256=?3)",
@@ -191,7 +263,8 @@ impl WorkbookReview<'_> {
             issues.write_all(b"]").map_err(err)?;
             let issues = String::from_utf8(issues.0).map_err(err)?;
             serde_json::to_writer(&mut contents, &issues).map_err(err)?;
-            let change = report_parts::apply_day_part_with_rows(conn, current_revision, &part, true, Some(&issues), |visit| {
+            let replace_id = review.legacy_replacement.as_ref().map(|replacement| replacement.report_id.as_str());
+            let change = report_parts::apply_day_part_with_rows(conn, current_revision, &part, true, Some(&issues), replace_id, |visit| {
                 let mut after = 0;
                 loop {
                     let rows = prepared.rows(&report, after).map_err(err)?;
@@ -217,9 +290,15 @@ impl WorkbookReview<'_> {
                     "SELECT json_extract(CAST(r.json AS TEXT),'$.amount') FROM composed_report_days c
                      JOIN reports r ON r.id=c.report_id WHERE c.day=?1", [day], |row| row.get(0),
                 ).map_err(err)?;
+                if let Some(replacement) = &mut review.legacy_replacement {
+                    replacement.active_amount = combined_amount;
+                }
                 review.sample_days.push(PartsDayReview { day: day.to_owned(), replaces, previous_amount,
                     source_amount: part_amount(conn, day, self.selected_id)?, combined_amount });
             }
+        }
+        if let Some(replacement) = &review.legacy_replacement {
+            serde_json::to_writer(&mut contents, replacement).map_err(err)?;
         }
         review.review_token = format!("{base_token}{:x}", contents.finalize());
         if let Some((token, confirmation)) = expected {
@@ -282,16 +361,28 @@ impl Runtime {
 
     pub fn preview_parts_import(&self, workspace: &str, source: &str, options: &PartsWorkbook,
         selected_id: &str) -> Result<PartsImportReview, String> {
-        self.review_parts_import(workspace, source, options, selected_id, None)
+        self.review_parts_import(workspace, source, options, selected_id, false, None, None)
     }
 
     pub fn apply_parts_import(&self, workspace: &str, source: &str, options: &PartsWorkbook,
         selected_id: &str, review_token: &str, confirmation: &PartsImportConfirmation) -> Result<PartsImportReview, String> {
-        self.review_parts_import(workspace, source, options, selected_id, Some((review_token, confirmation)))
+        self.review_parts_import(workspace, source, options, selected_id, false, Some((review_token, confirmation)), None)
+    }
+
+    pub fn preview_legacy_replacement(&self, workspace: &str, source: &str, options: &PartsWorkbook,
+        selected_id: &str) -> Result<PartsImportReview, String> {
+        self.review_parts_import(workspace, source, options, selected_id, true, None, None)
+    }
+
+    pub fn apply_legacy_replacement(&self, workspace: &str, source: &str, options: &PartsWorkbook,
+        selected_id: &str, review_token: &str, confirmation: &PartsImportConfirmation,
+        choice: &LegacyReplacementChoice) -> Result<PartsImportReview, String> {
+        self.review_parts_import(workspace, source, options, selected_id, true, Some((review_token, confirmation)), Some(choice))
     }
 
     fn review_parts_import(&self, workspace: &str, source: &str, options: &PartsWorkbook,
-        selected_id: &str, expected: Option<(&str, &PartsImportConfirmation)>) -> Result<PartsImportReview, String> {
+        selected_id: &str, replace_legacy: bool, expected: Option<(&str, &PartsImportConfirmation)>,
+        choice: Option<&LegacyReplacementChoice>) -> Result<PartsImportReview, String> {
         let _action = WorkspaceAction::enter(self)?;
         let mut state = self.state.write().map_err(err)?;
         Self::checked_workspace(&state, Some(workspace))?;
@@ -301,12 +392,38 @@ impl Runtime {
         let area = StageArea::open(cache.join("parts-manual-import")).map_err(err)?;
         let candidate = checkout.snapshot.fork(&checkout.storage, &cache)?;
         let review = with_workbook(&area, source, options, |prepared, options_key, cancel| {
-            WorkbookReview { checkout, workspace, source, selected_id }.inspect(
+            WorkbookReview { checkout, workspace, source, selected_id, replace_legacy }.inspect(
                 &mut candidate.storage.connect()?, prepared, options_key, expected, cancel,
             )
         })?;
         if expected.is_some() && review.changed_count != 0 {
-            self.publish_candidate(&mut state, candidate)?;
+            let reserve = if let Some(LegacyReplacementChoice::WithBackup { destination }) = choice {
+                let replacement = review.legacy_replacement.as_ref().ok_or("Замена прежнего отчёта не подтверждена.")?;
+                let destination = Path::new(destination);
+                if !destination.is_absolute() || destination.as_os_str().len() > 32767 {
+                    return Err("Выберите абсолютный путь к новой резервной копии.".into());
+                }
+                let parent = destination.parent().ok_or("У копии нет папки.")?.canonicalize().map_err(err)?;
+                let path = parent.join(destination.file_name().ok_or("Выберите имя файла копии.")?);
+                let folder = state.selection.folder.as_ref().ok_or("Общая папка не выбрана.")?.canonicalize().map_err(err)?;
+                if parent.starts_with(folder) || parent.starts_with(self.root.canonicalize().map_err(err)?) {
+                    return Err("Сохраните копию отдельно от общей базы и хранилища приложения.".into());
+                }
+                let original = checkout.storage.connect()?;
+                let original_digest = report_digest(&original, replacement)?;
+                if checkout.storage.backup_sqlite_verified(&path)? != review.revision {
+                    return Err("Ревизия резервной копии не соответствует предпросмотру.".into());
+                }
+                let path = recovery::validate_backup(&checkout.storage.db_path(), &path)?;
+                let copy = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+                copy.execute_batch("BEGIN").map_err(err)?;
+                let verified = recovery::check_snapshot_connection(&copy, true)?;
+                if read_model::revision(&copy)? != review.revision || report_digest(&copy, replacement)? != original_digest {
+                    return Err("В копии нет точного прежнего отчёта. Замена остановлена.".into());
+                }
+                Some(PendingReserve::Replacement(shared_folder::ReplacementBackup { path, verification: verified.verification }))
+            } else { None };
+            self.publish_candidate_with_reserve(&mut state, candidate, reserve)?;
         }
         Ok(review)
     }

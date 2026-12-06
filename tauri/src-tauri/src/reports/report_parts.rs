@@ -155,14 +155,14 @@ pub enum PartChange {
 pub(super) fn apply_day_part(
     conn: &mut Connection, revision: i64, part: &DayPart<'_>, confirm_other_source: bool,
 ) -> Result<PartChange, String> {
-    apply_day_part_with_rows(conn, revision, part, confirm_other_source, None, |visit| {
+    apply_day_part_with_rows(conn, revision, part, confirm_other_source, None, None, |visit| {
         part.rows.iter().copied().try_for_each(visit)
     })
 }
 
 pub(super) fn apply_day_part_with_rows(
     conn: &mut Connection, revision: i64, part: &DayPart<'_>, confirm_other_source: bool,
-    issues: Option<&str>,
+    issues: Option<&str>, replace_legacy: Option<&str>,
     visit_rows: impl Fn(&mut dyn FnMut(PartRow<'_>) -> Result<(), String>) -> Result<(), String>,
 ) -> Result<PartChange, String> {
     if !valid_date(part.day) || part.day.starts_with("0000-") {
@@ -217,6 +217,14 @@ pub(super) fn apply_day_part_with_rows(
     let report_id: Option<String> = tx.query_row(
         "SELECT report_id FROM composed_report_days WHERE day=?1", [part.day], |row| row.get(0),
     ).optional().map_err(err)?;
+    if let Some(id) = replace_legacy {
+        if report_id.is_some() || tx.execute(
+            "DELETE FROM reports WHERE id=?1 AND report_type='day' AND period_start=?2 AND period_end=?2",
+            params![id, part.day],
+        ).map_err(err)? != 1 {
+            return Err("Прежний отчёт изменился. Повторите проверку Excel.".into());
+        }
+    }
     let legacy_conflict: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM reports WHERE report_type='day' AND period_start=?1 AND id IS NOT ?2)",
         params![part.day, report_id], |row| row.get(0),

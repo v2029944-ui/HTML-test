@@ -81,6 +81,7 @@ const structures = [
   ['AnalysisTotals', analytics],
   ['PartsSource', partsImport],
   ['PartsDayReview', partsImport],
+  ['LegacyReplacementReview', partsImport],
   ['PartsImportReview', partsImport],
   ['PartsImportConfirmation', partsImport, 'Deserialize'],
   ['UnifiedNameOption', unifiedResponses],
@@ -120,6 +121,7 @@ const taggedUnions = [
   ['DailyTrendTarget', dailySource, 'tag="kind",rename_all="snake_case",deny_unknown_fields'],
   ['DailyTrendResult', dailySource, 'tag="kind",rename_all="snake_case"', 'Serialize'],
   ['PartsWorkbook', partsImport, 'tag="kind",rename_all="snake_case",deny_unknown_fields'],
+  ['LegacyReplacementChoice', partsImport, 'tag="kind",rename_all="snake_case",deny_unknown_fields'],
   ['UnifiedReportDeletion', 'management/unified_data_admin.rs', 'tag="kind",rename_all="snake_case",deny_unknown_fields'],
   ['GroupTreeAction', groupCommands, 'tag="kind",rename_all="snake_case"']
 ];
