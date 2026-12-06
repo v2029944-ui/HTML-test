@@ -1,5 +1,4 @@
-//! Isolated pre-Runtime startup for an explicitly reviewed personal database.
-//! No Tauri setup, IPC or ordinary profile calls this path yet.
+//! Pre-Runtime startup for an explicitly reviewed personal database.
 use super::*;
 use rusqlite::{config::DbConfig, OpenFlags};
 use std::{io::Read, time::Duration};
@@ -26,6 +25,38 @@ fn reserve_for(root: &Path, request: &Request) -> Result<PathBuf, String> {
 /// local profile. Prepare v5 from that reserve before publishing the intent;
 /// neither step opens or edits the live SQLite database.
 fn arm_activation(root: &Path, confirmation: &str, reviewed_digest: &str) -> Result<(), String> {
+    arm_reviewed(root, confirmation, 4, reviewed_digest, |root, reserve, incoming| {
+        let storage = Storage::new(root.to_path_buf())?;
+        let prepared = storage.prepare_personal_parts_candidate(reserve, reviewed_digest, incoming)?;
+        let snapshot = inspect(incoming)?;
+        if snapshot.schema != 5 || snapshot.digest != prepared.verification {
+            return Err("Кандидат личной v5 изменился до записи запроса.".into());
+        }
+        Ok(snapshot)
+    })
+}
+
+/// Use the previous switch's separate v4 file and a reviewed reserve of the
+/// current v5. The newer live v5 will also be saved by finish before the swap.
+fn arm_rollback(
+    root: &Path, confirmation: &str, reviewed_v5: &str, retained_v4: &str, reviewed_v4: &str,
+) -> Result<(), String> {
+    arm_reviewed(root, confirmation, 5, reviewed_v5, |root, _, incoming| {
+        let prefix = format!("{RETAINED_PREFIX}{}", profile_prefix(root));
+        let previous = leaf(root, retained_v4, &prefix)?;
+        let snapshot = inspect(&previous)?;
+        if snapshot.schema != 4 || snapshot.digest != reviewed_v4 {
+            return Err("Проверенная копия для возврата к v4 изменилась.".into());
+        }
+        publish(staged_copy(root, &previous, &snapshot)?, incoming, false)?;
+        Ok(snapshot)
+    })
+}
+
+fn arm_reviewed(
+    root: &Path, confirmation: &str, outgoing_schema: i64, reviewed_digest: &str,
+    prepare: impl FnOnce(&Path, &Path, &Path) -> Result<Witness, String>,
+) -> Result<(), String> {
     let root = fs::canonicalize(root).map_err(err)?;
     shared_runtime::check_local_cache(&root)?;
     let _lease = AppRestoreLock::acquire(&root)?;
@@ -41,41 +72,78 @@ fn arm_activation(root: &Path, confirmation: &str, reviewed_digest: &str) -> Res
     let suffix = format!("{}{confirmation}.sqlite3", profile_prefix(&root));
     let reserve = root.join(format!("{RESERVE_PREFIX}{suffix}"));
     let outgoing = inspect(&reserve)?;
-    if outgoing.schema != 4 || outgoing.digest != reviewed_digest {
-        return Err("Проверенный резерв личной v4 изменился. Повторите подтверждение.".into());
+    if outgoing.schema != outgoing_schema || outgoing.digest != reviewed_digest {
+        return Err("Проверенный резерв личной базы изменился. Повторите подтверждение.".into());
     }
     let incoming_file = format!("{CANDIDATE_PREFIX}{suffix}");
     let retained_file = format!("{RETAINED_PREFIX}{suffix}");
     let incoming = root.join(&incoming_file);
     let retained = root.join(&retained_file);
-    if present(&retained)? {
-        return Err("Имя защитной копии уже занято.".into());
+    if present(&retained)? || present(&incoming)? {
+        return Err("Имя подготовленной или защитной копии уже занято.".into());
     }
     personal_parts::require_no_journal(&retained)?;
-    let storage = Storage::new(root.clone())?;
-    let prepared = storage.prepare_personal_parts_candidate(&reserve, reviewed_digest, &incoming)?;
-    let incoming = inspect(&incoming)?;
-    if incoming.schema != 5 || incoming.digest != prepared.verification {
-        return Err("Кандидат личной v5 изменился до записи запроса.".into());
-    }
+    personal_parts::require_no_journal(&incoming)?;
+    let incoming = prepare(&root, &reserve, &incoming)?;
     publish_request(&root, &Request { version: VERSION, incoming_file, retained_file, outgoing, incoming })
 }
 
+/// Cancel an unstarted personal switch while preserving all reviewed files.
+fn cancel_reviewed_switch(root: &Path) -> Result<bool, String> {
+    let root = fs::canonicalize(root).map_err(err)?;
+    shared_runtime::check_local_cache(&root)?;
+    let _lease = AppRestoreLock::acquire(&root)?;
+    let Some(request) = read_request(&root)? else { return Ok(false); };
+    reserve_for(&root, &request)?;
+    let (_, retained) = request.paths(&root)?;
+    if present(&retained)? {
+        return Err("Переключение уже началось. Сохраните копии и завершите восстановление.".into());
+    }
+    let live = root.join(LIVE);
+    ensure_regular(&live)?;
+    check_wal_sidecars(&live)?;
+    let conn = Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .map_err(err)?;
+    conn.busy_timeout(Duration::ZERO).map_err(err)?;
+    conn.execute_batch("BEGIN").map_err(err)?;
+    require_match(&witness(&conn)?, &request.outgoing)?;
+    fs::remove_file(request_file(&root)).map_err(err)?;
+    sync_directory(&root)?;
+    Ok(true)
+}
+
+#[cfg(test)]
 #[derive(Debug)]
 enum Startup {
     Legacy(Option<RestoreLaunchResult>),
     PersonalReady(i64),
 }
 
+#[cfg(test)]
 fn startup(root: &Path) -> Result<(AppRestoreLock, Startup), String> {
     startup_with_boundary(root, |_| {})
 }
 
+#[cfg(test)]
 fn startup_with_boundary(root: &Path, boundary: impl Fn(Boundary)) -> Result<(AppRestoreLock, Startup), String> {
     let lease = AppRestoreLock::acquire(root)?;
+    let result = match apply_pending(root, boundary)? {
+        Some(schema) => Startup::PersonalReady(schema),
+        None => Startup::Legacy(apply_pending_restore_or_open_original(root)?),
+    };
+    Ok((lease, result))
+}
+
+pub(in crate::storage::activation) fn apply_reviewed_switch(
+    root: &Path, _lease: &AppRestoreLock,
+) -> Result<Option<i64>, String> {
+    apply_pending(root, |_| {})
+}
+
+fn apply_pending(root: &Path, boundary: impl Fn(Boundary)) -> Result<Option<i64>, String> {
     let root = fs::canonicalize(root).map_err(err)?;
     let Some(request) = read_request(&root)? else {
-        return Ok((lease, Startup::Legacy(apply_pending_restore_or_open_original(&root)?)));
+        return Ok(None);
     };
     shared_runtime::check_local_cache(&root)?;
     let reserve = reserve_for(&root, &request)?;
@@ -95,10 +163,10 @@ fn startup_with_boundary(root: &Path, boundary: impl Fn(Boundary)) -> Result<(Ap
     }
     // A pending v2 error never enters the legacy fallback or ordinary open.
     finish(&root, &request, boundary)?;
-    Ok((lease, Startup::PersonalReady(request.incoming.schema)))
+    Ok(Some(request.incoming.schema))
 }
 
-fn seal_reviewed_wal(path: &Path, expected: &Witness, boundary: &impl Fn(Boundary)) -> Result<(), String> {
+fn check_wal_sidecars(path: &Path) -> Result<(), String> {
     let mut sidecar = path.as_os_str().to_os_string();
     sidecar.push("-journal");
     if present(Path::new(&sidecar))? {
@@ -112,7 +180,11 @@ fn seal_reviewed_wal(path: &Path, expected: &Witness, boundary: &impl Fn(Boundar
             ensure_regular(sidecar)?;
         }
     }
+    Ok(())
+}
 
+fn seal_reviewed_wal(path: &Path, expected: &Witness, boundary: &impl Fn(Boundary)) -> Result<(), String> {
+    check_wal_sidecars(path)?;
     {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)
             .map_err(err)?;

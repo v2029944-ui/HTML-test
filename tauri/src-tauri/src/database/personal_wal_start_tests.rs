@@ -12,17 +12,21 @@ fn payload(amount: i64, organization_name: &str) -> Value {
     })
 }
 
-fn arm_from_live(root: &Path) -> Witness {
-    let tag = "confirmation";
+fn make_reviewed_reserve(root: &Path, tag: &str) -> Witness {
     let profile = fs::canonicalize(root).unwrap();
     let reserve = profile.join(format!("{RESERVE_PREFIX}{}{tag}.sqlite3", profile_prefix(&profile)));
-    let online = profile.join("online.sqlite3");
-    let store = Storage::new(profile.clone()).unwrap();
+    let online = profile.join(format!("online-{tag}.sqlite3"));
+    let store = Storage::new_personal(profile).unwrap();
     store.backup_sqlite_verified(&online).unwrap();
     let digest = store.restore_preview(&online).unwrap().verification;
     store.restore_verified_copy(&online, &digest, &reserve).unwrap();
-    arm_activation(&profile, tag, &digest).unwrap();
     inspect(&reserve).unwrap()
+}
+
+fn arm_from_live(root: &Path) -> Witness {
+    let witness = make_reviewed_reserve(root, "confirmation");
+    arm_activation(root, "confirmation", &witness.digest).unwrap();
+    witness
 }
 
 fn save(root: &Path, data: Value) {
@@ -106,6 +110,160 @@ fn sealed_switch_can_start_with_a_closed_ordinary_wal_database() {
     assert!(!root.join("reports.sqlite3-shm").exists());
     assert!(AppRestoreLock::acquire(root).is_err());
     drop(lease);
+}
+
+#[test]
+fn confirmed_activation_and_rollback_use_the_app_startup_and_keep_both_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let original_data = payload(100, "Исходная настройка");
+    save(root, original_data.clone());
+    let outgoing = arm_from_live(root);
+    let activation = read_request(root).unwrap().unwrap();
+    assert_old_refuses(root);
+
+    let (lease, result) = AppRestoreLock::acquire_for_startup(root).unwrap();
+    assert!(result.unwrap().message.contains("v5 открыта"));
+    assert_eq!(inspect(&root.join(LIVE)).unwrap(), activation.incoming);
+    assert_data(&root.join(&activation.retained_file), &outgoing, 100., "Исходная настройка");
+    assert!(AppRestoreLock::acquire(root).is_err());
+    drop(lease);
+
+    if let Some(probe) = env::var_os("ANALIZ_TEST_LEGACY_11316_PROBE") {
+        let old = Command::new(probe).arg(root).arg("open").output().unwrap();
+        assert!(!old.status.success(), "{old:?}");
+        assert!(String::from_utf8_lossy(&old.stderr).contains("новее"), "{old:?}");
+    }
+    let (lease, result) = AppRestoreLock::acquire_for_startup(root).unwrap();
+    assert!(result.is_none());
+    let local = Storage::new_personal(root.into()).unwrap();
+    assert_eq!(local.load().unwrap(), original_data);
+    // Only the disposable test profile has v5 edits. The application still
+    // keeps the native personal v5 write gate closed.
+    let mut fixture = Connection::open(root.join(LIVE)).unwrap();
+    let source_b: String = fixture.query_row("SELECT id FROM report_data_sources WHERE slot=2", [], |row| row.get(0)).unwrap();
+    let revision = read_model::revision(&fixture).unwrap();
+    report_parts::apply_day_part(&mut fixture, revision, &report_parts::DayPart {
+        day: "2024-01-02", source_id: &source_b, file_sha256: [2; 32], organizations: &["СМУ16"],
+        rows: &[report_parts::PartRow { organization: "СМУ16", work: "Ремонт", count: 1., amount: Some(60.) }],
+    }, false).unwrap();
+    fixture.execute("UPDATE kv SET json=?1 WHERE name='settings'", [payload(0, "Настройка v5")["settings"].to_string()]).unwrap();
+    drop(fixture);
+    drop(local);
+    drop(lease);
+
+    let reviewed_v5 = make_reviewed_reserve(root, "rollback");
+    assert!(arm_rollback(root, "rollback", &outgoing.digest, &activation.retained_file, &outgoing.digest).is_err());
+    assert!(arm_rollback(root, "rollback", &reviewed_v5.digest, &activation.retained_file, &reviewed_v5.digest).is_err());
+    assert!(!request_file(root).exists());
+    arm_rollback(root, "rollback", &reviewed_v5.digest, &activation.retained_file, &outgoing.digest).unwrap();
+    let rollback = read_request(root).unwrap().unwrap();
+    assert_old_refuses(root);
+    run_child(root, "OutgoingSaved", 74);
+    assert!(request_file(root).is_file());
+    assert!(cancel_reviewed_switch(root).is_err());
+    assert_eq!(inspect(&root.join(&rollback.retained_file)).unwrap(), reviewed_v5);
+    let (lease, result) = AppRestoreLock::acquire_for_startup(root).unwrap();
+    assert!(result.unwrap().message.contains("v4 возвращена"));
+    assert_eq!(inspect(&root.join(LIVE)).unwrap(), outgoing);
+    let archive = root.join(&rollback.retained_file);
+    assert_eq!(inspect(&archive).unwrap(), reviewed_v5);
+    let archived = personal_parts::open_sealed_snapshot(&archive).unwrap();
+    let amount: f64 = archived.query_row("SELECT amount FROM daily_report_part_rows WHERE source_id=?1", [&source_b], |row| row.get(0)).unwrap();
+    let setting: String = archived.query_row("SELECT json FROM kv WHERE name='settings'", [], |row| row.get(0)).unwrap();
+    assert_eq!(amount, 60.);
+    assert_eq!(serde_json::from_str::<Value>(&setting).unwrap()["orgNames"][1], "Настройка v5");
+    drop(archived);
+    drop(lease);
+
+    let (_lease, result) = AppRestoreLock::acquire_for_startup(root).unwrap();
+    assert!(result.is_none());
+    assert_eq!(Storage::new_personal(root.into()).unwrap().load().unwrap(), original_data);
+    assert_eq!(inspect(&archive).unwrap(), reviewed_v5);
+    assert_data(&root.join(&activation.retained_file), &outgoing, 100., "Исходная настройка");
+}
+
+#[test]
+fn cancel_unstarted_switch_keeps_live_wal_and_verified_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let data = payload(100, "Без переключения");
+    save(root, data.clone());
+    let outgoing = arm_from_live(root);
+    let request = read_request(root).unwrap().unwrap();
+    let reserve = reserve_for(&fs::canonicalize(root).unwrap(), &request).unwrap();
+    let live = root.join(LIVE);
+    let bytes = fs::read(&live).unwrap();
+    assert!(cancel_reviewed_switch(root).unwrap());
+    assert!(!cancel_reviewed_switch(root).unwrap());
+    assert!(!request_file(root).exists());
+    assert!(!root.join(&request.retained_file).exists());
+    assert_eq!(fs::read(&live).unwrap(), bytes);
+    assert_eq!(inspect(&reserve).unwrap(), outgoing);
+    assert_eq!(inspect(&root.join(request.incoming_file)).unwrap(), request.incoming);
+    let (_lease, result) = AppRestoreLock::acquire_for_startup(root).unwrap();
+    assert!(result.is_none());
+    assert_eq!(Storage::new_personal(root.into()).unwrap().load().unwrap(), data);
+}
+
+#[test]
+fn normal_startup_refuses_unwritable_backup_destination_and_keeps_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    save(root, payload(100, "Сохранено"));
+    let outgoing = arm_from_live(root);
+    let request = read_request(root).unwrap().unwrap();
+    let blocker = root.join(&request.retained_file);
+    fs::create_dir(&blocker).unwrap();
+    let live = fs::read(root.join(LIVE)).unwrap();
+    let marker = fs::read(request_file(root)).unwrap();
+    assert!(AppRestoreLock::acquire_for_startup(root).is_err());
+    assert!(cancel_reviewed_switch(root).is_err());
+    assert_eq!(fs::read(root.join(LIVE)).unwrap(), live);
+    assert_eq!(fs::read(request_file(root)).unwrap(), marker);
+    assert_eq!(inspect(&root.join(&request.incoming_file)).unwrap(), request.incoming);
+    fs::remove_dir(&blocker).unwrap();
+    let (_lease, result) = AppRestoreLock::acquire_for_startup(root).unwrap();
+    assert!(result.unwrap().restored);
+    assert_data(&blocker, &outgoing, 100., "Сохранено");
+}
+
+#[cfg(unix)]
+#[test]
+fn temporary_directory_write_denial_after_wal_seal_preserves_both_copies() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    save(root, payload(100, "Сохранено"));
+    let outgoing = arm_from_live(root);
+    let request = read_request(root).unwrap().unwrap();
+    let permissions = fs::metadata(root).unwrap().permissions();
+    let read_only = fs::Permissions::from_mode(0o500);
+    fs::set_permissions(root, read_only.clone()).unwrap();
+    let can_write = fs::File::create(root.join("permission-probe")).is_ok();
+    fs::set_permissions(root, permissions.clone()).unwrap();
+    if can_write {
+        // A privileged harness can bypass mode bits. The portable collision
+        // test still exercises refusal and retry on such a runner.
+        return;
+    }
+
+    let result = startup_with_boundary(root, |boundary| {
+        if boundary == Boundary::WalSealed {
+            fs::set_permissions(root, read_only.clone()).unwrap();
+        }
+    });
+    fs::set_permissions(root, permissions).unwrap();
+    let error = result.err().expect("the outgoing temporary file could not be written");
+    assert!(error.contains("os error 13"), "{error}");
+    assert!(request_file(root).exists());
+    assert_eq!(inspect(&root.join(LIVE)).unwrap(), outgoing);
+    assert_eq!(inspect(&root.join(&request.incoming_file)).unwrap(), request.incoming);
+    assert!(!root.join(&request.retained_file).exists());
+    let (_lease, result) = AppRestoreLock::acquire_for_startup(root).unwrap();
+    assert!(result.unwrap().restored);
+    assert_data(&root.join(request.retained_file), &outgoing, 100., "Сохранено");
 }
 
 #[test]
