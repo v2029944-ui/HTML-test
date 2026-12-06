@@ -9,6 +9,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const REQUEST: &str = ".analiz-restore-pending.json";
 
+fn check_personal_restore_version(path: &Path) -> Result<(), String> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
+    if version > STORAGE_SCHEMA_VERSION {
+        return Err("Формат резервной копии пока не поддерживается для замены личной базы. Проверьте резерв, восстановив его в отдельный файл.".into());
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreLaunchResult {
@@ -155,6 +164,9 @@ impl Storage {
         if fs::symlink_metadata(request_file(&root)).is_ok() {
             return Err("Восстановление уже запланировано. Перезапустите программу перед новым запросом.".into());
         }
+        // Independent copies support F-32, but the personal database still opens v4.
+        let source = recovery::validate_backup(&self.db_path(), source)?;
+        check_personal_restore_version(&source)?;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_nanos();
         let tag = format!("{}-{stamp}",std::process::id());
         let req = RestoreRequest {
@@ -165,7 +177,8 @@ impl Storage {
             digest: digest.to_owned(),
         };
         let candidate = leaf(&root, &req.stage, ".analiz-restore-stage-")?;
-        let copied = self.restore_verified_copy(source, digest, &candidate)?;
+        let copied = self.restore_verified_copy(&source, digest, &candidate)?;
+        check_personal_restore_version(&candidate)?;
         // Publish only a complete, synced request. The verified candidate
         // remains available for recovery if publication fails.
         super::file_publish::write_new_file_before(
@@ -263,6 +276,7 @@ pub fn apply_pending_restore(root: &Path) -> Result<Option<RestoreLaunchResult>,
     }
 
     ensure_regular(&candidate)?;
+    check_personal_restore_version(&candidate)?;
     let target = recovery::check_snapshot(&candidate)?;
     if target.verification != req.digest {
         return Err("Подготовленная копия изменилась или повреждена. Рабочая база не затронута.".into());

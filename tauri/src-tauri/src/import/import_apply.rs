@@ -383,6 +383,18 @@ impl Storage {
         job: &ImportJob,
         progress: impl FnMut(ImportProgress),
     ) -> Result<ImportReceipt, String> {
+        if self.parts_checkout {
+            if prepared.mode() != ImportMode::Manual {
+                return Err("В общей базе F-32 этот импорт доступен только вручную.".into());
+            }
+            let mut after = 0;
+            while let Some(report) = prepared.next_report(after).map_err(err)? {
+                if !matches!(report.kind.as_str(), "week" | "month") {
+                    return Err("Загрузите дневной отчёт F-32 с указанием источника.".into());
+                }
+                after = report.ordinal;
+            }
+        }
         // A completed receipt is still authoritative for a cancelled retry.
         let _guard = match lock_import_gate(&self.gate, &job.cancelled) {
             Ok(g) => g,

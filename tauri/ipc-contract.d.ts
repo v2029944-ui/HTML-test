@@ -1,5 +1,105 @@
 // Generated from Rust by npm run generate:ipc.
 
+export interface SharedWorkspaceStatusArgs {
+
+}
+
+export interface PartsActivationPreviewArgs {
+  workspaceToken: string;
+}
+
+export interface PartsActivationApplyArgs {
+  workspaceToken: string;
+  preview: PartsActivationPreview;
+  clientsConfirmed: boolean;
+}
+
+export interface NativeDailyFilterContextArgs {
+  request: DailyFilterContextRequest;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface NativeDailySourceRollupArgs {
+  request: DailySourceRollupRequest;
+  selectedNames?: string[] | { excludeGroups: string[] } | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface NativeDailyAnalysisCompareArgs {
+  request: DailySummaryRequest;
+  selectedNames?: string[] | { excludeGroups: string[] } | null;
+  includeWorkLeaders?: boolean | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface NativeDailyAnalysisCompareWindowArgs {
+  request: DailySummaryRequest;
+  selectedNames?: string[] | { excludeGroups: string[] } | null;
+  organization?: string | null;
+  pageIndex: number;
+  limit: number;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface NativeDailyAnalysisTrendsArgs {
+  request: DailyTrendRequest;
+  selectedNames?: string[] | { excludeGroups: string[] } | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface NativeDailyAnalysisSummaryArgs {
+  request: DailySummaryRequest;
+  selectedNames?: string[] | { excludeGroups: string[] } | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface NativeDailyStructureArgs {
+  request: DailySummaryRequest;
+  selectedNames?: string[] | { excludeGroups: string[] } | null;
+  metric: string;
+  structureLimit: number;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface UnifiedPatternPageArgs {
+  request: AdvancedRequest;
+  mode: string;
+  windowSize: number;
+  options: UnifiedPatternOptions;
+  after?: string | null;
+  pageIndex?: number | null;
+  dailyData?: DailyDataScope | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface NativePartsImportSourcesArgs {
+  workspaceToken: string;
+}
+
+export interface NativePartsImportPreviewArgs {
+  source: string;
+  options: PartsWorkbook;
+  sourceId: string;
+  workspaceToken: string;
+}
+
+export interface NativePartsImportApplyArgs {
+  source: string;
+  options: PartsWorkbook;
+  sourceId: string;
+  reviewToken: string;
+  confirmation: PartsImportConfirmation;
+  workspaceToken: string;
+}
+
 export interface UnifiedNameOptionsArgs {
   revision: number;
   search: string;
@@ -174,6 +274,52 @@ export interface NativeLegacyImportApplyArgs {
   progress?: TauriIpcChannel<ImportProgress> | null;
 }
 
+export interface UnifiedChangesPageArgs {
+  request: AdvancedRequest;
+  dailyData?: DailyDataScope | null;
+  options: UnifiedChangeOptions;
+  after?: string | null;
+  pageIndex?: number | null;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface UnifiedChangesCsvArgs {
+  request: AdvancedRequest;
+  dailyData?: DailyDataScope | null;
+  options: UnifiedChangeOptions;
+  destination: string;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface ReferenceChangesPrintArgs {
+  request?: ReferenceChangesRequest | null;
+  dailyRequest?: DailyChangesRequest | null;
+  batches: TauriIpcChannel<PrintEvent>;
+  workspaceToken?: string | null;
+}
+
+export interface NativeDailyChangesArgs {
+  request: DailyChangesRequest;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface NativeDailyChangesCsvArgs {
+  request: DailyChangesRequest;
+  destination: string;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
+export interface NativeDailySummaryCsvArgs {
+  request: DailyChangesRequest;
+  destination: string;
+  workspaceToken?: string | null;
+  control?: TauriIpcChannel<string> | null;
+}
+
 export interface ReferenceChangesCsvArgs {
   request: ReferenceChangesRequest;
   destination: string;
@@ -184,6 +330,458 @@ export interface ReferenceSummaryCsvArgs {
   request: ReferenceChangesRequest;
   destination: string;
   workspaceToken?: string | null;
+}
+
+export interface DailyDataScope {
+  source_id: string | null;
+}
+
+export interface DailySummaryRequest {
+  revision: number;
+  data: DailyDataScope;
+  organizations: Array<string>;
+  base: RangeQuery;
+  current: RangeQuery;
+}
+
+export interface DailySummary {
+  revision: number;
+  data: DailyDataScope;
+  base: RangeSummary;
+  current: RangeSummary;
+}
+
+export interface DailyTrendRequest {
+  revision: number;
+  data: DailyDataScope;
+  organizations: Array<string>;
+  range: RangeQuery;
+  grouping: string;
+  target: DailyTrendTarget;
+}
+
+export interface DailyFilterScope {
+  revision: number;
+  data: DailyDataScope;
+  organizations: Array<string>;
+  range: RangeQuery;
+}
+
+export interface DailyFilterContextRequest {
+  scope: DailyFilterScope;
+  search: string;
+  page_index: number;
+  limit: number;
+  selected_keys: Array<string>;
+}
+
+export interface DailyFilterDay {
+  day: string;
+  covered_organizations: number;
+  missing_organizations: number;
+}
+
+export interface DailyFilterOrganization {
+  name: string;
+  covered_days: number;
+}
+
+export interface DailyFilterName {
+  key: string;
+  name: string;
+  kind: string;
+  available: boolean;
+}
+
+export interface DailyFilterContext {
+  revision: number;
+  data: DailyDataScope;
+  sources: Array<PartsSource>;
+  first_day: string | null;
+  last_day: string | null;
+  days: Array<DailyFilterDay>;
+  organizations: Array<DailyFilterOrganization>;
+  candidates: Array<DailyFilterName>;
+  candidate_count: number;
+  selected: Array<DailyFilterName>;
+}
+
+export interface DailySourceRollupRequest {
+  scope: DailyFilterScope;
+  grouping: string;
+  after?: string | null;
+  limit: number;
+}
+
+export interface DailyRollupPage {
+  granularity: string;
+  points: Array<DailyRollupPoint>;
+  next_cursor: string | null;
+}
+
+export interface DailyRollupPoint {
+  start: string;
+  days: number;
+  missing: number;
+  available_reports: number;
+  complete: boolean;
+  total: AnalysisTotals;
+  available_total: AnalysisTotals;
+}
+
+export interface WorkspaceStatus {
+  personal_database_path: string;
+  mode: string;
+  folder: string | null;
+  generation: number | null;
+  available: boolean;
+  error: string | null;
+  pending: boolean;
+  report_parts: boolean;
+  daily_source_filters: boolean;
+  workspace_token: string;
+  retention_enabled: boolean;
+  retention_limit: number | null;
+  retention_warning: string | null;
+  startup?: SharedStartupTimings;
+}
+
+export interface SharedStartupTimings {
+  verification_ms: number;
+  checkout_ms: number;
+}
+
+export interface PartsActivationPreview {
+  folder: string;
+  generation: number;
+  revision: number;
+  digest: string;
+}
+
+export interface PartsActivationReceipt {
+  status: WorkspaceStatus;
+  backupPath: string;
+}
+
+export interface TimelinePoint {
+  first_start: string;
+  last_start: string;
+  has_activity: boolean;
+  start: string;
+  periods: number;
+  missing: number;
+  total: AnalysisTotals;
+  available_total: AnalysisTotals;
+}
+
+export interface TimelineSummary {
+  granularity: string;
+  points: Array<TimelinePoint>;
+  zero_buckets_with_nonzero_works: Array<string>;
+  buckets_with_reports: Array<string>;
+}
+
+export interface OrganizationTrendPoint {
+  first_start: string;
+  last_start: string;
+  has_activity: boolean;
+  start: string;
+  periods: number;
+  missing: number;
+  total: AnalysisTotals;
+  available_total: AnalysisTotals;
+}
+
+export interface OrganizationTrendSeries {
+  organization: string;
+  points: Array<OrganizationTrendPoint>;
+}
+
+export interface OrganizationTrends {
+  granularity: string;
+  selected_organizations: number;
+  series: Array<OrganizationTrendSeries>;
+  buckets_with_reports: Array<string>;
+}
+
+export interface WorkTrendSummary {
+  key: string;
+  name: string;
+  kind: string;
+  granularity: string;
+  points: Array<TimelinePoint>;
+}
+
+export interface ComparisonDashboard {
+  summary: ComparisonSummary;
+  divisions: Array<DivisionPeriodChange>;
+  organization_ranges?: OrganizationComparisonRanges;
+  top_amount: Array<ComparisonValue>;
+  top_count: Array<ComparisonValue>;
+  amount_leaders: WorkLeaders;
+  count_leaders: WorkLeaders;
+  top_average: Array<ComparisonValue>;
+}
+
+export interface OrganizationComparisonRanges {
+  before: Array<OrganizationSummary>;
+  after: Array<OrganizationSummary>;
+}
+
+export interface OrganizationSummary {
+  org: string;
+  average_source_work?: string;
+  complete: boolean;
+  missing: number;
+  amount_missing_rows: boolean;
+  total: AnalysisTotals;
+  available_total: AnalysisTotals;
+}
+
+export interface AdvancedRequest {
+  revision: number;
+  source: string;
+  displayType: string;
+  organizations: Array<string>;
+  selectedNames: string[] | { excludeGroups: string[] };
+  query: ChangeQuery;
+}
+
+export interface UnifiedPatternOptions {
+  range_window?: boolean;
+  baseline?: RangeQuery | null;
+  search: string;
+  status: string;
+}
+
+export interface PatternPage {
+  total_rows: number;
+  rows: Array<unknown>;
+  next: string | null;
+  used: number;
+  expected: number;
+  previous_used: number;
+  baseline_from: string;
+  baseline_to: string;
+  current_from: string;
+  current_to: string;
+  current_complete: boolean;
+  current_amount_incomplete: boolean;
+}
+
+export interface UnifiedChangeOptions {
+  metrics: Array<string>;
+  mode: string;
+  search: string;
+  direction: string;
+  sort: string;
+}
+
+export interface UnifiedChangeSummary {
+  rows: number;
+  grown: number;
+  fallen: number;
+  new: number;
+  gone: number;
+  top_count: ChangeValue | null;
+  top_amount: ChangeValue | null;
+  top_average: ChangeValue | null;
+  rows_with_missing_amount: number;
+  totals: ChangesSummary;
+}
+
+export interface UnifiedChangesPage {
+  rows: Array<ChangeValue>;
+  next: string | null;
+  total_rows: number;
+  summary: UnifiedChangeSummary;
+  missing_examples: Array<ChangePair>;
+  first_base: string | null;
+  last_current: string | null;
+}
+
+export interface ChangeQuery {
+  method: string;
+  from: string;
+  to: string;
+  percent: number;
+  min_count: number;
+  min_amount: number;
+}
+
+export interface ChangeValue {
+  key: string;
+  name: string;
+  kind: string;
+  org: string;
+  baseStart: string;
+  currentStart: string;
+  status: string;
+  count: ChangeMeasure;
+  amount: ChangeMeasure | null;
+  average: AverageChange;
+  observedAmountBefore?: number;
+  observedAmountAfter?: number;
+}
+
+export interface ChangesSummary {
+  count: ChangeMeasure | null;
+  amount: ChangeMeasure | null;
+  average: AverageChange;
+  rows: number;
+  new: number;
+  gone: number;
+  existing: number;
+  missing_pairs: number;
+  partial_pairs: number;
+  import_warning_pairs: number;
+  invalid_reports: number;
+  duplicate_issues: number;
+  overlap_issues: number;
+}
+
+export interface ChangePair {
+  current_start: string;
+  base_start: string;
+  org: string;
+  missing_base: boolean;
+  missing_current: boolean;
+  import_warning: boolean;
+}
+
+export interface ComparisonSummary {
+  before: RangeSummary;
+  after: RangeSummary;
+  values: number;
+  count: ChangeMeasure | null;
+  amount: ChangeMeasure | null;
+  average: AverageChange;
+}
+
+export interface ComparisonValue {
+  key: string;
+  name: string;
+  kind: string;
+  status: string | null;
+  count: ChangeMeasure | null;
+  amount: ChangeMeasure | null;
+  average: AverageChange;
+  available?: AnalysisTotals;
+  observed_before?: AnalysisTotals;
+  observed_after?: AnalysisTotals;
+}
+
+export interface DivisionPeriodChange {
+  organization: string;
+  before: AnalysisTotals;
+  after: AnalysisTotals;
+  count: ChangeMeasure | null;
+  amount: ChangeMeasure | null;
+}
+
+export interface WorkLeaders {
+  up: Array<WorkLeader>;
+  down: Array<WorkLeader>;
+}
+
+export interface WorkLeader {
+  name: string;
+  delta: number;
+  percent: number | null;
+  is_new: boolean;
+}
+
+export interface ChangeMeasure {
+  base: number;
+  current: number;
+  delta: number;
+  percent: number | null;
+  negative: boolean;
+  smallBase: boolean;
+  notable: boolean;
+  significant: boolean;
+}
+
+export interface AverageChange extends Partial<AverageFlags> {
+  base: number | null;
+  current: number | null;
+  delta: number | null;
+  percent: number | null;
+}
+
+export interface AverageFlags {
+  negative: boolean;
+  smallBase: boolean;
+  notable: boolean;
+  significant: boolean;
+}
+
+export interface RangeQuery {
+  from: string;
+  to: string;
+}
+
+export interface RangeSummary {
+  single_missing: MissingPeriod | null;
+  complete: boolean;
+  periods: number;
+  organizations: number;
+  missing: number;
+  values: number;
+  total: AnalysisTotals;
+  available_reports: number;
+  available_total: AnalysisTotals;
+  amount_missing_rows: boolean;
+  report_rows: number;
+  priced_rows: number;
+  invalid_reports: number;
+  duplicate_issues: number;
+  overlap_issues: number;
+  import_warning_reports: number;
+}
+
+export interface MissingPeriod {
+  org: string;
+  start: string;
+}
+
+export interface AnalysisTotals {
+  count: number | null;
+  amount: number | null;
+  average: number | null;
+  partial_average_quantity?: number;
+}
+
+export interface PartsSource {
+  id: string;
+  name: string;
+}
+
+export interface PartsDayReview {
+  day: string;
+  replaces: boolean;
+  previousAmount: number | null;
+  sourceAmount: number | null;
+  combinedAmount: number | null;
+}
+
+export interface PartsImportReview {
+  reviewToken: string;
+  revision: number;
+  source: PartsSource;
+  sourceName: string;
+  reportCount: number;
+  changedCount: number;
+  replacementCount: number;
+  otherSourceCount: number;
+  quality: QualityCounts;
+  sampleDays: Array<PartsDayReview>;
+}
+
+export interface PartsImportConfirmation {
+  replacePart: boolean;
+  acceptOtherSource: boolean;
+  acceptQuality: boolean;
 }
 
 export interface UnifiedNameOption {
@@ -412,6 +1010,64 @@ export interface ReferenceChangesRequest {
   page: number;
 }
 
+export interface DailyChangesRequest {
+  scope: DailySummaryRequest;
+  metric: string;
+  percent: number;
+  min_count: number;
+  min_amount: number;
+  kind: string;
+  search: string;
+  sort: string;
+  page: number;
+}
+
+export interface ReferenceChangesPage {
+  rows: Array<ReferenceChangeRow>;
+  total: number;
+  searched: number;
+  significant: number;
+  counts: ReferenceChangeCounts;
+  leader: ReferenceChangeRow | null;
+  comparable: Array<string>;
+  partial_fallback: boolean;
+}
+
+export interface ReferenceChangeRow {
+  name: string;
+  org: string;
+  before: number | null;
+  after: number | null;
+  delta: number | null;
+  percent: number | null;
+}
+
+export interface ReferenceChangeCounts {
+  up: number;
+  down: number;
+  new: number;
+  gone: number;
+}
+
+export type PrintEvent =
+  | { kind: 'ready'; control: string }
+  | { kind: 'rows'; offset: number; rows: Array<ReferenceChangeRow> }
+  | { kind: 'done' };
+
+export type DailyTrendTarget =
+  | { kind: 'total' }
+  | { kind: 'organizations' }
+  | { kind: 'works'; keys: Array<string>; organization?: string | null };
+
+export type DailyTrendResult =
+  | { kind: 'total'; timeline: TimelineSummary }
+  | { kind: 'organizations'; timelines: OrganizationTrends }
+  | { kind: 'works'; timelines: Array<WorkTrendSummary> };
+
+export type PartsWorkbook =
+  | { kind: 'legacy'; options: LegacyOptions }
+  | { kind: 'wide'; options: WideOptions };
+
 export type UnifiedReportDeletion =
   | { kind: 'selected'; ids: Array<string> }
   | { kind: 'period'; from: string; to: string };
@@ -422,6 +1078,20 @@ export type GroupTreeAction =
   | { kind: 'delete'; group: string; delete_descendants: boolean; confirmed: boolean; backup?: string | null };
 
 export interface IpcCommands {
+  shared_workspace_status: { args: SharedWorkspaceStatusArgs; result: WorkspaceStatus };
+  shared_workspace_parts_activation_preview: { args: PartsActivationPreviewArgs; result: PartsActivationPreview };
+  shared_workspace_parts_activation_apply: { args: PartsActivationApplyArgs; result: PartsActivationReceipt };
+  native_daily_filter_context: { args: NativeDailyFilterContextArgs; result: DailyFilterContext };
+  native_daily_source_rollup: { args: NativeDailySourceRollupArgs; result: DailyRollupPage };
+  native_daily_analysis_compare: { args: NativeDailyAnalysisCompareArgs; result: ComparisonDashboard };
+  native_daily_analysis_compare_window: { args: NativeDailyAnalysisCompareWindowArgs; result: { rows: ComparisonValue[]; total_rows: number } };
+  native_daily_analysis_trends: { args: NativeDailyAnalysisTrendsArgs; result: DailyTrendResult };
+  native_daily_analysis_summary: { args: NativeDailyAnalysisSummaryArgs; result: DailySummary };
+  native_daily_structure: { args: NativeDailyStructureArgs; result: unknown };
+  unified_pattern_page: { args: UnifiedPatternPageArgs; result: PatternPage };
+  native_parts_import_sources: { args: NativePartsImportSourcesArgs; result: Array<PartsSource> };
+  native_parts_import_preview: { args: NativePartsImportPreviewArgs; result: PartsImportReview };
+  native_parts_import_apply: { args: NativePartsImportApplyArgs; result: PartsImportReview };
   unified_name_options: { args: UnifiedNameOptionsArgs; result: UnifiedNameOptions };
   native_import_sheets: { args: NativeImportSheetsArgs; result: Array<NativeWorksheet> };
   native_analysis_index_page: { args: NativeAnalysisIndexPageArgs; result: NativeAnalysisProgress };
@@ -448,6 +1118,12 @@ export interface IpcCommands {
   native_wide_import_apply: { args: NativeWideImportApplyArgs; result: ImportReceipt };
   native_legacy_import_preview: { args: NativeLegacyImportPreviewArgs; result: NativeWideReview };
   native_legacy_import_apply: { args: NativeLegacyImportApplyArgs; result: ImportReceipt };
+  unified_changes_page: { args: UnifiedChangesPageArgs; result: UnifiedChangesPage };
+  unified_changes_csv: { args: UnifiedChangesCsvArgs; result: null };
+  reference_changes_print: { args: ReferenceChangesPrintArgs; result: Array<string> };
+  native_daily_changes: { args: NativeDailyChangesArgs; result: ReferenceChangesPage };
+  native_daily_changes_csv: { args: NativeDailyChangesCsvArgs; result: null };
+  native_daily_summary_csv: { args: NativeDailySummaryCsvArgs; result: null };
   reference_changes_csv: { args: ReferenceChangesCsvArgs; result: null };
   reference_summary_csv: { args: ReferenceSummaryCsvArgs; result: null };
 }

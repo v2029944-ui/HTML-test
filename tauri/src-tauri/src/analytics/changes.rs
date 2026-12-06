@@ -75,7 +75,7 @@ impl ChangeValue {
 }
 #[derive(Debug, Serialize)]
 pub struct ChangesSummary {
-    pub count: ChangeMeasure,
+    pub count: Option<ChangeMeasure>,
     pub amount: Option<ChangeMeasure>,
     pub average: AverageChange,
     pub rows: i64,
@@ -193,10 +193,31 @@ pub(super) fn fill_changes(c: &Connection, s: &AnalysisScope, q: &ChangeQuery) -
     }
     c.execute("INSERT INTO temp.an_pairs(start,base,org,base_id,current_id,warned) SELECT p.start,p.base,f.item,b.report_id,v.report_id,COALESCE(b.warned,0) OR COALESCE(v.warned,0) FROM temp.an_currents p CROSS JOIN analysis_filter_items f LEFT JOIN temp.an_valid b ON b.org=f.item AND b.start=p.base LEFT JOIN temp.an_valid v ON v.org=f.item AND v.start=p.start WHERE f.id=?1",[&s.organizations]).map_err(err)?;
     c.execute("INSERT INTO temp.an_period_values SELECT v.start,v.org,COALESCE(g.key,'work:'||x.work),COALESCE(g.name,x.work),CASE WHEN g.key IS NULL THEN 'work' ELSE 'group' END,SUM(x.count),CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END,SUM(x.amount),SUM(x.count) FILTER (WHERE x.amount IS NOT NULL),CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL) THEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL) END FROM temp.an_valid v JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org LEFT JOIN an_scope_groups g ON g.work=x.work WHERE EXISTS(SELECT 1 FROM temp.an_pairs p WHERE p.org=v.org AND p.base_id IS NOT NULL AND p.current_id IS NOT NULL AND (p.base=v.start OR p.start=v.start)) AND (?1 IS NULL OR COALESCE(g.selected, EXISTS(SELECT 1 FROM analysis_filter_items f WHERE f.id=?1 AND f.item=COALESCE(g.name,x.work)))) GROUP BY v.start,v.org,COALESCE(g.key,'work:'||x.work)",[&s.names]).map_err(err)?;
-    finish_changes(c)
+    finish_changes(c, false)
 }
-pub(super) fn finish_changes(c: &Connection) -> Result<(), String> {
-    c.execute_batch("INSERT INTO temp.an_changes SELECT p.start,p.base,p.org,k.key,COALESCE(b.name,a.name),COALESCE(b.kind,a.kind),COALESCE(b.count,0),CASE WHEN b.key IS NULL THEN 0 ELSE b.amount END,COALESCE(a.count,0),CASE WHEN a.count IS NULL THEN 0 ELSE a.amount END,b.known_amount,a.known_amount,CASE WHEN b.source_work IS NOT NULL THEN b.paired_count END,CASE WHEN a.source_work IS NOT NULL THEN a.paired_count END,COALESCE(b.source_work=a.source_work,0),p.base_complete OR b.key IS NOT NULL,p.current_complete OR a.key IS NOT NULL FROM temp.an_pairs p JOIN (SELECT p.start,p.org,v.key FROM temp.an_pairs p JOIN temp.an_period_values v ON v.org=p.org AND (v.start=p.base OR v.start=p.start) WHERE p.base_id IS NOT NULL AND p.current_id IS NOT NULL GROUP BY p.start,p.org,v.key) k ON k.start=p.start AND k.org=p.org LEFT JOIN temp.an_period_values b ON b.start=p.base AND b.org=p.org AND b.key=k.key LEFT JOIN temp.an_period_values a ON a.start=p.start AND a.org=p.org AND a.key=k.key;").map_err(err)?;
+pub(super) fn finish_changes(c: &Connection, preserve_group_pairs: bool) -> Result<(), String> {
+    // Scoped group rows retain their known paired quantities even when more
+    // than one original work contributed. Identity still gates partial deltas.
+    c.execute(
+        "INSERT INTO temp.an_changes
+         SELECT p.start,p.base,p.org,k.key,COALESCE(b.name,a.name),COALESCE(b.kind,a.kind),
+                COALESCE(b.count,0),CASE WHEN b.key IS NULL THEN 0 ELSE b.amount END,
+                COALESCE(a.count,0),CASE WHEN a.key IS NULL THEN 0 ELSE a.amount END,
+                b.known_amount,a.known_amount,
+                CASE WHEN b.source_work IS NOT NULL OR (?1 AND b.kind='group') THEN b.paired_count END,
+                CASE WHEN a.source_work IS NOT NULL OR (?1 AND a.kind='group') THEN a.paired_count END,
+                COALESCE(b.source_work=a.source_work,0),
+                p.base_complete OR b.key IS NOT NULL,p.current_complete OR a.key IS NOT NULL
+         FROM temp.an_pairs p
+         JOIN (
+             SELECT p.start,p.org,v.key FROM temp.an_pairs p
+             JOIN temp.an_period_values v ON v.org=p.org AND (v.start=p.base OR v.start=p.start)
+             WHERE p.base_id IS NOT NULL AND p.current_id IS NOT NULL GROUP BY p.start,p.org,v.key
+         ) k ON k.start=p.start AND k.org=p.org
+         LEFT JOIN temp.an_period_values b ON b.start=p.base AND b.org=p.org AND b.key=k.key
+         LEFT JOIN temp.an_period_values a ON a.start=p.start AND a.org=p.org AND a.key=k.key",
+        [preserve_group_pairs],
+    ).map_err(err)?;
     validate_numbers(c, "SELECT count,amount FROM temp.an_period_values")?;
     validate_numbers(
         c,
@@ -323,7 +344,7 @@ pub(super) fn changes_summary(tx: &Connection, q: &ChangeQuery) -> Result<Change
     let at = totals(cc, ca, true)?;
     let (missing_pairs, partial_pairs) = change_pair_coverage(tx)?;
     Ok(ChangesSummary {
-        count: measure(bc, cc, q.min_count, q.percent)?,
+        count: Some(measure(bc, cc, q.min_count, q.percent)?),
         amount: ba.zip(ca).map(|(b, a)| measure(b, a, q.min_amount, q.percent)).transpose()?,
         average: average_change(bt.average, at.average, q.percent)?,
         rows,

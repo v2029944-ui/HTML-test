@@ -207,7 +207,7 @@ impl Analytics<'_> {
         s: &AnalysisScope,
         q: &RangeQuery,
     ) -> Result<TimelineSummary, String> {
-        self.analysis_timeline_grouped(expected, s, q, None)
+        self.analysis_timeline_grouped(expected, s, q, None).map_err(Into::into)
     }
     pub(crate) fn analysis_timeline_grouped(
         &self,
@@ -215,34 +215,34 @@ impl Analytics<'_> {
         s: &AnalysisScope,
         q: &RangeQuery,
         grouping: Option<&str>,
-    ) -> Result<TimelineSummary, String> {
+    ) -> Result<TimelineSummary, AnalysisReadError> {
         self.with_range_snapshot(expected, s, q, |tx| {
             let period_count: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
                 [], |r| r.get(0),
-            ).map_err(err)?;
+            )?;
             let (mode, granularity) = timeline_grouping(s,q,grouping,period_count,true)?;
             let point_limit = timeline_point_limit(mode, grouping);
             let organizations = selected_organization_count(&tx, s)?;
-            let mut stmt = tx.prepare(TIMELINE_BUCKET_TOTALS).map_err(err)?;
-            let mut rows = stmt.query(params![mode, &s.organizations, &s.names]).map_err(err)?;
+            let mut stmt = tx.prepare(TIMELINE_BUCKET_TOTALS)?;
+            let mut rows = stmt.query(params![mode, &s.organizations, &s.names])?;
             let mut points = Vec::new();
-            while let Some(row) = rows.next().map_err(err)? {
+            while let Some(row) = rows.next()? {
                 if points.len() >= point_limit {
-                    return Err(format!("Analysis timeline exceeds {point_limit} points"));
+                    return Err(format!("Analysis timeline exceeds {point_limit} points").into());
                 }
-                let missing: i64 = row.get(2).map_err(err)?;
-                let periods: i64 = row.get(1).map_err(err)?;
+                let missing: i64 = row.get(2)?;
+                let periods: i64 = row.get(1)?;
                 points.push(TimelinePoint {
-                    first_start: row.get(6).map_err(err)?,
-                    last_start: row.get(7).map_err(err)?,
-                    has_activity: row.get(5).map_err(err)?,
-                    start: row.get(0).map_err(err)?,
-                    periods: row.get(1).map_err(err)?,
+                    first_start: row.get(6)?,
+                    last_start: row.get(7)?,
+                    has_activity: row.get(5)?,
+                    start: row.get(0)?,
+                    periods: row.get(1)?,
                     missing,
-                    total: totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?, missing == 0)?,
-                    available_total: paired_observed_totals(row.get(3).map_err(err)?, row.get(4).map_err(err)?,
-                        row.get(8).map_err(err)?, row.get(9).map_err(err)?, missing < periods * organizations)?,
+                    total: totals(row.get(3)?, row.get(4)?, missing == 0)?,
+                    available_total: paired_observed_totals(row.get(3)?, row.get(4)?,
+                        row.get(8)?, row.get(9)?, missing < periods * organizations)?,
                 });
             }
             let zero_buckets_with_nonzero_works = zero_buckets_with_nonzero_works(&tx, mode, s, &points)?;
@@ -260,7 +260,7 @@ impl Analytics<'_> {
         s: &AnalysisScope,
         q: &RangeQuery,
     ) -> Result<OrganizationTrends, String> {
-        self.analysis_organization_trends_grouped(expected, s, q, None)
+        self.analysis_organization_trends_grouped(expected, s, q, None).map_err(Into::into)
     }
     pub(crate) fn analysis_organization_trends_grouped(
         &self,
@@ -268,15 +268,19 @@ impl Analytics<'_> {
         s: &AnalysisScope,
         q: &RangeQuery,
         grouping: Option<&str>,
-    ) -> Result<OrganizationTrends, String> {
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
+    ) -> Result<OrganizationTrends, AnalysisReadError> {
+        let mut c = self.database.connect_with_control(self.control)?;
+        let tx = c.transaction()?;
+        if let Some(data) = self.daily_data {
+            super::super::read_model::check_analysis_revision(&tx, expected)?;
+            data.install(&tx)?;
+        }
         workspace(&tx, expected, s)?;
         let selected_organizations: i64 = tx.query_row(
             "SELECT COUNT(*) FROM analysis_filter_items WHERE id=?1",
             [&s.organizations],
             |r| r.get(0),
-        ).map_err(err)?;
+        )?;
         if selected_organizations > 8 {
             fill_range(&tx, s, q, 1)?;
         } else {
@@ -285,7 +289,7 @@ impl Analytics<'_> {
         let periods: i64 = tx.query_row(
             "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
             [], |r| r.get(0),
-        ).map_err(err)?;
+        )?;
         let (mode, granularity) = timeline_grouping(s,q,grouping,periods,true)?;
         let point_limit = timeline_point_limit(mode, grouping);
         let total_limit = MAX_TREND_ORGANIZATIONS * point_limit;
@@ -328,38 +332,38 @@ impl Analytics<'_> {
             LEFT JOIN values_by_bucket v ON v.org=s.org AND v.label=b.label
             ORDER BY s.ordinal,b.label
         "#);
-        let mut stmt = tx.prepare(sql).map_err(err)?;
-        let mut rows = stmt.query(params![mode,&s.organizations,&s.names,MAX_TREND_ORGANIZATIONS]).map_err(err)?;
+        let mut stmt = tx.prepare(sql)?;
+        let mut rows = stmt.query(params![mode,&s.organizations,&s.names,MAX_TREND_ORGANIZATIONS])?;
         let mut series: Vec<OrganizationTrendSeries> = Vec::new();
         let mut count = 0_usize;
         let mut absolute_count = 0.0;
         let mut absolute_amount = 0.0;
-        while let Some(row) = rows.next().map_err(err)? {
-            absolute_count += row.get::<_, f64>(11).map_err(err)?;
-            absolute_amount += row.get::<_, f64>(12).map_err(err)?;
+        while let Some(row) = rows.next()? {
+            absolute_count += row.get::<_, f64>(11)?;
+            absolute_amount += row.get::<_, f64>(12)?;
             count += 1;
-            if count > total_limit { return Err(format!("Organization timeline exceeds {total_limit} points")); }
-            let org: String = row.get(0).map_err(err)?;
+            if count > total_limit { return Err(format!("Organization timeline exceeds {total_limit} points").into()); }
+            let org: String = row.get(0)?;
             if series.last().is_none_or(|s| s.organization != org) {
                 if series.len() >= MAX_TREND_ORGANIZATIONS { return Err("Too many organization series".into()); }
                 series.push(OrganizationTrendSeries{organization:org.clone(),points:Vec::new()});
             }
-            let missing: i64 = row.get(3).map_err(err)?;
+            let missing: i64 = row.get(3)?;
             let current = series.last_mut().ok_or("Missing organization series")?;
             if current.points.len() >= point_limit {
-                return Err(format!("Organization series exceeds {point_limit} points"));
+                return Err(format!("Organization series exceeds {point_limit} points").into());
             }
-            let periods: i64 = row.get(2).map_err(err)?;
+            let periods: i64 = row.get(2)?;
             current.points.push(OrganizationTrendPoint {
-                first_start: row.get(7).map_err(err)?,
-                last_start: row.get(8).map_err(err)?,
-                has_activity: row.get(6).map_err(err)?,
-                start:row.get(1).map_err(err)?,
-                periods:row.get(2).map_err(err)?,
+                first_start: row.get(7)?,
+                last_start: row.get(8)?,
+                has_activity: row.get(6)?,
+                start:row.get(1)?,
+                periods:row.get(2)?,
                 missing,
-                total:totals(row.get(4).map_err(err)?,row.get(5).map_err(err)?,missing==0)?,
-                available_total: paired_observed_totals(row.get(4).map_err(err)?,row.get(5).map_err(err)?,
-                    row.get(9).map_err(err)?,row.get(10).map_err(err)?,missing < periods)?,
+                total:totals(row.get(4)?,row.get(5)?,missing==0)?,
+                available_total: paired_observed_totals(row.get(4)?,row.get(5)?,
+                    row.get(9)?,row.get(10)?,missing < periods)?,
             });
         }
         drop(rows);
@@ -386,7 +390,7 @@ impl Analytics<'_> {
         granularity: &str,
         after: Option<&str>,
         page_size: usize,
-    ) -> Result<DailyRollupPage, String> {
+    ) -> Result<DailyRollupPage, AnalysisReadError> {
         if s.report_type != "day" {
             return Err("Daily rollup requires indexed day reports".into());
         }
@@ -421,72 +425,71 @@ impl Analytics<'_> {
             _ => "substr(start,1,4)||'-01-01'",
         };
         let bucket_valid = bucket.replace("start", "v.start");
-        let mut c = self.database.connect()?;
-        let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
-        fill_range(&tx, s, q, 1)?;
-        let sql = format!(
-            "WITH buckets AS (
-                SELECT {bucket} AS label, COUNT(*) AS days
-                FROM temp.an_periods WHERE slot=1 GROUP BY label
-            ), missing AS (
-                SELECT {bucket} AS label, COUNT(*) AS absent
-                FROM temp.an_missing WHERE slot=1 GROUP BY label
-            ), observed AS (
-                SELECT {bucket_valid} AS label, COUNT(*) AS reports
-                FROM temp.an_valid v JOIN temp.an_periods p ON p.slot=1 AND p.start=v.start
-                GROUP BY label
-            ), sums AS (
-                SELECT {bucket_valid} AS label,
-                       COALESCE(SUM(x.count),0) AS total_count,
-                       CASE WHEN COUNT(x.row_index)=0 THEN 0 WHEN COUNT(x.amount)=COUNT(x.row_index) THEN SUM(x.amount) END AS total_amount,
-                       SUM(x.amount) AS known_amount,
-                       CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL)
-                            THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count
-                FROM temp.an_valid v
-                JOIN temp.an_periods p ON p.slot=1 AND p.start=v.start
-                LEFT JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org
-                AND (?3 IS NULL OR COALESCE(
-                    (SELECT g.selected FROM an_scope_groups g WHERE g.work=x.work),
-                    EXISTS(SELECT 1 FROM analysis_filter_items names
-                        LEFT JOIN an_scope_groups g ON g.work=x.work
-                        WHERE names.id=?3 AND names.item=COALESCE(g.name,x.work))))
-                GROUP BY label
-            )
-            SELECT b.label,b.days,COALESCE(m.absent,0),COALESCE(o.reports,0),
-                   COALESCE(t.total_count,0),CASE WHEN t.label IS NULL THEN 0 ELSE t.total_amount END,t.known_amount,t.paired_count
-            FROM buckets b
-            LEFT JOIN missing m ON m.label=b.label
-            LEFT JOIN observed o ON o.label=b.label
-            LEFT JOIN sums t ON t.label=b.label
-            WHERE (?1 IS NULL OR b.label>?1)
-            ORDER BY b.label LIMIT ?2"
-        );
-        let mut stmt=tx.prepare(&sql).map_err(err)?;
-        let mut rows=stmt.query(params![after,(page_size+1) as i64,&s.names]).map_err(err)?;
-        let mut points=Vec::new();
-        while let Some(row)=rows.next().map_err(err)? {
-            if points.len()>page_size {return Err("Daily rollup result exceeds page limit".into());}
-            let missing:i64=row.get(2).map_err(err)?;
-            let available_reports:i64=row.get(3).map_err(err)?;
-            let amount:Option<f64>=row.get(5).map_err(err)?;
-            let count:f64=row.get(4).map_err(err)?;
-            points.push(DailyRollupPoint {
-                start:row.get(0).map_err(err)?,
-                days:row.get(1).map_err(err)?,
-                missing,
-                available_reports,
-                complete:missing==0 && available_reports>0,
-                total:totals(count,amount,missing==0 && available_reports>0)?,
-                available_total:paired_observed_totals(count,amount,row.get(6).map_err(err)?,
-                    row.get(7).map_err(err)?,available_reports>0)?,
-            });
-        }
-        let next_cursor=if points.len()>page_size {
-            points.pop();
-            points.last().map(|p|p.start.clone())
-        } else {None};
-        Ok(DailyRollupPage{granularity:granularity.into(),points,next_cursor})
+        self.with_snapshot(expected, s, |tx| {
+            fill_range(tx, s, q, 1)?;
+            let sql = format!(
+                "WITH buckets AS (
+                    SELECT {bucket} AS label, COUNT(*) AS days
+                    FROM temp.an_periods WHERE slot=1 GROUP BY label
+                ), missing AS (
+                    SELECT {bucket} AS label, COUNT(*) AS absent
+                    FROM temp.an_missing WHERE slot=1 GROUP BY label
+                ), observed AS (
+                    SELECT {bucket_valid} AS label, COUNT(*) AS reports
+                    FROM temp.an_valid v JOIN temp.an_periods p ON p.slot=1 AND p.start=v.start
+                    GROUP BY label
+                ), sums AS (
+                    SELECT {bucket_valid} AS label,
+                           COALESCE(SUM(x.count),0) AS total_count,
+                           CASE WHEN COUNT(x.row_index)=0 THEN 0 WHEN COUNT(x.amount)=COUNT(x.row_index) THEN SUM(x.amount) END AS total_amount,
+                           SUM(x.amount) AS known_amount,
+                           CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)=MAX(x.work) FILTER (WHERE x.amount IS NOT NULL)
+                                THEN SUM(x.count) FILTER (WHERE x.amount IS NOT NULL) END AS paired_count
+                    FROM temp.an_valid v
+                    JOIN temp.an_periods p ON p.slot=1 AND p.start=v.start
+                    LEFT JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org
+                    AND (?3 IS NULL OR COALESCE(
+                        (SELECT g.selected FROM an_scope_groups g WHERE g.work=x.work),
+                        EXISTS(SELECT 1 FROM analysis_filter_items names
+                            LEFT JOIN an_scope_groups g ON g.work=x.work
+                            WHERE names.id=?3 AND names.item=COALESCE(g.name,x.work))))
+                    GROUP BY label
+                )
+                SELECT b.label,b.days,COALESCE(m.absent,0),COALESCE(o.reports,0),
+                       COALESCE(t.total_count,0),CASE WHEN t.label IS NULL THEN 0 ELSE t.total_amount END,t.known_amount,t.paired_count
+                FROM buckets b
+                LEFT JOIN missing m ON m.label=b.label
+                LEFT JOIN observed o ON o.label=b.label
+                LEFT JOIN sums t ON t.label=b.label
+                WHERE (?1 IS NULL OR b.label>?1)
+                ORDER BY b.label LIMIT ?2"
+            );
+            let mut stmt=tx.prepare(&sql)?;
+            let mut rows=stmt.query(params![after,(page_size+1) as i64,&s.names])?;
+            let mut points=Vec::new();
+            while let Some(row)=rows.next()? {
+                if points.len()>page_size {return Err("Daily rollup result exceeds page limit".into());}
+                let missing:i64=row.get(2)?;
+                let available_reports:i64=row.get(3)?;
+                let amount:Option<f64>=row.get(5)?;
+                let count:f64=row.get(4)?;
+                points.push(DailyRollupPoint {
+                    start:row.get(0)?,
+                    days:row.get(1)?,
+                    missing,
+                    available_reports,
+                    complete:missing==0 && available_reports>0,
+                    total:totals(count,amount,missing==0 && available_reports>0)?,
+                    available_total:paired_observed_totals(count,amount,row.get(6)?,
+                        row.get(7)?,available_reports>0)?,
+                });
+            }
+            let next_cursor=if points.len()>page_size {
+                points.pop();
+                points.last().map(|p|p.start.clone())
+            } else {None};
+            Ok(DailyRollupPage{granularity:granularity.into(),points,next_cursor})
+        })
     }
 
     pub(super) fn analysis_work_timeline(
@@ -561,7 +564,8 @@ impl Analytics<'_> {
                 let organizations = if organization.is_some() { 1 } else { selected_organization_count(connection, scope)? };
                 read(&WorkTimelineQuery {
                     connection, names: scope.names.as_deref(), organization, organizations,
-                    hierarchy, mode, granularity, point_limit: timeline_point_limit(mode, grouping),
+                    hierarchy, daily_scope: self.daily_data.is_some(), mode, granularity,
+                    point_limit: timeline_point_limit(mode, grouping),
                 })
             },
         )
@@ -574,6 +578,7 @@ struct WorkTimelineQuery<'a> {
     organization: Option<&'a str>,
     organizations: i64,
     hierarchy: bool,
+    daily_scope: bool,
     mode: i64,
     granularity: &'static str,
     point_limit: usize,
@@ -581,10 +586,12 @@ struct WorkTimelineQuery<'a> {
 
 impl WorkTimelineQuery<'_> {
     fn timeline(&self, key: &str) -> Result<WorkTrendSummary, AnalysisReadError> {
-        let Self { connection: tx, names, organization, organizations, hierarchy, mode, granularity, point_limit } = *self;
+        let Self { connection: tx, names, organization, organizations, hierarchy, daily_scope, mode, granularity, point_limit } = *self;
         // The paged picker covers globally known identities, including works
         // absent throughout this range. Resolve identity independently of its
         // activity; coverage below decides whether absence is zero or unknown.
+        // For source-scoped day reads the work can be known from another part.
+        // Look up only the label in the daily catalog; facts still use report_rows.
         // A fabricated key and a key outside an explicit name selection still
         // fail instead of becoming a made-up zero-valued service.
         let raw_work = key.strip_prefix("work:");
@@ -592,9 +599,13 @@ impl WorkTimelineQuery<'_> {
             tx.query_row(
                 "SELECT ?1,'work' WHERE
                     (?2 AND EXISTS(SELECT 1 FROM analysis_groups WHERE work=?1))
-                    OR (EXISTS(SELECT 1 FROM report_rows WHERE work=?1)
-                        AND NOT EXISTS(SELECT 1 FROM analysis_groups WHERE work=?1))",
-                params![work,hierarchy], |row| Ok((row.get(0)?,row.get(1)?)),
+                    OR (NOT ?3 AND EXISTS(SELECT 1 FROM report_rows WHERE work=?1)
+                        AND NOT EXISTS(SELECT 1 FROM analysis_groups WHERE work=?1))
+                    OR (?3 AND NOT EXISTS(SELECT 1 FROM main.analysis_groups WHERE work=?1)
+                        AND EXISTS(SELECT 1 FROM main.report_rows x
+                            JOIN main.reports r ON r.id=x.report_id
+                            WHERE x.work=?1 AND r.report_type='day'))",
+                params![work,hierarchy,daily_scope], |row| Ok((row.get(0)?,row.get(1)?)),
             ).optional()?
         } else if key.starts_with("group:") && hierarchy {
             tx.query_row(
@@ -712,7 +723,7 @@ impl Storage {
         q: &RangeQuery,
         grouping: Option<&str>,
     ) -> Result<TimelineSummary, String> {
-        self.analysis().analysis_timeline_grouped(expected, s, q, grouping)
+        self.analysis().analysis_timeline_grouped(expected, s, q, grouping).map_err(Into::into)
     }
 
     /// Up to eight individually verified organization series, with up to 366
@@ -734,7 +745,7 @@ impl Storage {
         q: &RangeQuery,
         grouping: Option<&str>,
     ) -> Result<OrganizationTrends, String> {
-        self.analysis().analysis_organization_trends_grouped(expected, s, q, grouping)
+        self.analysis().analysis_organization_trends_grouped(expected, s, q, grouping).map_err(Into::into)
     }
 
     /// Day-source only calendar rollups. A report from a different source
@@ -749,7 +760,7 @@ impl Storage {
         after: Option<&str>,
         page_size: usize,
     ) -> Result<DailyRollupPage, String> {
-        self.analysis().analysis_daily_rollup(expected, s, q, granularity, after, page_size)
+        self.analysis().analysis_daily_rollup(expected, s, q, granularity, after, page_size).map_err(Into::into)
     }
 
     /// One selected work/group from the SQL detail view. An absent work in

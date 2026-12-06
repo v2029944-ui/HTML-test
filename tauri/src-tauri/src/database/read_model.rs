@@ -38,7 +38,8 @@ impl ReportPeriodIndex {
     pub(super) fn detect(conn: &Connection) -> Result<Self, String> {
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
-             WHERE type='index' AND name='reports_by_period' AND tbl_name='reports')",
+             WHERE type='index' AND name='reports_by_period' AND tbl_name='reports')
+             AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name='reports')",
             [],
             |row| row.get(0),
         )

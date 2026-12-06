@@ -2,6 +2,7 @@
 use crate::storage::{
     AnalysisReadError, GroupTreeEdit, ManagementReceipt, UnifiedCatalogReceipt, UnifiedManagementPage, UnifiedSettingsReview,
 };
+use crate::storage::shared_runtime::{ReportIndependentEdit, Runtime};
 use tauri::{AppHandle, Manager};
 
 pub(crate) fn group_handle(value: Option<String>) -> Result<Option<i64>, String> {
@@ -77,6 +78,11 @@ pub async fn unified_group_save(
     workspace_token: Option<String>,
 ) -> Result<ManagementReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        if handle.is_none() && works.is_empty() {
+            return app.state::<Runtime>().edit_report_independent_settings(
+                workspace_token.as_deref(), revision, ReportIndependentEdit::CreateEmptyGroup { id, name },
+            );
+        }
         crate::native_shared_runtime::execute(
             &app,
             workspace_token.as_deref(),
@@ -115,12 +121,23 @@ pub async fn unified_group_tree_edit(
         group_handle(Some(value))?.ok_or_else(|| "Выберите группу.".into())
     }
     let (edit, backup) = match action {
-        GroupTreeAction::Create { id, name, parent } => (GroupTreeEdit::Create {
-            id, name, parent: group_handle(parent)?,
-        }, None),
-        GroupTreeAction::Move { group, parent } => (GroupTreeEdit::Move {
-            group: required(group)?, parent: group_handle(parent)?,
-        }, None),
+        GroupTreeAction::Create { id, name, parent } => {
+            let parent = group_handle(parent)?;
+            return tauri::async_runtime::spawn_blocking(move || {
+                app.state::<Runtime>().edit_report_independent_settings(
+                    workspace_token.as_deref(), revision, ReportIndependentEdit::CreateGroupUnder { id, name, parent },
+                )
+            }).await.map_err(|error| error.to_string())?;
+        }
+        GroupTreeAction::Move { group, parent } => {
+            let group = required(group)?;
+            let parent = group_handle(parent)?;
+            return tauri::async_runtime::spawn_blocking(move || {
+                app.state::<Runtime>().edit_report_independent_settings(
+                    workspace_token.as_deref(), revision, ReportIndependentEdit::MoveGroup { group, parent },
+                )
+            }).await.map_err(|error| error.to_string())?;
+        }
         GroupTreeAction::Delete { group, delete_descendants, confirmed, backup } => (GroupTreeEdit::Delete {
             group: required(group)?, delete_descendants, confirmed,
         }, backup),
@@ -330,18 +347,8 @@ pub async fn unified_catalog_apply(
     workspace_token: Option<String>,
 ) -> Result<UnifiedCatalogReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |routed_storage| {
-                routed_storage.unified_catalog_apply(
-                    revision,
-                    std::path::Path::new(&source),
-                    &hash,
-                    confirmed,
-                )
-            },
+        app.state::<Runtime>().add_catalog_from_workbook(
+            workspace_token.as_deref(), revision, std::path::Path::new(&source), &hash, confirmed,
         )
     })
     .await

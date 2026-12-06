@@ -24,6 +24,7 @@ from statistics import median
 
 from playwright.sync_api import expect, sync_playwright
 
+from reference_f32_smb import check_f32_share
 from reference_file_dialogs import OwnedFileDialogs
 from windows_smoke import (ROOT, NativeConfirmations, api, navigate, ready,
                            record_secondary_failure, set_calendar_field, wait_for_app_state, wait_for_text,
@@ -265,6 +266,12 @@ class InstalledClient:
             available:value.available,pending:value.pending,error:value.error,
             reports:window.unifiedUI.snapshot?.reports,revision:window.unifiedUI.revision};
         }''')
+
+    def private_database_path(self):
+        reported = api(self.page, 'info')['dataFile']
+        path = Path(require_private_database(reported, self.data))
+        # Resolve junctions only after rejecting UNC and paths outside this profile.
+        return Path(require_private_database(path.resolve(), self.data.resolve()))
 
 
 def native_select(client, path, kind, step):
@@ -775,8 +782,31 @@ def run():
                 note('group-cleanup-synced-once-with-verified-backup-and-unchanged-totals')
                 verify_explicit_reset(b, a, folder, root)
                 note('explicit-reset-retains-snapshots-and-recovers-same-path-for-two-clients', writer=b.state(), reader=a.state())
+                parts_folder = folder / 'f32-isolated'
+                parts_folder.mkdir()
+
+                def observe_legacy(writer):
+                    assert observer.process.pid != writer.process.pid and observer.data != writer.data
+                    connect_shared(observer, parts_folder, reports=1)
+                    state = observer.state()
+                    assert state['generation'] == 1 and not state['pending'], state
+                    reports = api(observer.page, 'managementReportWindow', state['revision'],
+                                  {'report_type': 'week'}, 0, 50)
+                    assert reports['total_rows'] == 1, reports
+                    report = reports['rows'][0]
+                    assert (report['start'], report['end'], report['amount']) == (
+                        '2024-01-01', '2024-01-07', 9000), report
+                    note('f32-weekly-generation-visible-to-fresh-observer', state=state,
+                         period=[report['start'], report['end']], amount=report['amount'])
+
+                with (InstalledClient(playwright, executables[0], root / 'f32-client',
+                                      'f32', 9241, output) as client,
+                      InstalledClient(playwright, executables[0], root / 'f32-observer',
+                                      'f32-observer', 9243, output) as observer):
+                    check_f32_share(client, observer, parts_folder, connect_shared, native_select, generations, note,
+                                    observe_legacy)
         # windows_test_workspace has now released its profile-specific workers.
-        for port in (9231, 9232, 9234, 9235, 9236, 9237, 9238, 9239):
+        for port in (9231, 9232, 9234, 9235, 9236, 9237, 9238, 9239, 9241, 9242, 9243):
             wait_for_webview_shutdown(port)
         proof['status'] = 'passed'
         record.write_text(json.dumps(proof, ensure_ascii=False, indent=2), encoding='utf-8')

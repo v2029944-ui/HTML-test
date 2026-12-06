@@ -9,7 +9,6 @@
   let previousChart = null;
 
   let attached = false;
-
   function closeNested(event) {
     if (event.key !== 'Escape' || event.defaultPrevented || event.target.closest('#sheet, .group-editor-dialog')) return;
     const target = event.target;
@@ -54,7 +53,8 @@
     const end = raw => scope.source === 'daily' ? raw : window.unifiedOriginal.periodEnd(raw, scope.displayType);
     if(key==='comparison')panel.querySelector('.detail-settings .section-filter-row')?.after(line);
     const [period, base] = line.children;
-    period.textContent = scope ? (separatePeriod ? 'Период раздела ' : 'Общий период ') + interval(scope.from, end(scope.to)) : 'Нет выбранного периода';
+    period.textContent = scope ? (separatePeriod ? 'Период раздела ' : 'Общий период ') + interval(scope.from, end(scope.to)) +
+      (scope.dataLabel ? ' · Данные: '+scope.dataLabel : '') : 'Нет выбранного периода';
     base.hidden = !(scope?.baseFrom && scope.baseTo && ['structurePanel','comparison','regularityPanel','overviewPanel'].includes(key));
     const before = key === 'comparison' && $('comparisonMode').value === 'periods' ? comparisonBase(scope) : null;
     if (key === 'comparison' && !before) base.hidden = true;

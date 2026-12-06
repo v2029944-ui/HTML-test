@@ -1,5 +1,5 @@
 use crate::storage::{
-    AnalysisReadError, IndexedRow, ManagementReport, ManagementReportFilter, ManagementReportRowsCursor,
+    AnalysisReadError, ManagementReport, ManagementReportFilter, ManagementReportRowsCursor, ReportRowsDetails,
     QualityMatrixReportsPage, SqlPage,
 };
 use tauri::AppHandle;
@@ -67,18 +67,13 @@ pub async fn unified_report_rows_window(
     limit: usize,
     cursor: Option<ManagementReportRowsCursor>,
     workspace_token: Option<String>,
-) -> Result<SqlPage<IndexedRow>, AnalysisReadError> {
+) -> Result<ReportRowsDetails, AnalysisReadError> {
     report_limit(limit)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::native_shared_runtime::execute_cached_read(
             &app,
             workspace_token.as_deref(),
-            |storage| match cursor {
-                Some(cursor) => storage.management_report_rows_window_with_cursor(
-                    revision, &id, page_index, limit, Some(cursor),
-                ),
-                None => storage.management_report_rows_window(revision, &id, page_index, limit),
-            },
+            |storage| storage.management_report_rows_details(revision, &id, page_index, limit, cursor),
         )
     })
     .await

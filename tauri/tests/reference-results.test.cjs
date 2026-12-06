@@ -218,6 +218,36 @@ test('summary CSV uses native save and rejects a stale scope while its chooser i
  const f=fixture();f.window.referenceResults.init();await f.window.referenceResults.refresh(f.scope);await f.s1.querySelector('.data-card button').click();assert.equal(f.downloads.length,0);assert.equal(f.exports.length,1);assert.deepEqual(Array.from(f.exports[0][0].organizations),['A']);assert.equal(f.exports[0][1],'/tmp/changes.csv');
  const wait=deferred();f.api.chooseCsvPath=()=>wait.promise;const pending=f.s1.querySelector('.data-card button').click();await f.window.referenceResults.refresh(null);wait.resolve('/tmp/stale.csv');await pending;assert.equal(f.exports.length,1);
 });
+test('a named source change cancels pending CSV and the next save uses the new displayed order',async()=>{
+ const f=fixture();
+ const request={...f.scope,organizations:['A','B'],data:{source_id:'a'},dataLabel:'Первый'};
+ const results=f.window.referenceResults;
+ f.api.nativeDailyAnalysisCompare=async ({request:scope})=>({
+  summary:{before:f.full,after:f.full},divisions:[],top_amount:[],top_count:[],
+  organization_ranges:{after:scope.organizations.map(org=>({...f.full,org,total:{...f.total,amount:org==='B'?130:60}})),before:[]}
+ });
+ f.api.nativeDailySummaryCsv=async (...args)=>f.exports.push(args);
+ results.init();
+ await results.refresh(request);
+ await f.s1.querySelector('.division-sort').click();
+ await f.s1.querySelector('.division-sort').click();
+ const csv=f.s1.querySelector('.data-card button'),chooser=deferred();
+ f.api.chooseCsvPath=()=>chooser.promise;
+ const pending=csv.click();
+ await results.refresh({...request,data:{source_id:'b'},dataLabel:'Второй'});
+ chooser.resolve('/tmp/stale.csv');
+ await pending;
+ assert.equal(f.exports.length,0);
+ f.api.chooseCsvPath=async()=>'/tmp/current.csv';
+ await csv.click();
+ assert.equal(f.exports.length,1);
+ const [{scope},path]=f.exports[0];
+ assert.equal(scope.data.source_id,'b');
+ assert.equal(scope.revision,request.revision);
+ assert.deepEqual(Array.from(scope.organizations),['B','A']);
+ assert.equal(path,'/tmp/current.csv');
+});
+
 test('null and empty selections are informative instead of loading forever and print styles are cleared',async()=>{
  const f=fixture();f.window.referenceResults.init();await f.window.referenceResults.refresh(null);assert.doesNotMatch(f.s1.textContent,/Загрузка/);await f.window.referenceResults.refresh({...f.scope,organizations:[]});assert.doesNotMatch(f.s1.textContent,/Загрузка/);assert.match(f.s1.textContent,/Выберите периоды/);assert.doesNotMatch(f.s2.textContent,/Загрузка/);assert.match(f.s2.querySelector('.table-empty').textContent,/Выберите периоды/);assert.equal(f.s2.querySelector('[data-export-changes]').disabled,true);
  await f.window.referenceResults.refresh(f.scope);const print=f.s1.querySelectorAll('button').find(n=>n.textContent.includes('Печать'));await print.click();assert.equal(f.document.body.dataset.referencePrint,undefined);

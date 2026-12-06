@@ -182,8 +182,18 @@ pub(super) fn prepare_changes(
     q: &ChangeQuery,
     grouping: Option<&str>,
 ) -> Result<(), String> {
+    prepare_calendar_changes(c, s, q, grouping, false)
+}
+
+pub(super) fn prepare_calendar_changes(
+    c: &Connection,
+    s: &AnalysisScope,
+    q: &ChangeQuery,
+    grouping: Option<&str>,
+    source_scoped: bool,
+) -> Result<(), String> {
     let calendar = Calendar::new(s, q, grouping)?;
-    if grouping.is_none() || grouping == Some("day") {
+    if !source_scoped && (grouping.is_none() || grouping == Some("day")) {
         return fill_changes(c, s, q);
     }
     calendar.prepare_change_facts(c, s, q)?;
@@ -198,7 +208,7 @@ pub(super) fn prepare_changes(
         FROM an_currents p CROSS JOIN analysis_filter_items f LEFT JOIN adv_coverage b ON b.label=p.base AND b.org=f.item
         LEFT JOIN adv_coverage v ON v.label=p.start AND v.org=f.item WHERE f.id=?1",[&s.organizations]).map_err(err)?;
     c.execute_batch("INSERT INTO an_period_values SELECT label,org,key,name,kind,count,amount,known_amount,paired_count,source_work FROM adv_facts WHERE label IN (SELECT start FROM an_currents UNION SELECT base FROM an_currents)").map_err(err)?;
-    finish_changes(c)
+    finish_changes(c, source_scoped)
 }
 
 impl Analytics<'_> {
@@ -456,10 +466,15 @@ impl Analytics<'_> {
         // ordinary connection so retained range snapshots are left intact.
         let mut conn = self.database.connect_with_control(self.control)?;
         let tx = conn.transaction().map_err(err)?;
-        workspace(&tx, revision, s)?;
+        self.prepare_read_scope(&tx, revision, s).map_err(err)?;
         let fingerprint=if let Some(options)=options {
             analysis_presentation::presentation_functions(&tx)?;
-            Some(analysis_presentation::fingerprint(&tx,revision,s,json!([q,grouping,mode,window,options]))?)
+            let input = json!([q, grouping, mode, window, options]);
+            let input = match self.daily_data {
+                Some(data) => json!([input, data]),
+                None => input,
+            };
+            Some(analysis_presentation::fingerprint(&tx, revision, s, input)?)
         }else{None};
         let cursor_offset=if let Some(fingerprint)=fingerprint.as_deref() {
             analysis_presentation::page_offset(after,fingerprint)?
@@ -809,11 +824,6 @@ impl Analytics<'_> {
         if !matches!(mode, "structure" | "contributions") {
             return Err("Unknown composition analysis".into());
         }
-        let (b, a) = match metric {
-            "count" => ("bc", "cc"),
-            "amount" => ("ba", "ca"),
-            _ => return Err("Select amount or count".into()),
-        };
         let q = ComparisonQuery {
             before: before.clone(),
             after: RangeQuery {
@@ -824,13 +834,24 @@ impl Analytics<'_> {
             min_count: 0.,
             percent: 0.,
         };
-        let mut conn = self.database.connect()?;
-        let tx = conn.transaction().map_err(err)?;
-        workspace(&tx, revision, s)?;
-        let (base_complete, mut current_complete) = comparison(&tx, s, &q, None)?;
+        self.with_snapshot(revision, s, |tx| {
+            Self::composition_rows(tx, s, &q, mode, metric, after, structure_limit, page_index)
+        })
+    }
+
+    fn composition_rows(
+        tx: &Connection, s: &AnalysisScope, q: &ComparisonQuery, mode: &str, metric: &str,
+        after: Option<&ContributionCursor>, structure_limit: usize, page_index: Option<usize>,
+    ) -> Result<Value, String> {
+        let (b, a) = match metric {
+            "count" => ("bc", "cc"),
+            "amount" => ("ba", "ca"),
+            _ => return Err("Select amount or count".into()),
+        };
+        let (base_complete, mut current_complete) = comparison(tx, s, q, None)?;
         let mut result = json!({"baseComplete":base_complete,"currentComplete":current_complete,"total_rows":0,"rows":[],"next":null});
-        let base_observed = observed_reports(&tx, 1, None)?;
-        let current_observed = observed_reports(&tx, 2, None)?;
+        let base_observed = observed_reports(tx, 1, None)?;
+        let current_observed = observed_reports(tx, 2, None)?;
         if mode == "structure" && !current_observed {
             return Ok(result);
         }
@@ -854,10 +875,10 @@ impl Analytics<'_> {
                 finite(cursor.magnitude)?;
                 key_bound(&cursor.key)?;
             }
-            let source = observed_contribution_rows(&tx, metric)?;
-            let total = count_sql(&tx, &format!("SELECT count(*) FROM ({source})"))?;
+            let source = observed_contribution_rows(tx, metric)?;
+            let total = count_sql(tx, &format!("SELECT count(*) FROM ({source})"))?;
             let offset = page_index.map(|index| crate::storage::direct_page_offset(index, 50, total)).transpose()?.unwrap_or(0);
-            let compared_delta = observed_contribution_delta(&tx, &source)?;
+            let compared_delta = observed_contribution_delta(tx, &source)?;
             let mut stmt = tx.prepare(&format!("SELECT * FROM ({source}) WHERE (?1 IS NULL OR key>?1) ORDER BY key LIMIT 51 OFFSET ?2")).map_err(err)?;
             let mut data = stmt.query(params![after.map(|cursor| &cursor.key), offset]).map_err(err)?;
             let mut rows = Vec::<Value>::new();
@@ -881,12 +902,12 @@ impl Analytics<'_> {
         // Use the same observed values for the displayed amounts and their shares.
         let a = if mode == "structure" && metric == "amount" { "coalesce(ca,a_known)" } else { a };
         let current_total = if mode == "structure" && at.is_none() {
-            range_summary(&tx,s,2)?.available_total.amount
+            range_summary(tx,s,2)?.available_total.amount
         } else { at };
         let Some(at) = current_total else { return Ok(result); };
         let b = if mode == "structure" && metric == "amount" { "coalesce(ba,b_known)" } else { b };
         let bt = if mode == "structure" && base_observed && bt.is_none() {
-            range_summary(&tx,s,1)?.available_total.amount
+            range_summary(tx,s,1)?.available_total.amount
         } else {
             bt.filter(|_| base_observed)
         };
@@ -953,7 +974,7 @@ impl Analytics<'_> {
                 key_bound(&c.key)?;
             }
             result["total_rows"] = json!(count_sql(
-                &tx,
+                tx,
                 &format!("SELECT count(*) FROM an_comparison WHERE {a}<>{b}")
             )?);
             let offset=match page_index {Some(index)=>crate::storage::direct_page_offset(index,50,result["total_rows"].as_i64().ok_or("Invalid contribution count")?)?,None=>0};

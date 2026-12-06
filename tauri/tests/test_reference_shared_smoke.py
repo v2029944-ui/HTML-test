@@ -198,7 +198,8 @@ class ClientIsolationTests(unittest.TestCase):
         uri = PureWindowsPath(normalized).as_uri()
         self.assertTrue(uri.startswith('file:///c:/'))
         self.assertNotIn('%3F', uri)
-        for wrong in (r'\\localhost\test\reports.sqlite3', r'reports.sqlite3',
+        for wrong in (r'\\localhost\test\reports.sqlite3', r'\\?\UNC\localhost\test\reports.sqlite3',
+                      r'reports.sqlite3', r'\\?\C:\fixture\client-a\data\..\reports.sqlite3',
                       r'C:\fixture\client-b\data\reports.sqlite3',
                       r'C:\fixture\client-a\data-other\reports.sqlite3'):
             with self.subTest(wrong=wrong), self.assertRaises(AssertionError):

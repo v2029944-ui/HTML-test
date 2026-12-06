@@ -163,15 +163,16 @@ def check_reference_import_flow(page, temporary, confirmations, output):
     confirmations.cancel_then_accept(page.locator('#saveImport'),
         'Повторно проверить Excel и атомарно сохранить 6 отчётов')
     wait_for_text(page, '#unifiedImportStatus', 'Сохранено отчётов: 6', 90_000)
-    page.get_by_role('button', name='Открыть загруженный период', exact=True).click()
-    page.wait_for_function('''() => {const s=window.referenceFilters.scope;
-      return s?.type==='week' && s.source==='imported' && s.from==='2031-01-08'
-        && s.to==='2031-02-12' && s.displayTo==='2031-02-18'
-        && s.baseFrom==='2030-11-27' && s.baseTo==='2031-01-01';}''')
-    snapshot = api(page, 'nativeSettingsBootstrap')
+    expect(page.get_by_role('button', name='Открыть загруженный период', exact=True)).to_have_count(0)
+    page.locator('.upload-outcome[data-kind="saved"]').get_by_role(
+        'button', name='Открыть список отчётов', exact=True).click()
+    expect(page.locator('#unifiedUploadList')).to_have_attribute('aria-pressed', 'true')
+    expect(page.locator('#reports')).to_contain_text('Недельный отчёт')
     scope = page.evaluate('window.referenceFilters.scope')
+    assert scope is None or scope['type'] == 'day' and scope['source'] == 'daily', scope
+    snapshot = api(page, 'nativeSettingsBootstrap')
     summary = api(page, 'managementReportSummary', snapshot['revision'],
-                  {'report_type': scope['type'], 'from': scope['from'], 'to': scope['to']})
+                  {'report_type': 'week', 'from': '2031-01-08', 'to': '2031-02-18'})
     assert summary['reports'] == 6 and abs(summary['amount']-5460) < .000001, summary
     saved = api(page, 'managementReportWindow', snapshot['revision'], {'report_type': 'week'}, 0, 50)
     starts = sorted(r['start'] for r in saved['rows'])
@@ -187,6 +188,8 @@ def check_reference_import_flow(page, temporary, confirmations, output):
     from test_daily_wide import wide_xlsx
     book.write_bytes(wide_xlsx(2024))
     navigate(page, 'upload')
+    page.locator('#unifiedUploadImport').click()
+    expect(page.locator('#unifiedUploadImport')).to_have_attribute('aria-pressed', 'true')
     page.locator('#uploadSourceFolder').click()
     page.locator('#sourceFolderRefresh').click()
     expect(page.locator('#sourceFolderRefresh')).to_be_enabled()
