@@ -443,9 +443,9 @@
     /** @param {string} workspaceToken */
     nativePartsImportSources:workspaceToken=>checkedCall('native_parts_import_sources',{workspaceToken}),
     /** @param {IpcCommands['native_parts_import_preview']['args']} args */
-    nativePartsImportPreview:args=>checkedCall('native_parts_import_preview',args),
+    nativePartsImportPreview:(args,signal)=>checkedCancellableCall('native_parts_import_preview',args,signal),
     /** @param {IpcCommands['native_parts_import_apply']['args']} args */
-    nativePartsImportApply:args=>checkedCall('native_parts_import_apply',args,'saves'),
+    nativePartsImportApply:(args,signal)=>checkedCancellableCall('native_parts_import_apply',args,signal,'saves'),
     /** @param {IpcCommands['shared_workspace_rename_parts_source']['args']} args */
     sharedWorkspaceRenamePartsSource:args=>checkedCall('shared_workspace_rename_parts_source',args,'saves'),
     nativeLegacyImportSheets:source=>tracked(

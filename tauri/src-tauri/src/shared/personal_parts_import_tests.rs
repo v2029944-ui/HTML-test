@@ -72,8 +72,8 @@ fn fixture() -> (tempfile::TempDir, PathBuf, AppRestoreLock, Runtime, Vec<PartsS
 fn invoke(runtime: &Runtime, lease: &AppRestoreLock, token: &str, file: &Path, days: &[&str], source_id: &str,
     expected: Option<(&str, &PartsImportConfirmation)>,
 ) -> Result<PartsImportReview, String> {
-    runtime.smoke_personal_excel(lease, token, file.to_str().unwrap(), &options(days), source_id, expected, |store| {
-        let profile = store.root().canonicalize().map_err(err)?;
+    runtime.smoke_personal_excel(lease, token, file.to_str().unwrap(), &options(days), source_id, expected, &ImportJob::new(), |root| {
+        let profile = root.canonicalize().map_err(err)?;
         if file.canonicalize().map_err(err)?.parent() != Some(profile.as_path()) {
             return Err("Fixture outside personal profile".into());
         }
@@ -216,4 +216,96 @@ fn personal_excel_rechecks_profile_token_revision_file_and_rolls_back_multiple_d
         Some((&current.review_token, &CONFIRM))).unwrap().changed_count, 2);
     let saved: i64 = conn.query_row("SELECT count(*) FROM reports", [], |row| row.get(0)).unwrap();
     assert_eq!(saved, 2);
+}
+
+#[test]
+fn personal_excel_status_is_available_and_cancellation_stops_preparation() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (_root, profile, lease, runtime, sources) = fixture();
+    let workspace = runtime.status().unwrap().workspace_token;
+    let file = profile.join("cancel-preparation.xlsx");
+    workbook(&file, &[&[[ORG, "1", "20"], ["Монтаж", "1", "20"]]]);
+    let revision_before = revision(&runtime, &workspace);
+    let job = ImportJob::new();
+
+    std::thread::scope(|threads| {
+        let (entered, preparation) = mpsc::channel();
+        let (resume, proceed) = mpsc::channel();
+        let (runtime, lease, workspace, job) = (&runtime, &lease, &workspace, &job);
+        let source = file.to_str().unwrap();
+        let id = &sources[0].id;
+        let worker = threads.spawn(move || {
+            let calls = std::cell::Cell::new(0);
+            runtime.smoke_personal_excel(lease, workspace, source, &options(&[DAY]), id,
+                None, job, |_| {
+                    let count = calls.get() + 1;
+                    calls.set(count);
+                    if count == 2 {
+                        entered.send(()).map_err(err)?;
+                        proceed.recv().map_err(err)?;
+                    }
+                    Ok(())
+                })
+        });
+        preparation.recv_timeout(Duration::from_secs(10)).unwrap();
+        // This is the actual guard Runtime::status needs. Check it before a
+        // blocking status call so a regression cannot deadlock the fixture.
+        assert!(runtime.state.try_read().is_ok());
+        assert_eq!(runtime.status().unwrap().workspace_token, *workspace);
+        assert!(job.cancel());
+        resume.send(()).unwrap();
+        assert!(worker.join().unwrap().err().unwrap().contains("cancelled"));
+    });
+    assert_eq!(revision(&runtime, &workspace), revision_before);
+}
+
+#[test]
+fn personal_excel_cancellation_rolls_back_both_days_and_late_cancel_keeps_commit() {
+    let (_root, profile, lease, runtime, sources) = fixture();
+    let workspace = runtime.status().unwrap().workspace_token;
+    let file = profile.join("cancel-commit.xlsx");
+    let first = [[ORG, "1", "20"], ["Монтаж", "1", "20"]];
+    let second = [[ORG, "1", "30"], ["Монтаж", "1", "30"]];
+    workbook(&file, &[&first, &second]);
+    let days = [DAY, NEXT];
+    let source = &sources[0].id;
+    let revision_before = revision(&runtime, &workspace);
+    let preview = invoke(&runtime, &lease, &workspace, &file, &days, source, None).unwrap();
+    assert_eq!(preview.changed_count, 2);
+
+    let cancelled = ImportJob::new();
+    let checks = std::cell::Cell::new(0);
+    let expected = Some((preview.review_token.as_str(), &CONFIRM));
+    let result = runtime.smoke_personal_excel(&lease, &workspace, file.to_str().unwrap(), &options(&days), source,
+        expected, &cancelled, |_| {
+            checks.set(checks.get() + 1);
+            if checks.get() == 4 {
+                // Both writes have executed inside the transaction, before commit.
+                assert!(cancelled.cancel());
+            }
+            Ok(())
+        });
+    assert_eq!(checks.get(), 4);
+    assert!(result.err().unwrap().contains("cancelled"));
+    assert_eq!(revision(&runtime, &workspace), revision_before);
+    let conn = Connection::open(profile.join("reports.sqlite3")).unwrap();
+    let amount = || conn.query_row("SELECT sum(amount) FROM daily_report_part_rows WHERE day=?1",
+        [DAY], |row| row.get::<_, Option<f64>>(0)).unwrap();
+    assert_eq!(amount(), None);
+    assert_eq!(conn.query_row("SELECT count(*) FROM daily_report_parts", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+
+    let committed = ImportJob::new();
+    let result = runtime.smoke_personal_excel(&lease, &workspace, file.to_str().unwrap(), &options(&days),
+        source, expected, &committed, |_| Ok(())).unwrap();
+    assert_eq!(result.changed_count, 2);
+    assert!(!committed.cancel());
+    let committed_revision = revision(&runtime, &workspace);
+    let repeat = invoke(&runtime, &lease, &workspace, &file, &days, source, None).unwrap();
+    assert_eq!(invoke(&runtime, &lease, &workspace, &file, &days, source,
+        Some((&repeat.review_token, &CONFIRM))).unwrap().changed_count, 0);
+    assert_eq!(revision(&runtime, &workspace), committed_revision);
+    assert_eq!(amount(), Some(20.));
+    assert_eq!(conn.query_row("SELECT count(*) FROM daily_report_parts", [], |r| r.get::<_,i64>(0)).unwrap(), 2);
 }

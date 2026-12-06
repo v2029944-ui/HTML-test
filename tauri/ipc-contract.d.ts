@@ -92,6 +92,7 @@ export interface NativePartsImportSourcesArgs {
 }
 
 export interface NativePartsImportPreviewArgs {
+  control?: TauriIpcChannel<string> | null;
   source: string;
   options: PartsWorkbook;
   sourceId: string;
@@ -100,6 +101,7 @@ export interface NativePartsImportPreviewArgs {
 }
 
 export interface NativePartsImportApplyArgs {
+  control?: TauriIpcChannel<string> | null;
   source: string;
   options: PartsWorkbook;
   sourceId: string;
@@ -451,6 +453,7 @@ export interface WorkspaceStatus {
   pending: boolean;
   report_parts: boolean;
   daily_source_filters: boolean;
+  diagnostic_personal_excel?: boolean;
   workspace_token: string;
   retention_enabled: boolean;
   retention_limit: number | null;

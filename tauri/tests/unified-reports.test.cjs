@@ -1498,3 +1498,43 @@ test('daily F-32 uses the reviewed source and ordinary weeks keep their existing
  ui.nodes.importType.value='week';await ui.nodes.importType.fire('change');await ui.nodes.inspectFile.click();
  assert.deepEqual(calls.at(-1),['ordinary','week']);assert.equal(source.parentElement.hidden,true);
 });
+
+test('the isolated personal capability enables cancellable daily Excel only',async()=>{
+ const calls=[];
+ const ui=mount({
+  chooseWideXlsx:async()=>'/tmp/fixture.xlsx',
+  nativePartsImportSources:async()=>[{id:'a',name:'Источник А'}],
+  nativePartsImportPreview:(_args,signal)=>new Promise((resolve,reject)=>{
+   calls.push('personal');
+   signal.addEventListener('abort',()=>reject(Error('Import cancelled before commit.')),{once:true});
+  }),
+  nativeLegacyImportPreview:async(_source,options)=>{
+   calls.push(options.kind);return {reviewToken:'a'.repeat(64),reportCount:1,rowCount:2};
+  }
+ });
+ ui.window.sharedWorkspace={state:{mode:'personal',available:true,pending:false,report_parts:false,diagnostic_personal_excel:true,workspace_token:'fixture',generation:null}};
+ ui.snapshot();
+ await ui.nodes.excelFile.click();
+ ui.nodes.importFormat.value='legacy';await ui.nodes.importFormat.fire('change');await flush();
+ const source=ui.nodes.f32ImportSource;
+ assert.equal(source.parentElement.hidden,false);
+ source.value='a';await source.fire('change');
+ const preview=ui.nodes.inspectFile.click();
+ await flush();
+ assert.equal(ui.nodes.cancelPersonalExcel.hidden,false);
+ await ui.nodes.cancelPersonalExcel.click();
+ await preview;
+ assert.match(ui.nodes.unifiedImportStatus.textContent,/Проверка отменена/);
+ assert.equal(ui.nodes.saveImport.disabled,true);
+ assert.equal(ui.nodes.cancelPersonalExcel.hidden,true);
+
+ ui.nodes.importType.value='week';await ui.nodes.importType.fire('change');await ui.nodes.inspectFile.click();
+ assert.equal(source.parentElement.hidden,true);
+ ui.nodes.importType.value='month';ui.nodes.importMonth.value='2024-01';
+ await ui.nodes.importType.fire('change');await ui.nodes.inspectFile.click();
+ assert.equal(source.parentElement.hidden,true);
+ ui.window.sharedWorkspace.state={...ui.window.sharedWorkspace.state,diagnostic_personal_excel:false};
+ ui.nodes.importType.value='day';await ui.nodes.importType.fire('change');await ui.nodes.inspectFile.click();
+ assert.equal(source.parentElement.hidden,true);
+ assert.deepEqual(calls,['personal','week','month','day']);
+});

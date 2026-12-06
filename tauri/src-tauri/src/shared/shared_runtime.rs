@@ -62,6 +62,8 @@ pub struct WorkspaceStatus {
     /// Use the F-32 filter reads only for a verified and available parts checkout.
     /// In either legacy mode, keep using the existing daily reads.
     pub daily_source_filters: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic_personal_excel: Option<bool>,
     pub workspace_token: String,
     pub retention_enabled: bool,
     pub retention_limit: Option<usize>,
@@ -121,6 +123,8 @@ enum PendingReserve {
 }
 struct State {
     personal: Storage,
+    #[cfg(feature = "ci-webview2")]
+    diagnostic_personal_excel: bool,
     selection: Selection,
     checkout: Option<Checkout>,
     pending: Option<Pending>,
@@ -224,6 +228,8 @@ impl Runtime {
             sessions,
             state: RwLock::new(State {
                 personal,
+                #[cfg(feature = "ci-webview2")]
+                diagnostic_personal_excel: false,
                 selection,
                 checkout: None,
                 pending: None,
@@ -393,6 +399,12 @@ impl Runtime {
             checkout_ms: checkout_elapsed.as_secs_f64() * 1000.0,
         })
     }
+    #[cfg(feature = "ci-webview2")]
+    pub(crate) fn enable_diagnostic_personal_excel(&self) -> Result<(), String> {
+        self.state.write().map_err(err)?.diagnostic_personal_excel = true;
+        Ok(())
+    }
+
     fn snapshot(state: &State) -> WorkspaceStatus {
         let parts = state.selection.parts_checkout;
         let retention = state.selection.folder.as_deref().filter(|_| state.available && !parts)
@@ -417,6 +429,11 @@ impl Runtime {
             report_parts: parts,
             daily_source_filters: state.available && state.pending.is_none() && state.selection.folder.is_some()
                 && state.checkout.as_ref().is_some_and(|checkout| checkout.storage.parts_checkout),
+            #[cfg(feature = "ci-webview2")]
+            diagnostic_personal_excel: (state.diagnostic_personal_excel
+                && state.selection.folder.is_none() && state.personal.personal_parts_read_only).then_some(true),
+            #[cfg(not(feature = "ci-webview2"))]
+            diagnostic_personal_excel: None,
             workspace_token: state.token.clone(),
             retention_enabled: retention.as_ref().is_ok_and(|value| *value == Some(true)),
             retention_limit: (!parts).then_some(shared_folder::retention::SNAPSHOTS),

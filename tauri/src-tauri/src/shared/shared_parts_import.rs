@@ -145,7 +145,7 @@ fn report_digest(conn: &Connection, replacement: &LegacyReplacementReview) -> Re
 }
 
 fn with_workbook<T>(
-    area: &StageArea, source: &str, options: &PartsWorkbook,
+    area: &StageArea, source: &str, options: &PartsWorkbook, cancel: Arc<AtomicBool>,
     action: impl FnOnce(&PreparedImport<'_>, &[u8], &AtomicBool) -> Result<T, String>,
 ) -> Result<T, String> {
     let path = Path::new(source);
@@ -161,7 +161,6 @@ fn with_workbook<T>(
     if kind != "day" {
         return Err("Для источника F-32 можно выбрать только дневные отчёты.".into());
     }
-    let cancel = Arc::new(AtomicBool::new(false));
     let mut stage = area.ingest(path, Limits::default(), &cancel, |_| {}).map_err(err)?;
     stage.retain_amount_without_quantity();
     let options_key = match options {
@@ -251,7 +250,6 @@ impl WorkbookReview<'_> {
                     self.workspace, profile.as_os_str().as_encoded_bytes(), revision, &source.id,
                     self.source, prepared.source_hash(), options_key,
                 )).map_err(err)?;
-                prepared.validate_source_and_database(cancel).map_err(err)?;
             }
         }
         let base_token = format!("{:x}", hash.finalize());
@@ -279,6 +277,7 @@ impl WorkbookReview<'_> {
         let mut contents = Sha256::new();
         serde_json::to_writer(&mut contents, &(prepared.quality(), prepared.source_diagnostics())).map_err(err)?;
         while let Some(report) = prepared.next_report(after).map_err(err)? {
+            super::super::ensure_import_active(cancel)?;
             let conn = target.connection();
             after = report.ordinal;
             if report.kind != "day" || report.start != report.end {
@@ -302,6 +301,7 @@ impl WorkbookReview<'_> {
             let mut issues = QualityJson(vec![b'[']);
             let mut issue_after = 0;
             loop {
+                super::super::ensure_import_active(cancel)?;
                 let page = prepared.issues(&report, issue_after, 50).map_err(err)?;
                 if page.is_empty() { break; }
                 for issue in page {
@@ -317,6 +317,7 @@ impl WorkbookReview<'_> {
             let change = target.apply_day(current_revision, &part, &issues, replace_id, |visit| {
                 let mut after = 0;
                 loop {
+                    super::super::ensure_import_active(cancel)?;
                     let rows = prepared.rows(&report, after).map_err(err)?;
                     if rows.is_empty() { return Ok(()); }
                     for row in rows {
@@ -366,7 +367,9 @@ impl WorkbookReview<'_> {
                 return Err("Подтвердите замечания к данным Excel.".into());
             }
         }
-        prepared.validate(cancel).map_err(err)?;
+        if matches!(target, WorkbookTarget::Shared(..)) {
+            prepared.validate(cancel).map_err(err)?;
+        }
         Ok(review)
     }
 }
@@ -442,7 +445,8 @@ impl Runtime {
         let cache = self.cache_dir(&state)?;
         let area = StageArea::open(cache.join("parts-manual-import")).map_err(err)?;
         let candidate = checkout.snapshot.fork(&checkout.storage, &cache)?;
-        let review = with_workbook(&area, source, options, |prepared, options_key, cancel| {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let review = with_workbook(&area, source, options, cancel, |prepared, options_key, cancel| {
             WorkbookReview { workspace, source, selected_id, replace_legacy }.inspect(
                 WorkbookTarget::Shared(checkout, &mut candidate.storage.connect()?), prepared, options_key, expected, cancel,
             )
