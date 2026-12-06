@@ -208,9 +208,6 @@ pub async fn unified_pattern_page(
         if page_index.is_some() && after.is_some() {
             return Err("Do not combine a cursor and a page index".into());
         }
-        if daily_data.is_some() && mode != "usual" {
-            return Err("A named-source window is supported only for deviations".into());
-        }
         request.with_changes_scope(store, daily_data.as_ref(), control, |analysis, revision, scope, query, grouping| {
             if let Some(index) = page_index {
                 return analysis.unified_pattern_page_at_page(

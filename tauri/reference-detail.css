@@ -943,4 +943,3 @@
  color:var(--text);
  font:inherit;
 }
-#refNative[data-daily-source-unavailable] > :not(#nativeDailyDetailNotice) {display:none!important}

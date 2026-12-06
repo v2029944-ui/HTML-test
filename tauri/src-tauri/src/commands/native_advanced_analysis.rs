@@ -38,7 +38,7 @@ impl AdvancedRequest {
         )
     }
 
-    /// Resolve an explicit F-32 source for adjacent changes or deviations.
+    /// Resolve an explicit F-32 source before opening the analysis snapshot.
     /// An omitted choice keeps the existing daily/legacy routing.
     pub(crate) fn with_changes_scope<T>(
         &self,
