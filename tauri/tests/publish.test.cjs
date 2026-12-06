@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {githubFixture} = require('./fixtures/publish-github.cjs');
 const {signingFixture, installer, repository} = require('./fixtures/publish-signing.cjs');
-const {manifestName, channelTag} = require('../release-channel.cjs');
+const {manifestName, channelTag, sha256} = require('../release-channel.cjs');
 const {verifyBundle} = require('../publish.cjs');
 
 const sha = 'a'.repeat(40);
@@ -26,7 +26,9 @@ function fixture(t, options = {}) {
   const bundle = signedBundle(version);
   const remote = githubFixture(sha);
   const channel = remote.addRelease(channelTag);
-  const original = signedBundle(options.previous ?? '1.13.16', 'previous fixture').get(manifestName);
+  const previousVersion = options.previous ?? '1.13.16';
+  const previousBundle = signedBundle(previousVersion, 'previous fixture');
+  const original = previousBundle.get(manifestName);
   remote.addAsset(channel, manifestName, original);
   const folder = path.join(root, 'release', tag);
   fs.mkdirSync(path.join(root, 'src-tauri'));
@@ -47,7 +49,7 @@ function fixture(t, options = {}) {
       return require(name);
     },
   });
-  const {publish, preflight} = module.exports;
+  const {publish, preflight, restorePreviousManifest} = module.exports;
   function trustedRun({head = sha, windows = 'success', expired = false} = {}) {
     remote.addAttempt(id, {head_sha: head, head_branch: 'main', head_repository: {id: 56, full_name: repository},
       workflow_id: 42, event: 'workflow_dispatch', status: 'completed', conclusion: 'failure', run_attempt: 1},
@@ -68,8 +70,14 @@ function fixture(t, options = {}) {
   }
   if (options.existing) existing();
   trustedRun(options.run);
+  function publishedPrevious() {
+    const release = remote.addRelease(`tauri-v${previousVersion}`, 'c'.repeat(40));
+    for (const name of [installer, `${installer}.sig`]) remote.addAsset(release, name, previousBundle.get(name));
+    return release;
+  }
   return {
-    ...remote, publish, preflight, trustedRun, channel, original, bundle, folder, env, existing, signedBundle,
+    ...remote, publish, preflight, trustedRun, channel, original, bundle, folder, env, existing, signedBundle, publishedPrevious,
+    restore: (hash = sha256(bundle.get(manifestName))) => restorePreviousManifest(hash),
     resume: () => publish('resume-publish', id),
     downloadCanonical: () => remote.spawnSync('curl', ['--fail', endpoint]),
   };
@@ -230,6 +238,100 @@ test('stale attempt leaves an existing or newer canonical asset untouched after 
     assertCanonical(f, bytes);
     assert.deepEqual(f.writes, writes);
   }
+});
+
+function prepareRecovery(t) {
+  const f = fixture(t, {existing: true});
+  interruptBetweenRenames(f);
+  f.advanceMain('d'.repeat(40));
+  f.env.GITHUB_SHA = 'd'.repeat(40);
+  return f;
+}
+
+test('current main can restore the verified previous manifest without advancing the old release', t => {
+  const f = prepareRecovery(t);
+  f.publishedPrevious();
+  const displaced = [...f.channel.assets.keys()].find(name => name.includes('.previous-'));
+  const pending = [...f.channel.assets.keys()].find(name => name.includes('.pending-'));
+  const writes = f.writes.length;
+  assert.throws(() => f.publish('restore-channel'), /не публикует/);
+  f.restore();
+  assertCanonical(f, f.original);
+  assert.deepEqual(f.writes.slice(writes), [['rename', channelTag, displaced, manifestName]]);
+  assert.deepEqual(f.channel.assets.get(pending).bytes, f.bundle.get(manifestName));
+  assert.throws(f.resume, /фактический тег/);
+  assert.throws(f.publish, /уже существуют/);
+  assert.throws(f.restore, /Канонический манифест уже существует/);
+  assert.deepEqual(f.writes.slice(writes), [['rename', channelTag, displaced, manifestName]]);
+});
+
+test('restore refuses an ambiguous pair or a substituted file with plausible metadata', t => {
+  const f = prepareRecovery(t);
+  f.publishedPrevious();
+  const backup = [...f.channel.assets.values()].find(asset => asset.name.includes('.backup-'));
+  const extra = backup.name.replace(/-[a-f0-9]{64}\.json$/, `-${'0'.repeat(64)}.json`);
+  f.addAsset(f.channel, extra, f.original);
+  const writes = f.writes.slice();
+  assert.throws(f.restore, /однозначная пара/);
+  f.channel.assets.delete(extra);
+  f.channel.assets.delete(backup.name);
+  f.addAsset(f.channel, backup.name, f.signedBundle('1.13.10').get(manifestName));
+  assert.throws(f.restore, /Содержимое служебного манифеста/);
+  assert.deepEqual(f.writes, writes);
+  assert.match(f.downloadCanonical().stderr, /no downloadable manifest/);
+});
+
+test('restore requires the full pending hash and an accessible, valid signed previous installer', t => {
+  const f = prepareRecovery(t);
+  const writes = f.writes.slice();
+  assert.throws(() => f.restore('abcd'), /полный SHA-256/);
+  const pending = [...f.channel.assets.values()].find(asset => asset.name.includes('.pending-'));
+  f.channel.assets.delete(pending.name);
+  f.addAsset(f.channel, pending.name, f.signedBundle('1.13.18').get(manifestName));
+  assert.throws(f.restore, /SHA-256 кандидата/);
+  f.channel.assets.set(pending.name, pending);
+  assert.throws(f.restore, /Предыдущий подписанный Release/);
+  const previous = f.publishedPrevious();
+  previous.assets.delete(installer);
+  assert.throws(f.restore, /asset not found/);
+  f.addAsset(previous, installer, Buffer.from('different executable'));
+  assert.throws(f.restore, /Подпись не подтверждает байты/);
+  assert.deepEqual(f.writes, writes);
+  assert.match(f.downloadCanonical().stderr, /no downloadable manifest/);
+});
+
+test('restore stops if an existing or newer canonical asset is present or appears during verification', t => {
+  const f = prepareRecovery(t);
+  const previous = f.publishedPrevious();
+  const writes = f.writes.slice();
+  const existing = f.addAsset(f.channel, manifestName, f.original);
+  assert.throws(f.restore, /Канонический манифест уже существует/);
+  assert.equal(f.channel.assets.get(manifestName).id, existing.id);
+  assertCanonical(f, f.original);
+  f.channel.assets.delete(manifestName);
+
+  const newer = f.signedBundle('1.13.18').get(manifestName);
+  let canonical;
+  f.faults.push({operation: 'download-release', identify({tag: name}) {
+    if (name === previous.tag_name) canonical = f.addAsset(f.channel, manifestName, newer);
+    return false;
+  }});
+  assert.throws(f.restore, /Канонический манифест уже существует/);
+  assert.equal(f.channel.assets.get(manifestName).id, canonical.id);
+  assertCanonical(f, newer);
+  assert.deepEqual(f.writes, writes);
+});
+
+test('a previous backup from a completed promotion cannot restore an older manifest', t => {
+  const f = fixture(t, {existing: true});
+  f.publishedPrevious();
+  f.resume();
+  assertCanonical(f);
+  f.channel.assets.delete(manifestName);
+  const writes = f.writes.slice();
+  assert.throws(f.restore, /Файл манифеста отсутствует/);
+  assert.deepEqual(f.writes, writes);
+  assert.match(f.downloadCanonical().stderr, /no downloadable manifest/);
 });
 
 test('refuses a downgrade and refuses to reuse a version with a different signature', t => {

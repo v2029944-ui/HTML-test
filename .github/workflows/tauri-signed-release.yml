@@ -11,17 +11,21 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: "Check keys, sign, publish a new version, or resume a verified publication"
+        description: "Check keys, sign, publish, resume, or restore the previous channel manifest"
         required: true
         type: choice
         default: check-keys
-        options: [check-keys, sign-only, publish, resume-publish]
+        options: [check-keys, sign-only, publish, resume-publish, restore-channel]
       version:
         description: "Version to sign, publish or resume, e.g. 0.1.6"
         type: string
         required: false
       signed_run_id:
         description: "Verified signed run ID, required to resume and reusable for a new publication"
+        type: string
+        required: false
+      recovery_candidate_sha256:
+        description: "For restore-channel: full SHA-256 from the interrupted pending manifest name"
         type: string
         required: false
 
@@ -192,7 +196,7 @@ jobs:
 
   publish-retained-bundle:
     needs: signing-ready
-    if: (inputs.operation == 'resume-publish' || (inputs.operation == 'publish' && inputs.signed_run_id != '')) && needs.signing-ready.outputs.configured == 'true'
+    if: (inputs.operation == 'restore-channel' || inputs.operation == 'resume-publish' || (inputs.operation == 'publish' && inputs.signed_run_id != '')) && needs.signing-ready.outputs.configured == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -206,6 +210,7 @@ jobs:
         with:
           node-version: '24'
       - name: Continue publication using the retained signed installer
+        if: inputs.operation == 'publish' || inputs.operation == 'resume-publish'
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_VERSION: ${{ inputs.version }}
@@ -213,3 +218,10 @@ jobs:
           OPERATION: ${{ inputs.operation }}
           ANALIZ_UPDATER_PUBLIC_KEY: ${{ secrets.ANALIZ_UPDATER_PUBLIC_KEY }}
         run: node tauri/publish.cjs "$OPERATION"
+      - name: Restore the verified previous manifest to a vacant channel
+        if: inputs.operation == 'restore-channel'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECOVERY_CANDIDATE_SHA256: ${{ inputs.recovery_candidate_sha256 }}
+          ANALIZ_UPDATER_PUBLIC_KEY: ${{ secrets.ANALIZ_UPDATER_PUBLIC_KEY }}
+        run: node tauri/publish.cjs restore-channel

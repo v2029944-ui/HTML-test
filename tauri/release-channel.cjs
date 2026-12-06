@@ -16,14 +16,19 @@ function compareVersions(a, b) {
   return 0;
 }
 
-function advanceChannel(github, channel, candidate, parseManifest, confirmMain, scratch, allowEmpty) {
-  if (channel.draft || channel.immutable) throw Error('Канал обновлений недоступен для публикации.');
-  const hash = sha256(candidate.bytes);
+function attemptNames(hash) {
   const pendingName = `tauri-latest.pending-${hash}.json`;
   const backupPrefix = `tauri-latest.backup-${hash}-`;
   const previousPrefix = `tauri-latest.previous-${hash}-`;
-  const backupName = bytes => `${backupPrefix}${sha256(bytes)}.json`;
-  const previousName = (asset, bytes) => `${previousPrefix}${asset.id}-${sha256(bytes)}.json`;
+  return {
+    pendingName, backupPrefix, previousPrefix,
+    backupName: bytes => `${backupPrefix}${sha256(bytes)}.json`,
+    previousName: (asset, bytes) => `${previousPrefix}${asset.id}-${sha256(bytes)}.json`,
+  };
+}
+
+function channelFiles(github, channel) {
+  if (channel.draft || channel.immutable) throw Error('Канал обновлений недоступен для записи.');
   const assets = () => github.channelAssets(channel.id);
   function byName(name) {
     const matches = assets().filter(asset => asset.name === name);
@@ -56,6 +61,78 @@ function advanceChannel(github, channel, candidate, parseManifest, confirmMain, 
     }
     throw Error(`Канонический URL пока не подтвердил ожидаемый манифест. ${problem}`);
   }
+  function rename(asset, name) {
+    const existing = byName(name);
+    if (existing?.id === asset.id) return existing;
+    if (existing) throw Error(`Имя уже принадлежит другому файлу: ${name}`);
+    if (byName(asset.name)?.id !== asset.id) throw Error('Подготовленный файл изменился.');
+    try {
+      github.renameAsset(asset.id, name);
+    } catch (error) {
+      if (byName(name)?.id !== asset.id) throw error;
+    }
+    const observed = byName(name);
+    if (observed?.id !== asset.id) throw Error('GitHub не подтвердил переименование манифеста.');
+    return observed;
+  }
+  function restore(previous, expected) {
+    verifyAsset(previous, expected);
+    verifyAsset(rename(previous, manifestName), expected);
+    verifyPublic(expected);
+  }
+  return {assets, byName, bytesFor, verifyAsset, verifyPublic, rename, restore};
+}
+
+function restoreChannel(github, channel, hash, parseManifest, verifyPrevious, confirmMain) {
+  if (!/^[a-f0-9]{64}$/.test(hash ?? '')) throw Error('Укажите полный SHA-256 кандидата прерванной попытки.');
+  const {pendingName, backupPrefix, previousPrefix, backupName, previousName} = attemptNames(hash);
+  const {assets, byName, bytesFor, verifyAsset, restore} = channelFiles(github, channel);
+  function requireVacant() {
+    if (byName(manifestName)) throw Error('Канонический манифест уже существует. Восстановление остановлено.');
+  }
+  function verifiedPair() {
+    const files = assets();
+    const displaced = files.filter(asset => asset.name.startsWith(previousPrefix));
+    const backups = files.filter(asset => asset.name.startsWith(backupPrefix));
+    if (displaced.length !== 1 || backups.length !== 1 || displaced[0].id === backups[0].id) {
+      throw Error('Для этой попытки не найдена одна однозначная пара previous и backup.');
+    }
+    const [previous] = displaced;
+    const [backup] = backups;
+    const original = bytesFor(previous);
+    if (previous.name !== previousName(previous, original) || backup.name !== backupName(original)) {
+      throw Error('ID или SHA-256 резервных файлов не совпадают.');
+    }
+    verifyAsset(backup, original);
+    // A successfully promoted candidate no longer has its pending name.
+    // Requiring the pending bytes ties this pair to an interrupted promotion.
+    const pending = byName(pendingName);
+    const candidate = bytesFor(pending);
+    if (sha256(candidate) !== hash) throw Error('SHA-256 кандидата не совпадает с указанной попыткой.');
+    const manifest = parseManifest(original);
+    if (compareVersions(manifest.version, parseManifest(candidate).version) >= 0) {
+      throw Error('Резерв не содержит предыдущую версию прерванной попытки.');
+    }
+    return {previous, backup, pending, original, manifest};
+  }
+
+  requireVacant();
+  const checked = verifiedPair();
+  verifyPrevious(checked.manifest);
+  const current = verifiedPair();
+  if (current.previous.id !== checked.previous.id || current.backup.id !== checked.backup.id ||
+      current.pending.id !== checked.pending.id || !current.original.equals(checked.original)) {
+    throw Error('Резерв изменился за время проверки подписанного выпуска.');
+  }
+  confirmMain();
+  requireVacant();
+  restore(current.previous, current.original);
+  return current.manifest.version;
+}
+
+function advanceChannel(github, channel, candidate, parseManifest, confirmMain, scratch, allowEmpty) {
+  const {pendingName, previousPrefix, backupName, previousName} = attemptNames(sha256(candidate.bytes));
+  const {assets, byName, bytesFor, verifyAsset, verifyPublic, rename, restore} = channelFiles(github, channel);
   function upload(name, expected) {
     let present = byName(name);
     if (present?.state === 'starter' && present.size === 0) {
@@ -79,25 +156,6 @@ function advanceChannel(github, channel, candidate, parseManifest, confirmMain, 
       return verifyAsset(observed, expected);
     }
     return verifyAsset(byName(name), expected);
-  }
-  function rename(asset, name) {
-    const existing = byName(name);
-    if (existing?.id === asset.id) return existing;
-    if (existing) throw Error(`Имя уже принадлежит другому файлу: ${name}`);
-    if (byName(asset.name)?.id !== asset.id) throw Error('Подготовленный файл изменился.');
-    try {
-      github.renameAsset(asset.id, name);
-    } catch (error) {
-      if (byName(name)?.id !== asset.id) throw error;
-    }
-    const observed = byName(name);
-    if (observed?.id !== asset.id) throw Error('GitHub не подтвердил переименование манифеста.');
-    return observed;
-  }
-  function restore(previous, expected) {
-    verifyAsset(previous, expected);
-    verifyAsset(rename(previous, manifestName), expected);
-    verifyPublic(expected);
   }
 
   let current = byName(manifestName);
@@ -166,4 +224,4 @@ function advanceChannel(github, channel, candidate, parseManifest, confirmMain, 
   return true;
 }
 
-module.exports = {advanceChannel, channelTag, manifestName, sha256};
+module.exports = {advanceChannel, channelTag, manifestName, restoreChannel, sha256};

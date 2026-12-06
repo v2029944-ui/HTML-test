@@ -152,13 +152,15 @@ function githubFixture(head) {
         });
       }
       if (operation === 'download') {
-        const destination = args[args.indexOf('--dir') + 1];
-        for (let i = 0; i < args.length; i++) if (args[i] === '--pattern') {
-          const asset = release.assets.get(args[i + 1]);
-          if (!asset) throw Error('asset not found');
-          fs.writeFileSync(path.join(destination, asset.name), asset.bytes);
-        }
-        return output();
+        return perform('download-release', {tag}, () => {
+          const destination = args[args.indexOf('--dir') + 1];
+          for (let i = 0; i < args.length; i++) if (args[i] === '--pattern') {
+            const asset = release.assets.get(args[i + 1]);
+            if (!asset) throw Error('asset not found');
+            fs.writeFileSync(path.join(destination, asset.name), asset.bytes);
+          }
+          return output();
+        });
       }
       throw Error(`unexpected command ${operation}`);
     } catch (error) {

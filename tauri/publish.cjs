@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
-const {advanceChannel, channelTag, manifestName} = require('./release-channel.cjs');
+const {advanceChannel, channelTag, manifestName, restoreChannel} = require('./release-channel.cjs');
 
 const repo = 'v2029944-ui/HTML-test';
 const apiRoot = `repos/${repo}`;
@@ -185,13 +185,43 @@ function retainedBundle(github, runId, sha, scratch, tag) {
   return path.join(destination, 'release', tag);
 }
 
-function verifyPublishedFiles(github, tag, folder, scratch) {
+function downloadPublishedFiles(github, tag, scratch) {
   const remote = fs.mkdtempSync(path.join(scratch, 'public-'));
   github.gh(['release', 'download', tag, '--repo', repo, '--pattern', installer, '--pattern', signatureName, '--dir', remote]);
+  return remote;
+}
+
+function verifyPublishedFiles(github, tag, folder, scratch) {
+  const remote = downloadPublishedFiles(github, tag, scratch);
   for (const name of [installer, signatureName]) {
     if (!fs.readFileSync(path.join(remote, name)).equals(fs.readFileSync(path.join(folder, name)))) {
       throw Error(`Опубликованные байты ${name} не совпадают с проверенным комплектом.`);
     }
+  }
+}
+
+function restorePreviousManifest(hash = process.env.RECOVERY_CANDIDATE_SHA256) {
+  const github = githubClient();
+  const sha = process.env.GITHUB_SHA;
+  const confirmMain = () => requireMain(github, sha);
+  confirmMain();
+  const channel = github.releases().find(item => item.tag_name === channelTag);
+  if (!channel) throw Error('Канал обновлений не найден. Восстановление остановлено.');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'analiz-release-restore-'));
+  try {
+    const version = restoreChannel(github, channel, hash, parseManifest, previous => {
+      const tag = `tauri-v${previous.version}`;
+      const release = github.releases().find(item => item.tag_name === tag);
+      const commit = tagCommit(github, tag);
+      if (!release || release.draft || !commit) throw Error('Предыдущий подписанный Release или его тег недоступен.');
+      const folder = downloadPublishedFiles(github, tag, scratch);
+      fs.writeFileSync(path.join(folder, manifestName), previous.bytes);
+      verifyBundle(folder, previous.version);
+      if (tagCommit(github, tag) !== commit) throw Error('Тег предыдущего выпуска изменился во время проверки.');
+    }, confirmMain);
+    console.log(`Канонический манифест восстановлен для предыдущей версии ${version}.`);
+  } finally {
+    fs.rmSync(scratch, {recursive: true, force: true});
   }
 }
 
@@ -237,11 +267,13 @@ function publish(operation = 'publish', runId = process.env.SIGNED_RUN_ID) {
 
 if (require.main === module) {
   try {
-    publish(process.argv[2]);
+    const operation = process.argv[2];
+    if (operation === 'restore-channel') restorePreviousManifest();
+    else publish(operation);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
   }
 }
 
-module.exports = {preflight, publish, releaseNotesFile, verifyBundle};
+module.exports = {preflight, publish, releaseNotesFile, restorePreviousManifest, verifyBundle};
