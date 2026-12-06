@@ -101,6 +101,8 @@ def confirm_in_card(page, confirmations, pending, prompt, accept):
 
 
 def check_personal_v2_installed(workspace, installed_page, ready, navigate, api, confirmations_type):
+    from reference_personal_period_preview import check_personal_period_preview, seed_period_archives
+
     profile = workspace / 'personal-v2'
     profile.mkdir()
     token = secrets.token_hex(32)
@@ -108,8 +110,10 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
     database = profile / 'reports.sqlite3'
     pending = profile / '.analiz-restore-pending.json'
 
+    archive_count = 0
+
     def open_card(page, reports=0):
-        ready(page, reports)
+        ready(page, reports + archive_count)
         assert require_fixture_file(api(page, 'info')['dataFile'], profile) == database.resolve(strict=True)
         navigate(page, 'databases')
         expect(page.locator('#importBackup')).to_be_visible()
@@ -129,6 +133,7 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         orgs = api(page, 'nativeSettingsBootstrap')['org_names']
         assert not pending.exists()
     settings_v4 = set_fixture_label(profile, orgs, 4, V4_LABEL)
+    archive_count = seed_period_archives(require_fixture_file(database, profile), orgs[0])
 
     with installed_page(data_root=profile, personal_v2_token=token) as (page, _, pid):
         open_card(page)
@@ -162,8 +167,9 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         expect(page.locator('#databaseRestoreStatus')).to_contain_text('v6 открыта')
         initial_import, imported = check_personal_excel(page, profile, database, confirmations_type(pid, database), sources, orgs)
         a_id, b_id = [source_id for _, source_id, _ in sources]
+        previous_token = page.evaluate('window.sharedWorkspace.state.workspace_token')
 
-    with installed_page(data_root=profile, personal_v2_token=token) as (page, _, _):
+    with installed_page(data_root=profile, personal_v2_token=token) as (page, _, pid):
         open_card(page, reports=1)
         reopened = snapshot(database, profile)
         assert reopened[0] == 6 and not pending.exists()
@@ -176,6 +182,8 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         assert [(item['id'], item['name']) for item in observed_sources] == [
             (source_id, name) for _, source_id, name in sources]
         assert snapshot(database, profile) == reopened
+        periods = check_personal_period_preview(
+            page, profile, database, confirmations_type(pid, database), previous_token)
 
     settings_v6 = set_fixture_label(profile, orgs, 6, V6_LABEL)
     with installed_page(data_root=profile, personal_v2_token=token) as (page, _, pid):
@@ -217,4 +225,5 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
                                     'bCount': imported[3][0], 'bAmount': imported[3][1],
                                     'bWarningRetained': True, 'confirmedPendingDenied': True},
                 'restoredSchema': current[0], 'archivedSchema': archived[0],
-                'archivedRevision': archived[1], 'archivedSetting': archived[2]['orgNames'][1]}
+                'archivedRevision': archived[1], 'archivedSetting': archived[2]['orgNames'][1],
+                'periodPreview': periods}
