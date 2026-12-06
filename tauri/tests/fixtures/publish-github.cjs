@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const {repository} = require('./publish-signing.cjs');
 
 function githubFixture(head) {
+  let main = head;
   const apiRoot = `repos/${repository}`;
   const commands = [];
   const releases = new Map();
@@ -63,7 +64,7 @@ function githubFixture(head) {
   function api(args) {
     const route = args.find(arg => arg.startsWith(apiRoot));
     const endpoint = route.slice(apiRoot.length);
-    if (endpoint === '/git/ref/heads/main') return output({object: {sha: head}});
+    if (endpoint === '/git/ref/heads/main') return output({object: {sha: main}});
     const matchTag = /^\/git\/matching-refs\/tags\/([^?]+)$/.exec(endpoint);
     if (matchTag) return output([...tags].filter(([tag]) => tag.startsWith(matchTag[1]))
       .map(([tag, object]) => ({ref: `refs/tags/${tag}`, object})));
@@ -165,7 +166,8 @@ function githubFixture(head) {
     }
   }
 
-  return {addAsset, addRelease, addAttempt, faults, tags, annotatedTags, releases, commands, writes, spawnSync};
+  return {addAsset, addRelease, addAttempt, advanceMain: sha => { main = sha; },
+    faults, tags, annotatedTags, releases, commands, writes, spawnSync};
 }
 
 module.exports = {githubFixture};

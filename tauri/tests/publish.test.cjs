@@ -69,9 +69,9 @@ function fixture(t, options = {}) {
   if (options.existing) existing();
   trustedRun(options.run);
   return {
-    ...remote, publish, preflight, trustedRun, channel, original, bundle, folder, env, existing,
+    ...remote, publish, preflight, trustedRun, channel, original, bundle, folder, env, existing, signedBundle,
     resume: () => publish('resume-publish', id),
-    canonical: () => remote.spawnSync('curl', ['--fail', endpoint]).stdout,
+    downloadCanonical: () => remote.spawnSync('curl', ['--fail', endpoint]),
   };
 }
 
@@ -80,7 +80,9 @@ function noVersionWrites(writes) {
 }
 
 function assertCanonical(f, expected = f.bundle.get(manifestName)) {
-  assert.deepEqual(f.canonical(), expected);
+  const response = f.downloadCanonical();
+  assert.equal(response.status, 0);
+  assert.deepEqual(response.stdout, expected);
 }
 
 function promotionFault(f, applied = false) {
@@ -174,18 +176,60 @@ test('retry reads already-applied promotion after lost reply and does not replac
   assertCanonical(f);
 });
 
-test('interruption between renames is recoverable from verified durable assets', t => {
-  const f = fixture(t, {existing: true});
+function interruptBetweenRenames(f) {
   promotionFault(f);
   f.faults.push({operation: 'rename', message: 'interruption during recovery',
     identify: ({oldName, newName}) => oldName.includes('.previous-') && newName === manifestName});
   assert.throws(f.resume, /Продвижение не подтверждено/);
-  assert.equal(f.channel.assets.has(manifestName), false);
+  assert.match(f.downloadCanonical().stderr, /no downloadable manifest/);
+}
+
+test('interruption between renames is recoverable from verified durable assets', t => {
+  const f = fixture(t, {existing: true});
+  interruptBetweenRenames(f);
   const writes = f.writes.length;
   f.resume();
   assertCanonical(f);
   assert.ok(f.writes[writes][2].includes('.previous-'));
   assert.equal(f.writes[writes][3], manifestName);
+});
+
+test('advanced main blocks recovery after interruption even with both previous copies', t => {
+  const f = fixture(t, {existing: true});
+  interruptBetweenRenames(f);
+  const inventory = [...f.channel.assets.entries()];
+  for (const kind of ['backup', 'previous']) {
+    const saved = inventory.find(([name]) => name.includes(`.${kind}-`))[1];
+    assert.deepEqual(saved.bytes, f.original);
+  }
+  const writes = f.writes.slice();
+  f.advanceMain('b'.repeat(40));
+  assert.throws(() => f.preflight('resume-publish'), /текущего коммита main/);
+  assert.throws(f.resume, /текущего коммита main/);
+  assert.deepEqual(f.writes, writes);
+  assert.deepEqual([...f.channel.assets.entries()], inventory);
+  assert.match(f.downloadCanonical().stderr, /no downloadable manifest/);
+
+  f.env.GITHUB_SHA = 'b'.repeat(40);
+  assert.throws(() => f.preflight('resume-publish'), /фактический тег/);
+  assert.throws(f.resume, /фактический тег/);
+  assert.deepEqual(f.writes, writes);
+  assert.match(f.downloadCanonical().stderr, /no downloadable manifest/);
+});
+
+test('stale attempt leaves an existing or newer canonical asset untouched after interruption', t => {
+  for (const previousVersion of ['1.13.16', '1.13.18']) {
+    const f = fixture(t, {existing: true});
+    interruptBetweenRenames(f);
+    const bytes = previousVersion === '1.13.16' ? f.original : f.signedBundle(previousVersion).get(manifestName);
+    const canonical = f.addAsset(f.channel, manifestName, bytes);
+    const writes = f.writes.slice();
+    f.advanceMain('b'.repeat(40));
+    assert.throws(f.resume, /текущего коммита main/);
+    assert.equal(f.channel.assets.get(manifestName).id, canonical.id);
+    assertCanonical(f, bytes);
+    assert.deepEqual(f.writes, writes);
+  }
 });
 
 test('refuses a downgrade and refuses to reuse a version with a different signature', t => {
