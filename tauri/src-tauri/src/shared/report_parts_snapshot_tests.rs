@@ -1181,14 +1181,27 @@ fn manual_excel_parts_distinguish_null_zero_and_fail_atomically_on_a_legacy_day(
     manual_workbook(&a_file, "Север", &[("Монтаж, м", None), ("Монтаж, шт.", Some(0))]);
     let a = a_file.to_str().unwrap();
     let conflict = manual_options(&["2024-01-04", "2024-01-05"]);
-    assert!(runtime.preview_parts_import(ws, a, &conflict, &sources[0].id).err().unwrap().contains("без источника"));
-    assert_eq!(head(&folder).unwrap(), 2);
+    let shared_before = read_head(&folder).unwrap();
+    let read_legacy = || runtime.execute(Some(ws), Access::Read, |store| {
+        let db = store.connect()?;
+        let json: Vec<u8> = db.query_row("SELECT CAST(json AS BLOB) FROM reports WHERE id='legacy-day'", [], |r| r.get(0)).map_err(err)?;
+        let parts: i64 = db.query_row("SELECT count(*) FROM daily_report_parts", [], |r| r.get(0)).map_err(err)?;
+        Ok((read_model::revision(&db)?, json, parts))
+    }).unwrap();
+    let legacy_before = read_legacy();
+    for source in &sources {
+        assert_eq!(runtime.preview_parts_import(ws, a, &conflict, &source.id).err().unwrap(),
+            "2024-01-05: За эту дату уже есть дневной отчёт без источника.");
+        assert_eq!(read_head(&folder).unwrap(), shared_before);
+        assert_eq!(read_legacy(), legacy_before);
+    }
     let options = manual_options(&["2024-01-04", "2024-01-06"]);
     let review = runtime.preview_parts_import(ws, a, &options, &sources[0].id).unwrap();
     assert_eq!(review.sample_days[0].source_amount, None);
     assert_eq!(review.sample_days[1].source_amount, Some(0.));
     assert!(runtime.apply_parts_import(ws, a, &conflict, &sources[0].id, &review.review_token, &confirmation).is_err());
-    assert_eq!(head(&folder).unwrap(), 2);
+    assert_eq!(read_head(&folder).unwrap(), shared_before);
+    assert_eq!(read_legacy(), legacy_before);
     // The review succeeded. Inject an I/O-equivalent SQL failure on day two
     // in the private checkout, which the runtime will fork for this apply.
     runtime.execute(Some(ws), Access::Read, |store| {

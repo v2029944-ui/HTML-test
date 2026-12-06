@@ -21,7 +21,7 @@ window.__TAURI__.core.invoke=async (cmd,args={})=>{
    parts.names[args.sourceId==='a'?0:1]=args.name;parts.generation++;parts.workspace_token='renamed';fixture.revision++;return {...parts};
  }
  if(cmd==='native_parts_import_preview'){
-   if(parts.conflict&&args.source==='/fixture/a.xlsx')throw Error('2024-01-06: За эту дату уже есть дневной отчёт без источника.');
+   if(parts.conflict&&args.options.options.start==='2024-01-06')throw Error('2024-01-06: За эту дату уже есть дневной отчёт без источника.');
    return {reviewToken:'f'.repeat(128),source:{id:args.sourceId,name:parts.names[args.sourceId==='a'?0:1]},reportCount:1,replacementCount:1,otherSourceCount:1,changedCount:1,quality:{},sampleDays:[{day:args.options.options.start,replaces:true,previousAmount:100,sourceAmount:130,combinedAmount:190}]};
  }
  if(cmd==='native_parts_import_apply'){parts.generation++;fixture.revision++;return {source:{id:'a',name:parts.names[0]},changedCount:1};}
@@ -81,10 +81,22 @@ with tempfile.TemporaryDirectory() as prepared, sync_playwright() as pw:
     page.locator('#unifiedUploadImport').click()
     page.locator('#inspectFile').click()
     expect(page.locator('#unifiedImportStatus')).to_contain_text('без источника')
+    select_copy = page.get_by_role('button', name='Выбрать копию без этой даты', exact=True)
+    page.evaluate("partsFixture.selectedPath='/fixture/copy-with-conflict.xlsx'")
+    select_copy.click()
+    expect(page.get_by_text('copy-with-conflict.xlsx', exact=True).first).to_be_visible()
+    page.locator('#importWeek').evaluate("field=>{field.value='2024-01-06';field.dispatchEvent(new Event('change'));}")
+    for source in ('a', 'b'):
+        picker.select_option(source)
+        page.locator('#inspectFile').click()
+        expect(page.locator('#unifiedImportStatus')).to_contain_text('без источника')
+        expect(page.locator('#saveImport')).to_be_disabled()
+    assert not page.evaluate("partsFixture.calls.some(([name])=>name==='native_parts_import_apply')")
     page.evaluate("partsFixture.selectedPath='/fixture/rest.xlsx'")
-    page.get_by_role('button', name='Выбрать копию без этой даты', exact=True).click()
+    select_copy.click()
     expect(page.get_by_text('rest.xlsx', exact=True).first).to_be_visible()
     expect(page.locator('#saveImport')).to_be_disabled()
+    picker.select_option('a')
     page.locator('#importWeek').evaluate("field=>{field.value='2024-01-07';field.dispatchEvent(new Event('change'));}")
     page.locator('#inspectFile').click()
     expect(page.locator('#importPreview')).to_contain_text('190')
