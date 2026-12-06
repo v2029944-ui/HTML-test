@@ -12,7 +12,7 @@ from reference_data_smoke import apply_filter_edits, choose_calendar_date
 from reference_print_periods import _check_button, _csv_rows, _number
 from shared_period_controls import common_filters, common_period
 from windows_smoke import (api, assert_rejected, invoke, navigate, quality_evidence_xlsx,
-                           save_legacy_folder_rule, set_calendar_field, set_folder,
+                           save_legacy_folder_rule, set_calendar_field, set_folder, source_evidence_xlsx,
                            wait_for_app_state, wait_for_text)
 
 FIRST_DAY = '2024-01-06'
@@ -20,6 +20,7 @@ SECOND_DAY = '2024-01-07'
 THIRD_DAY = '2024-01-08'
 SOURCE_A = 'Приёмка — собственные работы'
 SOURCE_B = 'Приёмка — подрядчик'
+LEGACY_WARNING_DAY = '2020-02-28'
 MOVED_GROUP = 'f32-move-work'
 PARENT_GROUP = 'f32-move-parent'
 PARENT_NAME = 'Родитель F-32'
@@ -449,6 +450,65 @@ def check_installed_group_move(writer, observer, folder, generations, note):
          date=FIRST_DAY, totals=[190, 130, 60])
 
 
+def seed_calendar_warning(client, organizations):
+    page = client.page
+    workbook_path = client.root / 'f32-calendar-legacy-warning.xlsx'
+    workbook_path.write_bytes(source_evidence_xlsx())
+    options = {'year': 2020, 'sheets': [], 'mappings': {}, 'organizations': organizations}
+    preview = api(page, 'nativeWideImportPreview', str(workbook_path), options)
+    assert preview['reportCount'] == 1 and preview['rowCount'] == 0, preview
+    flags = {'replaceExact': False, 'acceptCrossType': False, 'acceptQuality': True}
+    receipt = api(page, 'nativeWideImportApply', str(workbook_path), options, preview['reviewToken'], flags)
+    assert receipt['reports'] == 1 and receipt['rows'] == 0, receipt
+    page.evaluate('unifiedUI.refresh()')
+    headers = api(page, 'unifiedCalendar', receipt['revision'], 2020)['days']
+    assert len(headers) == 1 and headers[0]['date'] == LEGACY_WARNING_DAY and headers[0]['day_warned'], headers
+
+
+def check_installed_calendar_quality(page, first, second, note):
+    def open_calendar(scope, year, organizations):
+        open_summary(page)
+        page.evaluate('orgs => referenceFilters.setOrganizations(orgs)', organizations)
+        choose_data(page, scope)
+        navigate(page, 'upload')
+        page.locator('#unifiedUploadCalendar').click()
+        choose_calendar_date(page, page.locator('#referenceReportYear'), f'{year}-01-01')
+        grid = page.locator('#reportCalendar')
+        expect(grid).to_have_attribute('aria-busy', 'false', timeout=90_000)
+        expect(grid.locator('[data-month]').first).to_have_attribute('data-month', f'{year}-01')
+        expect(grid.locator('[data-month]')).to_have_count(12)
+        return grid
+
+    status = page.locator('.calendar-year-status')
+    combined = open_calendar('Общий итог', 2020, [second])
+    expect(status).to_contain_text('Качество — по всем подразделениям базы')
+    february = combined.locator('[data-month="2020-02"]')
+    expect(february).to_contain_text('Есть замечания по базе')
+    expect(february).to_contain_text('Дней с отчётами: 0')
+    february.click()
+    legacy = page.locator(f'#calendarDetails button[aria-label^="{LEGACY_WARNING_DAY}:"]')
+    expect(legacy).to_have_attribute('aria-label', re.compile('Есть замечания по базе'))
+    expect(legacy).not_to_contain_text('Сум.:')
+    legacy_text = legacy.get_attribute('aria-label')
+
+    for source in (SOURCE_A, SOURCE_B):
+        selected = open_calendar(source, 2020, [first, second])
+        expect(status).to_contain_text('Качество по источнику недоступно')
+        expect(selected.locator('.calendar-missing')).to_have_count(12)
+        expect(selected).not_to_contain_text('Есть замечания по базе')
+
+    for source, day_text in ((SOURCE_A, 'Сум.: —'), (SOURCE_B, 'Нет отчёта')):
+        selected = open_calendar(source, 2024, [first, second])
+        selected.locator('[data-month="2024-01"]').click()
+        zero = page.locator(f'#calendarDetails button[aria-label^="{SECOND_DAY}:"]')
+        expect(zero).to_contain_text('Сум.: 0,00')
+        day = page.locator(f'#calendarDetails button[aria-label^="{THIRD_DAY}:"]')
+        expect(day).to_contain_text(day_text)
+    note('f32-calendar-quality-keeps-combined-warning-and-source-coverage-separate',
+         legacyWarning=legacy_text, sourceA='confirmed zero and unknown amount',
+         sourceB='confirmed zero and missing report')
+
+
 def check_f32_share(client, observer, folder, connect_shared, native_select, generations, note, observe_legacy):
     page, directory = client.page, client.root
     organizations = api(page, 'nativeSettingsBootstrap')['org_names']
@@ -498,6 +558,7 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
     open_summary(page)
     expect_amount(page, '—')
     open_old_reports_from_summary(page, 'Дневных отчётов пока нет')
+    seed_calendar_warning(client, organizations)
     seed_move_groups(page)
 
     auto_dir = directory / 'f32-auto'
@@ -525,8 +586,8 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
     assert backup.resolve().is_relative_to(client.data.resolve()) and backup.is_file(), backup
     with closing(sqlite3.connect(backup.as_uri() + '?mode=ro', uri=True)) as database:
         assert database.execute('PRAGMA integrity_check').fetchone() == ('ok',)
-        assert database.execute('SELECT report_type,period_start FROM reports').fetchall() == [
-            ('week', '2024-01-01')]
+        assert database.execute('SELECT report_type,period_start FROM reports ORDER BY period_start').fetchall() == [
+            ('day', LEGACY_WARNING_DAY), ('week', '2024-01-01')]
     assert client.state()['generation'] == before['generation'] + 1
     assert all(generations(folder).get(key) == value for key, value in retained.items())
     note('f32-activation-by-button-with-verified-legacy-backup', state=client.state(),
@@ -619,6 +680,8 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
          filters=[190, 130, 60], sources=renamed, generation=before_restart['generation'])
     open_summary(page)
     verify_output(client, directory, second, note)
+    check_installed_calendar_quality(page, first, second, note)
+    assert generations(folder) == preserved
 
     navigate(page, 'databases')
     confirm(client, page.locator('#sharedWorkspaceDisconnect'), 'Перейти в личную базу на этом компьютере?')

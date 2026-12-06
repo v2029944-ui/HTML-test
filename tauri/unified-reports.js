@@ -656,34 +656,46 @@ function init(showConfirmation){
    calendarStatus('Подготовка выбранных данных…');return;
   }
   if(scoped&&!selection.organizations.length){calendarStatus('Выберите подразделения в фильтрах.');setCalendarLoading(false);return;}
+  const combined=scoped&&selection.data.source_id==null;
   const control=new AbortController();calendarAbort=control;
   const current=()=>live(rev,ticket,calendarTicket)&&workspaceState()?.workspace_token===workspace?.workspace_token&&(!scoped||calendarScope===selection);
   const from=String(year).padStart(4,'0')+'-01-01',to=String(year).padStart(4,'0')+'-12-31';
   try{
    const rollups=grouping=>readRollups(rev,from,to,grouping,scoped?selection:null,current,control.signal);
-   const [stored,monthly,daily,annual]=await Promise.all([scoped?null:api.unifiedCalendar(rev,year),rollups('month'),rollups('day'),rollups('year')]);
+   const [stored,monthly,daily,annual]=await Promise.all([
+    !scoped||combined?api.unifiedCalendar(rev,year):null,rollups('month'),rollups('day'),rollups('year')
+   ]);
    if(!current())return;
-   const headers=stored??{days:daily.filter(p=>p.available_reports>0).map(p=>({date:p.start,day_reports:p.available_reports,warnings:0}))};
+   // Saved daily headers describe the whole database. Coverage and amounts
+   // still come from the selected organizations' rollups.
+   const observed=daily.filter(p=>p.available_reports>0);
+   const headers=combined?{days:stored.days.filter(day=>day.day_reports>0)}:
+    stored??{days:observed.map(p=>({date:p.start,day_reports:p.available_reports}))};
    calendarData=headers;monthPoints=monthly;dayPoints=new Map(daily.map(p=>[p.start,p]));
    const y=annual[0],exists=y?.available_reports>0;
    const total=exists?(y.complete?'Дневные итоги: ':'Дневные, доступная часть: ')+UI.fmt((y.complete?y.total:y.available_total)?.amount,'amount'):
     scoped?'Нет дневных отчётов за выбранный год.':'';
-   calendarStatus(scoped?'Данные: '+selection.dataLabel+' · '+total:total);
+   const quality=combined?'Качество — по всем подразделениям базы':'Качество по источнику недоступно';
+   calendarStatus(scoped?'Данные: '+selection.dataLabel+' · '+total+' · '+quality:total);
    for(let n=0;n<12;n++){
-    const [start,end]=monthBounds(n),p=monthly.find(x=>x.start===start),days=headers.days.filter(x=>x.date>=start&&x.date<=end),warnings=days.reduce((s,d)=>s+d.warnings,0),loaded=days.filter(d=>d.day_reports>0).length;
-    const complete=p?.complete===true,hasSources=days.length>0;
-    const hasError=days.some(day=>day.invalid_reports>0||calendarDayError(day,dayPoints.get(day.date)));
-    const hasWarnings=warnings>0||days.some(day=>day.warned);
+    const [start,end]=monthBounds(n),p=monthly.find(x=>x.start===start),days=headers.days.filter(x=>x.date>=start&&x.date<=end);
+    const warnings=scoped?0:days.reduce((s,d)=>s+d.warnings,0);
+    const loaded=scoped?observed.filter(p=>p.start>=start&&p.start<=end).length:days.filter(d=>d.day_reports>0).length;
+    const complete=p?.complete===true,hasSources=days.length>0||loaded>0;
+    const hasError=days.some(day=>combined?day.day_invalid_reports>0:day.invalid_reports>0||calendarDayError(day,dayPoints.get(day.date)));
+    const hasWarnings=combined?days.some(day=>day.day_warned):warnings>0||days.some(day=>day.warned);
     const kind=!hasSources?'missing':hasError?'error':complete&&!hasWarnings?'complete':'warn';
-    const label={missing:'Нет отчётов',error:'Есть ошибки в отчётах',warn:complete?'Есть замечания':'Полнота не подтверждена',complete:'Полнота подтверждена'}[kind];
+    const label={missing:'Нет отчётов',error:combined?'Ошибки в дневных отчётах по базе':'Есть ошибки в отчётах',
+     warn:combined&&hasWarnings?'Есть замечания по базе':combined&&!loaded?'Нет данных по выбранным подразделениям':
+      complete?'Есть замечания':'Полнота не подтверждена',complete:'Полнота подтверждена'}[kind];
     const details=[];
     const b=button('',()=>void openMonth(n,b,label,details));b.className='calendar-period calendar-'+kind;b.dataset.month=start.slice(0,7);b.setAttribute('aria-expanded','false');b.setAttribute('aria-controls','calendarDetails');
     b.append(el('strong',monthName(n)));
     if(hasSources){
      const reports=days.reduce((sum,d)=>sum+(d.day_reports??0)+(d.week_reports??0)+(d.month_reports??0),0);
      const count=scoped?'Дней с отчётами: '+loaded:reports+' '+reportNoun(reports);
-     const issue=warnings?warnings+' '+issueNoun(warnings):
-      hasWarnings?'Есть замечания по источникам':'';
+     const issue=combined?(hasError&&hasWarnings?'Есть замечания по базе':''):
+      warnings?warnings+' '+issueNoun(warnings):hasWarnings?'Есть замечания по источникам':'';
      b.append(el('small',issue?count+' · '+issue:count));
      const sources=['day','week','month'].filter(t=>days.some(d=>d[t+'_reports']>0)).map(t=>kinds[t]);
      details.push('Дней: '+loaded+' · Пропусков: '+show(p?.missing));
@@ -730,6 +742,7 @@ function init(showConfirmation){
  async function openMonth(n,trigger,label,details){
   clearDetails();selectedMonth=n;const rev=UI.revision,[from,to]=monthBounds(n),root=$('calendarDetails'),p=monthPoints.find(p=>p.start===from);
   const scoped=workspaceState()?.daily_source_filters===true;
+  const combined=scoped&&calendarScope?.data?.source_id==null;
   trigger.setAttribute('aria-expanded','true');root.append(el('h3',monthName(n)+' '+year+' · '+label),button('Закрыть подробности месяца',()=>clearDetails(trigger)),el('p','Дневные отчёты · пропусков: '+show(p?.missing)+'. Недельные и месячные суммы по дням не распределяются.'));
   if(details.length)root.append(el('p',details.join(' · '),'muted small'));
   const legend=el('ul',undefined,'calendar-day-legend muted small');
@@ -753,9 +766,13 @@ function init(showConfirmation){
    const date=from.slice(0,8)+String(d).padStart(2,'0'),point=dayPoints.get(date),header=calendarData.days.find(h=>h.date===date),exists=point?.available_reports>0;
    const stored=exists||header?.day_reports>0,complete=point?.complete===true,totals=complete?point.total:point?.available_total;
    const warned=header?.day_warned??(header?.warnings>0);
-   const kind=!stored?'missing':calendarDayError(header,point)?'error':complete&&!warned?'complete':'warn';
-   const zero=kind!=='error'&&complete&&totals?.count===0&&totals.amount===0;
-   const label={missing:'Нет дневного отчёта',error:'Ошибка в дневных данных',warn:'Неполнота или замечания',complete:'Полнота подтверждена'}[kind];
+   const error=combined?header?.day_invalid_reports>0:calendarDayError(header,point);
+   const outsideSelection=combined&&stored&&!exists;
+   const kind=!stored?'missing':error?'error':complete&&!warned?'complete':'warn';
+   const zero=(combined||kind!=='error')&&complete&&totals?.count===0&&totals.amount===0;
+   const label={missing:'Нет дневного отчёта',error:combined?'Ошибка в дневных данных по базе':'Ошибка в дневных данных',
+    warn:combined&&warned?'Есть замечания по базе':outsideSelection?'Нет данных по выбранным подразделениям':'Неполнота или замечания',
+    complete:'Полнота подтверждена'}[kind];
    const b=button('',()=>{
     selectedDay?.setAttribute('aria-expanded','false');
     selectedDay=b;
@@ -765,7 +782,8 @@ function init(showConfirmation){
     heading.append(title,button('Закрыть подробности дня',()=>{
      detail.replaceChildren();b.setAttribute('aria-expanded','false');selectedDay=null;b.focus();
     }));
-    const message=kind==='error'&&!exists?'Дневной отчёт сохранён. Пригодных данных нет.':zero?'Нулевые итоги. '+label+'.':label+'.';
+    const message=kind==='error'&&!exists?(combined?label+'. Дневной отчёт сохранён по базе. Пригодных данных по выбранным подразделениям нет.':
+     'Дневной отчёт сохранён. Пригодных данных нет.'):zero?'Нулевые итоги. '+label+'.':label+'.';
     detail.replaceChildren(heading,el('p',message,'calendar-day-status calendar-'+kind));
     if(exists)detail.append(el('p','Количество: '+UI.fmt(totals?.count,'count')+' · Сумма: '+UI.fmt(totals?.amount,'amount')));
     title.focus({preventScroll:true});title.scrollIntoView({block:'start'});
@@ -777,7 +795,8 @@ function init(showConfirmation){
    b.className='calendar-day calendar-'+kind;
    b.setAttribute('aria-expanded','false');
    b.setAttribute('aria-controls','calendarDayDetails');
-   b.append(el('strong',d),el('small',kind==='error'?'Ошибка':zero?'Ноль':{missing:'Нет отчёта',warn:complete?'Замечания':'Неполнота',complete:'Есть данные'}[kind]));
+   b.append(el('strong',d),el('small',kind==='error'?(combined?'Ошибка по базе':'Ошибка'):zero?'Ноль':
+    {missing:'Нет отчёта',warn:combined&&warned?'Замечания по базе':outsideSelection?'Нет данных':complete?'Замечания':'Неполнота',complete:'Есть данные'}[kind]));
    b.setAttribute('aria-label',date+': '+(zero?'Нулевые итоги. ':'')+label);
    if(exists)b.append(el('small','Кол.: '+UI.fmt(totals?.count,'count')),el('small','Сум.: '+UI.fmt(totals?.amount,'amount')));grid.append(b);
   }
