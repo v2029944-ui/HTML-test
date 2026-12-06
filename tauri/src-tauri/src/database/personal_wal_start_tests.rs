@@ -675,3 +675,91 @@ fn missing_reviewed_reserve_or_live_file_leaves_v2_pending() {
 
 #[path = "personal_reopen_tests.rs"]
 mod reopen_tests;
+
+#[test]
+fn updater_interlock_blocks_confirmed_v1_and_releases_after_cancel_and_install_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let original = payload(100, "Исходная база");
+    save(root, original.clone());
+    let store = Storage::new_personal(root.into()).unwrap();
+    let backup = root.join("legacy-backup.sqlite3");
+    store.backup_sqlite_verified(&backup).unwrap();
+    let digest = store.restore_preview(&backup).unwrap().verification;
+    let lease = AppRestoreLock::acquire(root).unwrap();
+
+    assert!(lease.schedule_legacy_restore(&store, &backup, &digest).unwrap().restart_required);
+    let marker = fs::read(request_file(root)).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&marker).unwrap()["version"], 1);
+    assert!(lease.install_update::<()>(|| panic!("installer reached with v1 pending")).is_err());
+    assert_eq!(fs::read(request_file(root)).unwrap(), marker);
+    assert!(lease.cancel_legacy_restore(&store).unwrap());
+    assert_eq!(lease.install_update::<()>(|| Err("installer refused".into())).unwrap_err(), "installer refused");
+    assert_eq!(lease.install_update(|| Ok(42)).unwrap(), 42);
+    assert_eq!(store.load().unwrap(), original);
+}
+
+#[test]
+fn updater_interlock_rechecks_at_install_and_excludes_personal_confirmation_in_both_orders() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    save(root, payload(100, "Исходная база"));
+    let outgoing = make_reviewed_reserve(root, "update-race");
+    let lease = AppRestoreLock::acquire(root).unwrap();
+    let review = lease.review_personal_activation("update-race", &outgoing.digest).unwrap();
+    let marker = request_file(root);
+
+    // First the updater wins the final gate. Simulate an installer error
+    // without starting any process and race the real confirmation/cancel.
+    let error = lease.install_update(|| {
+        std::thread::scope(|scope| {
+            let refusal = scope.spawn(|| lease.confirm_personal_switch(&review)).join().unwrap().unwrap_err();
+            assert!(refusal.contains("установки обновления"));
+            assert!(scope.spawn(|| lease.cancel_personal_switch()).join().unwrap().is_err());
+        });
+        assert!(!marker.exists());
+        Err::<(), _>("handoff refused".into())
+    }).unwrap_err();
+    assert_eq!(error, "handoff refused");
+
+    // Then confirmation wins between the initial check and the attempted
+    // handoff, as it can while updater bytes are being fetched.
+    lease.install_update(|| Ok(())).unwrap();
+    lease.confirm_personal_switch(&review).unwrap();
+    let confirmed = fs::read(&marker).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&confirmed).unwrap()["version"], 2);
+    assert!(lease.install_update::<()>(|| panic!("installer reached with v2 pending")).is_err());
+    assert_eq!(fs::read(&marker).unwrap(), confirmed);
+
+    // A missing directory entry is insufficient while the process retains
+    // a confirmation (for example if marker removal was not durable).
+    fs::remove_file(&marker).unwrap();
+    assert!(lease.install_update::<()>(|| panic!("installer reached with a retained confirmation")).is_err());
+    fs::write(&marker, confirmed).unwrap();
+    assert!(lease.cancel_personal_switch().unwrap());
+    lease.install_update(|| Ok(())).unwrap();
+    assert_eq!(Storage::new_personal(root.into()).unwrap().load().unwrap(), payload(100, "Исходная база"));
+}
+
+#[test]
+fn updater_interlock_refuses_unrecognized_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let lease = AppRestoreLock::acquire(root).unwrap();
+    let marker = request_file(root);
+    fs::write(&marker, b"{").unwrap();
+    assert!(lease.install_update::<()>(|| panic!("installer reached with a malformed marker")).is_err());
+    assert_eq!(fs::read(&marker).unwrap(), b"{");
+    fs::remove_file(&marker).unwrap();
+    fs::create_dir(&marker).unwrap();
+    assert!(lease.install_update::<()>(|| panic!("installer reached with a directory at the marker path")).is_err());
+    fs::remove_dir(&marker).unwrap();
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("absent"), &marker).unwrap();
+        assert!(lease.install_update::<()>(|| panic!("installer reached with a dangling marker")).is_err());
+        fs::remove_file(&marker).unwrap();
+    }
+    lease.install_update(|| Ok(())).unwrap();
+}
