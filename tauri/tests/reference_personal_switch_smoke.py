@@ -7,7 +7,10 @@ from contextlib import closing
 
 from playwright.sync_api import expect
 from reference_personal_excel import check_personal_excel, confirm_excel, review_excel, saved_parts
-from reference_personal_updater import invoke_installer, updater_fixture, updater_resource
+from reference_personal_updater import (
+    PACKAGE_PATH, PENDING_ERROR, assert_package_received, finish_installer,
+    invoke_installer, start_installer, updater_fixture, updater_resource,
+)
 
 
 MARKER = '.analiz-ci-personal-v2'
@@ -140,9 +143,9 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         confirm_in_card(page, confirmations, pending, ACTIVATE, accept=False)
         assert not pending.exists() and snapshot(database, profile) == before
 
-        with updater_fixture() as (port, requests):
+        with updater_fixture() as (port, requests, _, _):
             rid = updater_resource(page, port)
-            assert type(rid) is int and 0 <= rid < 2**32 and requests == []
+            assert requests == []
             assert ipc(page, 'review_activation') is True
             confirm_in_card(page, confirmations, pending, ACTIVATE, accept=True)
             marker_bytes = require_fixture_file(pending, profile).read_bytes()
@@ -150,8 +153,7 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
             assert request['version'] == 2 and snapshot(database, profile) == before
 
             refused = invoke_installer(page, rid)
-            assert refused == {'error': 'Завершите или отмените восстановление или переключение личной базы перед обновлением.',
-                               'events': []}, refused
+            assert refused == {'error': PENDING_ERROR, 'events': []}, refused
             assert requests == [] and pending.read_bytes() == marker_bytes
             assert snapshot(database, profile) == before
 
@@ -159,13 +161,33 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
             assert not pending.exists() and snapshot(database, profile) == before
             released = invoke_installer(page, rid)
             assert released['error'] == 'Диагностический имитатор установщика вызван.', released
-            assert requests == ['/f32-updater-fixture'], requests
-            events = released['events']
-            assert events[0] == {'event': 'Started', 'data': {'contentLength': 4}}, events
-            assert events[-1] == {'event': 'Finished'}, events
-            assert sum(event['data']['chunkLength'] for event in events if event['event'] == 'Progress') == 4, events
+            assert requests == [PACKAGE_PATH], requests
+            assert_package_received(released)
             assert not pending.exists() and snapshot(database, profile) == before
             assert snapshot(profile / request['incoming_file'], profile)[0] == 6
+
+        assert ipc(page, 'review_activation') is True
+        with updater_fixture(hold_response=True) as (port, requests, request_started, release_response):
+            rid = updater_resource(page, port)
+            assert not pending.exists() and requests == []
+            start_installer(page, rid, timeout=90000)
+            assert request_started.wait(timeout=15), 'Updater did not start the loopback download'
+            assert requests == [PACKAGE_PATH] and not release_response.is_set()
+            assert not pending.exists()
+
+            confirm_in_card(page, confirmations, pending, ACTIVATE, accept=True)
+            marker_bytes = require_fixture_file(pending, profile).read_bytes()
+            assert json.loads(marker_bytes)['version'] == 2
+            assert snapshot(database, profile) == before
+            release_response.set()
+
+            refused_after_download = finish_installer(page)
+            assert refused_after_download['error'] == PENDING_ERROR, refused_after_download
+            assert_package_received(refused_after_download)
+            assert requests == [PACKAGE_PATH] and pending.read_bytes() == marker_bytes
+            assert snapshot(database, profile) == before
+            assert ipc(page, 'cancel') is True
+            assert not pending.exists() and snapshot(database, profile) == before
 
         assert ipc(page, 'review_activation') is True
         confirm_in_card(page, confirmations, pending, ACTIVATE, accept=True)
@@ -232,7 +254,8 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         return {'unconfirmedProfileDenied': True, 'nativeCancellationVerified': True,
                 'pendingCancellationVerified': True, 'v6Starts': 2,
                 'updaterProbe': {'pendingDownloadRequests': 0, 'cancelledDownloadRequests': 1,
-                                 'fakeInstallerReached': True},
+                                 'fakeInstallerReached': True, 'latePendingDownloadRequests': 1,
+                                 'latePendingRejectedBeforeInstaller': True},
                 'personalExcelFormVerified': True, 'sourceIdsRetained': True,
                 'diagnosticExcel': {'initialAmount': initial_import[1], 'initialCount': initial_import[0],
                                     'count': imported[0], 'amount': imported[1], 'aAmount': imported[2],
