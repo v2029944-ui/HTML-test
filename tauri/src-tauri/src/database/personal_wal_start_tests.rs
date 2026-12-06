@@ -156,7 +156,14 @@ fn confirmed_activation_and_rollback_use_the_app_startup_and_keep_both_versions(
     assert!(arm_rollback(root, "rollback", &outgoing.digest, &activation.retained_file, &outgoing.digest).is_err());
     assert!(arm_rollback(root, "rollback", &reviewed_v5.digest, &activation.retained_file, &reviewed_v5.digest).is_err());
     assert!(!request_file(root).exists());
-    arm_rollback(root, "rollback", &reviewed_v5.digest, &activation.retained_file, &outgoing.digest).unwrap();
+    let lease = AppRestoreLock::acquire(root).unwrap();
+    let review = lease.review_personal_rollback("rollback", &reviewed_v5.digest, &activation.retained_file, &outgoing.digest).unwrap();
+    lease.confirm_personal_switch(&review).unwrap();
+    let second = Connection::open(root.join(LIVE)).unwrap();
+    second.busy_timeout(Duration::ZERO).unwrap();
+    assert!(second.execute_batch("BEGIN IMMEDIATE").unwrap_err().to_string().contains("locked"));
+    drop(second);
+    drop(lease);
     let rollback = read_request(root).unwrap().unwrap();
     assert_old_refuses(root);
     run_child(root, "OutgoingSaved", 74);
@@ -226,6 +233,143 @@ fn normal_startup_refuses_unwritable_backup_destination_and_keeps_request() {
     let (_lease, result) = AppRestoreLock::acquire_for_startup(root).unwrap();
     assert!(result.unwrap().restored);
     assert_data(&blocker, &outgoing, 100., "Сохранено");
+}
+
+#[test]
+fn live_confirmation_blocks_writers_and_indexing_without_blocking_cancel() {
+    use shared_runtime::Access;
+    use std::sync::mpsc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let original = payload(100, "Подтверждённая настройка");
+    save(root, original.clone());
+    let outgoing = make_reviewed_reserve(root, "barrier");
+    let (lease, _) = AppRestoreLock::acquire_for_startup(root).unwrap();
+    let runtime = shared_runtime::Runtime::with_cache(root.into(), root.join("shared-runtime")).unwrap();
+    let token = runtime.status().unwrap().workspace_token;
+    let review = lease.review_personal_activation("barrier", &outgoing.digest).unwrap();
+    lease.confirm_personal_switch(&review).unwrap();
+    assert!(AppRestoreLock::acquire(root).err().unwrap().contains("Другой экземпляр"));
+
+    let second = Connection::open(root.join(LIVE)).unwrap();
+    second.busy_timeout(Duration::ZERO).unwrap();
+    assert!(second.execute_batch("BEGIN IMMEDIATE").unwrap_err().to_string().contains("locked"));
+    let (send, result) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let indexed = runtime.execute(Some(&token), Access::CachedIndex, |store| {
+            store.analysis_index_settings(outgoing.revision)
+        });
+        send.send(indexed).unwrap();
+    });
+    let refusal = result.recv_timeout(Duration::from_secs(12)).unwrap().unwrap_err();
+    assert!(refusal.contains("locked"), "{refusal}");
+    worker.join().unwrap();
+
+    let path = request_file(root);
+    let verified = fs::read(&path).unwrap();
+    let foreign = serde_json::to_vec(&RestoreRequest {
+        version: 1,
+        stage: ".analiz-restore-stage-foreign.sqlite3".into(),
+        previous: ".analiz-restore-previous-foreign.sqlite3".into(),
+        safety: ".analiz-restore-safety-foreign.sqlite3".into(),
+        digest: "a".repeat(64),
+    }).unwrap();
+    fs::write(&path, &foreign).unwrap();
+    assert!(lease.cancel_personal_switch().unwrap_err().contains("изменился"));
+    assert_eq!(fs::read(&path).unwrap(), foreign);
+    assert!(second.execute_batch("BEGIN IMMEDIATE").unwrap_err().to_string().contains("locked"));
+    fs::write(&path, verified).unwrap();
+    assert!(lease.cancel_personal_switch().unwrap());
+    assert!(!request_file(root).exists());
+    assert_eq!(Storage::new(root.into()).unwrap().load().unwrap(), original);
+    assert_eq!(inspect(&root.join(&review.0.incoming_file)).unwrap(), review.0.incoming);
+    second.execute_batch("BEGIN IMMEDIATE; ROLLBACK").unwrap();
+    drop(second);
+    save(root, payload(101, "Запись после отмены"));
+}
+
+#[test]
+fn confirmation_rechecks_profile_revision_and_both_copies_before_publishing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    save(root, payload(100, "Первоначальная"));
+    let outgoing = make_reviewed_reserve(root, "binding");
+    let lease = AppRestoreLock::acquire(root).unwrap();
+    let review = lease.review_personal_activation("binding", &outgoing.digest).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let other_lease = AppRestoreLock::acquire(other.path()).unwrap();
+    assert!(other_lease.confirm_personal_switch(&review).unwrap_err().contains("другому профилю"));
+    let candidate = root.join(&review.0.incoming_file);
+    let held = root.join("held-candidate.sqlite3");
+    fs::rename(&candidate, &held).unwrap();
+    assert!(lease.confirm_personal_switch(&review).is_err());
+    fs::rename(held, &candidate).unwrap();
+    let reserve = reserve_for(&lease.root, &review.0).unwrap();
+    let held = root.join("held-reserve.sqlite3");
+    fs::rename(&reserve, &held).unwrap();
+    assert!(lease.confirm_personal_switch(&review).is_err());
+    fs::rename(held, &reserve).unwrap();
+
+    save(root, payload(120, "Новая настройка"));
+    assert!(lease.confirm_personal_switch(&review).unwrap_err().contains("отпечаток"));
+    assert!(!request_file(root).exists());
+    assert_eq!(inspect(&reserve).unwrap(), outgoing);
+    assert_eq!(inspect(&candidate).unwrap(), review.0.incoming);
+    save(root, payload(125, "Запись всё ещё доступна"));
+}
+
+#[test]
+fn stale_intent_after_a_failed_restart_can_be_safely_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    save(root, payload(100, "Исходная настройка"));
+    let outgoing = make_reviewed_reserve(root, "stale");
+    let lease = AppRestoreLock::acquire(root).unwrap();
+    let review = lease.review_personal_activation("stale", &outgoing.digest).unwrap();
+    lease.confirm_personal_switch(&review).unwrap();
+    drop(lease);
+
+    let updated = payload(120, "Изменено после остановки");
+    save(root, updated.clone());
+    assert!(AppRestoreLock::acquire_for_startup(root).err().unwrap().contains("отпечаток"));
+    let lease = AppRestoreLock::acquire(root).unwrap();
+    let before = fs::read(root.join(LIVE)).unwrap();
+    assert!(lease.cancel_personal_switch().unwrap());
+    assert_eq!(fs::read(root.join(LIVE)).unwrap(), before);
+    assert_eq!(Storage::new(root.into()).unwrap().load().unwrap(), updated);
+    assert_eq!(inspect(&reserve_for(&lease.root, &review.0).unwrap()).unwrap(), outgoing);
+    assert_eq!(inspect(&root.join(&review.0.incoming_file)).unwrap(), review.0.incoming);
+    assert!(!root.join(&review.0.retained_file).exists());
+    assert!(!request_file(root).exists());
+}
+
+#[test]
+fn marker_publication_error_keeps_only_an_uncertain_confirmation_reserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    save(root, payload(100, "Данные для восстановления"));
+    let outgoing = make_reviewed_reserve(root, "marker-error");
+    let lease = AppRestoreLock::acquire(root).unwrap();
+    let review = lease.review_personal_activation("marker-error", &outgoing.digest).unwrap();
+    assert!(lease.confirm_personal_switch_with(&review, |_, _| Err("write failed before rename".into())).is_err());
+    assert!(!request_file(root).exists());
+    let second = Connection::open(root.join(LIVE)).unwrap();
+    second.busy_timeout(Duration::ZERO).unwrap();
+    second.execute_batch("BEGIN IMMEDIATE; ROLLBACK").unwrap();
+
+    assert!(lease.confirm_personal_switch_with(&review, |root, request| {
+        publish_request(root, request)?;
+        Err("sync failed after rename".into())
+    }).is_err());
+    assert!(request_file(root).exists());
+    assert!(second.execute_batch("BEGIN IMMEDIATE").unwrap_err().to_string().contains("locked"));
+    drop(second);
+    drop(lease);
+    let (_lease, restored) = AppRestoreLock::acquire_for_startup(root).unwrap();
+    assert!(restored.unwrap().restored);
+    assert_eq!(inspect(&root.join(LIVE)).unwrap(), review.0.incoming);
+    assert_data(&root.join(review.0.retained_file), &outgoing, 100., "Данные для восстановления");
 }
 
 #[cfg(unix)]

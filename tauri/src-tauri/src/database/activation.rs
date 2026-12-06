@@ -32,6 +32,9 @@ pub struct RestoreLaunchResult {
 pub struct RestoreLaunchInfo(pub Option<RestoreLaunchResult>);
 
 pub struct AppRestoreLock {
+    root: PathBuf,
+    // Drop the SQLite reservation before the process releases the profile.
+    personal_confirmation: Mutex<Option<personal_switch::wal_start::PersonalConfirmation>>,
     _file: fs::File,
 }
 impl AppRestoreLock {
@@ -54,13 +57,14 @@ impl AppRestoreLock {
 
     pub fn acquire(root: &Path) -> Result<Self, String> {
         fs::create_dir_all(root).map_err(err)?;
+        let root = fs::canonicalize(root).map_err(err)?;
         let path = root.join(".analiz-app-running.lock");
         let file = fs::OpenOptions::new().create(true).read(true).write(true)
             .open(&path).map_err(err)?;
         file.try_lock_exclusive().map_err(|_| {
             "Другой экземпляр приложения уже использует данные. Закройте его перед запуском.".to_string()
         })?;
-        Ok(Self { _file: file })
+        Ok(Self { root, personal_confirmation: Mutex::new(None), _file: file })
     }
 }
 
