@@ -1473,7 +1473,22 @@ function init(showConfirmation){
    assertCurrent();if(!result||typeof result.reviewToken!=='string'||!(parts?/^[a-f0-9]{128}$/:/^[a-f0-9]{64}$/).test(result.reviewToken)||
     (parts&&result.source?.id!==partsSelect.value))throw Error('Некорректный токен проверки импорта.');
    review=result;if(parts)renderPartsReview(result);else renderReview(result);sourceWasChecked=true;if(!parts&&uploadMode==='quality'&&$('qualitySource').value==='pending'){syncQualityPeriods();void loadQuality();}}
-  catch(error){resetReview();if($('importFormat').value==='daily-wide'){if(!/year|год/i.test(String(error.message||error)))wideManual.open=true;}else if($('importAdvanced'))$('importAdvanced').open=true;const message='Не удалось проверить Excel: '+String(error.message||error);
+  catch(error){
+   const detail=String(error.message||error);
+   resetReview();
+   const legacyConflict=partsMode()&&$('importFormat').value==='legacy'&&/^\d{4}-\d{2}-\d{2}: За эту дату уже есть дневной отчёт без источника\.$/.test(detail);
+   if(legacyConflict){
+    status('unifiedImportStatus',detail);
+    showOutcome('error','За эту дату уже есть отчёт',detail+' Прежний отчёт сохранится. Для остальных дней выберите копию Excel без этой даты. Сверьте исходные даты наборов, заново проверьте Excel и подтвердите сохранение.',[
+     button('Выбрать копию без этой даты',()=>chooseSource()),
+     button('Отменить загрузку',()=>{
+      resetReview('Загрузка отменена. Отчёты не изменены.');
+      void openUploadView('list');goToControl($('unifiedUploadList'));
+     })]);
+    return;
+   }
+   if($('importFormat').value==='daily-wide'){if(!/year|год/i.test(detail))wideManual.open=true;}else if($('importAdvanced'))$('importAdvanced').open=true;
+   const message='Не удалось проверить Excel: '+detail;
    status('unifiedImportStatus',message);$('importPreview').replaceChildren();
    showOutcome('error','Файл требует исправления',message,[button('Изменить структуру',()=>{outcome.hidden=true;goToControl($('importType'));}),selectAnother()]);}
   finally{importBusy=false;importLock();}

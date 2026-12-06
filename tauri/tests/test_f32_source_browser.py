@@ -11,7 +11,7 @@ root = Path(__file__).resolve().parents[2]
 fixture=(root/'tests/fixtures/period-dynamics-desktop.js').read_text()
 extra=r'''
 const oldInvoke=window.__TAURI__.core.invoke.bind(window.__TAURI__.core);
-const parts=window.partsFixture={mode:'shared',available:true,pending:false,report_parts:true,folder:'/fixture/team',generation:2,workspace_token:'fixture',calls:[],names:['Подрядчик','Собственные работы'],conflict:false};
+const parts=window.partsFixture={mode:'shared',available:true,pending:false,report_parts:true,folder:'/fixture/team',generation:2,workspace_token:'fixture',calls:[],names:['Подрядчик','Собственные работы'],conflict:false,selectedPath:'/fixture/a.xlsx',confirm:true};
 window.__TAURI__.core.invoke=async (cmd,args={})=>{
  if(cmd.startsWith('native_parts_import')||cmd==='shared_workspace_rename_parts_source')parts.calls.push([cmd,args]);
  if(cmd==='shared_workspace_status'||cmd==='shared_workspace_sync')return {...parts};
@@ -21,8 +21,8 @@ window.__TAURI__.core.invoke=async (cmd,args={})=>{
    parts.names[args.sourceId==='a'?0:1]=args.name;parts.generation++;parts.workspace_token='renamed';fixture.revision++;return {...parts};
  }
  if(cmd==='native_parts_import_preview'){
-   if(parts.conflict)throw Error('2024-01-06: дневной отчёт без источника');
-   return {reviewToken:'f'.repeat(128),source:{id:args.sourceId,name:parts.names[args.sourceId==='a'?0:1]},reportCount:1,replacementCount:1,otherSourceCount:1,changedCount:1,quality:{},sampleDays:[{day:'2024-01-06',replaces:true,previousAmount:100,sourceAmount:130,combinedAmount:190}]};
+   if(parts.conflict&&args.source==='/fixture/a.xlsx')throw Error('2024-01-06: За эту дату уже есть дневной отчёт без источника.');
+   return {reviewToken:'f'.repeat(128),source:{id:args.sourceId,name:parts.names[args.sourceId==='a'?0:1]},reportCount:1,replacementCount:1,otherSourceCount:1,changedCount:1,quality:{},sampleDays:[{day:args.options.options.start,replaces:true,previousAmount:100,sourceAmount:130,combinedAmount:190}]};
  }
  if(cmd==='native_parts_import_apply'){parts.generation++;fixture.revision++;return {source:{id:'a',name:parts.names[0]},changedCount:1};}
  if(cmd==='native_import_sheets')return [{name:'Дни',component:'xl/worksheets/sheet1.xml'}];
@@ -31,8 +31,8 @@ window.__TAURI__.core.invoke=async (cmd,args={})=>{
  if(cmd==='native_import_source_context')return null;
  return oldInvoke(cmd,args);
 };
-window.__TAURI__.dialog.open=async()=>'/fixture/a.xlsx';
-window.confirm=()=>true;
+window.__TAURI__.dialog.open=async()=>parts.selectedPath;
+window.confirm=()=>parts.confirm;
 '''
 
 with tempfile.TemporaryDirectory() as prepared, sync_playwright() as pw:
@@ -73,9 +73,22 @@ with tempfile.TemporaryDirectory() as prepared, sync_playwright() as pw:
     page.locator('#inspectFile').click()
     expect(page.locator('#unifiedImportStatus')).to_contain_text('без источника')
     expect(page.locator('#saveImport')).to_be_disabled()
-    page.evaluate('partsFixture.conflict=false')
+    expect(page.get_by_role('heading', name='За эту дату уже есть отчёт')).to_be_focused()
+    expect(page.get_by_text('Прежний отчёт сохранится.', exact=False)).to_be_visible()
+    page.get_by_role('button', name='Отменить загрузку', exact=True).click()
+    expect(page.locator('#unifiedUploadList')).to_be_focused()
+    assert not page.evaluate("partsFixture.calls.some(([name])=>name==='native_parts_import_apply')")
+    page.locator('#unifiedUploadImport').click()
+    page.locator('#inspectFile').click()
+    expect(page.locator('#unifiedImportStatus')).to_contain_text('без источника')
+    page.evaluate("partsFixture.selectedPath='/fixture/rest.xlsx'")
+    page.get_by_role('button', name='Выбрать копию без этой даты', exact=True).click()
+    expect(page.get_by_text('rest.xlsx', exact=True).first).to_be_visible()
+    expect(page.locator('#saveImport')).to_be_disabled()
+    page.locator('#importWeek').evaluate("field=>{field.value='2024-01-07';field.dispatchEvent(new Event('change'));}")
     page.locator('#inspectFile').click()
     expect(page.locator('#importPreview')).to_contain_text('190')
+    expect(page.locator('#importPreview')).to_contain_text('2024-01-07')
     expect(page.locator('#importPreview')).to_contain_text('База A')
     picker.select_option('b')
     expect(page.locator('#saveImport')).to_be_disabled()
@@ -83,9 +96,16 @@ with tempfile.TemporaryDirectory() as prepared, sync_playwright() as pw:
     page.locator('#inspectFile').click()
     page.locator('#replaceExisting').check()
     page.locator('#f32ImportOtherSource').check()
+    page.evaluate('partsFixture.confirm=false')
+    page.locator('#saveImport').click()
+    expect(page.locator('#unifiedImportStatus')).to_have_text('Сохранение отменено.')
+    assert not page.evaluate("partsFixture.calls.some(([name])=>name==='native_parts_import_apply')")
+    page.evaluate('partsFixture.confirm=true')
     page.locator('#saveImport').click()
     page.wait_for_function("partsFixture.calls.some(([name])=>name==='native_parts_import_apply')")
     request=page.evaluate("partsFixture.calls.find(([name])=>name==='native_parts_import_apply')[1]")
+    assert request['source']=='/fixture/rest.xlsx'
+    assert request['options']['options']['start']=='2024-01-07'
     assert request['sourceId']=='a' and request['reviewToken']=='f'*128
     assert request['confirmation']['replacePart'] and request['confirmation']['acceptOtherSource']
-    print('Prepared Chromium: rename, duplicate, source selection, conflict, 100/130/190, confirmation passed')
+    print('Prepared Chromium: rename, duplicate, source selection, legacy conflict, cancel, new preview, confirmation passed')
