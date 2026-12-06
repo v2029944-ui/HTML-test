@@ -1476,7 +1476,7 @@ function init(showConfirmation){
   catch(error){
    const detail=String(error.message||error);
    resetReview();
-   const legacyConflict=partsMode()&&$('importFormat').value==='legacy'&&/^\d{4}-\d{2}-\d{2}: За эту дату уже есть дневной отчёт без источника\.$/.test(detail);
+   const legacyConflict=partsMode()&&/^\d{4}-\d{2}-\d{2}: За эту дату уже есть дневной отчёт без источника\.$/.test(detail);
    if(legacyConflict){
     status('unifiedImportStatus',detail);
     showOutcome('error','За эту дату уже есть отчёт',detail+' Прежний отчёт сохранится. Для остальных дней выберите копию Excel без этой даты. Сверьте исходные даты наборов, заново проверьте Excel и подтвердите сохранение.',[

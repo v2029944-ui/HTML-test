@@ -21,8 +21,10 @@ window.__TAURI__.core.invoke=async (cmd,args={})=>{
    parts.names[args.sourceId==='a'?0:1]=args.name;parts.generation++;parts.workspace_token='renamed';fixture.revision++;return {...parts};
  }
  if(cmd==='native_parts_import_preview'){
-   if(parts.conflict&&args.options.options.start==='2024-01-06')throw Error('2024-01-06: За эту дату уже есть дневной отчёт без источника.');
-   return {reviewToken:'f'.repeat(128),source:{id:args.sourceId,name:parts.names[args.sourceId==='a'?0:1]},reportCount:1,replacementCount:1,otherSourceCount:1,changedCount:1,quality:{},sampleDays:[{day:args.options.options.start,replaces:true,previousAmount:100,sourceAmount:130,combinedAmount:190}]};
+   if(args.source==='/fixture/wide-invalid.xlsx')throw Error('Проверьте столбцы Excel.');
+   const day=args.options.kind==='wide'?(args.source==='/fixture/wide-rest.xlsx'?'2024-01-07':'2024-01-06'):args.options.options.start;
+   if(parts.conflict&&day==='2024-01-06')throw Error('2024-01-06: За эту дату уже есть дневной отчёт без источника.');
+   return {reviewToken:'f'.repeat(128),source:{id:args.sourceId,name:parts.names[args.sourceId==='a'?0:1]},reportCount:1,replacementCount:1,otherSourceCount:1,changedCount:1,quality:{},sampleDays:[{day,replaces:true,previousAmount:100,sourceAmount:130,combinedAmount:190}]};
  }
  if(cmd==='native_parts_import_apply'){parts.generation++;fixture.revision++;return {source:{id:'a',name:parts.names[0]},changedCount:1};}
  if(cmd==='native_import_sheets')return [{name:'Дни',component:'xl/worksheets/sheet1.xml'}];
@@ -120,4 +122,33 @@ with tempfile.TemporaryDirectory() as prepared, sync_playwright() as pw:
     assert request['options']['options']['start']=='2024-01-07'
     assert request['sourceId']=='a' and request['reviewToken']=='f'*128
     assert request['confirmation']['replacePart'] and request['confirmation']['acceptOtherSource']
-    print('Prepared Chromium: rename, duplicate, source selection, legacy conflict, cancel, new preview, confirmation passed')
+
+    expect(page.get_by_role('heading', name='Отчёты сохранены')).to_be_visible()
+    page.evaluate("unifiedReports.openSource('/fixture/wide-invalid.xlsx')")
+    expect(page.get_by_text('wide-invalid.xlsx', exact=True).first).to_be_visible()
+    page.locator('#importLayoutChoices [data-layout="daily-wide"]').click()
+    picker.select_option('b')
+    page.locator('#inspectFile').click()
+    expect(page.get_by_role('heading', name='Файл требует исправления')).to_be_visible()
+    expect(page.locator('#unifiedWideManual')).to_have_attribute('open', '')
+    expect(select_copy).to_have_count(0)
+
+    page.evaluate("unifiedReports.openSource('/fixture/wide-conflict.xlsx')")
+    expect(page.get_by_text('wide-conflict.xlsx', exact=True).first).to_be_visible()
+    page.locator('#inspectFile').click()
+    expect(page.get_by_role('heading', name='За эту дату уже есть отчёт')).to_be_focused()
+    expect(page.locator('#saveImport')).to_be_disabled()
+    page.get_by_role('button', name='Отменить загрузку', exact=True).click()
+    expect(page.locator('#unifiedUploadList')).to_be_focused()
+    page.locator('#unifiedUploadImport').click()
+    page.locator('#inspectFile').click()
+    page.evaluate("partsFixture.selectedPath='/fixture/wide-rest.xlsx'")
+    select_copy.click()
+    expect(page.get_by_text('wide-rest.xlsx', exact=True).first).to_be_visible()
+    expect(page.locator('#saveImport')).to_be_disabled()
+    page.locator('#inspectFile').click()
+    expect(page.locator('#importPreview')).to_contain_text('2024-01-07')
+    assert page.evaluate("partsFixture.calls.filter(([name])=>name==='native_parts_import_apply').length") == 1
+    last_preview = page.evaluate("partsFixture.calls.filter(([name])=>name==='native_parts_import_preview').at(-1)[1]")
+    assert last_preview['options']['kind'] == 'wide' and last_preview['sourceId'] == 'b'
+    print('Prepared Chromium: legacy and wide day conflicts, cancel, new preview, confirmation passed')
