@@ -8,7 +8,7 @@ const LIVE: &str = "reports.sqlite3";
 const CANDIDATE_PREFIX: &str = ".analiz-personal-candidate-";
 const RETAINED_PREFIX: &str = ".analiz-personal-saved-";
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
     version: u8,
@@ -20,7 +20,7 @@ struct Request {
     incoming: Witness,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Witness {
     schema: i64,

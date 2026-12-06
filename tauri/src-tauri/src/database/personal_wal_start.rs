@@ -21,95 +21,201 @@ fn reserve_for(root: &Path, request: &Request) -> Result<PathBuf, String> {
     leaf(root, &format!("{RESERVE_PREFIX}{suffix}"), RESERVE_PREFIX)
 }
 
-/// Arm an activation from a reviewed v4 reserve that already belongs to this
-/// local profile. Prepare v5 from that reserve before publishing the intent;
-/// neither step opens or edits the live SQLite database.
-fn arm_activation(root: &Path, confirmation: &str, reviewed_digest: &str) -> Result<(), String> {
-    arm_reviewed(root, confirmation, 4, reviewed_digest, |root, reserve, incoming| {
-        let storage = Storage::new(root.to_path_buf())?;
-        let prepared = storage.prepare_personal_parts_candidate(reserve, reviewed_digest, incoming)?;
-        let snapshot = inspect(incoming)?;
-        if snapshot.schema != 5 || snapshot.digest != prepared.verification {
-            return Err("Кандидат личной v5 изменился до записи запроса.".into());
-        }
-        Ok(snapshot)
-    })
+/// An opaque review of both sealed snapshots, bound to the profile in the
+/// request filenames. There is no IPC or serialized review interface.
+pub(crate) struct PersonalSwitchReview(Request);
+
+pub(in crate::storage::activation) struct PersonalConfirmation {
+    request: Request,
+    writer_reservation: Connection,
 }
 
-/// Use the previous switch's separate v4 file and a reviewed reserve of the
-/// current v5. The newer live v5 will also be saved by finish before the swap.
-fn arm_rollback(
-    root: &Path, confirmation: &str, reviewed_v5: &str, retained_v4: &str, reviewed_v4: &str,
-) -> Result<(), String> {
-    arm_reviewed(root, confirmation, 5, reviewed_v5, |root, _, incoming| {
-        let prefix = format!("{RETAINED_PREFIX}{}", profile_prefix(root));
-        let previous = leaf(root, retained_v4, &prefix)?;
-        let snapshot = inspect(&previous)?;
-        if snapshot.schema != 4 || snapshot.digest != reviewed_v4 {
-            return Err("Проверенная копия для возврата к v4 изменилась.".into());
-        }
-        publish(staged_copy(root, &previous, &snapshot)?, incoming, false)?;
-        Ok(snapshot)
-    })
-}
-
-fn arm_reviewed(
-    root: &Path, confirmation: &str, outgoing_schema: i64, reviewed_digest: &str,
-    prepare: impl FnOnce(&Path, &Path, &Path) -> Result<Witness, String>,
-) -> Result<(), String> {
-    let root = fs::canonicalize(root).map_err(err)?;
-    shared_runtime::check_local_cache(&root)?;
-    let _lease = AppRestoreLock::acquire(&root)?;
-    if confirmation.is_empty() || confirmation.len() > 20
-        || !confirmation.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    {
-        return Err("Некорректный идентификатор подтверждения переключения.".into());
+impl AppRestoreLock {
+    pub(crate) fn review_personal_activation(
+        &self, confirmation: &str, reviewed_digest: &str,
+    ) -> Result<PersonalSwitchReview, String> {
+        self.review_personal_switch(confirmation, 4, reviewed_digest, |root, reserve, incoming| {
+            let storage = Storage::new(root.to_path_buf())?;
+            let prepared = storage.prepare_personal_parts_candidate(reserve, reviewed_digest, incoming)?;
+            let snapshot = inspect(incoming)?;
+            if snapshot.schema != 5 || snapshot.digest != prepared.verification {
+                return Err("Кандидат личной v5 изменился до записи запроса.".into());
+            }
+            Ok(snapshot)
+        })
     }
-    if present(&request_file(&root))? {
+
+    /// Review the earlier v4 and a separate reserve of the current v5. Startup
+    /// will also retain the current live v5 before replacing it.
+    pub(crate) fn review_personal_rollback(
+        &self, confirmation: &str, reviewed_v5: &str, retained_v4: &str, reviewed_v4: &str,
+    ) -> Result<PersonalSwitchReview, String> {
+        self.review_personal_switch(confirmation, 5, reviewed_v5, |root, _, incoming| {
+            let prefix = format!("{RETAINED_PREFIX}{}", profile_prefix(root));
+            let previous = leaf(root, retained_v4, &prefix)?;
+            let snapshot = inspect(&previous)?;
+            if snapshot.schema != 4 || snapshot.digest != reviewed_v4 {
+                return Err("Проверенная копия для возврата к v4 изменилась.".into());
+            }
+            publish(staged_copy(root, &previous, &snapshot)?, incoming, false)?;
+            Ok(snapshot)
+        })
+    }
+
+    fn review_personal_switch(
+        &self, confirmation: &str, outgoing_schema: i64, reviewed_digest: &str,
+        prepare: impl FnOnce(&Path, &Path, &Path) -> Result<Witness, String>,
+    ) -> Result<PersonalSwitchReview, String> {
+        let root = &self.root;
+        shared_runtime::check_local_cache(root)?;
+        let _intent = self.personal_confirmation.lock().map_err(err)?;
+        if confirmation.is_empty() || confirmation.len() > 20
+            || !confirmation.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err("Некорректный идентификатор подтверждения переключения.".into());
+        }
+        require_no_pending(root)?;
+        ensure_regular(&root.join(LIVE))?;
+        let suffix = format!("{}{confirmation}.sqlite3", profile_prefix(root));
+        let reserve = root.join(format!("{RESERVE_PREFIX}{suffix}"));
+        let outgoing = inspect(&reserve)?;
+        if outgoing.schema != outgoing_schema || outgoing.digest != reviewed_digest {
+            return Err("Проверенный резерв личной базы изменился. Повторите подтверждение.".into());
+        }
+        let incoming_file = format!("{CANDIDATE_PREFIX}{suffix}");
+        let retained_file = format!("{RETAINED_PREFIX}{suffix}");
+        let incoming = root.join(&incoming_file);
+        let retained = root.join(&retained_file);
+        if present(&retained)? || present(&incoming)? {
+            return Err("Имя подготовленной или защитной копии уже занято.".into());
+        }
+        personal_parts::require_no_journal(&retained)?;
+        personal_parts::require_no_journal(&incoming)?;
+        let incoming = prepare(root, &reserve, &incoming)?;
+        Ok(PersonalSwitchReview(Request { version: VERSION, incoming_file, retained_file, outgoing, incoming }))
+    }
+
+    pub(crate) fn confirm_personal_switch(&self, review: &PersonalSwitchReview) -> Result<(), String> {
+        self.confirm_personal_switch_with(review, publish_request)
+    }
+
+    fn confirm_personal_switch_with(
+        &self, review: &PersonalSwitchReview, publish_marker: impl FnOnce(&Path, &Request) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let root = &self.root;
+        shared_runtime::check_local_cache(root)?;
+        let mut intent = self.personal_confirmation.lock().map_err(err)?;
+        if intent.is_some() {
+            return Err("Переключение уже подтверждено. Перезапустите приложение или отмените запрос.".into());
+        }
+        require_no_pending(root)?;
+        let request = &review.0;
+        verify_unstarted_switch(root, request)?;
+        let writer = reserve_sqlite_writer(&root.join(LIVE))?;
+        require_match(&witness(&writer)?, &request.outgoing)?;
+        let published = publish_marker(root, request);
+        // Atomic publication can fail after the rename, for example while
+        // syncing the directory. Keep the writer reserved on an uncertain
+        // outcome until cancellation is durable or this process exits.
+        if published.is_ok() || !matches!(present(&request_file(root)), Ok(false)) {
+            *intent = Some(PersonalConfirmation { request: request.clone(), writer_reservation: writer });
+        }
+        published
+    }
+
+    /// Remove only the marker of a verified, unstarted switch. A valid newer
+    /// live snapshot of the outgoing schema is safe to keep after a failed
+    /// restart, even though it cannot be used to complete the old intent.
+    pub(crate) fn cancel_personal_switch(&self) -> Result<bool, String> {
+        let root = &self.root;
+        shared_runtime::check_local_cache(root)?;
+        let mut intent = self.personal_confirmation.lock().map_err(err)?;
+        let Some(request) = read_request(root)? else {
+            if intent.is_some() {
+                if present(&request_file(root))? {
+                    return Err("Запрос переключения изменился после подтверждения.".into());
+                }
+                sync_directory(root)?;
+                *intent = None;
+            }
+            return Ok(false);
+        };
+        if intent.as_ref().is_some_and(|held| held.request != request) {
+            return Err("Запрос переключения изменился после подтверждения.".into());
+        }
+        verify_unstarted_switch(root, &request)?;
+        let _temporary_writer = if let Some(held) = intent.as_ref() {
+            if held.writer_reservation.is_autocommit() {
+                return Err("Резервирование записи прервано. Закройте приложение и проверьте копии.".into());
+            }
+            // The confirmed snapshot has remained pinned. Do not run more
+            // SQLite statements on the held reservation during cancellation.
+            None
+        } else {
+            let writer = reserve_sqlite_writer(&root.join(LIVE))?;
+            let current = witness(&writer)?;
+            if current.schema != request.outgoing.schema || current.revision < request.outgoing.revision {
+                return Err("Текущая база не соответствует исходной версии переключения. Копии сохранены.".into());
+            }
+            Some(writer)
+        };
+        fs::remove_file(request_file(root)).map_err(err)?;
+        sync_directory(root)?;
+        *intent = None;
+        Ok(true)
+    }
+}
+
+fn require_no_pending(root: &Path) -> Result<(), String> {
+    if present(&request_file(root))? {
         return Err("Уже существует запрос восстановления или переключения.".into());
     }
-    ensure_regular(&root.join(LIVE))?;
-    let suffix = format!("{}{confirmation}.sqlite3", profile_prefix(&root));
-    let reserve = root.join(format!("{RESERVE_PREFIX}{suffix}"));
-    let outgoing = inspect(&reserve)?;
-    if outgoing.schema != outgoing_schema || outgoing.digest != reviewed_digest {
-        return Err("Проверенный резерв личной базы изменился. Повторите подтверждение.".into());
-    }
-    let incoming_file = format!("{CANDIDATE_PREFIX}{suffix}");
-    let retained_file = format!("{RETAINED_PREFIX}{suffix}");
-    let incoming = root.join(&incoming_file);
-    let retained = root.join(&retained_file);
-    if present(&retained)? || present(&incoming)? {
-        return Err("Имя подготовленной или защитной копии уже занято.".into());
-    }
-    personal_parts::require_no_journal(&retained)?;
-    personal_parts::require_no_journal(&incoming)?;
-    let incoming = prepare(&root, &reserve, &incoming)?;
-    publish_request(&root, &Request { version: VERSION, incoming_file, retained_file, outgoing, incoming })
+    Ok(())
 }
 
-/// Cancel an unstarted personal switch while preserving all reviewed files.
-fn cancel_reviewed_switch(root: &Path) -> Result<bool, String> {
-    let root = fs::canonicalize(root).map_err(err)?;
-    shared_runtime::check_local_cache(&root)?;
-    let _lease = AppRestoreLock::acquire(&root)?;
-    let Some(request) = read_request(&root)? else { return Ok(false); };
-    reserve_for(&root, &request)?;
-    let (_, retained) = request.paths(&root)?;
+fn verify_unstarted_switch(root: &Path, request: &Request) -> Result<(), String> {
+    let reserve = reserve_for(root, request)?;
+    let (incoming, retained) = request.paths(root)?;
     if present(&retained)? {
         return Err("Переключение уже началось. Сохраните копии и завершите восстановление.".into());
     }
-    let live = root.join(LIVE);
-    ensure_regular(&live)?;
-    check_wal_sidecars(&live)?;
-    let conn = Connection::open_with_flags(&live, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+    personal_parts::require_no_journal(&retained)?;
+    require_match(&inspect(&reserve)?, &request.outgoing)?;
+    require_match(&inspect(&incoming)?, &request.incoming)
+}
+
+fn reserve_sqlite_writer(live: &Path) -> Result<Connection, String> {
+    ensure_regular(live)?;
+    check_wal_sidecars(live)?;
+    let writer = Connection::open_with_flags(live, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)
         .map_err(err)?;
-    conn.busy_timeout(Duration::ZERO).map_err(err)?;
-    conn.execute_batch("BEGIN").map_err(err)?;
-    require_match(&witness(&conn)?, &request.outgoing)?;
-    fs::remove_file(request_file(&root)).map_err(err)?;
-    sync_directory(&root)?;
-    Ok(true)
+    writer.busy_timeout(Duration::ZERO).map_err(err)?;
+    writer.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true).map_err(err)?;
+    // Reserve SQLite's only writer without issuing DML or changing journal
+    // mode. This also covers index writers that bypass the workspace adapter.
+    writer.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
+    Ok(writer)
+}
+
+// These offline fixtures can arrange a marker without a resident writer so
+// earlier process-death tests can still model external changes and lost WAL.
+#[cfg(test)]
+fn arm_activation(root: &Path, confirmation: &str, reviewed_digest: &str) -> Result<(), String> {
+    let lease = AppRestoreLock::acquire(root)?;
+    let review = lease.review_personal_activation(confirmation, reviewed_digest)?;
+    publish_request(&lease.root, &review.0)
+}
+
+#[cfg(test)]
+fn arm_rollback(root: &Path, confirmation: &str, reviewed_v5: &str, retained_v4: &str, reviewed_v4: &str) -> Result<(), String> {
+    let lease = AppRestoreLock::acquire(root)?;
+    let review = lease.review_personal_rollback(confirmation, reviewed_v5, retained_v4, reviewed_v4)?;
+    publish_request(&lease.root, &review.0)
+}
+
+#[cfg(test)]
+fn cancel_reviewed_switch(root: &Path) -> Result<bool, String> {
+    AppRestoreLock::acquire(root)?.cancel_personal_switch()
 }
 
 #[cfg(test)]
@@ -135,9 +241,12 @@ fn startup_with_boundary(root: &Path, boundary: impl Fn(Boundary)) -> Result<(Ap
 }
 
 pub(in crate::storage::activation) fn apply_reviewed_switch(
-    root: &Path, _lease: &AppRestoreLock,
+    root: &Path, lease: &AppRestoreLock,
 ) -> Result<Option<i64>, String> {
-    apply_pending(root, |_| {})
+    if fs::canonicalize(root).map_err(err)? != lease.root {
+        return Err("Блокировка относится к другому личному профилю.".into());
+    }
+    apply_pending(&lease.root, |_| {})
 }
 
 fn apply_pending(root: &Path, boundary: impl Fn(Boundary)) -> Result<Option<i64>, String> {
