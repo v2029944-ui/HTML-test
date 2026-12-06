@@ -1,5 +1,6 @@
 //! Installed WebView2 fixture adapter. No public command or path input.
-use crate::storage::{shared_runtime::{Access, Runtime}, AppRestoreLock, PersonalSwitchReview, Storage};
+use crate::storage::{shared_runtime::{Access, PartsImportConfirmation, PartsImportReview, PartsWorkbook, Runtime},
+    AppRestoreLock, PersonalSwitchReview, Storage};
 use serde::Deserialize;
 use std::{fs, path::{Path, PathBuf}, sync::{atomic::{AtomicU32, Ordering}, Mutex}};
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -112,6 +113,23 @@ impl Profile {
         }
         Ok(())
     }
+
+    fn workbook(&self, file: &str) -> Result<PathBuf, String> {
+        if file.len() > 100 || !file.ends_with(".xlsx")
+            || !file.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        let path = self.root.join(file);
+        if !local_metadata(&path)?.is_file()
+            || fs::canonicalize(&path).map_err(|_| UNAVAILABLE.to_string())?.parent() != Some(self.root.as_path())
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        #[cfg(windows)]
+        single_link(&path)?;
+        Ok(path)
+    }
 }
 
 // Run before opening SQLite or applying any pending switch. A bad opt-in
@@ -193,5 +211,50 @@ pub(crate) async fn smoke_personal_v2(
                 Ok(cancelled)
             }
         }
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExcelReviewRequest {
+    file: String,
+    options: PartsWorkbook,
+    source_id: String,
+    confirmed: Option<ExcelConfirmation>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExcelConfirmation {
+    review_token: String,
+    acknowledgments: PartsImportConfirmation,
+}
+
+#[tauri::command]
+pub(crate) async fn smoke_personal_excel(
+    app: AppHandle, window: WebviewWindow, workspace_token: String, request: ExcelReviewRequest,
+) -> Result<Option<PartsImportReview>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile = app.try_state::<Profile>().ok_or(UNAVAILABLE)?;
+        profile.verify()?;
+        let workbook = profile.workbook(&request.file)?;
+        let runtime = app.state::<Runtime>();
+        if request.confirmed.is_some() {
+            runtime.execute(Some(&workspace_token), Access::PersonalOnly, |store| profile.require_store(store))?;
+            if !app.dialog().message("Применить проверенный Excel в диагностической личной v6?")
+                .parent(&window).buttons(MessageDialogButtons::OkCancel).blocking_show()
+            {
+                return Ok(None);
+            }
+        }
+        let confirmed = request.confirmed.as_ref().map(|accepted| (accepted.review_token.as_str(), &accepted.acknowledgments));
+        let source = workbook.to_str().ok_or(UNAVAILABLE)?;
+        runtime.smoke_personal_excel(&app.state::<AppRestoreLock>(), &workspace_token, source,
+            &request.options, &request.source_id, confirmed, |store| {
+                profile.verify()?;
+                profile.require_store(store)?;
+                profile.workbook(&request.file)?;
+                Ok(())
+            }).map(Some)
     }).await.map_err(|error| error.to_string())?
 }

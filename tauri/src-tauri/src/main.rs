@@ -817,6 +817,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             #[cfg(feature = "ci-webview2")]
             personal_switch_smoke::smoke_personal_v2,
+            #[cfg(feature = "ci-webview2")]
+            personal_switch_smoke::smoke_personal_excel,
             set_window_caption,
             shared_workspace_status,
             native_shared_runtime::open_database_folder,

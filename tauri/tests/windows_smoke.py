@@ -2593,7 +2593,7 @@ def run():
                 with windows_test_workspace(Path(os.environ['RUNNER_TEMP'])) as personal_workspace:
                     report['personalV2'] = check_personal_v2_installed(
                         personal_workspace, installed_page, ready, navigate, api, NativeConfirmations)
-                report['checks'].append('Installed private v2 confirms and cancels before restart, restarts twice, and retains modified v6 on return to v4')
+                report['checks'].append('Installed private v2 confirms and cancels before restart, imports A/B through the diagnostic Excel route, and retains B and its warning on return to v4')
             with installed_page() as (page,_,pid):
                 wait_for_app_state(page,'Boolean(window.unifiedUI?.snapshot)','Department name test')
                 confirmations=NativeConfirmations(pid,Path(api(page,'info')['dataFile']))
