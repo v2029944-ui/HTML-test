@@ -62,6 +62,62 @@ fn part(conn: &mut Connection, slot: i64, amount: Option<f64>) -> Result<(), Str
 }
 
 #[test]
+fn report_parts_v6_copy_keeps_v4_and_reads_committed_v5_wal_without_promoting_quality() {
+    let (root, folder, _) = fixture();
+    let checkout = Checkout::open(&folder, &directory_at(root.path(), "source-copy")).unwrap();
+    let root_path = root.path().canonicalize().unwrap();
+    let v4 = root_path.join("original-v4.sqlite3");
+    checkout.storage.backup_sqlite_verified(&v4).unwrap();
+    let original_v4 = fs::read(&v4).unwrap();
+    let fresh = root_path.join("from-v4.sqlite3");
+    Storage::prepare_report_parts_v6_copy(&v4, &fresh).unwrap();
+    assert_eq!(fs::read(&v4).unwrap(), original_v4);
+
+    // An experimental v5 checkpoint has the original five parts tables.
+    // Keep the connection open so B's committed changes still live in WAL.
+    let mut source = Connection::open(&fresh).unwrap();
+    part(&mut source, 1, Some(0.)).unwrap();
+    source.pragma_update(None, "journal_mode", "WAL").unwrap();
+    part(&mut source, 2, None).unwrap();
+    source.execute_batch("DROP TABLE daily_report_part_quality; PRAGMA user_version=5").unwrap();
+    let original_v5 = fs::read(&fresh).unwrap();
+    let wal = fresh.with_extension("sqlite3-wal");
+    let original_wal = fs::read(&wal).unwrap();
+    assert!(!original_wal.is_empty());
+    let revision = read_model::revision(&source).unwrap();
+    let contents = |conn: &Connection| -> String {
+        conn.query_row("SELECT json_array(
+            (SELECT group_concat(id||':'||slot||':'||name) FROM (SELECT * FROM report_data_sources ORDER BY slot)),
+            (SELECT group_concat(quote(json)) FROM (SELECT * FROM reports ORDER BY id)),
+            (SELECT group_concat(name||':'||quote(json)) FROM (SELECT * FROM kv ORDER BY name)),
+            (SELECT group_concat(source_id||':'||quote(count)||':'||quote(amount))
+                FROM (SELECT * FROM daily_report_part_rows ORDER BY source_id))
+        )", [], |r| r.get(0)).unwrap()
+    };
+    let dest = root_path.join("from-v5.sqlite3");
+    assert_eq!(Storage::prepare_report_parts_v6_copy(&fresh, &dest).unwrap(), revision);
+    assert_eq!(fs::read(&fresh).unwrap(), original_v5);
+    assert_eq!(fs::read(&wal).unwrap(), original_wal);
+    assert!(!dest.with_extension("sqlite3-wal").exists());
+    let reopened = Connection::open(&dest).unwrap();
+    assert_eq!(reopened.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 6);
+    assert_eq!(read_model::revision(&reopened).unwrap(), revision);
+    assert_eq!(contents(&source), contents(&reopened));
+    assert_eq!(reopened.query_row("SELECT COUNT(*) FROM daily_report_part_quality", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(legacy_amount(&reopened), 50);
+
+    assert!(Storage::prepare_report_parts_v6_copy(&fresh, &dest).is_err());
+    assert!(Storage::prepare_report_parts_v6_copy(&fresh, &fresh).is_err());
+    source.execute("UPDATE daily_report_part_rows SET amount=99 WHERE amount IS NULL", []).unwrap();
+    let rejected = root_path.join("rejected.sqlite3");
+    assert!(Storage::prepare_report_parts_v6_copy(&fresh, &rejected).is_err());
+    assert!(!rejected.exists());
+    assert_eq!(legacy_amount(&Connection::open(&v4).unwrap()), 50);
+    assert_eq!(fs::read(&v4).unwrap(), original_v4);
+    assert_eq!(legacy_amount(&reopened), 50);
+}
+
+#[test]
 fn legacy_remains_default_and_activation_stops_cached_fresh_and_pending_legacy_writers() {
     let (root, folder, first) = fixture();
     let old_cache = directory_at(root.path(), "old-cache");
@@ -569,7 +625,7 @@ fn runtime_parts_writer_blocks_legacy_and_detects_a_corrupt_pending_before_publi
     let original = fs::read(&pending).unwrap();
     let header_size = u32::from_le_bytes(original[..4].try_into().unwrap()) as usize;
     let journal_header: serde_json::Value = serde_json::from_slice(&original[4..4 + header_size]).unwrap();
-    assert_eq!(journal_header["format"], "ANALIZ03");
+    assert_eq!(journal_header["format"], "ANALIZ04");
     assert_eq!(journal_header["generation"], 3);
     let mut damaged = original.clone();
     *damaged.last_mut().unwrap() ^= 1;
@@ -3020,4 +3076,139 @@ fn report_independent_edit_also_works_in_both_legacy_modes() {
     runtime.edit_report_independent_settings(token, revision, edit()).unwrap();
     let latest = read_head(&folder).unwrap().unwrap();
     assert_eq!((latest.format, latest.number), (Format::Legacy, head.number + 1));
+}
+
+#[test]
+fn parts_quality_contract_survives_replacement_restart_and_rejected_copy() {
+    use crate::storage::analytics::DailySourceRollupRequest;
+    use crate::storage::{DailySummaryRequest, UnifiedQualityFilter, shared_runtime::PartsImportConfirmation};
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    fn workbook(path: &Path, totals: [&str; 3], rows: &[[&str; 3]]) {
+        let mut zip = ZipWriter::new(File::create(path).unwrap());
+        zip.start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default()).unwrap();
+        write!(zip, "<worksheet><sheetData>").unwrap();
+        let headers = ["Работа", "Количество", "Сумма"];
+        for (index, row) in [&headers, &totals].into_iter().chain(rows).enumerate() {
+            let rownum = index + 1;
+            write!(zip, "<row r=\"{rownum}\">").unwrap();
+            for (column, text) in ['A', 'B', 'C'].into_iter().zip(row) {
+                if text.is_empty() { continue; }
+                write!(zip, "<c r=\"{column}{rownum}\" t=\"inlineStr\"><is><t>{text}</t></is></c>").unwrap();
+            }
+            write!(zip, "</row>").unwrap();
+        }
+        write!(zip, "</sheetData></worksheet>").unwrap();
+        for (name, xml) in [
+            ("xl/workbook.xml", r#"<workbook xmlns:r="r"><sheets><sheet name="Отчёт" r:id="r1"/></sheets></workbook>"#),
+            ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>"#),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(xml.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    let (root, folder, first) = fixture();
+    activate_fixture(root.path(), &folder, first);
+    let profile = root.path().join("quality-client");
+    let mut runtime = Runtime::new(profile.clone()).unwrap();
+    let active = connect_runtime(&runtime, &folder);
+    let ws = active.workspace_token;
+    let sources = runtime.parts_import_sources(&ws).unwrap();
+    let options = manual_options(&[DAY]);
+    let read = |runtime: &Runtime, ws: &str, label: &str, expected_amounts: [Option<f64>;3]| {
+        let token = Some(ws);
+        runtime.execute(token, Access::CachedIndex, |store| {
+            let revision = store.revision()?;
+            store.index_unified_startup_page(revision,"day".into(),None,20,&crate::storage::ManagementJob::new())?;
+            store.analysis_index_settings(revision)
+        }).unwrap();
+        runtime.execute_cached_read(token, None, |store| {
+            let revision=store.revision()?;
+            let mut req:DailySummaryRequest=serde_json::from_value(json!({"revision":revision,"data":{},
+              "organizations":["Север","Юг"],"base":{"from":DAY,"to":DAY},"current":{"from":DAY,"to":DAY}})).unwrap();
+            let mut per_source=vec![];
+            let mut warned_reports=vec![];
+            let mut checked_source_ids=vec![];
+            for (source, expected_amount) in [Some(&sources[0].id),Some(&sources[1].id),None].into_iter().zip(expected_amounts) {
+                req.data.source_id=source.cloned();
+                let item=store.analysis_daily_summary(&req,&[],&[],None)?.current;
+                assert_eq!(item.available_total.amount,expected_amount);
+                warned_reports.push(item.import_warning_reports);
+                if let Some(source) = source {
+                    let query: DailySourceRollupRequest = serde_json::from_value(json!({
+                        "scope":{"revision":revision,"data":{"source_id":source},
+                            "organizations":["Север","Юг"],"range":{"from":DAY,"to":DAY}},
+                        "grouping":"day","limit":10
+                    })).unwrap();
+                    let day = store.analysis_daily_source_rollup(&query, (&[], &[]), None)?.points.remove(0);
+                    let expected_quality = expected_amount.map(|_| if item.import_warning_reports == 0 { "reviewed" } else { "warned" });
+                    assert_eq!(day.source_quality.as_deref(), expected_quality);
+                    if expected_quality == Some("warned") { checked_source_ids.push(source.clone()); }
+                }
+                per_source.push(json!({"amount":item.available_total.amount,"available":item.available_reports,
+                    "import_warning_reports":item.import_warning_reports,"invalid_reports":item.invalid_reports}));
+            }
+            let filter=UnifiedQualityFilter{from:Some(DAY.into()),to:Some(DAY.into()),..Default::default()};
+            let all_quality=store.unified_quality_page(revision,&filter,0,50)?;
+            assert_eq!(all_quality.issues.iter().map(|issue| issue["source_id"].as_str().unwrap()).collect::<Vec<_>>(),
+                checked_source_ids.iter().map(String::as_str).collect::<Vec<_>>());
+            let days=store.unified_calendar(revision,2024)?.days;
+            let day=days.iter().find(|day|day["date"]==DAY).unwrap();
+            println!("SAVED {label} calendar={day} quality={:?} sources={}",all_quality.counts,json!(per_source));
+            Ok((day["day_warned"].as_bool().unwrap(),all_quality.total,warned_reports))
+        }).unwrap()
+    };
+    let mut warnings = vec![];
+    let mut previous_amounts = None;
+    let mut previous_quality = None;
+    for (label, index, org, total, detail, expected_mismatch, expected_amounts) in [
+        ("A accepted warning", 0, "Север", "25", "20", true, [Some(20.),None,Some(20.)]),
+        ("B added clean", 1, "Юг", "40", "40", false, [Some(20.),Some(40.),Some(60.)]),
+        ("B replaced with warning", 1, "Юг", "55", "50", true, [Some(20.),Some(50.),Some(70.)]),
+        ("A replaced clean", 0, "Север", "30", "30", false, [Some(30.),Some(50.),Some(80.)]),
+    ] {
+        let path=root.path().join(format!("{label}.xlsx"));
+        workbook(&path,[org,"1",total],&[["Монтаж","1",detail]]);
+        let id=&sources[index].id;
+        let file=path.to_str().unwrap();
+        let review=runtime.preview_parts_import(&ws,file,&options,id).unwrap();
+        println!("PREVIEW {label} {}",serde_json::to_value(&review.quality).unwrap());
+        assert_eq!(review.quality.mismatches > 0, expected_mismatch);
+        assert_eq!(review.quality.rows,1);
+        let expected_generation=read_head(&folder).unwrap().unwrap();
+        let mut confirm=PartsImportConfirmation{replace_part:true,accept_other_source:false,accept_quality:false};
+        if expected_mismatch {
+            let failure=runtime.apply_parts_import(&ws,file,&options,id,&review.review_token,&confirm).err().unwrap();
+            assert!(failure.contains("Подтвердите замечания к данным Excel"),"{failure}");
+            assert_eq!(read_head(&folder).unwrap(),Some(expected_generation));
+            if let Some(amounts) = previous_amounts {
+                assert_eq!(read(&runtime,&ws,"after rejected candidate",amounts),previous_quality.clone().unwrap());
+            }
+            confirm.accept_quality=true;
+        }
+        let applied=runtime.apply_parts_import(&ws,file,&options,id,&review.review_token,&confirm).unwrap();
+        assert_eq!(applied.changed_count,1);
+        let state = read(&runtime,&ws,label,expected_amounts);
+        let new_head = read_head(&folder).unwrap();
+        let repeat = runtime.preview_parts_import(&ws,file,&options,id).unwrap();
+        assert_eq!(repeat.changed_count,0);
+        let repeated = runtime.apply_parts_import(&ws,file,&options,id,&repeat.review_token,&confirm).unwrap();
+        assert_eq!(repeated.changed_count,0);
+        assert_eq!(read_head(&folder).unwrap(),new_head);
+        previous_amounts=Some(expected_amounts);
+        previous_quality=Some(state.clone());
+        warnings.push(state);
+    }
+    drop(runtime);
+    runtime=Runtime::new(profile).unwrap();
+    let current=runtime.status().unwrap();
+    warnings.push(read(&runtime,&current.workspace_token,"restart",[Some(30.),Some(50.),Some(80.)]));
+    assert_eq!(warnings,[
+        (true,1,vec![1,0,1]),
+        (true,1,vec![1,0,1]),
+        (true,2,vec![1,1,1]),
+        (true,1,vec![0,1,1]),
+        (true,1,vec![0,1,1]),
+    ],"saved diagnostics must follow the replaced source and survive restart");
 }

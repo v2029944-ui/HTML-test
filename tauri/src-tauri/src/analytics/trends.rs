@@ -10,6 +10,8 @@ pub struct DailyRollupPoint {
     pub complete: bool,
     pub total: AnalysisTotals,
     pub available_total: AnalysisTotals,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_quality: Option<String>,
 }
 #[derive(Debug, Serialize)]
 pub struct DailyRollupPage {
@@ -425,6 +427,12 @@ impl Analytics<'_> {
             _ => "substr(start,1,4)||'-01-01'",
         };
         let bucket_valid = bucket.replace("start", "v.start");
+        let source_quality = if granularity == "day" && self.daily_data.is_some_and(|d| d.source_id.is_some()) {
+            "(SELECT CASE WHEN q.issues IS NULL THEN 'unknown'
+                         WHEN json_array_length(q.issues)>0 THEN 'warned' ELSE 'reviewed' END
+             FROM temp.an_daily_source s JOIN main.daily_report_parts p ON p.source_id=s.id AND p.day=b.label
+             LEFT JOIN main.daily_report_part_quality q ON q.day=p.day AND q.source_id=p.source_id)"
+        } else { "NULL" };
         self.with_snapshot(expected, s, |tx| {
             fill_range(tx, s, q, 1)?;
             let sql = format!(
@@ -456,7 +464,8 @@ impl Analytics<'_> {
                     GROUP BY label
                 )
                 SELECT b.label,b.days,COALESCE(m.absent,0),COALESCE(o.reports,0),
-                       COALESCE(t.total_count,0),CASE WHEN t.label IS NULL THEN 0 ELSE t.total_amount END,t.known_amount,t.paired_count
+                       COALESCE(t.total_count,0),CASE WHEN t.label IS NULL THEN 0 ELSE t.total_amount END,t.known_amount,t.paired_count,
+                       {source_quality}
                 FROM buckets b
                 LEFT JOIN missing m ON m.label=b.label
                 LEFT JOIN observed o ON o.label=b.label
@@ -482,6 +491,7 @@ impl Analytics<'_> {
                     total:totals(count,amount,missing==0 && available_reports>0)?,
                     available_total:paired_observed_totals(count,amount,row.get(6)?,
                         row.get(7)?,available_reports>0)?,
+                    source_quality: row.get(8)?,
                 });
             }
             let next_cursor=if points.len()>page_size {

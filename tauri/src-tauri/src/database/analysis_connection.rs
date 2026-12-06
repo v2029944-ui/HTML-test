@@ -446,6 +446,7 @@ fn reset(connection: &Connection, keep_snapshot: bool) -> rusqlite::Result<()> {
         connection.execute_batch(
             "DROP VIEW IF EXISTS temp.report_rows;
             DROP VIEW IF EXISTS temp.analysis_orgs;
+            DROP VIEW IF EXISTS temp.analysis_reports;
             DROP VIEW IF EXISTS temp.reports;
             DROP VIEW IF EXISTS temp.an_daily_rows;
             DROP TABLE IF EXISTS temp.an_daily_source;

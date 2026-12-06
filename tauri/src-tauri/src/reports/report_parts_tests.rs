@@ -210,7 +210,13 @@ fn publication_failure_rolls_back_parts_indexes_and_revision() {
     let (_root, _store, mut conn) = fixture();
     migrate_v4(&mut conn).unwrap();
     let (a, b) = sources(&conn);
-    apply(&mut conn, &a, DAY, 1, &[row("Общая", 1., Some(100.))]).unwrap();
+    let original_quality = r#"[{"kind":"mismatch","reason":"Исходное замечание A"}]"#;
+    let first = DayPart {
+        day: DAY, source_id: &a, file_sha256: [1; 32], organizations: &["Север"], rows: &[],
+    };
+    let initial_revision = read_model::revision(&conn).unwrap();
+    apply_day_part_with_rows(&mut conn, initial_revision, &first,
+        false, Some(original_quality), |visit| visit(row("Общая", 1., Some(100.)))).unwrap();
     apply(&mut conn, &b, DAY, 2, &[row("Общая", 2., Some(60.))]).unwrap();
     let original = snapshot(&conn, DAY);
     let rev = read_model::revision(&conn).unwrap();
@@ -218,8 +224,12 @@ fn publication_failure_rolls_back_parts_indexes_and_revision() {
         "CREATE TEMP TRIGGER fail_projection BEFORE INSERT ON main.analysis_reports
          BEGIN SELECT RAISE(ABORT,'injected analysis index failure'); END;",
     ).unwrap();
-    assert!(apply(&mut conn, &a, DAY, 3, &[row("Новая", 3., Some(130.))]).unwrap_err()
-            .contains("injected analysis index failure"));
+    let replacement = DayPart { file_sha256: [3; 32], ..first };
+    assert!(apply_day_part_with_rows(&mut conn, rev, &replacement, false, Some("[]"),
+        |visit| visit(row("Новая", 3., Some(130.)))).unwrap_err().contains("injected analysis index failure"));
+    let quality: String = conn.query_row("SELECT issues FROM daily_report_part_quality WHERE day=?1 AND source_id=?2",
+        params![DAY, a], |r| r.get(0)).unwrap();
+    assert_eq!(quality, original_quality);
     assert_eq!(snapshot(&conn, DAY), original);
     assert_eq!(values(&conn, DAY, Some(&a)), (1, 1., Some(100.), Some(1.)));
     assert_eq!(values(&conn, DAY, Some(&b)), (1, 2., Some(60.), Some(2.)));

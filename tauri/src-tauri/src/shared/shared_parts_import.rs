@@ -2,7 +2,21 @@
 use super::*;
 use analiz_import_core::{LegacyOptions, Limits, PreparedImport, QualityCounts, StageArea, WideOptions};
 use rusqlite::Connection;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::{io::Write, sync::{atomic::AtomicBool, Arc}};
+
+// Match the limit enforced by verification of the serialized snapshot.
+struct QualityJson(Vec<u8>);
+
+impl Write for QualityJson {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > report_parts::MAX_PART_QUALITY_BYTES - self.0.len() {
+            return Err(std::io::Error::other("Слишком большой список замечаний к дневному отчёту."));
+        }
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -162,7 +176,21 @@ impl WorkbookReview<'_> {
             let names: Vec<_> = organizations.iter().map(|row| row.organization.as_str()).collect();
             let part = DayPart { day, source_id: self.selected_id, file_sha256: file_hash, organizations: &names, rows: &[] };
             let current_revision = super::super::read_model::revision(conn)?;
-            let change = report_parts::apply_day_part_with_rows(conn, current_revision, &part, true, |visit| {
+            let mut issues = QualityJson(vec![b'[']);
+            let mut issue_after = 0;
+            loop {
+                let page = prepared.issues(&report, issue_after, 50).map_err(err)?;
+                if page.is_empty() { break; }
+                for issue in page {
+                    if issue_after != 0 { issues.write_all(b",").map_err(err)?; }
+                    issue_after = issue.sequence;
+                    serde_json::to_writer(&mut issues, &issue).map_err(err)?;
+                }
+            }
+            issues.write_all(b"]").map_err(err)?;
+            let issues = String::from_utf8(issues.0).map_err(err)?;
+            serde_json::to_writer(&mut contents, &issues).map_err(err)?;
+            let change = report_parts::apply_day_part_with_rows(conn, current_revision, &part, true, Some(&issues), |visit| {
                 let mut after = 0;
                 loop {
                     let rows = prepared.rows(&report, after).map_err(err)?;

@@ -427,6 +427,7 @@ export interface DailyRollupPoint {
   complete: boolean;
   total: AnalysisTotals;
   available_total: AnalysisTotals;
+  source_quality?: string;
 }
 
 export interface WorkspaceStatus {
