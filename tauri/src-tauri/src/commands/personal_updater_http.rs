@@ -12,20 +12,28 @@ pub(super) fn download(port: u16, timeout: Duration) -> Result<Vec<u8>, String> 
     let deadline = Instant::now() + timeout;
     let endpoint = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&endpoint, timeout).map_err(|error| error.to_string())?;
-    stream.set_write_timeout(Some(remaining(deadline)?)).map_err(|error| error.to_string())?;
-    write!(stream, "GET /f32-updater-fixture HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
-        .map_err(|error| error.to_string())?;
+    let request = format!("GET /f32-updater-fixture HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let mut unsent = request.as_bytes();
+    while !unsent.is_empty() {
+        stream.set_write_timeout(Some(remaining(deadline)?)).map_err(|error| error.to_string())?;
+        let count = stream.write(unsent).map_err(|error| error.to_string())?;
+        if count == 0 {
+            return Err("Не удалось передать запрос диагностического updater.".into());
+        }
+        unsent = &unsent[count..];
+    }
 
     let mut response = Vec::new();
     let mut chunk = [0; 512];
     loop {
+        let room = (MAX_RESPONSE - response.len()).min(chunk.len());
+        if room == 0 {
+            return Err("Ответ диагностического updater слишком велик.".into());
+        }
         stream.set_read_timeout(Some(remaining(deadline)?)).map_err(|error| error.to_string())?;
-        let count = stream.read(&mut chunk).map_err(|error| error.to_string())?;
+        let count = stream.read(&mut chunk[..room]).map_err(|error| error.to_string())?;
         if count == 0 {
             break;
-        }
-        if response.len() + count > MAX_RESPONSE {
-            return Err("Ответ диагностического updater слишком велик.".into());
         }
         response.extend_from_slice(&chunk[..count]);
         // Reject redirects at the status line, without reading a location or
@@ -98,5 +106,28 @@ mod tests {
         assert!(exchange(response.as_bytes())
             .unwrap_err().contains("Перенаправление"));
         assert_eq!(destination.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn refuses_an_oversized_response() {
+        let mut response = b"HTTP/1.0 200 OK\r\n\r\n".to_vec();
+        response.resize(MAX_RESPONSE + 1, b'x');
+        assert!(exchange(&response).unwrap_err().contains("слишком велик"));
+    }
+
+    #[test]
+    fn closes_a_silent_connection_at_the_client_deadline() {
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let worker = thread::spawn(move || {
+            let (mut socket, _) = server.accept().unwrap();
+            // The peer never sends a response and only closes after the client.
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut request = Vec::new();
+            socket.read_to_end(&mut request).unwrap();
+            assert!(request.starts_with(b"GET /f32-updater-fixture "));
+        });
+        assert!(download(port, Duration::from_millis(500)).is_err());
+        worker.join().unwrap();
     }
 }
