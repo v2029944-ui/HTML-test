@@ -143,11 +143,29 @@ impl Storage {
                     let source_first=if page_offset==0 {if let Some(anchor)=source_anchor {
                         filter.report_id.is_some() || !c.query_row("SELECT EXISTS(SELECT 1 FROM reports r WHERE (r.id=?1 OR EXISTS(SELECT 1 FROM report_source_diagnostic_links l WHERE l.report_id=r.id AND l.anchor_id=?1)) AND (?2 IS NULL OR r.period_start>=?2) AND (?3 IS NULL OR r.period_start<=?3) AND (?4 IS NULL OR r.report_type=?4) AND (?5 IS NULL OR instr(lower(COALESCE(r.source_name,'')),lower(?5))>0) AND (r.period_start>?6 OR (r.period_start=?6 AND r.id<?7)))",params![anchor,filter.from,filter.to,filter.report_type,filter.source,start,id],|r|r.get::<_,bool>(0)).map_err(err)?
                     }else{false}}else{false};
-                    if source_first {
-                        let mut source_offset=0;
-                        loop {let source_page=serde_json::to_value(self.report_quality_page(revision,id,QualityScope::Source,source_offset,50)?).map_err(err)?;
-                            for issue in source_page["issues"].as_array().ok_or("Invalid source diagnostic page")? {let mut issue=issue.clone();issue["diagnostic_scope"]=json!("source");accept(issue,id,start,end,source,json!(source_anchor))?;}
-                            match source_page["next_offset"].as_u64(){Some(n)=>source_offset=u32::try_from(n).map_err(err)?,None=>break}
+                    if let Some(anchor) = source_anchor.filter(|_| source_first) {
+                        let source_exists: bool = c.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM reports WHERE id=?1)", [anchor], |r| r.get(0),
+                        ).map_err(err)?;
+                        if source_exists {
+                            let mut source_offset = 0;
+                            loop {
+                                let page = self.report_quality_page(revision, id, QualityScope::Source, source_offset, 50)?;
+                                let page = serde_json::to_value(page).map_err(err)?;
+                                for issue in page["issues"].as_array().ok_or("Invalid source diagnostic page")? {
+                                    let mut issue = issue.clone();
+                                    issue["diagnostic_scope"] = json!("source");
+                                    accept(issue, id, start, end, source, json!(anchor))?;
+                                }
+                                let Some(next) = page["next_offset"].as_u64() else { break; };
+                                source_offset = u32::try_from(next).map_err(err)?;
+                            }
+                        } else {
+                            accept(json!({
+                                "kind": "warning",
+                                "diagnostic_scope": "source",
+                                "reason": "Исходный документ замечаний отсутствует. Полнота замечаний не подтверждена."
+                            }),id,start,end,source,json!(anchor))?;
                         }
                     }
                     match page["next_offset"].as_u64() {Some(n)=>page_offset=u32::try_from(n).map_err(err)?,None=>break}
@@ -210,6 +228,67 @@ mod tests {
      assert_eq!(invalid["day_invalid_reports"], 1);
      assert_eq!(weekly["warned"], true);
      assert_eq!(weekly["day_warned"], false);
+ }
+ #[test]
+ fn saved_quality_retains_copies_when_a_source_document_is_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Storage::new(root.path().join("db")).unwrap();
+    let conn = store.connect().unwrap();
+    for (id, source, document) in [
+        ("lost-a", "lost.xlsx", json!({"issues":[
+            {"kind":"invalid","reason":"Saved copy A","source_issue_sequence":1}
+        ]})),
+        ("lost-b", "lost.xlsx", json!({"issues":[
+            {"kind":"invalid","reason":"Saved copy B","source_issue_sequence":2}
+        ]})),
+        ("linked", "available.xlsx", json!({"issues":[
+            {"kind":"warning","reason":"Source issue","source_issue_sequence":1}
+        ]})),
+        ("live", "available.xlsx", json!({"sourceIssues":[
+            {"kind":"warning","reason":"Source issue"}
+        ]})),
+    ] {
+        conn.execute(
+            "INSERT INTO reports VALUES(?1,'day','2024-01-01','2024-01-01',?2,?3)",
+            params![id,source,serde_json::to_vec(&document).unwrap()],
+        ).unwrap();
+    }
+    conn.execute("INSERT INTO report_source_diagnostic_links VALUES
+        ('lost-a','gone'),('lost-b','gone'),('linked','live'),('live','live')", []).unwrap();
+
+    let revision = store.revision().unwrap();
+    let all = UnifiedQualityFilter::default();
+    let page = store.unified_quality_page(revision, &all, 0, 50).unwrap();
+    let reasons: Vec<_> = page.issues.iter().map(|issue| issue["reason"].as_str().unwrap()).collect();
+    assert_eq!(page.total, 4);
+    assert_eq!(reasons.iter().filter(|reason| **reason == "Source issue").count(), 1);
+    assert!(reasons.contains(&"Saved copy A"));
+    assert!(reasons.contains(&"Saved copy B"));
+    let missing = page.issues.iter().find(|issue|
+        issue["source_anchor"] == "gone" && issue["diagnostic_scope"] == "source"
+    ).unwrap();
+    let notice = "Исходный документ замечаний отсутствует. Полнота замечаний не подтверждена.";
+    assert_eq!(missing["reason"], notice);
+    assert_eq!(missing["kind"], "warning");
+
+    let selected = UnifiedQualityFilter { report_id: Some("lost-b".into()), ..Default::default() };
+    let page = store.unified_quality_page(revision, &selected, 0, 50).unwrap();
+    assert_eq!(page.total, 2);
+    assert!(page.issues.iter().any(|issue| issue["reason"] == "Saved copy B"));
+    assert!(page.issues.iter().any(|issue| issue["reason"] == notice));
+
+    let export = root.path().join("saved-quality.csv");
+    store.unified_quality_csv(revision, &all, &export).unwrap();
+    let csv = std::fs::read_to_string(&export).unwrap();
+    assert_eq!(csv.matches(notice).count(), 1);
+    assert_eq!(csv.matches("Source issue").count(), 1);
+    assert!(csv.contains("Saved copy A") && csv.contains("Saved copy B"));
+    assert_eq!(store.revision().unwrap(), revision);
+
+    conn.execute("INSERT INTO reports VALUES('bad','day','2024-01-01','2024-01-01','bad.xlsx',x'FF')", []).unwrap();
+    conn.execute("UPDATE report_source_diagnostic_links SET anchor_id='bad' WHERE report_id='linked'", []).unwrap();
+    let selected = UnifiedQualityFilter { report_id: Some("linked".into()), ..Default::default() };
+    assert!(store.unified_quality_page(store.revision().unwrap(), &selected, 0, 50).is_err());
  }
  #[test]
  fn saved_quality_csv_streams_all_matching_rows_and_refuses_stale_or_existing_files() {
