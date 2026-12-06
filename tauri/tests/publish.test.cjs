@@ -251,6 +251,7 @@ function prepareRecovery(t) {
 test('current main can restore the verified previous manifest without advancing the old release', t => {
   const f = prepareRecovery(t);
   f.publishedPrevious();
+  f.addRelease('tauri-v1.13.18').draft = true;
   const displaced = [...f.channel.assets.keys()].find(name => name.includes('.previous-'));
   const pending = [...f.channel.assets.keys()].find(name => name.includes('.pending-'));
   const writes = f.writes.length;
@@ -320,6 +321,73 @@ test('restore stops if an existing or newer canonical asset is present or appear
   assert.equal(f.channel.assets.get(manifestName).id, canonical.id);
   assertCanonical(f, newer);
   assert.deepEqual(f.writes, writes);
+});
+
+test('restore refuses a stale interrupted attempt after a newer release was promoted', t => {
+  const f = prepareRecovery(t);
+  f.publishedPrevious();
+  const attemptHash = sha256(f.bundle.get(manifestName));
+  const interrupted = [...f.channel.assets].filter(([name]) => name.includes(attemptHash));
+  assert.equal(interrupted.length, 3);
+
+  // Stage a recovered canonical file while preserving the interrupted attempt.
+  f.addAsset(f.channel, manifestName, f.original);
+  const newerVersion = '1.13.18';
+  const newerBundle = f.signedBundle(newerVersion);
+  const root = path.dirname(path.dirname(f.folder));
+  const configFile = path.join(root, 'src-tauri', 'tauri.conf.json');
+  const config = JSON.parse(fs.readFileSync(configFile));
+  fs.writeFileSync(configFile, JSON.stringify({...config, version: newerVersion}));
+  fs.writeFileSync(path.join(root, 'release-notes', `${newerVersion}.md`), notes);
+  const folder = path.join(root, 'release', `tauri-v${newerVersion}`);
+  fs.mkdirSync(folder);
+  for (const [name, bytes] of newerBundle) fs.writeFileSync(path.join(folder, name), bytes);
+  f.env.EXPECTED_VERSION = newerVersion;
+
+  // The blocking published prerelease is on the next page.
+  for (let i = f.releases.size; i < 100; i++) f.addRelease(`archive-${i}`);
+  f.publish('publish');
+  assert.equal(f.releases.get(`tauri-v${newerVersion}`).prerelease, true);
+  assertCanonical(f, newerBundle.get(manifestName));
+  for (const [name, asset] of interrupted) assert.equal(f.channel.assets.get(name)?.id, asset.id);
+  f.channel.assets.delete(manifestName);
+  const inventory = [...f.channel.assets];
+  const writes = f.writes.slice();
+
+  assert.throws(f.restore, /более новый Windows-выпуск 1\.13\.18/);
+  assert.deepEqual(f.writes, writes);
+  assert.deepEqual([...f.channel.assets], inventory);
+  assert.match(f.downloadCanonical().stderr, /no downloadable manifest/);
+});
+
+test('restore refuses to write if it cannot confirm the release list after signature verification', t => {
+  const f = prepareRecovery(t);
+  const previous = f.publishedPrevious();
+  f.faults.push({operation: 'download-release', identify({tag: name}) {
+    if (name === previous.tag_name) {
+      f.faults.push({operation: 'list-releases', message: 'release pagination failed', identify: () => true});
+    }
+    return false;
+  }});
+  const inventory = [...f.channel.assets];
+  const writes = f.writes.slice();
+
+  assert.throws(f.restore, /Не удалось подтвердить полный список выпусков GitHub/);
+  assert.deepEqual(f.writes, writes);
+  assert.deepEqual([...f.channel.assets], inventory);
+  assert.match(f.downloadCanonical().stderr, /no downloadable manifest/);
+});
+
+test('restore refuses incomplete release metadata even when the API request succeeds', t => {
+  const f = prepareRecovery(t);
+  f.publishedPrevious();
+  const unknown = f.addRelease('tauri-v1.13.18');
+  delete unknown.draft;
+  const writes = f.writes.slice();
+
+  assert.throws(f.restore, /Не удалось подтвердить полный список выпусков GitHub/);
+  assert.deepEqual(f.writes, writes);
+  assert.match(f.downloadCanonical().stderr, /no downloadable manifest/);
 });
 
 test('a previous backup from a completed promotion cannot restore an older manifest', t => {

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
-const {advanceChannel, channelTag, manifestName, restoreChannel} = require('./release-channel.cjs');
+const {advanceChannel, channelTag, compareVersions, manifestName, restoreChannel} = require('./release-channel.cjs');
 
 const repo = 'v2029944-ui/HTML-test';
 const apiRoot = `repos/${repo}`;
@@ -41,7 +41,13 @@ function githubClient() {
   }
   const gh = args => call('gh', args);
   const json = (...args) => JSON.parse(gh(['api', ...args]));
-  const pages = endpoint => json('--paginate', '--slurp', endpoint).flat();
+  function pages(endpoint) {
+    const result = json('--paginate', '--slurp', endpoint);
+    if (!Array.isArray(result) || result.length === 0 || !result.every(Array.isArray)) {
+      throw Error('GitHub вернул некорректные страницы списка.');
+    }
+    return result.flat();
+  }
   const assetRoute = id => {
     if (!Number.isSafeInteger(id) || id < 1) throw Error('Некорректный ID файла GitHub.');
     return `${apiRoot}/releases/assets/${id}`;
@@ -200,24 +206,58 @@ function verifyPublishedFiles(github, tag, folder, scratch) {
   }
 }
 
+const recoveryListError = 'Не удалось подтвердить полный список выпусков GitHub. Восстановление остановлено.';
+
+function recoveryReleases(github) {
+  try {
+    const releases = github.releases();
+    const tags = new Set();
+    for (const release of releases) {
+      if (!Number.isSafeInteger(release?.id) || release.id < 1 ||
+          typeof release.tag_name !== 'string' || !release.tag_name ||
+          typeof release.draft !== 'boolean' || tags.has(release.tag_name)) {
+        throw Error('GitHub вернул неполные или повторяющиеся сведения о выпусках.');
+      }
+      tags.add(release.tag_name);
+    }
+    return releases;
+  } catch (cause) {
+    throw Error(recoveryListError, {cause});
+  }
+}
+
 function restorePreviousManifest(hash = process.env.RECOVERY_CANDIDATE_SHA256) {
   const github = githubClient();
   const sha = process.env.GITHUB_SHA;
   const confirmMain = () => requireMain(github, sha);
   confirmMain();
-  const channel = github.releases().find(item => item.tag_name === channelTag);
+  const releases = recoveryReleases(github);
+  const channel = releases.find(item => item.tag_name === channelTag);
   if (!channel) throw Error('Канал обновлений не найден. Восстановление остановлено.');
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'analiz-release-restore-'));
   try {
-    const version = restoreChannel(github, channel, hash, parseManifest, previous => {
+    const version = restoreChannel(github, channel, hash, parseManifest, (previous, candidateVersion) => {
       const tag = `tauri-v${previous.version}`;
-      const release = github.releases().find(item => item.tag_name === tag);
+      const release = releases.find(item => item.tag_name === tag);
       const commit = tagCommit(github, tag);
       if (!release || release.draft || !commit) throw Error('Предыдущий подписанный Release или его тег недоступен.');
       const folder = downloadPublishedFiles(github, tag, scratch);
       fs.writeFileSync(path.join(folder, manifestName), previous.bytes);
       verifyBundle(folder, previous.version);
       if (tagCommit(github, tag) !== commit) throw Error('Тег предыдущего выпуска изменился во время проверки.');
+
+      const currentReleases = recoveryReleases(github);
+      if (![channel, release].every(known => currentReleases.some(item =>
+        item.id === known.id && item.tag_name === known.tag_name && !item.draft))) {
+        throw Error(recoveryListError);
+      }
+      for (const {tag_name: name, draft} of currentReleases) {
+        if (draft || !name.startsWith('tauri-v')) continue;
+        const publishedVersion = name.slice('tauri-v'.length);
+        if (versionPattern.test(publishedVersion) && compareVersions(publishedVersion, candidateVersion) > 0) {
+          throw Error(`Опубликован более новый Windows-выпуск ${publishedVersion}. Восстановление по старой попытке остановлено.`);
+        }
+      }
     }, confirmMain);
     console.log(`Канонический манифест восстановлен для предыдущей версии ${version}.`);
   } finally {

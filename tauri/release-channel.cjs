@@ -110,15 +110,16 @@ function restoreChannel(github, channel, hash, parseManifest, verifyPrevious, co
     const candidate = bytesFor(pending);
     if (sha256(candidate) !== hash) throw Error('SHA-256 кандидата не совпадает с указанной попыткой.');
     const manifest = parseManifest(original);
-    if (compareVersions(manifest.version, parseManifest(candidate).version) >= 0) {
+    const candidateVersion = parseManifest(candidate).version;
+    if (compareVersions(manifest.version, candidateVersion) >= 0) {
       throw Error('Резерв не содержит предыдущую версию прерванной попытки.');
     }
-    return {previous, backup, pending, original, manifest};
+    return {previous, backup, pending, original, manifest, candidateVersion};
   }
 
   requireVacant();
   const checked = verifiedPair();
-  verifyPrevious(checked.manifest);
+  verifyPrevious(checked.manifest, checked.candidateVersion);
   const current = verifiedPair();
   if (current.previous.id !== checked.previous.id || current.backup.id !== checked.backup.id ||
       current.pending.id !== checked.pending.id || !current.original.equals(checked.original)) {
@@ -224,4 +225,4 @@ function advanceChannel(github, channel, candidate, parseManifest, confirmMain, 
   return true;
 }
 
-module.exports = {advanceChannel, channelTag, manifestName, restoreChannel, sha256};
+module.exports = {advanceChannel, channelTag, compareVersions, manifestName, restoreChannel, sha256};

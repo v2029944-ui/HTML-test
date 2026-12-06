@@ -69,7 +69,13 @@ function githubFixture(head) {
     if (matchTag) return output([...tags].filter(([tag]) => tag.startsWith(matchTag[1]))
       .map(([tag, object]) => ({ref: `refs/tags/${tag}`, object})));
     if (endpoint.startsWith('/git/tags/')) return output({object: annotatedTags.get(endpoint.split('/').pop())});
-    if (endpoint.startsWith('/releases?')) return output([[...releases.values()].map(serializeRelease)]);
+    if (endpoint === '/releases?per_page=100') return perform('list-releases', {}, () => {
+      if (!args.includes('--paginate') || !args.includes('--slurp')) throw Error('expected all release pages');
+      const records = [...releases.values()].map(serializeRelease);
+      const pages = [];
+      for (let start = 0; start < records.length; start += 100) pages.push(records.slice(start, start + 100));
+      return output(pages.length ? pages : [[]]);
+    });
     const list = /^\/releases\/(\d+)\/assets\?/.exec(endpoint);
     if (list) {
       const release = [...releases.values()].find(item => item.id === Number(list[1]));
@@ -135,6 +141,7 @@ function githubFixture(head) {
       if (topic !== 'release') throw Error('unexpected command');
       if (operation === 'create') return perform('create', {tag}, () => {
         const release = addRelease(tag, args[args.indexOf('--target') + 1]);
+        release.prerelease = args.includes('--prerelease');
         writes.push(['create', tag]);
         for (const file of args.slice(3, args.indexOf('--repo'))) {
           addAsset(release, path.basename(file), fs.readFileSync(file));
