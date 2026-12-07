@@ -410,24 +410,34 @@ function Assert-Artifact {
 
 function Save-Installer([string]$Destination) {
     $summary.checkpoint = 'artifact-redirect'
+    $summary.artifactHttp = [ordered]@{ redirectStatus = $null; downloadStatus = $null }
     Add-Type -AssemblyName System.Net.Http, System.IO.Compression.FileSystem
     $handler = New-Object Net.Http.HttpClientHandler
     $handler.AllowAutoRedirect = $false
+    $handler.UseCookies = $false
     $http = [Net.Http.HttpClient]::new($handler)
     $http.Timeout = [TimeSpan]::FromSeconds(100)
+    $http.MaxResponseContentBufferSize = 8436798
+    $http.DefaultRequestHeaders.UserAgent.ParseAdd('Analiz-F32-Stock-Preflight/1.0')
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get,
         "https://api.github.com/repos/$Repo/actions/artifacts/$ArtifactId/zip")
     $request.Headers.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $env:GH_TOKEN)
+    $request.Headers.Accept.ParseAdd('application/vnd.github+json')
+    $request.Headers.Add('X-GitHub-Api-Version', '2022-11-28')
     try {
         $redirect = $http.SendAsync($request).GetAwaiter().GetResult()
         try {
+            $summary.artifactHttp.redirectStatus = [int]$redirect.StatusCode
             $url = $redirect.Headers.Location
             Require ([int]$redirect.StatusCode -eq 302 -and $null -ne $url -and $url.IsAbsoluteUri -and
                 $url.Scheme -ceq 'https' -and $url.IsDefaultPort -and !$url.UserInfo -and
                 $url.Host -imatch '\.(blob\.core\.windows\.net|actions\.githubusercontent\.com|actions\.github\.com)$') 'Artifact storage redirect failed validation'
             $summary.checkpoint = 'artifact-download'
+            # The bearer token belongs to the API request only. The storage URL
+            # is used with the client's unauthenticated default headers.
             $response = $http.GetAsync($url).GetAwaiter().GetResult()
             try {
+                $summary.artifactHttp.downloadStatus = [int]$response.StatusCode
                 Require ([int]$response.StatusCode -eq 200) 'Artifact storage download failed'
                 $bytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
             } finally { $response.Dispose() }
