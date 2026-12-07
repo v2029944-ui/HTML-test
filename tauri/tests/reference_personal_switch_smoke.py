@@ -285,11 +285,17 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
             assert not pending.exists() and snapshot(database, profile) == before
 
         confirm_settings_switch(page, confirmations, pending, SETTINGS_ACTIVATE, False, 6)
+        assert ipc(page, 'review_activation') is True
         confirm_settings_switch(page, confirmations, pending, SETTINGS_ACTIVATE, True, 6)
-        marker = json.loads(require_fixture_file(pending, profile).read_text(encoding='utf-8'))
+        marker_bytes = require_fixture_file(pending, profile).read_bytes()
+        marker = json.loads(marker_bytes)
         assert marker['version'] == 2
         cancelled_v6 = require_fixture_file(profile / marker['incoming_file'], profile)
         digest = sha256(cancelled_v6.read_bytes()).digest()
+        assert_rejected(lambda: ipc(page, 'cancel'),
+                        'Legacy smoke cancelled the settings confirmation', 'подтверждённого переключения этого окна')
+        assert pending.read_bytes() == marker_bytes and snapshot(database, profile) == before
+        assert sha256(cancelled_v6.read_bytes()).digest() == digest
         page.locator('#cancelDatabaseRestore').click()
         expect(page.locator('#databaseRestoreStatus')).to_contain_text('Переключение отменено')
         assert not pending.exists() and snapshot(database, profile) == before
@@ -419,6 +425,6 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
                 'personalSourceRename': {'name': NAME, 'id': a_id, 'afterRestart': True,
                                          'partsUnchanged': True, 'pendingDenied': True, 'v4Denied': True},
                 'settingsPersonalSwitch': {'activation': True, 'rollback': True,
-                                           'ownedCancellation': True, 'foreignCancellationDenied': True,
+                                           'ownedCancellation': True, 'crossCancellationDeniedInBothDirections': True,
                                            'legacyPendingShownAndCancelled': True,
                                            'staleContextDenied': True}}

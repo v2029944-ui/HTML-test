@@ -20,12 +20,18 @@ pub(crate) enum Operation {
     Cancel,
 }
 
+#[derive(Default)]
+struct LegacySwitch {
+    review: Option<(PersonalSwitchReview, bool)>,
+    confirmed: Option<PersonalSwitchReview>,
+}
+
 pub(crate) struct Profile {
     root: PathBuf,
     runner_temp: PathBuf,
     token: String,
     sequence: AtomicU32,
-    review: Mutex<Option<(PersonalSwitchReview, bool)>>,
+    legacy_switch: Mutex<LegacySwitch>,
     settings_pending: Mutex<Option<PersonalSwitchReview>>,
 }
 
@@ -160,7 +166,7 @@ pub(crate) fn confirmed_profile(root: Option<&Path>) -> Result<Option<Profile>, 
         runner_temp: fs::canonicalize(runner_temp).map_err(|_| UNAVAILABLE.to_string())?,
         token,
         sequence: AtomicU32::new(0),
-        review: Mutex::new(None),
+        legacy_switch: Mutex::new(LegacySwitch::default()),
         settings_pending: Mutex::new(None),
     };
     crate::storage::shared_runtime::check_local_cache(&profile.root).map_err(|_| UNAVAILABLE.to_string())?;
@@ -238,7 +244,7 @@ pub(crate) async fn smoke_personal_v2(
         profile.verify()?;
         let lease = app.state::<AppRestoreLock>();
         let runtime = app.state::<Runtime>();
-        let mut review = profile.review.lock().map_err(|error| error.to_string())?;
+        let mut legacy = profile.legacy_switch.lock().map_err(|error| error.to_string())?;
         let token = Some(workspace_token.as_str());
         match operation {
             Operation::ReviewActivation | Operation::ReviewRollback => {
@@ -249,12 +255,13 @@ pub(crate) async fn smoke_personal_v2(
                     profile.require_store(store)?;
                     lease.review_smoke_personal_switch(store, &confirmation, rollback)
                 })?;
-                *review = Some((prepared, rollback));
+                legacy.review = Some((prepared, rollback));
                 Ok(true)
             }
             Operation::Confirm => {
                 runtime.execute(token, Access::PersonalOnly, |store| profile.require_store(store))?;
-                let (prepared, rollback) = review.take().ok_or("Сначала проверьте исходную и целевую копии.")?;
+                let (prepared, rollback) = legacy.review.take()
+                    .ok_or("Сначала проверьте исходную и целевую копии.")?;
                 let prompt = if rollback { "Подтвердить диагностический возврат личной базы к v4?" }
                     else { "Подтвердить диагностический переход личной базы на v6?" };
                 let accepted = app.dialog().message(prompt).parent(&window)
@@ -263,18 +270,23 @@ pub(crate) async fn smoke_personal_v2(
                     return Ok(false);
                 }
                 profile.verify()?;
-                runtime.execute(token, Access::PersonalOnly, |store| {
+                let result = runtime.execute(token, Access::PersonalOnly, |store| {
                     profile.require_store(store)?;
                     lease.confirm_personal_switch(&prepared)
-                })?;
+                });
+                // A failed marker publication may still have reserved this exact request.
+                legacy.confirmed = Some(prepared);
+                result?;
                 Ok(true)
             }
             Operation::Cancel => {
                 let cancelled = runtime.execute(token, Access::PersonalOnly, |store| {
                     profile.require_store(store)?;
-                    lease.cancel_personal_switch()
+                    let confirmed = legacy.confirmed.as_ref().ok_or("Нет подтверждённого переключения этого окна.")?;
+                    lease.cancel_owned_personal_switch(confirmed)
                 })?;
-                *review = None;
+                legacy.confirmed = None;
+                legacy.review = None;
                 Ok(cancelled)
             }
         }

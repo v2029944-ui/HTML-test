@@ -101,7 +101,7 @@ impl AppRestoreLock {
         run(tx)
     }
 
-    #[cfg(feature = "ci-webview2")]
+    #[cfg(any(test, feature = "ci-webview2"))]
     pub(crate) fn review_smoke_personal_switch(
         &self, store: &Storage, confirmation: &str, rollback: bool,
     ) -> Result<PersonalSwitchReview, String> {
@@ -270,6 +270,7 @@ impl AppRestoreLock {
     /// Remove only the marker of a verified, unstarted switch. A valid newer
     /// live snapshot of the outgoing schema is safe to keep after a failed
     /// restart, even though it cannot be used to complete the old intent.
+    #[cfg(test)]
     pub(crate) fn cancel_personal_switch(&self) -> Result<bool, String> {
         self.cancel_personal_switch_matching(None)
     }

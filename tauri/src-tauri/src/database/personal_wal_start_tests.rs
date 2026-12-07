@@ -808,3 +808,55 @@ fn diagnostic_status_distinguishes_pending_versions_and_cancels_only_its_confirm
     assert_eq!(inspect(&profile.join(&review.0.incoming_file)).unwrap(), review.0.incoming);
     assert!(lease.install_update(|| Ok(())).is_ok());
 }
+
+#[test]
+fn second_return_refuses_ambiguous_v4_archives_and_preserves_every_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let live = root.join(LIVE);
+    save(root, payload(100, "Первая v4"));
+
+    let apply = |id: &str, rollback: bool, schema: i64| {
+        let lease = AppRestoreLock::acquire(root).unwrap();
+        let store = Storage::new_personal(root.into()).unwrap();
+        let review = lease.review_smoke_personal_switch(&store, id, rollback).unwrap();
+        let archive = root.join(&review.0.retained_file);
+        lease.confirm_personal_switch(&review).unwrap();
+        drop(store);
+        drop(lease);
+        let (lease, outcome) = startup(root).unwrap();
+        assert!(matches!(outcome, Startup::PersonalReady(version) if version == schema));
+        assert!(!request_file(root).exists());
+        drop(lease);
+        archive
+    };
+
+    let first_v4 = apply("first-up", false, 6);
+    let first_v6 = apply("first-back", true, 4);
+    save(root, payload(140, "Вторая v4"));
+    let second_v4 = apply("second-up", false, 6);
+    assert_eq!(inspect(&first_v4).unwrap().schema, 4);
+    assert_eq!(inspect(&second_v4).unwrap().schema, 4);
+    assert_ne!(inspect(&first_v4).unwrap().digest, inspect(&second_v4).unwrap().digest);
+    assert_eq!(inspect(&first_v6).unwrap().schema, 6);
+    assert_eq!(inspect(&live).unwrap().schema, 6);
+
+    let database_hashes = || {
+        let mut hashes = std::collections::BTreeMap::new();
+        for item in fs::read_dir(root).unwrap() {
+            let file = item.unwrap().path();
+            if file.extension().and_then(|ext| ext.to_str()) == Some("sqlite3") {
+                hashes.insert(file.clone(), Sha256::digest(fs::read(&file).unwrap()));
+            }
+        }
+        hashes
+    };
+    let before = database_hashes();
+    let (lease, outcome) = startup(root).unwrap();
+    assert!(matches!(outcome, Startup::Legacy(None)));
+    let store = Storage::new_personal(root.into()).unwrap();
+    assert!(lease.review_smoke_personal_switch(&store, "second-back", true).err().unwrap()
+        .contains("больше одной исходной v4"));
+    assert!(!request_file(root).exists());
+    assert_eq!(database_hashes(), before);
+}
