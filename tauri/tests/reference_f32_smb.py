@@ -721,24 +721,30 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
     assert auto_book.name not in listing['rules']
     before_rule = invoke(page, 'shared_workspace_status')
     before_rule_files = generations(folder)
-    row = page.locator('#sourceFolderRows tr').filter(has_text=auto_book.name)
-    row.get_by_role('button', name='Настроить правило для ' + auto_book.name, exact=True).click()
-    page.locator('#sourceRuleFormat').select_option('legacy')
-    page.locator('#sourceRuleType').select_option('day')
-    set_calendar_field(page, 'sourceRuleStart', '2024-02-01')
-    confirm(client, page.locator('#sourceRuleSave'), f'Сохранить правило для «{auto_book.name}»?')
-    expect(page.locator('#sourceRuleStatus')).to_have_text('Правило сохранено. Данные SQLite обновлены.', timeout=90_000)
-    rule_listing = api(page, 'list')
+    workspace = {'workspaceToken': before_rule['workspace_token']}
+    assert invoke(page, 'native_read_revision', workspace) == listing['revision']
+    file = next(item for item in listing['files'] if item['name'] == auto_book.name)
+    assert file['nativeSignature']
+    # Prepare a local SQLite revision for activation and return. The folder editor
+    # has its own installed tests and its watcher can invalidate an open selection.
+    rule = {'type': 'day', 'format': 'legacy', 'start': '2024-02-01', 'sheet': ''}
+    saved_revision = api(page, 'nativeSetRuleChecked', file['name'], rule, listing['revision'],
+                         listing['folder'], file['nativeSignature'])
+    rule_listing = invoke(page, 'list_excel', workspace)
     saved_rule = rule_listing['rules'][auto_book.name]
-    assert {key: saved_rule[key] for key in ('type', 'format', 'start', 'sheet')} == {
-        'type': 'day', 'format': 'legacy', 'start': '2024-02-01', 'sheet': ''}, saved_rule
+    assert {key: saved_rule[key] for key in rule} == rule, saved_rule
+    assert rule_listing['folder'] == listing['folder']
+    assert rule_listing['revision'] == saved_revision > listing['revision'], rule_listing
+    assert generations(folder) == before_rule_files, 'Saving the local rule changed the published snapshots'
 
+    # Use the same SQLite refresh as the folder editor after a successful save.
+    assert page.evaluate('window.nativeWorkspaceRefresh()') is True
     navigate(page, 'databases')
     context = read_workspace_context(page)
-    assert context['revision'] == rule_listing['revision'] > listing['revision'], context
+    assert context['revision'] == saved_revision, context
     assert (context['folder'], context['generation'], context['token']) == (
         before_rule['folder'], before_rule['generation'], before_rule['workspace_token']), context
-    assert generations(folder) == before_rule_files, 'Saving the local rule changed the published snapshots'
+    assert generations(folder) == before_rule_files, 'Refreshing changed the published snapshots'
     note('f32-local-rule-refresh-without-publication', revision=context['revision'],
          previousRevision=listing['revision'], generation=context['generation'])
     reviewed = invoke(page, 'shared_workspace_parts_activation_preview', {'workspaceToken': context['token']})
@@ -751,8 +757,14 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
     confirm(client, activate, prompt, accept=False)
     expect(activate).to_be_enabled()
     assert client.state() == before and generations(folder) == retained
+    assert read_workspace_context(page) == context
     confirm(client, activate, prompt)
     wait_for_text(page, '#sharedWorkspaceMessage', 'Источники отчётов включены.', 90_000)
+    active = invoke(page, 'shared_workspace_status')
+    assert active['report_parts'], active
+    active_context = read_workspace_context(page, active)
+    assert (active_context['folder'], active_context['generation']) == (context['folder'], context['generation'] + 1)
+    assert active_context['token'] != context['token'], 'Activation did not rotate the checkout token'
     backup_label = page.locator('#sharedPartsActivationBackup')
     expect(backup_label).to_be_visible()
     reported_backup = backup_label.inner_text().split(': ', 1)[1]
@@ -770,6 +782,7 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
     assert all(generations(folder).get(key) == value for key, value in retained.items())
     note('f32-activation-by-button-with-verified-legacy-backup', state=client.state(),
          reviewedGeneration=reviewed['generation'], reviewedRevision=reviewed['revision'],
+         activatedRevision=active_context['revision'],
          reviewedSnapshotSha256=reviewed['digest'], backup=backup.name, backupUserVersion=reserve_version,
          backupRevision=reserve_revision, backupSha256=hashlib.sha256(backup.read_bytes()).hexdigest())
 
