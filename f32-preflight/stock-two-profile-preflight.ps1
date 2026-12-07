@@ -29,7 +29,8 @@ function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA25
 function LocalPath([string]$Path) {
     $full = [IO.Path]::GetFullPath($Path)
     Require ($full -match '^[A-Za-z]:\\') 'Expected a local absolute path'
-    $cursor = Get-Item -LiteralPath $full
+    # Hidden filesystem entries (including ProgramData) still need inspection.
+    $cursor = Get-Item -LiteralPath $full -Force -ErrorAction Stop
     while ($null -ne $cursor) {
         Require (!(($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint))) 'Reparse point in a test path'
         if ($cursor -is [IO.FileInfo]) { $cursor = $cursor.Directory }
@@ -366,9 +367,11 @@ function Api([string]$Path) {
 }
 
 function Assert-Artifact {
+    $summary.checkpoint = 'artifact-pins'
     Require ($SourceRun -gt 0 -and $SourceJob -gt 0 -and $ArtifactId -gt 0 -and
         $BuildCommit -cmatch '^[0-9a-f]{40}$' -and $ArchiveSha256 -cmatch '^[0-9a-f]{64}$' -and
         $SetupSha256 -cmatch '^[0-9a-f]{64}$' -and !!$env:GH_TOKEN) 'Incomplete artifact pins'
+    $summary.checkpoint = 'source-draft'
     $source = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/pulls/465" -Headers @{
         'X-GitHub-Api-Version' = '2022-11-28'
         Accept = 'application/vnd.github+json'
@@ -376,23 +379,28 @@ function Assert-Artifact {
     Require ($source.number -eq 465 -and $source.head.repo.full_name -ceq $Repo -and
         $source.head.sha -ceq $Head -and $source.base.sha -ceq $Base -and
         $source.state -ceq 'open' -and $source.draft) 'Source Draft identity changed'
+    $summary.checkpoint = 'source-run'
     $r = Api "actions/runs/$SourceRun"
     Require ($r.id -eq $SourceRun -and $r.repository.full_name -ceq $Repo -and $r.head_repository.full_name -ceq $Repo -and
         $r.head_sha -ceq $Head -and $r.workflow_id -eq $Workflow -and
         $r.path -ceq '.github/workflows/tauri-windows.yml' -and
         $r.event -ceq 'pull_request' -and $r.run_attempt -eq 1 -and $r.conclusion -ceq 'success') 'Source run identity or result mismatch'
+    $summary.checkpoint = 'source-job'
     $job = Api "actions/jobs/$SourceJob"
     Require ($job.id -eq $SourceJob -and $job.run_id -eq $SourceRun -and $job.name -ceq 'verify-and-build' -and
         $job.run_attempt -eq 1 -and $job.head_sha -ceq $Head -and $job.conclusion -ceq 'success') 'Source build job identity or result mismatch'
+    $summary.checkpoint = 'checkout-tree'
     $checkout = Api "git/commits/$BuildCommit"
     $parents = @($checkout.parents | ForEach-Object sha)
     Require ($checkout.sha -ceq $BuildCommit -and $checkout.tree.sha -ceq $Tree -and
         $parents.Count -eq 2 -and $parents[0] -ceq $Base -and $parents[1] -ceq $Head) 'Build checkout tree or parents mismatch'
+    $summary.checkpoint = 'checkout-log'
     $log = & gh run view $SourceRun --repo $Repo --job $SourceJob --log 2>$null
     Require ($LASTEXITCODE -eq 0) 'Source checkout log unavailable'
     $pattern = '(?m)^verify-and-build\tCheckout\t[^\r\n]*[ ]log -1 --format=%H[ ]*\r?\n' +
         'verify-and-build\tCheckout\t[^\r\n]*\b' + $BuildCommit + '[ ]*\r?$'
     Require ((($log -join [Environment]::NewLine) -replace '\x1b\[[0-9;]*[A-Za-z]', '') -cmatch $pattern) 'Cannot prove exact checkout from source job log'
+    $summary.checkpoint = 'artifact-metadata'
     $artifact = Api "actions/artifacts/$ArtifactId"
     Require ($artifact.id -eq $ArtifactId -and $artifact.name -ceq $ArtifactName -and !$artifact.expired -and
         $artifact.workflow_run.id -eq $SourceRun -and $artifact.workflow_run.head_sha -ceq $Head -and
@@ -401,6 +409,7 @@ function Assert-Artifact {
 }
 
 function Save-Installer([string]$Destination) {
+    $summary.checkpoint = 'artifact-redirect'
     Add-Type -AssemblyName System.Net.Http, System.IO.Compression.FileSystem
     $handler = New-Object Net.Http.HttpClientHandler
     $handler.AllowAutoRedirect = $false
@@ -416,6 +425,7 @@ function Save-Installer([string]$Destination) {
             Require ([int]$redirect.StatusCode -eq 302 -and $null -ne $url -and $url.IsAbsoluteUri -and
                 $url.Scheme -ceq 'https' -and $url.IsDefaultPort -and !$url.UserInfo -and
                 $url.Host -imatch '\.(blob\.core\.windows\.net|actions\.githubusercontent\.com|actions\.github\.com)$') 'Artifact storage redirect failed validation'
+            $summary.checkpoint = 'artifact-download'
             $response = $http.GetAsync($url).GetAwaiter().GetResult()
             try {
                 Require ([int]$response.StatusCode -eq 200) 'Artifact storage download failed'
@@ -423,15 +433,18 @@ function Save-Installer([string]$Destination) {
             } finally { $response.Dispose() }
         } finally { $redirect.Dispose() }
     } finally { $request.Dispose(); $http.Dispose() }
+    $summary.checkpoint = 'archive-hash'
     $zipPath = Join-Path $Destination 'source.zip'
     [IO.File]::WriteAllBytes($zipPath, $bytes)
     Require ($bytes.Length -eq 8436798 -and (Hash $zipPath) -ceq $ArchiveSha256) 'Downloaded archive size or SHA-256 mismatch'
+    $summary.checkpoint = 'archive-entry'
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
         Require ($zip.Entries.Count -eq 1 -and $zip.Entries[0].FullName -ceq 'setup.exe' -and
             $zip.Entries[0].Length -eq 8461360) 'Unexpected artifact archive entries or installer size'
         [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.Entries[0], (Join-Path $Destination 'setup.exe'))
     } finally { $zip.Dispose() }
+    $summary.checkpoint = 'installer-hash'
     Require ((Hash (Join-Path $Destination 'setup.exe')) -ceq $SetupSha256) 'Downloaded NSIS SHA-256 mismatch'
     Remove-Item -LiteralPath $zipPath
 }
@@ -468,8 +481,19 @@ function New-EphemeralPassword {
     } finally { [Array]::Clear($bytes, 0, $bytes.Length); $rng.Dispose() }
 }
 
+function Preflight-Failure([string]$Checkpoint, [Management.Automation.ErrorRecord]$Record) {
+    $exception = $Record.Exception
+    $failure = [ordered]@{ checkpoint = $Checkpoint; type = $exception.GetType().Name
+        hresult = $exception.HResult; line = $Record.InvocationInfo.ScriptLineNumber }
+    if ($exception.InnerException -is [ComponentModel.Win32Exception]) {
+        $failure.nativeCode = $exception.InnerException.NativeErrorCode
+    }
+    $failure
+}
+
 $summary = [ordered]@{
     status = 'BLOCKED'; stage = 'runner'; preflightComplete = $false
+    checkpoint = $null
     matrix = 'BLOCKED_STOCK_MATRIX_AUTOMATION_UNVERIFIED'
     head = $Head; sourceRun = $SourceRun; sourceJob = $SourceJob; artifactId = $ArtifactId
     buildCommit = $BuildCommit; archiveSha256 = $ArchiveSha256; setupSha256 = $SetupSha256
@@ -500,17 +524,24 @@ try {
 
     $summary.stage = 'provenance'
     Assert-Artifact
+
+    $summary.stage = 'scratch-root'
+    $summary.checkpoint = 'programdata-item'
     $runKey = [guid]::NewGuid().ToString('N')
     $candidateRoot = Join-Path (LocalPath $env:ProgramData) "f32-preflight-$runKey"
+    $summary.checkpoint = 'scratch-create'
     Require (!(Test-Path -LiteralPath $candidateRoot)) 'Scratch path exists'
     Private-Directory $candidateRoot
     $root = $candidateRoot
     $download = Join-Path $root 'download'
     Private-Directory $download
+    $summary.stage = 'installer-verification'
     Save-Installer $download
+    $summary.checkpoint = 'remove-download-credential'
     Remove-Item Env:GH_TOKEN
 
     $summary.stage = 'desktop'
+    $summary.checkpoint = $null
     $current = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($current)
     Require ($current.User.Value -cne 'S-1-5-18' -and
@@ -634,11 +665,8 @@ try {
     . (Join-Path $inputDir 'stock-matrix-uia.ps1')
     Invoke-MatrixController
 } catch {
-    $errorType = $_.Exception.GetType().Name
-    $summary.failure = [ordered]@{ type = $errorType; line = $_.InvocationInfo.ScriptLineNumber }
-    if ($_.Exception.InnerException -is [ComponentModel.Win32Exception]) {
-        $summary.failure.nativeCode = $_.Exception.InnerException.NativeErrorCode
-    }
+    $checkpoint = if ($summary.checkpoint) { $summary.checkpoint } else { $summary.stage }
+    $summary.failure = Preflight-Failure $checkpoint $_
 } finally {
     foreach ($client in $created) {
         try {
@@ -701,12 +729,27 @@ try {
     }
     $summary.cleanup = @($cleanup.ToArray())
     if ($cleanup.Count) { $summary.preflightComplete = $false; $summary.stage = 'cleanup-incomplete' }
-    if ($proofPath -and !(Test-Path -LiteralPath $proofPath)) {
-        $summary | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $proofPath -Encoding UTF8
+    if ($proofPath -and $summary.preflightComplete -and !$summary.Contains('failure') -and
+        $summary.matrix -is [System.Collections.IDictionary] -and $summary.matrix.status -ceq 'OBSERVED_SHARED_SUBSET') {
+        $summary.status = 'OBSERVED_SHARED_SUBSET'
+    }
+    if ($proofPath) {
+        try {
+            Require (!(Test-Path -LiteralPath $proofPath)) 'Proof path already exists'
+            $summary | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $proofPath -Encoding UTF8
+        } catch {
+            if (!$summary.Contains('failure')) { $summary.failure = Preflight-Failure 'proof-write' $_ }
+            $summary.status = 'BLOCKED'
+            $summary.stage = 'proof-write'
+        }
     }
     $matrixNote = if ($summary.matrix -is [System.Collections.IDictionary]) {
         '; shared=' + $summary.matrix.status + '; checkpoint=' + $summary.matrix.checkpoint
     } else { '' }
-    Write-Output ("BLOCKED: " + $summary.stage + " (preflightComplete=" + $summary.preflightComplete + $matrixNote + ')')
+    $failureNote = if ($summary.Contains('failure')) {
+        '; checkpoint=' + $summary.failure.checkpoint + '; type=' + $summary.failure.type + '; hresult=' + $summary.failure.hresult
+    } else { '' }
+    Write-Output ($summary.status + ': ' + $summary.stage + ' (preflightComplete=' + $summary.preflightComplete + $matrixNote + $failureNote + ')')
 }
+if ($summary.status -ceq 'OBSERVED_SHARED_SUBSET') { exit 0 }
 exit 42
