@@ -290,6 +290,10 @@ impl Runtime {
     }
     pub fn with_cache(personal_root: PathBuf, root: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&root).map_err(err)?;
+        // Keep the trusted root in the same form returned by Windows file
+        // handles. Do not resolve the admission directory at the point of use.
+        #[cfg(windows)]
+        let root = fs::canonicalize(root).map_err(err)?;
         check_local_cache(&root)?;
         fs::create_dir_all(root.join("shared-cache")).map_err(err)?;
         let personal = Storage::new_personal(personal_root)?;

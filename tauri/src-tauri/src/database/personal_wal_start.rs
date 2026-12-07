@@ -394,8 +394,7 @@ impl AppRestoreLock {
         let expected = self.root.join(name);
         let exact = path.as_os_str() == expected.as_os_str();
         #[cfg(windows)]
-        let exact = exact || expected.to_str().and_then(|value| value.strip_prefix(r"\\?\"))
-            .is_some_and(|value| path.as_os_str() == std::ffi::OsStr::new(value));
+        let exact = exact || matches_personal_archive_dos_path(path, &expected);
         if !exact {
             return Err(denied);
         }
@@ -683,6 +682,21 @@ impl AppRestoreLock {
         *intent = None;
         Ok(true)
     }
+}
+
+#[cfg(windows)]
+fn matches_personal_archive_dos_path(path: &Path, expected: &Path) -> bool {
+    use std::{os::windows::fs::MetadataExt, path::{Component, Prefix}};
+
+    // A picker can return an ordinary DOS path, including a short directory
+    // name. Only resolve that spelling, without accepting a redirected path.
+    path.is_absolute()
+        && matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
+        && !path.components().any(|component| component == Component::ParentDir)
+        && path.ancestors().all(|entry| {
+            fs::symlink_metadata(entry).is_ok_and(|metadata| metadata.file_attributes() & 0x400 == 0)
+        })
+        && fs::canonicalize(path).is_ok_and(|canonical| canonical.as_os_str() == expected.as_os_str())
 }
 
 fn verify_personal_excel_path(file: &fs::File, live: &Path) -> Result<(), String> {

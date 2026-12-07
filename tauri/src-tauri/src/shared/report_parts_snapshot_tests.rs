@@ -698,7 +698,7 @@ fn runtime_activation_resumes_on_both_sides_of_the_first_snapshot_publication() 
 
     // Use the exact payload prepared by the failed activation instead of
     // creating a second candidate for the same generation.
-    let staged = journal.with_file_name("pending-admission");
+    let staged = journal.with_file_name("pending-admission").canonicalize().unwrap();
     let plan = Publication::resume(&folder, &staged).unwrap();
     let staged_digest = plan.digest();
     let backup = staged.join("legacy.sqlite3");

@@ -1598,6 +1598,21 @@ fn ordinary_personal_review_requires_confirmation_and_keeps_v6_on_return() {
     fs::copy(&v4, &foreign_v4).unwrap();
     assert!(lease.verify_personal_v4_archive_path(&foreign_v4).is_err());
     let selected = lease.verify_personal_v4_archive_path(&v4).unwrap();
+    #[cfg(windows)]
+    {
+        let canonical = v4.canonicalize().unwrap();
+        let dos = canonical.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+        let display = dos.replace('\\', "/");
+        selected.require_same(&lease.verify_personal_v4_archive_path(&canonical).unwrap()).unwrap();
+        selected.require_same(&lease.verify_personal_v4_archive_path(Path::new(&display)).unwrap()).unwrap();
+        for share in [r"\\foreign.invalid\other-profile", r"\\?\UNC\foreign.invalid\other-profile"] {
+            assert!(lease.verify_personal_v4_archive_path(&Path::new(share).join(v4.file_name().unwrap())).is_err());
+        }
+        let (parent, file) = dos.rsplit_once('\\').unwrap();
+        let profile_name = parent.rsplit('\\').next().unwrap();
+        let traversal = format!(r"{parent}\..\{profile_name}\{file}");
+        assert!(lease.verify_personal_v4_archive_path(Path::new(&traversal)).is_err());
+    }
     let rollback = runtime.execute(token, Access::PersonalOnly, |store| {
         assert_eq!(lease.personal_switch_status(store, renamed.revision, None)?.schema, 6);
         lease.prepare_personal_transition(store, "ordinary-return", true, Some(&selected))

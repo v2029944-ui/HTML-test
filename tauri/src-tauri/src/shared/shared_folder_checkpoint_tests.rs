@@ -23,7 +23,7 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let root = tempfile::tempdir().unwrap();
-    let folder = dir(root.path(), "share");
+    let folder = directory(&dir(root.path(), "share")).unwrap();
     let checkout = Checkout::open(&folder, &dir(root.path(), "seed")).unwrap();
     checkout.storage.save(json!({
         "settings":{"orgNames":["North","South","West","East"],"groups":[],"catalog":[]},

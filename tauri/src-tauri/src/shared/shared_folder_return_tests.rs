@@ -148,13 +148,13 @@ fn rejects_stale_review_corrupt_or_unrelated_backup_without_publishing() {
     let other_path = f.root.path().join("other.sqlite3");
     other.backup_sqlite_verified(&other_path).unwrap();
     f.review.activation_verification = other.restore_preview(&other_path).unwrap().verification;
-    f.review.activation_backup = other_path;
+    f.review.activation_backup = other_path.canonicalize().unwrap();
     assert!(publish_shared_return(&f.review, &f.operation).unwrap_err().contains("до активации"));
 
     let bad = f.root.path().join("corrupt.sqlite3");
     fs::write(&bad, b"bad SQLite").unwrap();
     f.review = original;
-    f.review.activation_backup = bad;
+    f.review.activation_backup = bad.canonicalize().unwrap();
     assert!(publish_shared_return(&f.review, &f.operation).is_err());
     no_snapshot(&f);
     assert_eq!(fingerprints(&f.review.source), source);
