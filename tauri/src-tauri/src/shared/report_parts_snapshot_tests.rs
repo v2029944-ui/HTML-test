@@ -696,21 +696,14 @@ fn runtime_activation_resumes_on_both_sides_of_the_first_snapshot_publication() 
     drop(lock);
     drop(activator);
 
-    // Reproduce interruption after a durable admission and local journal,
-    // before publishing the marker, without bypassing the admission gate.
-    let backup = fs::read_dir(profile.join("private-workspace/f32-activation-backups"))
-        .unwrap().next().unwrap().unwrap().path().join("legacy.sqlite3");
-    let work = directory_at(root.path(), "prepared-activation");
-    let checkout = Checkout::open(&folder, &work).unwrap();
-    let mut candidate = checkout.snapshot.fork(&checkout.storage, &work).unwrap();
-    report_parts::migrate_v4(&mut candidate.storage.connect().unwrap()).unwrap();
-    candidate.storage.parts_checkout = true;
-    let plan = candidate.snapshot.prepare_parts_activation(&candidate.storage).unwrap();
-    plan.admit_parts(Some(&backup)).unwrap();
-    fs::create_dir(&journal).unwrap();
-    fs::hard_link(backup, journal.join("legacy.sqlite3")).unwrap();
-    candidate.storage.backup_sqlite_verified(&journal.join("working.sqlite3")).unwrap();
-    plan.persist(&journal).unwrap();
+    // Use the exact payload prepared by the failed activation instead of
+    // creating a second candidate for the same generation.
+    let staged = journal.with_file_name("pending-admission");
+    let plan = Publication::resume(&folder, &staged).unwrap();
+    let staged_digest = plan.digest();
+    plan.admit_parts(Some(&staged.join("legacy.sqlite3"))).unwrap();
+    fs::rename(&staged, &journal).unwrap();
+    assert_eq!(Publication::resume(&folder, &journal).unwrap().digest(), staged_digest);
     let v4_copy = Connection::open(journal.join("legacy.sqlite3")).unwrap();
     assert_eq!(legacy_amount(&v4_copy), 50);
     assert_eq!(v4_copy.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(), 4);

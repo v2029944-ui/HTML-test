@@ -812,6 +812,25 @@ pub struct Publication {
     source: PathBuf,
     offset: u64,
 }
+// Keep the lock through the local abandonment. A failed or missing local
+// journal never authorizes clearing any shared admission, even another client's.
+pub(super) fn lock_pending_discard(
+    folder: &Path, publication: Option<&Publication>, parts: bool,
+) -> Result<Option<File>, String> {
+    if !parts && !publication.is_some_and(Publication::is_parts) && checkpoint::read(folder)?.is_none() {
+        // The legacy path did not acquire a shared admission.
+        return Ok(None);
+    }
+    let lock = lock_publication(folder)?;
+    if checkpoint::read(folder)?.is_some_and(|state| state.has_pin()) {
+        return Err("Операция закреплена в общей F-32. Повторите её из исходного профиля.".into());
+    }
+    if let Some(publication) = publication {
+        publication.check_discard()?;
+    }
+    Ok(Some(lock))
+}
+
 impl Publication {
     pub fn digest(&self) -> String {
         hex_digest(self.digest)
@@ -836,10 +855,7 @@ impl Publication {
         checkpoint::verify_activation_reserve(self, verification)
     }
 
-    pub(super) fn check_discard(&self) -> Result<(), String> {
-        if self.is_parts() && checkpoint::read(&self.folder)?.is_some_and(|state| state.allows(self).is_ok()) {
-            return Err("Операция закреплена в общей F-32. Повторите её из исходного профиля.".into());
-        }
+    fn check_discard(&self) -> Result<(), String> {
         if self.activation && read_format_floor(&self.folder)? == self.parts_header
             && !self.confirmed(&path(&self.folder, self.next))?
         {

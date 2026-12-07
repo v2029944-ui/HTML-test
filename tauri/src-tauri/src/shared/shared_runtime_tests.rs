@@ -1643,3 +1643,107 @@ pub(in crate::storage) fn verify_nested_group_edits_between_clients(share: &Path
         store.revision()
     }).unwrap(), moved_revision + 1);
 }
+
+#[test]
+fn admitted_parts_are_recoverable_when_the_local_journal_is_not_promoted() {
+    let (profile, author) = runtime_fixture();
+    let (_peer_profile, peer) = runtime_fixture();
+    let share = tempfile::tempdir().unwrap();
+    let team = connect(&author, share.path());
+    author.execute(Some(&team.workspace_token), Access::Write, |store| store.save(data("legacy"))).unwrap();
+    let review = author.preview_parts_activation(&team.workspace_token).unwrap();
+    let active = author.activate_parts(&team.workspace_token, &review, true).unwrap().status;
+    let observed = connect(&peer, share.path());
+    let folder = share.path().canonicalize().unwrap();
+    let root_digest = shared_folder::generation_digest(&folder, 2).unwrap();
+    let source = peer.execute(Some(&observed.workspace_token), Access::Read, |store| {
+        store.connect()?.query_row("SELECT id FROM report_data_sources WHERE slot=1", [], |row| row.get::<_, String>(0)).map_err(err)
+    }).unwrap();
+    let day = |day: &'static str, amount| DayPart {
+        day, source_id: &source, file_sha256: [day.as_bytes()[9]; 32], organizations: &["A"],
+        rows: if amount == 130. {
+            &[PartRow { organization: "A", work: "Work", count: None, amount: Some(130.) }]
+        } else {
+            &[PartRow { organization: "A", work: "Work", count: Some(1.), amount: Some(5.) }]
+        },
+    };
+    let (prepared, admitted, digest) = {
+        let mut state = author.state.write().unwrap();
+        let cache = author.cache_dir(&state).unwrap();
+        let checkout = state.checkout.as_ref().unwrap();
+        let candidate = checkout.snapshot.fork(&checkout.storage, &cache).unwrap();
+        let conn = &mut candidate.storage.connect().unwrap();
+        report_parts::apply_day_part(conn, candidate.storage.revision().unwrap(),
+            &day("2024-03-01", 130.), false).unwrap();
+        state.pending = Some(Pending { candidate: Some(candidate), publication: None, reserve: None });
+        let error = author.finish_pending_with(&mut state, || Err("fixture: after shared admission".into())).unwrap_err();
+        assert_eq!(error, "fixture: after shared admission");
+        Runtime::unavailable(&mut state, error);
+        assert!(state.pending.as_ref().unwrap().publication.is_none());
+        let prepared = cache.join(ADMISSION_DIRECTORY);
+        let admitted = cache.join(PENDING_DIRECTORY);
+        let candidate = Publication::resume(&folder, &prepared).unwrap();
+        assert_eq!(candidate.generation(), 3);
+        (prepared, admitted, candidate.digest())
+    };
+    let pending_file = prepared.join("pending.snapshot");
+    let exact_bytes = fs::read(&pending_file).unwrap();
+    assert!(!admitted.exists());
+    assert_eq!(shared_folder::head(&folder).unwrap(), 2);
+    assert!(author.discard_pending(Some(&active.workspace_token)).is_err());
+    let current = author.status().unwrap();
+    assert!(current.pending && !current.available);
+    assert!(author.discard_pending(Some(&current.workspace_token)).unwrap_err().contains("закреплена"));
+    let peer_revision = peer.execute(Some(&observed.workspace_token), Access::Read, Storage::revision).unwrap();
+    assert!(peer.apply_shared_day_part(Some(&observed.workspace_token), peer_revision,
+        &day("2024-03-02", 5.), false).unwrap_err().contains("незавершённая"));
+    let peer_pending = peer.status().unwrap();
+    assert!(peer.discard_pending(Some(&peer_pending.workspace_token)).unwrap_err().contains("закреплена"));
+    assert_eq!(fs::read(&pending_file).unwrap(), exact_bytes);
+    assert_eq!(shared_folder::head(&folder).unwrap(), 2);
+    drop(author);
+
+    let author = Runtime::new(profile.path().to_owned()).unwrap();
+    let restarted = author.status().unwrap();
+    assert!(restarted.pending && !restarted.available);
+    assert!(author.discard_pending(Some(&restarted.workspace_token)).unwrap_err().contains("закреплена"));
+    let inaccessible = prepared.join("saved-payload");
+    fs::rename(&pending_file, &inaccessible).unwrap();
+    assert!(author.sync().unwrap().pending);
+    let still_pending = author.status().unwrap();
+    assert!(author.discard_pending(Some(&still_pending.workspace_token)).unwrap_err().contains("закреплена"));
+    assert_eq!(shared_folder::head(&folder).unwrap(), 2);
+    fs::rename(&inaccessible, &pending_file).unwrap();
+    let recovered = author.sync().unwrap();
+    assert!(recovered.available && !recovered.pending);
+    assert_eq!(recovered.generation, Some(3));
+    assert_eq!(shared_folder::generation_digest(&folder, 3).unwrap().as_deref(), Some(digest.as_str()));
+    assert!(!admitted.exists() && !prepared.exists());
+    assert_eq!(author.sync().unwrap().generation, Some(3));
+
+    let peer_pending = peer.status().unwrap();
+    let ready = peer.discard_pending(Some(&peer_pending.workspace_token)).unwrap();
+    assert!(ready.available && !ready.pending);
+    assert_eq!(ready.generation, Some(3));
+    peer.execute(Some(&ready.workspace_token), Access::Read, |store| {
+        let conn = store.connect()?;
+        let parts: (i64, Option<f64>, f64) = conn.query_row(
+            "SELECT count(*),sum(count),sum(amount) FROM daily_report_part_rows",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).map_err(err)?;
+        assert_eq!(parts, (1, None, 130.));
+        Ok(())
+    }).unwrap();
+    for date in ["2024-03-03", "2024-03-04", "2024-03-05"] {
+        let status = peer.status().unwrap();
+        let token = Some(status.workspace_token.as_str());
+        let revision = peer.execute(token, Access::Read, Storage::revision).unwrap();
+        peer.apply_shared_day_part(token, revision, &day(date, 5.), false).unwrap();
+    }
+    let status = peer.status().unwrap();
+    assert!(peer.set_snapshot_retention(&status.workspace_token, true).unwrap().retention_enabled);
+    assert_eq!(shared_folder::head(&folder).unwrap(), 6);
+    assert!(!folder.join("analiz-generation-00000000000000000003.snapshot").exists());
+    assert_eq!(shared_folder::generation_digest(&folder, 3).unwrap().as_deref(), Some(digest.as_str()));
+    assert_eq!(shared_folder::generation_digest(&folder, 2).unwrap(), root_digest);
+}

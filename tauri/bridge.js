@@ -450,8 +450,9 @@
     nativePartsImportApply:(args,signal)=>checkedCancellableCall('native_parts_import_apply',args,signal,'saves'),
     /** @param {IpcCommands['smoke_personal_rename_source']['args']} args */
     smokePersonalRenameSource:args=>checkedCall('smoke_personal_rename_source',args,'saves'),
-    /** @param {IpcCommands['shared_workspace_rename_parts_source']['args']} args */
+    /** @param {IpcCommands['native_personal_rename_parts_source']['args']} args */
     nativePersonalRenamePartsSource:args=>checkedCall('native_personal_rename_parts_source',args,'saves'),
+    /** @param {IpcCommands['shared_workspace_rename_parts_source']['args']} args */
     sharedWorkspaceRenamePartsSource:args=>checkedCall('shared_workspace_rename_parts_source',args,'saves'),
     nativeLegacyImportSheets:source=>tracked(
       'native_legacy_import_sheets',{source},'reads'),
@@ -473,9 +474,11 @@
     nativeScheduledBackup:enabled=>tracked('native_scheduled_backup',{enabled},'saves'),
     nativeOpenBackupFolder:destination=>tracked('native_open_backup_folder',{destination},'reads'),
     nativeRestorePending:()=>checkedCall('native_restore_pending',{}),
-    /** @param {IpcCommands['smoke_personal_switch_settings']['args']} args */
+    /** @param {IpcCommands['native_personal_switch_settings']['args']} args */
     nativePersonalSwitchSettings:args=>checkedCall('native_personal_switch_settings',args,args.action==='status'?'reads':'saves'),
+    /** @param {IpcCommands['smoke_personal_switch_settings']['args']} args */
     smokePersonalSwitchSettings:args=>checkedCall('smoke_personal_switch_settings',args,args.action==='status'?'reads':'saves'),
+    /** @param {{title?: string, defaultPath?: string}} [options] */
     chooseRestoreBackupPath:async({title='Проверить резервную копию SQLite',defaultPath}={})=>{
       if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
       return nativePicker('open',{multiple:false,directory:false,title,...(defaultPath?{defaultPath}:{}),filters:[{name:'База SQLite',extensions:['sqlite3']}]});

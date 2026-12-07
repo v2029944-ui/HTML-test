@@ -23,6 +23,8 @@ mod parts_import;
 pub(crate) use parts_import::PersonalLegacyReplacement;
 pub use parts_import::{LegacyReplacementChoice, LegacyReplacementReview, PartsDayReview, PartsImportConfirmation, PartsImportReview, PartsSource, PartsWorkbook};
 
+const PENDING_DIRECTORY: &str = "pending";
+const ADMISSION_DIRECTORY: &str = "pending-admission";
 const READ_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const PARTS_RETENTION: &str = "Для F-32 очистка приостановлена. Маркер, снимок активации и цепочка поколений сохраняются.";
 
@@ -322,26 +324,31 @@ impl Runtime {
         {
             let mut state = runtime.state.write().map_err(err)?;
             if state.selection.folder.is_some() {
-                let pending = runtime.pending_dir(&state)?;
-                if pending.exists() {
-                    match Publication::resume(state.selection.folder.as_deref().unwrap(), &pending)
-                    {
-                        Ok(publication) => {
-                            state.pending = Some(Pending {
-                                candidate: None,
-                                publication: Some(publication),
-                                reserve: None,
-                            })
+                let cache = runtime.cache_dir(&state)?;
+                let folder = state.selection.folder.as_deref().unwrap();
+                match Self::pending_location(&cache).and_then(|location| {
+                    location.map(|location| {
+                        let publication = Publication::resume(folder, &location)?;
+                        if location == cache.join(ADMISSION_DIRECTORY) {
+                            if !publication.is_parts() {
+                                return Err("Подготовленный допуск относится не к F-32.".into());
+                            }
+                            Ok(None)
+                        } else {
+                            Ok(Some(publication))
                         }
-                        Err(error) => {
-                            state.pending = Some(Pending {
-                                candidate: None,
-                                publication: None,
-                                reserve: None,
-                            });
-                            state.available = false;
-                            state.error = Some(error);
-                        }
+                    }).transpose()
+                }) {
+                    Ok(Some(publication)) => state.pending = Some(Pending {
+                        candidate: None, publication, reserve: None,
+                    }),
+                    Ok(None) => {}
+                    Err(error) => {
+                        state.pending = Some(Pending {
+                            candidate: None, publication: None, reserve: None,
+                        });
+                        state.available = false;
+                        state.error = Some(error);
                     }
                 }
                 if state.pending.is_some() {
@@ -376,8 +383,15 @@ impl Runtime {
         fs::create_dir_all(&dir).map_err(err)?;
         Ok(dir)
     }
-    fn pending_dir(&self, state: &State) -> Result<PathBuf, String> {
-        Ok(self.cache_dir(state)?.join("pending"))
+    fn pending_location(cache: &Path) -> Result<Option<PathBuf>, String> {
+        let pending = cache.join(PENDING_DIRECTORY);
+        let admission = cache.join(ADMISSION_DIRECTORY);
+        match (pending.try_exists().map_err(err)?, admission.try_exists().map_err(err)?) {
+            (true, true) => Err("Обнаружены две локальные записи ожидающей публикации. Сохраните обе для проверки.".into()),
+            (true, false) => Ok(Some(pending)),
+            (false, true) => Ok(Some(admission)),
+            (false, false) => Ok(None),
+        }
     }
     fn save_selection(&self, selection: &Selection) -> Result<(), String> {
         let write = |destination: PathBuf| -> Result<(), String> {
@@ -627,7 +641,7 @@ impl Runtime {
         let key = format!("{:x}", Sha256::digest(folder.to_string_lossy().as_bytes()));
         let cache = self.root.join("shared-cache").join(key);
         fs::create_dir_all(&cache).map_err(err)?;
-        if cache.join("pending").exists() {
+        if Self::pending_location(&cache)?.is_some() {
             return Err("В этой папке осталась неподтверждённая публикация. Перезапустите приложение с прежним подключением.".into());
         }
         Self::check_trust(&selection)?;
@@ -737,18 +751,17 @@ impl Runtime {
             return Err("Выбранная база изменилась. Повторите проверку состояния.".into());
         }
         let prepared = state.pending.as_ref().ok_or("Нет неподтверждённой публикации.")?;
-        if let Some(publication) = &prepared.publication {
-            publication.check_discard()?;
+        let folder = state.selection.folder.as_deref().ok_or("Общая папка не выбрана.")?;
+        let cache = self.cache_dir(&state)?;
+        let location = Self::pending_location(&cache)?;
+        let staged = location.as_deref().is_some_and(|path| path == cache.join(ADMISSION_DIRECTORY));
+        let guard = shared_folder::lock_pending_discard(
+            folder, prepared.publication.as_ref(), staged || state.selection.parts_checkout,
+        )?;
+        if let Some(location) = location {
+            Self::move_pending_directory(&location, &cache.join(format!("abandoned-{}", token())))?;
         }
-        let pending = self.pending_dir(&state)?;
-        if pending.exists() {
-            fs::rename(
-                &pending,
-                self.cache_dir(&state)?
-                    .join(format!("abandoned-{}", token())),
-            )
-            .map_err(err)?;
-        }
+        drop(guard);
         state.pending = None;
         state.token = token();
         if let Err(error) = self.pull(&mut state) {
@@ -988,52 +1001,100 @@ impl Runtime {
         Ok(path.join(filename))
     }
 
+    fn save_parts_admission(
+        candidate: &Checkout, publication: &Publication, reserve: Option<&PendingReserve>, destination: &Path,
+    ) -> Result<(), String> {
+        let parent = destination.parent().ok_or("Не найдена папка ожидающей публикации.")?;
+        let staging = tempfile::tempdir_in(parent).map_err(err)?;
+        candidate.storage.backup_sqlite_verified(&staging.path().join("working.sqlite3"))?;
+        match reserve {
+            Some(PendingReserve::Activation(path)) => fs::hard_link(path, staging.path().join("legacy.sqlite3")).map_err(err)?,
+            Some(PendingReserve::Reset { path, .. }) => fs::hard_link(path, staging.path().join("before-reset.sqlite3")).map_err(err)?,
+            None | Some(PendingReserve::Replacement(_)) => {}
+        }
+        publication.persist(staging.path())?;
+        Self::move_pending_directory(staging.path(), destination)
+    }
+
+    fn move_pending_directory(source: &Path, destination: &Path) -> Result<(), String> {
+        #[cfg(windows)]
+        shared_folder::move_write_through(source, destination).map_err(err)?;
+        #[cfg(not(windows))]
+        fs::rename(source, destination).map_err(err)?;
+        Self::sync_pending_parent(destination)
+    }
+
+    fn sync_pending_parent(_directory: &Path) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            let parent = _directory.parent().ok_or("Не найдена папка ожидающей публикации.")?;
+            fs::File::open(parent).and_then(|directory| directory.sync_all()).map_err(err)?;
+        }
+        Ok(())
+    }
+
     fn finish_pending(&self, state: &mut State) -> Result<(), String> {
-        let directory = self.pending_dir(state)?;
-        let pending = state
-            .pending
-            .as_mut()
-            .ok_or("Нет подготовленной публикации.")?;
+        self.finish_pending_with(state, || Ok(()))
+    }
+
+    fn finish_pending_with(&self, state: &mut State, after_admission: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let cache = self.cache_dir(state)?;
+        let directory = cache.join(PENDING_DIRECTORY);
+        let admission = cache.join(ADMISSION_DIRECTORY);
+        let folder = state.selection.folder.as_deref().ok_or("Общая папка не выбрана.")?;
+        let pending = state.pending.as_mut().ok_or("Нет подготовленной публикации.")?;
         if pending.publication.is_none() {
-            let candidate = pending
-                .candidate
-                .as_ref()
-                .ok_or("Рабочая копия публикации недоступна.")?;
-            let mut publication = match &pending.reserve {
-                Some(PendingReserve::Activation(_)) => candidate.snapshot.prepare_parts_activation(&candidate.storage)?,
-                Some(PendingReserve::Reset { verification, .. }) => {
-                    candidate.snapshot.prepare_parts_reset(&candidate.storage, verification.clone())?
+            let location = Self::pending_location(&cache)?;
+            let resumed_from_admission = location.as_ref() == Some(&admission);
+            let resumed = location.as_deref().map(|path| Publication::resume(folder, path)).transpose();
+            let (publication, needs_admission) = match resumed {
+                Ok(Some(publication)) => (publication, resumed_from_admission),
+                Err(error) if resumed_from_admission || pending.candidate.is_none() => return Err(error),
+                Ok(None) | Err(_) => {
+                    let candidate = pending.candidate.as_ref().ok_or("Рабочая копия публикации недоступна.")?;
+                    let mut publication = match &pending.reserve {
+                        Some(PendingReserve::Activation(_)) => candidate.snapshot.prepare_parts_activation(&candidate.storage)?,
+                        Some(PendingReserve::Reset { verification, .. }) =>
+                            candidate.snapshot.prepare_parts_reset(&candidate.storage, verification.clone())?,
+                        None | Some(PendingReserve::Replacement(_)) => candidate.snapshot.prepare_publication(&candidate.storage)?,
+                    };
+                    if let Some(PendingReserve::Replacement(backup)) = &pending.reserve {
+                        backup.verify()?;
+                        publication.replacement_backup = Some(backup.clone());
+                    }
+                    if publication.is_parts() {
+                        if location.is_some() {
+                            return Err("Локальный журнал F-32 не удалось проверить.".into());
+                        }
+                        // The exact payload must survive a failure after the shared pin
+                        // but before promotion to the admitted local journal.
+                        Self::save_parts_admission(candidate, &publication, pending.reserve.as_ref(), &admission)?;
+                        (publication, true)
+                    } else {
+                        fs::create_dir_all(&directory).map_err(err)?;
+                        publication.persist(&directory)?;
+                        (publication, false)
+                    }
                 }
-                None | Some(PendingReserve::Replacement(_)) => candidate.snapshot.prepare_publication(&candidate.storage)?,
             };
-            if let Some(PendingReserve::Replacement(backup)) = &pending.reserve {
-                backup.verify()?;
-                publication.replacement_backup = Some(backup.clone());
-            }
-            if publication.is_parts() {
-                let activation_backup = match &pending.reserve {
-                    Some(PendingReserve::Activation(backup)) => Some(backup.as_path()),
-                    _ => None,
-                };
-                publication.admit_parts(activation_backup)?;
-                let parent = directory.parent().ok_or("Не найдена папка ожидающей публикации.")?;
-                let staging = tempfile::tempdir_in(parent).map_err(err)?;
-                candidate.storage.backup_sqlite_verified(&staging.path().join("working.sqlite3"))?;
-                match &pending.reserve {
-                    Some(PendingReserve::Activation(path)) => fs::hard_link(path, staging.path().join("legacy.sqlite3")).map_err(err)?,
-                    Some(PendingReserve::Reset { path, .. }) => fs::hard_link(path, staging.path().join("before-reset.sqlite3")).map_err(err)?,
-                    None | Some(PendingReserve::Replacement(_)) => {}
+            if needs_admission {
+                if !publication.is_parts() {
+                    return Err("Подготовленный допуск относится не к F-32.".into());
                 }
-                publication.persist(staging.path())?;
-                #[cfg(not(windows))]
-                fs::rename(staging.path(), &directory).map_err(err)?;
-                #[cfg(windows)]
-                shared_folder::move_write_through(staging.path(), &directory).map_err(err)?;
-            } else {
-                fs::create_dir_all(&directory).map_err(err)?;
-                publication.persist(&directory)?;
+                // Also recheck durability on retry after an uncertain local rename.
+                Self::sync_pending_parent(&admission)?;
+                let activation_backup = publication.is_parts_activation().then(|| admission.join("legacy.sqlite3"));
+                publication.admit_parts(activation_backup.as_deref())?;
+                after_admission()?;
+                Self::move_pending_directory(&admission, &directory)?;
             }
-            pending.publication = Some(publication);
+            // An in-memory candidate still owns its original export. A resumed
+            // admission reads its payload from the promoted path.
+            pending.publication = Some(if resumed_from_admission {
+                Publication::resume(folder, &directory)?
+            } else {
+                publication
+            });
         }
         let publication = pending.publication.as_ref().unwrap();
         if !publication.is_parts_activation() && publication.is_parts() != state.selection.parts_checkout {
@@ -1061,10 +1122,8 @@ impl Runtime {
                 return Err("Версия резервной копии не соответствует подтверждённой операции F-32.".into());
             }
         }
-        #[cfg(unix)]
         if publication.is_parts() {
-            let parent = directory.parent().ok_or("Не найдена папка ожидающей публикации.")?;
-            fs::File::open(parent).and_then(|directory| directory.sync_all()).map_err(err)?;
+            Self::sync_pending_parent(&directory)?;
         }
         let generation = publication.publish()?;
         if generation >= state.selection.highest_generation {

@@ -31,6 +31,7 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
   'src-tauri/src/analytics/daily_filter_context.rs',
   'src-tauri/src/commands/native_shared_runtime.rs',
   'src-tauri/src/commands/personal_switch_smoke.rs',
+  'src-tauri/src/commands/personal_switch_settings.rs',
   'src-tauri/src/shared/shared_runtime.rs',
   'src-tauri/src/analytics/ranges.rs',
   'src-tauri/src/analytics/trends.rs',
@@ -102,25 +103,27 @@ test('IPC checks accept Windows line endings and reject Rust or bridge contract 
    "'native_import_sheets',{soruce:source,...(rule?{rule}:{})}).then(sheets=>sheets[0].dailyWdie)")
   .replace("'native_analysis_index_page',{revision,reportType,after,limit})",
    "'native_analysis_index_page',{revision,reportTpye:reportType,after,limit}).then(page=>page.procesed)")
-  .replace("'unified_clear_reports',{revision},'saves')",
-   "'unified_clear_reports',{revision:null},'saves')")
+  .replace("'unified_clear_reports',{revision,",
+   "'unified_clear_reports',{revision:null,")
   .replace("'unified_report_deletion_count',{revision,scope})",
    "'unified_report_deletion_count',{revision,scope:{kind:'unknown'}})")
   .replace("'native_legacy_import_apply',{source,options,reviewToken,confirmation},onProgress,signal)",
    "'native_legacy_import_apply',{source,options,reviewToken,confrimation:confirmation},onProgress,signal)")
   .replace("'reference_summary_csv',{request,destination},'saves')",
    "'reference_summary_csv',{request,destinatoin:destination},'saves')")
-  .replace("'unified_group_tree_edit',{revision,action},'saves')",
-   "'unified_group_tree_edit',{revision,action:{kind:'delete',group:'one',deleteDescendants:true,confirmed:true}},'saves')")
-  .replace("'unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:true},'saves')",
-   "'unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:'yes'},'saves')")
+  .replace("'unified_group_tree_edit',{revision,action,",
+   "'unified_group_tree_edit',{revision,action:{kind:'delete',group:'one',deleteDescendants:true,confirmed:true},")
+  .replace("'unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:true,",
+   "'unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:'yes',")
+  .replace("'native_personal_rename_parts_source',args,'saves')",
+   "'native_personal_rename_parts_source',{...args,generation:7},'saves')")
   .replace("'native_folder_import_apply',{request,reviewToken},'saves')",
    "'native_folder_import_apply',{request,reviewTokne:reviewToken},'saves').then(receipt=>receipt.reportCount)");
  assert.notEqual(withTypos,contents);
  fs.writeFileSync(bridge,withTypos);
  const invalid=spawnSync(process.execPath,[require.resolve('typescript/bin/tsc'),'--project','tsconfig.ipc.json'],{cwd,encoding:'utf8'});
  assert.equal(invalid.status,2,invalid.stderr);
- for(const typo of ['soruce','dailyWdie','reportTpye','procesed','reviewTokne','reportCount','confrimation','destinatoin','deleteDescendants']){
+ for(const typo of ['soruce','dailyWdie','reportTpye','procesed','reviewTokne','reportCount','confrimation','destinatoin','deleteDescendants','generation']){
   assert.match(invalid.stdout,new RegExp(`Property '${typo}'|'${typo}' does not exist`));
  }
  assert.match(invalid.stdout,/Type 'null' is not assignable to type 'number'/);

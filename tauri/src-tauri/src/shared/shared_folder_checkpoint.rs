@@ -118,6 +118,10 @@ fn save(folder: &Path, state: &Control) -> Result<(), String> {
 }
 
 impl Control {
+    pub(super) fn has_pin(&self) -> bool {
+        self.pin.is_some()
+    }
+
     pub(super) fn archived(&self, generation: u64) -> Option<PartsHeader> {
         let offset = generation.checked_sub(self.anchor.activation.number.checked_add(1)?)?;
         self.archive.get(usize::try_from(offset).ok()?).map(|entry| entry.header())
