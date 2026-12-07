@@ -25,6 +25,11 @@ def summary(page):
     expect(page.locator('#s1')).to_be_visible()
 
 
+def expect_summary_amount(page, amount):
+    expected = f'{amount:.2f}'.replace('.', ',')
+    expect(page.locator('#s1 .metric-value').first).to_have_text(expected, timeout=90_000)
+
+
 def choose_source(page, name, amount):
     from reference_data_smoke import apply_filter_edits
     from shared_period_controls import common_filters
@@ -35,7 +40,7 @@ def choose_source(page, name, amount):
     page.locator('#sheet').get_by_role('button', name=name, exact=True).click()
     apply_filter_edits(page)
     expect(button).to_have_text(name)
-    expect(page.locator('#s1 .metric-value').first).to_have_text(str(amount), timeout=90_000)
+    expect_summary_amount(page, amount)
 
 
 def check_personal_source_rename(page, profile, database, confirmations, sources):
@@ -104,7 +109,7 @@ def check_personal_source_rename(page, profile, database, confirmations, sources
 
     summary(page)
     expect(common_filters(page).locator('#referenceData')).to_have_text(NAME)
-    expect(page.locator('#s1 .metric-value').first).to_have_text('130', timeout=90_000)
+    expect_summary_amount(page, 130)
     choose_source(page, b_name, 60)
     choose_source(page, 'Общий итог', 190)
     assert confirmations.revision() == revision + 1 and part_snapshot(database) == before

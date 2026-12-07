@@ -1074,7 +1074,7 @@ function init(showConfirmation){
  partsSelect.id='f32ImportSource';partsField.append(partsSelect);partsField.hidden=true;
  const partsOtherField=el('label',undefined,'checkline'),partsOther=el('input');
  partsOther.type='checkbox';partsOther.id='f32ImportOtherSource';partsOtherField.append(partsOther,el('span','Подтверждаю повторное использование Excel для другого источника'));partsOtherField.hidden=true;
- let partsListKey=null,partsListRequest=null,partsWorkspace=null;
+ let partsListKey=null,partsListRequest=null,partsWorkspace=null,personalPartId='';
  const personalParts=()=>workspaceState()?.mode==='personal'&&workspaceState().diagnostic_personal_excel===true;
  const partsMode=()=>(workspaceState()?.report_parts===true||personalParts())&&$('importType').value==='day';
  const personalPeriodReview=()=>Boolean(review&&personalParts()&&(options?.kind==='week'||options?.kind==='month'));
@@ -1086,7 +1086,7 @@ function init(showConfirmation){
   const ready=workspaceReady()&&(!personal||Number.isSafeInteger(revision));
   partsField.hidden=!partsMode();partsSelect.disabled=importBusy||!ready;
   if(partsWorkspace!==state?.workspace_token){
-   partsWorkspace=state?.workspace_token;partsListKey=null;
+   partsWorkspace=state?.workspace_token;partsListKey=null;personalPartId='';
    partsSelect.replaceChildren();partsSelect.value='';
   }
   if(!partsMode()||!ready){
@@ -1094,20 +1094,28 @@ function init(showConfirmation){
    return Promise.resolve([]);
   }
   if(partsListKey===key)return partsListRequest;
-  const selection=partsSelect.value;
+  const sharedSelection=partsSelect.value;
   partsListKey=key;
   const placeholder=el('option','Выберите источник');placeholder.value='';partsSelect.replaceChildren(placeholder);partsSelect.value='';
-  partsListRequest=api.nativePartsImportSources(state.workspace_token).then(sources=>{
-   if(partsListKey!==key||workspaceState()?.workspace_token!==state.workspace_token||
-      (personal&&UI.revision!==revision))return [];
+  const current=()=>partsListKey===key&&workspaceState()?.workspace_token===state.workspace_token&&
+   (!personal||(UI.revision===revision&&partsListRequest===request));
+  const request=api.nativePartsImportSources(state.workspace_token).then(sources=>{
+   if(!current())return [];
    for(const source of sources){const option=el('option',source.name);option.value=source.id;partsSelect.append(option);}
-   if(sources.some(item=>item.id===selection)&&!partsSelect.value)partsSelect.value=selection;
+   const selection=personal?personalPartId:sharedSelection;
+   if(sources.some(item=>item.id===selection)){
+    if(!partsSelect.value)partsSelect.value=selection;
+   }else if(personal)personalPartId='';
    return sources;
-  },error=>{if(partsListKey!==key)return [];partsListKey=null;throw error;});
-  return partsListRequest;
+  },error=>{if(!current())return [];partsListKey=null;throw error;});
+  partsListRequest=request;
+  return request;
  }
  const showPartSources=()=>{void listPartSources().catch(error=>status('unifiedImportStatus','Не удалось загрузить источники: '+String(error.message||error)));};
- partsSelect.addEventListener('change',changed);
+ partsSelect.addEventListener('change',()=>{
+  if(personalParts())personalPartId=partsSelect.value;
+  changed();
+ });
  function syncReplacement(result){
   const replace=$('replaceExisting');
   replace.checked=false;replace.parentElement.hidden=!((result?.source?result.replacementCount:result?.conflicts?.replacements)>0);
