@@ -54,54 +54,65 @@ pub(super) fn usual_row(
         base_count_sum, strict_priced_count, strict_amount, strict_samples, base_known_amount,
         base_paired_count, base_work, known_samples, current_count, current_amount,
         current_known_amount, current_paired_count, current_work,
-    ): (f64, f64, f64, i64, Option<f64>, Option<f64>, Option<String>, i64,
-        f64, Option<f64>, Option<f64>, Option<f64>, Option<String>) = tx.prepare_cached(
+        base_paired_amount, base_quantity_incomplete, current_paired_amount, current_quantity_incomplete,
+    ): (Option<f64>, f64, f64, i64, Option<f64>, Option<f64>, Option<String>, i64,
+        Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<String>,
+        Option<f64>, bool, Option<f64>, bool) = tx.prepare_cached(
         "WITH historical AS (
             SELECT batch, SUM(count) AS quantity,
                 CASE WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END AS amount,
                 SUM(known_amount) AS known_amount, SUM(paired_count) AS paired_count,
-                CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END AS source_work
+                SUM(paired_amount) AS paired_amount,MAX(quantity_incomplete) AS quantity_incomplete,
+                CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END AS source_work,
+                SUM(paired_amount) AS paired_amount,COALESCE(MAX(quantity_incomplete),0) AS quantity_incomplete
             FROM adv_combined JOIN adv_dates USING(label)
             WHERE key=?1 AND slot=0 AND observed GROUP BY batch
          ), baseline AS (
-            SELECT coalesce(SUM(quantity),0) AS count,
+            SELECT CASE WHEN COUNT(*)=0 THEN 0.0 ELSE SUM(quantity) END AS count,
                 coalesce(SUM(quantity) FILTER(WHERE amount IS NOT NULL),0) AS strict_count,
                 coalesce(SUM(amount),0) AS strict_amount,
                 ?2-COUNT(*) FILTER(WHERE amount IS NULL) AS strict_samples,
                 CASE WHEN COUNT(*)<?2 THEN COALESCE(SUM(known_amount),0) ELSE SUM(known_amount) END AS known_amount,
                 CASE WHEN ?3 OR (COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work)) THEN SUM(paired_count) END AS paired_count,
                 CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END AS source_work,
-                ?2-COUNT(*) FILTER(WHERE known_amount IS NULL) AS known_samples
+                ?2-COUNT(*) FILTER(WHERE known_amount IS NULL) AS known_samples,
+                SUM(paired_amount) AS paired_amount,COALESCE(MAX(quantity_incomplete),0) AS quantity_incomplete
             FROM historical
          ), current AS (
-            SELECT coalesce(SUM(count),0) AS count,
+            SELECT CASE WHEN COUNT(*)=0 THEN 0.0 ELSE SUM(count) END AS count,
                 CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END AS amount,
                 SUM(known_amount) AS known_amount,
                 CASE WHEN ?3 OR (COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work)) THEN SUM(paired_count) END AS paired_count,
-                CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END AS source_work
+                CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END AS source_work,
+                SUM(paired_amount) AS paired_amount,COALESCE(MAX(quantity_incomplete),0) AS quantity_incomplete
             FROM adv_combined JOIN adv_dates USING(label) WHERE key=?1 AND slot=1 AND observed
-         ) SELECT baseline.*, current.* FROM baseline CROSS JOIN current",
+         ) SELECT baseline.count,baseline.strict_count,baseline.strict_amount,baseline.strict_samples,
+            baseline.known_amount,baseline.paired_count,baseline.source_work,baseline.known_samples,
+            current.count,current.amount,current.known_amount,current.paired_count,current.source_work,
+            baseline.paired_amount,baseline.quantity_incomplete,current.paired_amount,current.quantity_incomplete
+            FROM baseline CROSS JOIN current",
     ).map_err(err)?.query_row(
         params![key, previous, selection_total],
         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,
-                 r.get(8)?,r.get(9)?,r.get(10)?,r.get(11)?,r.get(12)?)),
+                 r.get(8)?,r.get(9)?,r.get(10)?,r.get(11)?,r.get(12)?,r.get(13)?,r.get(14)?,r.get(15)?,r.get(16)?)),
     ).map_err(err)?;
-    let base_count = (previous > 0).then(|| base_count_sum / previous as f64).map(finite).transpose()?;
+    let base_count = base_count_sum.filter(|_| previous > 0).map(|count| finite(count / previous as f64)).transpose()?;
     let strict_baseline = strict_samples > 0 && strict_samples == previous;
     let base_money = if available {
-        paired_observed_totals(
+        paired_quantity_totals(
             base_count_sum, strict_baseline.then_some(strict_amount), base_known_amount,
-            base_paired_count, known_samples > 0,
+            (base_paired_count,base_paired_amount),base_quantity_incomplete,known_samples > 0,
         )?
     } else {
-        totals(strict_priced_count, strict_baseline.then_some(strict_amount), strict_baseline)?
+        totals((!base_quantity_incomplete).then_some(strict_priced_count), strict_baseline.then_some(strict_amount), strict_baseline)?
     };
     let samples = if available { known_samples } else { strict_samples };
     let base_amount = base_money.amount.map(|v| v / samples as f64);
     let current = if available {
-        paired_observed_totals(current_count, current_amount, current_known_amount, current_paired_count, current_observed)?
+        paired_quantity_totals(current_count,current_amount,current_known_amount,
+            (current_paired_count,current_paired_amount),current_quantity_incomplete,current_observed)?
     } else {
-        totals(current_count, current_amount, current_observed)?
+        totals(if current_quantity_incomplete {None} else {current_count}, current_amount, current_observed)?
     };
     let enough = |n| !available || n >= 2;
     let same_work = base_work.as_ref().zip(current_work.as_ref()).is_some_and(|(b, a)| b == a);

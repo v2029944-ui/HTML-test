@@ -19,9 +19,14 @@
           <button type="button" class="button secondary" id="sharedWorkspaceRetry" hidden>Повторить подключение</button>
           <button type="button" class="button secondary" id="sharedWorkspaceDiscard" hidden>Отменить неподтверждённые изменения</button>
           <button type="button" class="button secondary" id="sharedSnapshotRetention" hidden>Включить очистку снимков</button>
+          <button type="button" class="button secondary" id="sharedWorkspaceActivateParts" hidden>Включить источники отчётов</button>
+          <button type="button" class="button secondary" id="sharedWorkspaceReturnToV4" hidden>Восстановить v4 в новой общей папке…</button>
           <button type="button" class="button danger-button" id="sharedWorkspaceReset" hidden>Сбросить общую базу</button>
         </div>
         <p id="sharedSnapshotRetentionStatus" class="muted small" role="status" hidden></p>
+        <p id="sharedPartsActivationUnavailable" class="muted small" hidden>Для включения A/B нужна доступная общая база с опубликованным снимком. Обновите все клиенты этой папки и проверьте отдельный путь возврата. После включения A/B папочный автоимпорт будет недоступен, а его правила сохранятся.</p>
+        <p id="sharedPartsReturnUnavailable" class="muted small" hidden>Сброс создаёт пустую базу A/B. Для возврата к v4 нужна отдельная общая папка. Штатный возврат пока недоступен.</p>
+        <p id="sharedPartsActivationBackup" class="muted small" role="status" hidden></p>
         <p id="sharedWorkspaceMessage" role="status" hidden></p>
       </section>
     </div>
@@ -62,8 +67,11 @@
     <p class="muted">Проверьте файл .sqlite3 и число отчётов. После подтверждения база заменится при следующем запуске. Приложение создаст страховочную копию.</p>
     <div class="actions"><button id="importBackup" type="button" class="button secondary">Проверить файл копии…</button>
       <button id="databaseRestoreReviewed" type="button" class="button secondary" hidden>Открыть проверенную копию…</button>
+      <button id="preparePersonalSwitch" type="button" class="button secondary" hidden></button>
+      <button id="reopenPersonalV6" type="button" class="button secondary" hidden>Открыть сохранённую v6…</button>
       <button id="cancelDatabaseRestore" type="button" class="button secondary" hidden>Отменить запланированное восстановление</button></div>
     <p id="databaseRestoreStatus" role="status"></p>
+    <p id="personalPartsActivationUnavailable" class="muted small" hidden></p>
   </section>
   </div>
   <section class="panel danger"><h2>Массовое удаление отчётов</h2>

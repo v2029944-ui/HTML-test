@@ -12,11 +12,9 @@ def common_filters(page):
     return fold
 
 
-def common_period(page, unit, start, end=None, base=None, source='daily'):
+def common_period(page, unit, start, end=None, base=None):
     fold = common_filters(page)
     select_filter_period(fold, unit, 'range' if end else 'single')
-    if fold.locator('#referenceSource').input_value() != source:
-        fold.locator('#referenceSource').select_option(source)
     choose_calendar_date(page, fold.locator('[data-date="start"]'), start)
     if end:
         choose_calendar_date(page, fold.locator('[data-date="end"]'), end)

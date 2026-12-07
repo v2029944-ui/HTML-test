@@ -289,8 +289,8 @@ fn changes_complete_scalars_and_gap_pages_include_later_pairs() {
             .map(|r| r[metric][field].as_f64().unwrap())
             .sum::<f64>()
     };
-    assert_eq!(sum.count.base, total("count", "base"));
-    assert_eq!(sum.count.current, total("count", "current"));
+    assert_eq!(sum.count.as_ref().unwrap().base, total("count", "base"));
+    assert_eq!(sum.count.as_ref().unwrap().current, total("count", "current"));
     assert_eq!(sum.amount.unwrap().delta, total("amount", "delta"));
     let pairs = store
         .analysis_change_pair_page(rev, &s, &q, true, None, 1)

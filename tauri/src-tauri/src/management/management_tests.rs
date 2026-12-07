@@ -834,7 +834,7 @@ fn report_rows_window_keeps_sql_null_and_zero_distinct() {
     let first = storage.management_report_rows_window(revision,"keep",0,1).unwrap();
     let second = storage.management_report_rows_window(revision,"keep",1,1).unwrap();
     assert_eq!(first.total_rows,2);
-    assert_eq!(first.rows[0].count,2.0);
+    assert_eq!(first.rows[0].count,Some(2.0));
     assert_eq!(first.rows[0].amount,None);
     assert_eq!(second.rows[0].amount,Some(0.0));
     assert!(storage.management_report_rows_window(revision,"missing",0,1).is_err());

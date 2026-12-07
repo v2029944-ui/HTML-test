@@ -82,7 +82,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let elapsed = apply_started.elapsed().as_millis();
     let total = storage.aggregate(receipt.revision, &ReadFilter::default())?;
     assert_eq!(total.rows as u64, report.rows);
-    assert_eq!(total.count, report.rows as f64);
+    assert_eq!(total.count, Some(report.rows as f64));
     let amount = total.amount.expect("Fixture has complete amounts");
     assert_eq!(amount, report.rows as f64 * 2.0);
     assert_eq!(

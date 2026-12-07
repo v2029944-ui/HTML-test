@@ -2,6 +2,12 @@
 use super::*;
 use tree::unified_normalized;
 
+#[derive(Clone, Copy)]
+enum EmptyGroupPolicy {
+    Prune,
+    Reject,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CatalogVariant {
     pub handle: String,
@@ -146,11 +152,29 @@ impl Storage {
     }
 
     pub fn unified_save_group(&self, revision:i64, handle:Option<i64>, id:&str, name:&str, works:&[String]) -> Result<ManagementReceipt,String> {
+        self.save_group(revision, handle, id, name, works, EmptyGroupPolicy::Prune)
+    }
+
+    pub(in crate::storage) fn stage_group_preserving_groups(
+        &self, revision: i64, handle: Option<i64>, id: &str, name: &str, works: &[String],
+    ) -> Result<SettingsEditor, String> {
+        self.stage_group(revision, handle, id, name, works, EmptyGroupPolicy::Reject)
+    }
+
+    fn save_group(&self, revision: i64, handle: Option<i64>, id: &str, name: &str, works: &[String],
+        empty_groups: EmptyGroupPolicy,
+    ) -> Result<ManagementReceipt, String> {
+        self.management_commit_settings(self.stage_group(revision, handle, id, name, works, empty_groups)?)
+    }
+
+    fn stage_group(&self, revision: i64, handle: Option<i64>, id: &str, name: &str, works: &[String],
+        empty_groups: EmptyGroupPolicy,
+    ) -> Result<SettingsEditor, String> {
         if name.trim().is_empty() || name.len()>1024 || id.len()>128 || works.len()>MAX_GROUP_WORKS { return Err(format!("Введите название и выберите не более {MAX_GROUP_WORKS} работ.")); }
         for work in works { if work.trim().is_empty() || work.len()>4096 { return Err("Некорректное название работы.".into()); } }
         let mut editor = self.management_begin_settings(revision,256*1024*1024,Arc::new(ManagementJob::new()))?;
-        editor.unified_save_group(handle,id,name,works)?;
-        self.management_commit_settings(editor)
+        editor.unified_save_group(handle,id,name,works,empty_groups)?;
+        Ok(editor)
     }
 
     pub fn unified_delete_groups(
@@ -160,6 +184,15 @@ impl Storage {
         confirmed_count: usize,
         backup: Option<&Path>,
         confirmed: bool,
+    ) -> Result<ManagementReceipt, String> {
+        self.delete_groups_using(revision, handles, confirmed_count, backup, confirmed,
+            |editor, _| self.management_commit_settings(editor))
+    }
+
+    pub(in crate::storage) fn delete_groups_using(
+        &self, revision: i64, handles: Option<&[i64]>, confirmed_count: usize,
+        backup: Option<&Path>, confirmed: bool,
+        commit: impl FnOnce(SettingsEditor, Option<(&Path, String)>) -> Result<ManagementReceipt, String>,
     ) -> Result<ManagementReceipt, String> {
         if !confirmed || confirmed_count == 0 {
             return Err("Подтвердите удаление групп.".into());
@@ -202,12 +235,15 @@ impl Storage {
             }
             Ok(clear)
         })?;
-        if let Some(destination) = backup.filter(|_| clear) {
-            if self.backup_sqlite_verified(destination)? != revision {
+        let verified = if let Some(backup) = backup.filter(|_| clear) {
+            if self.backup_sqlite_verified(backup)? != revision {
                 return Err("База изменилась при создании копии. Повторите действие.".into());
             }
-        }
-        self.management_commit_settings(editor)
+            Some((backup, self.restore_preview(backup)?.verification))
+        } else {
+            None
+        };
+        commit(editor, verified)
     }
 
     pub fn unified_assign_work(&self, revision:i64, work:&str, group:Option<i64>) -> Result<ManagementReceipt,String> {
@@ -215,6 +251,18 @@ impl Storage {
     }
 
     pub fn unified_assign_works(&self, revision:i64, works:&[String], group:Option<i64>) -> Result<ManagementReceipt,String> {
+        self.management_commit_settings(self.stage_assignment(revision, works, group, EmptyGroupPolicy::Prune)?)
+    }
+
+    pub(in crate::storage) fn stage_assignment_preserving_groups(
+        &self, revision: i64, works: &[String], group: Option<i64>,
+    ) -> Result<SettingsEditor, String> {
+        self.stage_assignment(revision, works, group, EmptyGroupPolicy::Reject)
+    }
+
+    fn stage_assignment(&self, revision: i64, works: &[String], group: Option<i64>,
+        empty_groups: EmptyGroupPolicy,
+    ) -> Result<SettingsEditor, String> {
         if group.is_some() {
             if !(1..=MAX_GROUP_WORKS).contains(&works.len()) {
                 return Err(format!("Для назначения группы выберите от 1 до {MAX_GROUP_WORKS} работ."));
@@ -227,15 +275,15 @@ impl Storage {
         }
         let mut editor = self.management_begin_settings(revision, 256 * 1024 * 1024, Arc::new(ManagementJob::new()))?;
         match group {
-            Some(target) => editor.assign_works_to_group(works, target)?,
-            None => editor.unassign_works(works)?,
+            Some(target) => editor.assign_works_to_group(works, target, empty_groups)?,
+            None => editor.unassign_works(works, empty_groups)?,
         }
-        self.management_commit_settings(editor)
+        Ok(editor)
     }
 }
 
 impl SettingsEditor {
-    fn assign_works_to_group(&mut self, works: &[String], group: i64) -> Result<(), String> {
+    fn assign_works_to_group(&mut self, works: &[String], group: i64, empty_groups: EmptyGroupPolicy) -> Result<(), String> {
         self.mutate(|c| {
             let groups = settings(c)?.1;
             let target = works_node(c, group)?;
@@ -270,7 +318,7 @@ impl SettingsEditor {
                 SELECT ?1,(SELECT COALESCE(MAX(ordinal),-1) FROM management_nodes WHERE parent=?1)
                     + row_number() OVER (ORDER BY position),NULL,'string',work FROM unified_selected_works",
                 [target]).map_err(err)?;
-            unified_remove_empty_groups(c, Some(group))
+            unified_remove_empty_groups(c, Some(group), empty_groups)
         })
     }
 }
@@ -295,15 +343,21 @@ pub(super) fn check_tree_group_id(c: &Connection, groups: i64, id: &str) -> Resu
     Ok(())
 }
 
-fn unified_remove_empty_groups(c:&Connection, except:Option<i64>) -> Result<(),String> {
+fn unified_remove_empty_groups(c:&Connection, except:Option<i64>, policy: EmptyGroupPolicy) -> Result<(),String> {
     if unified_settings_io::group_parents_node(c)?.is_some() { return Ok(()); }
     loop {
         let id:Option<i64>=c.query_row("SELECT g.handle FROM management_nodes g JOIN unified_touched_groups touched ON touched.handle=g.handle JOIN management_nodes w ON w.parent=g.handle AND w.field='works' WHERE g.parent=?1 AND (?2 IS NULL OR g.handle<>?2) AND NOT EXISTS(SELECT 1 FROM management_nodes n WHERE n.parent=w.handle) LIMIT 1",params![settings(c)?.1,except],|r|r.get(0)).optional().map_err(err)?;
-        match id { Some(id)=>remove_node(c,id)?, None=>return Ok(()) }
+        match (id, policy) {
+            (None, _) => return Ok(()),
+            (Some(id), EmptyGroupPolicy::Prune) => remove_node(c, id)?,
+            (Some(_), EmptyGroupPolicy::Reject) => return Err(
+                "Перенос последней работы приведёт к удалению другой группы. Сначала исключите работу из её состава отдельным сохранением.".into(),
+            ),
+        }
     }
 }
 impl SettingsEditor {
-    fn unassign_works(&mut self, works: &[String]) -> Result<(), String> {
+    fn unassign_works(&mut self, works: &[String], empty_groups: EmptyGroupPolicy) -> Result<(), String> {
         self.mutate(|c| {
             let mut seen = std::collections::HashSet::new();
             for work in works {
@@ -311,11 +365,13 @@ impl SettingsEditor {
                     unified_remove_work(c,work)?;
                 }
             }
-            unified_remove_empty_groups(c, None)
+            unified_remove_empty_groups(c, None, empty_groups)
         })
     }
 
-    fn unified_save_group(&mut self, handle:Option<i64>, id:&str, name:&str, works:&[String]) -> Result<(),String> {
+    fn unified_save_group(&mut self, handle:Option<i64>, id:&str, name:&str, works:&[String],
+        empty_groups: EmptyGroupPolicy,
+    ) -> Result<(),String> {
         self.mutate(|c| {
             let parent=settings(c)?.1;
             check_group_name(c, parent, handle, name)?;
@@ -331,7 +387,7 @@ impl SettingsEditor {
             c.execute("DELETE FROM management_nodes WHERE parent=?1",[target_works]).map_err(err)?;
             let mut seen=std::collections::HashSet::new();
             for work in works { if seen.insert(work) { unified_remove_work(c,work)?;add(c,target_works,None,"string",Some(work))?; } }
-            if !works.is_empty() { unified_remove_empty_groups(c,Some(target))?; }
+            if !works.is_empty() { unified_remove_empty_groups(c,Some(target),empty_groups)?; }
             Ok(())
         })
     }

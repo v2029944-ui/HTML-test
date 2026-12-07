@@ -56,6 +56,25 @@ fn plan_report_deletion(c: &Connection, scope: &UnifiedReportDeletion) -> Result
     c.query_row("SELECT COUNT(*) FROM temp.report_delete_targets", [], |r|r.get(0)).map_err(err)
 }
 
+fn check_parts_deletion(c: &Connection, scope: &UnifiedReportDeletion) -> Result<(), String> {
+    let composed: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM composed_report_days c JOIN temp.report_delete_targets t ON t.id=c.report_id)",
+        [], |row| row.get(0),
+    ).map_err(err)?;
+    if composed && !matches!(scope, UnifiedReportDeletion::Selected { ids } if ids.len() == 1) {
+        return Err("Составной день удаляется целиком: выберите один отчёт по его записи в списке.".into());
+    }
+    if composed && c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM composed_report_days c
+          JOIN temp.report_delete_targets t ON t.id=c.report_id JOIN reports r ON r.id=c.report_id
+          WHERE r.report_type<>'day' OR r.period_start<>c.day OR r.period_end<>c.day)",
+        [], |row| row.get::<_, bool>(0),
+    ).map_err(err)? {
+        return Err("Составной отчёт не соответствует проверенному дню. Удаление отменено.".into());
+    }
+    Ok(())
+}
+
 fn normalized_org(s: &str) -> String {
     s.to_lowercase()
         .trim_end_matches(['.', ',', ';', ':'])
@@ -136,7 +155,7 @@ fn rename_report(c: &Connection, root: i64) -> Result<(), String> {
          AND (n.parent IN(SELECT handle FROM management_nodes WHERE parent=?1 AND field='organizations' AND kind='array')
           OR (n.field='organization' AND n.parent IN(
              SELECT item.handle FROM management_nodes item JOIN management_nodes list ON item.parent=list.handle
-             WHERE list.parent=?1 AND list.field IN('rows','issues','sourceIssues') AND list.kind='array' AND item.kind='object'))
+             WHERE list.parent=?1 AND list.field IN('rows','issues','sourceIssues','organizationTotals') AND list.kind='array' AND item.kind='object'))
           OR (n.field='name' AND n.parent IN(
              SELECT item.handle FROM management_nodes item JOIN management_nodes list ON item.parent=list.handle
              WHERE list.parent=?1 AND list.field='totals' AND list.kind='array' AND item.kind='object')))",
@@ -168,7 +187,9 @@ impl<'a> OrganizationRename<'a> {
         self,
         root: &Path,
         expected: i64,
+        parts: bool,
         connect: impl FnOnce() -> Result<Connection, String>,
+        verify: impl FnOnce() -> Result<(), String>,
     ) -> Result<ManagementReceipt, String> {
         let job = self.job;
         let stage = Stage::create(root, 16 * 1024 * 1024 * 1024)?;
@@ -177,6 +198,12 @@ impl<'a> OrganizationRename<'a> {
         disk.execute_batch("CREATE TABLE admin_org_map(old TEXT PRIMARY KEY,new TEXT NOT NULL);")
             .map_err(err)?;
         let live = connect()?;
+        if parts {
+            // An interrupted write must be reopenable through the usual
+            // read-only personal binding. Use the standard local WAL policy.
+            configure_connection(&live)?;
+            live.pragma_update(None, "foreign_keys", true).map_err(err)?;
+        }
         let revision = job.run(&live, || {
             let tx = live.unchecked_transaction().map_err(err)?;
             // Obtain the writer lock before reading documents. No retry can
@@ -217,14 +244,19 @@ impl<'a> OrganizationRename<'a> {
             tx.execute_batch("CREATE TEMP TABLE admin_ownership AS SELECT * FROM report_source_ownership;
                 CREATE TEMP TABLE admin_links AS SELECT * FROM report_source_diagnostic_links;
                 DELETE FROM report_source_diagnostic_links;").map_err(err)?;
-            let mut previous: Option<i64> = None;
-            loop {
+            let mut cursor = Some(i64::MIN);
+            let next_report = if parts {
+                "SELECT rowid,id FROM reports r WHERE rowid>=?1
+                 AND NOT EXISTS(SELECT 1 FROM composed_report_days d WHERE d.report_id=r.id)
+                 ORDER BY rowid LIMIT 1"
+            } else {
+                "SELECT rowid,id FROM reports WHERE rowid>=?1 ORDER BY rowid LIMIT 1"
+            };
+            while let Some(after) = cursor {
                 job.check()?;
-                let next: Option<i64> = match previous {
-                    Some(after) => tx.query_row("SELECT rowid FROM reports WHERE rowid>?1 ORDER BY rowid LIMIT 1", [after], |r| r.get(0)),
-                    None => tx.query_row("SELECT rowid FROM reports ORDER BY rowid LIMIT 1", [], |r| r.get(0)),
-                }.optional().map_err(err)?;
-                let Some(rowid) = next else { break; };
+                let next = tx.query_row(next_report, [after],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).optional().map_err(err)?;
+                let Some((rowid, id)) = next else { break; };
                 let disk_tx = disk.unchecked_transaction().map_err(err)?;
                 disk.execute_batch("DELETE FROM management_nodes;").map_err(err)?;
                 let root = tree::parse(&disk, tx.blob_open("main", "reports", "json", rowid, true).map_err(err)?, job)?;
@@ -235,21 +267,39 @@ impl<'a> OrganizationRename<'a> {
                 tx.execute("UPDATE reports SET json=zeroblob(?1) WHERE rowid=?2", params![document.bytes,rowid]).map_err(err)?;
                 copy_document(&tx, "reports", rowid, &document, job)?;
                 fs::remove_file(document.path).map_err(err)?;
+                if parts {
+                    analytics::index_analysis_report_in(&tx, &id, || job.check())?;
+                }
                 job.record();
-                previous = Some(rowid);
+                cursor = rowid.checked_add(1);
             }
-            tx.execute_batch("DELETE FROM report_source_ownership;
-                INSERT INTO report_source_ownership SELECT * FROM temp.admin_ownership;
-                INSERT INTO report_source_diagnostic_links SELECT * FROM temp.admin_links;
-                CREATE TEMP TABLE admin_org_map(old TEXT PRIMARY KEY,new TEXT NOT NULL);").map_err(err)?;
+            tx.execute_batch("CREATE TEMP TABLE admin_org_map(old TEXT PRIMARY KEY,new TEXT NOT NULL);").map_err(err)?;
             for (old, new) in old.iter().zip(&self.names) {
                 tx.execute("INSERT INTO temp.admin_org_map VALUES(?1,?2)", params![old,new]).map_err(err)?;
             }
+            if parts {
+                report_parts::rename_part_organizations(&tx, job)?;
+                // Reuse the settings indexes from the staged tree. Attach it
+                // only after all writes to the private stage have completed.
+                let disk_tx = disk.unchecked_transaction().map_err(err)?;
+                disk.execute_batch("DELETE FROM management_nodes;").map_err(err)?;
+                let root = tree::parse(&disk, tx.blob_open("main", "kv", "json", settings_row, true).map_err(err)?, job)?;
+                tree::derive(&disk, root, job)?;
+                stage.check_quota()?;
+                disk_tx.commit().map_err(err)?;
+                stage.attach(&tx)?;
+                copy_tables(&tx)?;
+                analytics::rebuild_settings_index(&tx)?;
+            }
+            tx.execute_batch("DELETE FROM report_source_ownership;
+                INSERT INTO report_source_ownership SELECT * FROM temp.admin_ownership;
+                INSERT INTO report_source_diagnostic_links SELECT * FROM temp.admin_links;").map_err(err)?;
             let changed = tx.execute("UPDATE metric_report_values AS v SET organization=(SELECT new FROM temp.admin_org_map WHERE old=v.organization)
                 WHERE EXISTS(SELECT 1 FROM temp.admin_org_map WHERE old=v.organization AND old<>new)", []).map_err(err)?;
             if changed > 0 {
                 tx.execute("UPDATE metric_catalog_revision SET revision=revision+1 WHERE singleton=1", []).map_err(err)?;
             }
+            verify()?;
             job.check()?;
             let revision = read_model::revision(&tx)?;
             job.finish(tx)?;
@@ -286,11 +336,22 @@ impl Storage {
         let tx = live.transaction().map_err(err)?;
         check_revision(&tx, expected)?;
         check_metadata_bounds(&tx)?;
-        plan_report_deletion(&tx, scope)
+        let count = plan_report_deletion(&tx, scope)?;
+        if self.personal_parts_read_only || self.parts_checkout {
+            check_parts_deletion(&tx, scope)?;
+        }
+        Ok(count)
     }
 
     pub fn unified_delete_reports(&self, expected: i64, scope: &UnifiedReportDeletion, confirmed_count: i64, job: &ManagementJob) -> Result<ManagementReceipt, String> {
         let live = self.management_connect()?;
+        self.delete_reports_using(expected, scope, confirmed_count, job, live, || Ok(()))
+    }
+
+    pub(in crate::storage) fn delete_reports_using(
+        &self, expected: i64, scope: &UnifiedReportDeletion, confirmed_count: i64,
+        job: &ManagementJob, live: Connection, verify: impl FnOnce() -> Result<(), String>,
+    ) -> Result<ManagementReceipt, String> {
         job.run(&live, || {
             let tx = rusqlite::Transaction::new_unchecked(&live, rusqlite::TransactionBehavior::Immediate).map_err(err)?;
             check_revision(&tx, expected)?;
@@ -299,6 +360,14 @@ impl Storage {
             let count = plan_report_deletion(&tx, scope)?;
             if count == 0 || count != confirmed_count {
                 return Err("Список отчётов изменился. Проверьте выбор заново.".into());
+            }
+            if self.personal_parts_read_only || self.parts_checkout {
+                check_parts_deletion(&tx, scope)?;
+                tx.execute_batch(
+                    "DELETE FROM daily_report_parts WHERE day IN (
+                        SELECT c.day FROM composed_report_days c JOIN temp.report_delete_targets t ON t.id=c.report_id);
+                     DELETE FROM composed_report_days WHERE report_id IN (SELECT id FROM temp.report_delete_targets);",
+                ).map_err(err)?;
             }
             // Remove non-anchors first so that the existing trigger can reject
             // any surviving references when a selected anchor is deleted.
@@ -312,6 +381,7 @@ impl Storage {
                 return Err("Удалено неожиданное число отчётов. Изменения отменены.".into());
             }
             let revision = read_model::revision(&tx)?;
+            verify()?;
             job.finish(tx)?;
             Ok(ManagementReceipt { revision, deleted, cleanup_error: None })
         })
@@ -326,7 +396,16 @@ impl Storage {
     ) -> Result<ManagementReceipt, String> {
         let rename = OrganizationRename::new(names, job)?;
         self.backup_before(expected, destination, job)?;
-        rename.execute(&self.root, expected, || self.management_connect())
+        rename.execute(&self.root, expected, self.parts_checkout, || self.management_connect(), || Ok(()))
+    }
+
+    pub(in crate::storage) fn rename_personal_ab_organizations(
+        &self, expected: i64, names: &[String], destination: &Path,
+        job: &ManagementJob, connection: Connection, verify: impl FnOnce() -> Result<(), String>,
+    ) -> Result<ManagementReceipt, String> {
+        let rename = OrganizationRename::new(names, job)?;
+        self.backup_before(expected, destination, job)?;
+        rename.execute(&self.root, expected, true, || Ok(connection), verify)
     }
 
     /// Caller must show the destructive-action confirmation. Deletion does not
@@ -337,6 +416,13 @@ impl Storage {
         job: &ManagementJob,
     ) -> Result<ManagementReceipt, String> {
         let live = self.management_connect()?;
+        self.clear_reports_using(expected, job, live, || Ok(()))
+    }
+
+    pub(in crate::storage) fn clear_reports_using(
+        &self, expected: i64, job: &ManagementJob, live: Connection,
+        verify: impl FnOnce() -> Result<(), String>,
+    ) -> Result<ManagementReceipt, String> {
         job.run(&live, || {
             let tx = live.unchecked_transaction().map_err(err)?;
             tx.execute(
@@ -347,6 +433,19 @@ impl Storage {
             check_revision(&tx, expected)?;
             check_metadata_bounds(&tx)?;
             check_delete_integrity(&tx)?;
+            if self.personal_parts_read_only || self.parts_checkout {
+                let broken: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM composed_report_days c
+                      LEFT JOIN reports r ON r.id=c.report_id
+                      WHERE r.id IS NULL OR r.report_type<>'day' OR r.period_start<>c.day OR r.period_end<>c.day)
+                      OR EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                    [], |row| row.get(0),
+                ).map_err(err)?;
+                if broken {
+                    return Err("Не удалось проверить целостность составных отчётов. Очистка отменена.".into());
+                }
+                tx.execute_batch("DELETE FROM daily_report_parts; DELETE FROM composed_report_days;").map_err(err)?;
+            }
             // All target reports disappear together. No surviving day can lose
             // its diagnostic anchor. Delete triggers release ownership/indexes.
             tx.execute("DELETE FROM report_source_diagnostic_links", [])
@@ -356,6 +455,7 @@ impl Storage {
                 .map_err(err)?;
             job.check()?;
             let revision = read_model::revision(&tx)?;
+            verify()?;
             job.finish(tx)?;
             Ok(ManagementReceipt {
                 revision,

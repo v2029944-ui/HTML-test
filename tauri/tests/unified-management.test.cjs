@@ -305,6 +305,7 @@ test('closing an existing group editor returns focus to its edit button',async()
  assert.equal(m.nodes.groupEditor.hidden,false);
  m.nodes.groupEditor.open=false;await m.nodes.groupEditor.fire('toggle');
  assert.equal(edit.focused,true);
+ assert.deepEqual(m.writes,[]);
 });
 test('the editor loads a large group selection once and shows progress before it arrives',async()=>{
  const m=mount(),names=Array.from({length:10000},(_,i)=>'Работа '+i),calls=[];
@@ -375,6 +376,43 @@ test('organization form tracks edits, reverting, a failed write and a successful
  m.views.storage();assert.equal(fields.querySelectorAll('input')[0].value,'АА');assert.equal(save.disabled,true);
 });
 test('organization rename validates exactly four names and backs up before native mutation',async()=>{const m=mount();m.snapshot(7);const inputs=m.nodes.organizationFields.querySelectorAll('input');inputs[0].value='Б';await m.nodes.saveOrganizations.fire();assert.equal(m.writes.length,0);assert.equal(m.messages.at(-1)[1],true);inputs[0].value='АА';m.setBackup('/org-backup.sqlite3');await m.nodes.saveOrganizations.fire();assert.deepEqual(JSON.parse(JSON.stringify(m.writes)),[['org',7,['АА','Б','В','Г'],'/org-backup.sqlite3']]);assert.equal(m.UI.state.reports.length,0);});
+test('both A/B modes require confirmation and a backup path for organization rename',async()=>{
+ for(const capabilities of [{mode:'personal',personal_excel:true},{mode:'shared',report_parts:true}]){
+  const m=mount();m.snapshot(7);
+  m.sharedWorkspace.state={...m.sharedWorkspace.state,...capabilities};
+  const input=m.nodes.organizationFields.querySelectorAll('input')[0];
+  input.value='Новое подразделение';
+  await m.nodes.organizationFields.fire('input');
+  m.setConfirm(false);
+  await m.nodes.saveOrganizations.fire();
+  assert.match(m.questions[0],/резервная копия SQLite/);
+  assert.equal(m.pickers.length,0);
+  assert.equal(m.writes.length,0);
+  m.setConfirm(true);
+  await m.nodes.saveOrganizations.fire();
+  assert.equal(m.writes.length,0);
+  m.setBackup('/before-organization-rename.sqlite3');
+  await m.nodes.saveOrganizations.fire();
+  assert.deepEqual(JSON.parse(JSON.stringify(m.writes)),[
+   ['org',7,['Новое подразделение','Б','В','Г'],'/before-organization-rename.sqlite3']
+  ]);
+ }
+});
+test('organization rename refuses a changed workspace while the backup picker is open',async()=>{
+ const m=mount();m.snapshot(7);
+ const fields=m.nodes.organizationFields, input=fields.querySelectorAll('input')[0];
+ input.value='Новое подразделение';
+ await fields.fire('input');
+ let complete;
+ m.api.chooseSqliteBackupPath=()=>new Promise(resolve=>{complete=resolve;});
+ const pending=m.nodes.saveOrganizations.fire();
+ await tick();
+ m.sharedWorkspace.state={...m.sharedWorkspace.state,workspace_token:'another-database'};
+ complete('/backup.sqlite3');
+ await pending;
+ assert.equal(m.writes.length,0);
+ assert.match(m.messages.at(-1)[0],/База изменилась/);
+});
 test('group file import is previewed and hash-confirmed; cancelled picker and denial never write',async()=>{const m=mount();m.snapshot(7);await m.nodes.importGroups.fire();assert.equal(m.writes.length,0);m.setSource('/groups.json');m.setConfirm(false);await m.nodes.importGroups.fire();assert.equal(m.writes.length,0);m.setConfirm(true);await m.nodes.importGroups.fire();assert.deepEqual(m.writes,[['import',7,'/groups.json','hash',true]]);});
 
 test('audit uses whole-name SQL query, custom dates, scoped coverage and never moves unused group labels',async()=>{
@@ -771,4 +809,36 @@ test('work dragging requires a current internal source, confirmation, and the ex
  assert.equal(m.writes.length,0);assert.match(m.questions.at(-1),/«Услуга,».*«Цель»/);
  await title.fire('dragstart',event);m.setConfirm(true);await summary.fire('drop',event);
  assert.deepEqual(m.writes,[['assign',7,'Услуга,','b']]);
+});
+
+test('group-file review is tied to the workspace across a same-revision switch', async () => {
+ const m=mount();
+ m.snapshot(7);
+ m.setSource('/groups.json');
+ const preview=deferred();
+ m.api.unifiedGroupsPreview=()=>preview.promise;
+ const pending=m.nodes.importGroups.fire();
+ await tick();
+ m.sharedWorkspace.state={...m.sharedWorkspace.state,workspace_token:'other-profile'};
+ preview.resolve({hash:'hash',groups:1,works:1,requires_backup:true});
+ await pending;
+ assert.equal(m.questions.length,0);
+ assert.equal(m.writes.length,0);
+ assert.match(m.messages.at(-1)[0],/База изменилась/);
+});
+
+test('personal A/B clear confirms all parts while keeping metrics and Excel outside its scope', async () => {
+ const m=mount();
+ m.snapshot(7,2);
+ m.sharedWorkspace.state={...m.sharedWorkspace.state,personal_excel:true};
+ const pending=m.nodes.clearReports.fire();
+ const dialog=clearDialog(m);
+ const text=dialog.querySelectorAll('p').map(node=>node.textContent).join(' ');
+ assert.match(text,/Отчётов к удалению: 2/);
+ assert.match(text,/у составных дней будут удалены все части/i);
+ assert.match(text,/отчёты метрик и исходные файлы Excel сохранятся/i);
+ assert.equal(m.writes.length,0);
+ await actionByText(dialog,'Удалить отчёты').fire();
+ await pending;
+ assert.deepEqual(m.writes,[['clear',7]]);
 });

@@ -133,14 +133,16 @@ async function side(snapshot,range,signal){
   };
   if(byWork){
    const keys=objects.map(object=>object.key);
-   const series=await api.nativeWorkTimelines(...args,scope.organizations,keys,grouping,selection,signal);
+   const series=scope.data?await A.dailyTrend(api,{...scope,from,to},step,{kind:'works',keys},selection,signal):
+    await api.nativeWorkTimelines(...args,scope.organizations,keys,grouping,selection,signal);
    check(series,keys);
   }else{
    // Native organization trends returns at most eight organizations per call.
    for(let i=0;i<scope.organizations.length;i+=8){
     signal.throwIfAborted();
     const keys=scope.organizations.slice(i,i+8);
-    const page=await api.nativeOrganizationTrends(...args,keys,null,grouping,selection);
+    const page=scope.data?await A.dailyTrend(api,{...scope,from,to,organizations:keys},step,{kind:'organizations'},selection,signal):
+     await api.nativeOrganizationTrends(...args,keys,null,grouping,selection);
     check(page.series.map(({organization,points})=>({key:organization,points,granularity:page.granularity})),keys);
    }
   }
@@ -158,11 +160,14 @@ function difference(before,after,metric,measure,compatible=true){
 async function totals(snapshot,channels,signal){
  const {scope,revision,type,selection,byWork,ranges,objects,metric}=snapshot,{before,after}=ranges;
  const {organizations}=scope;
+ const pair={...scope,from:after.from,to:after.to,baseFrom:before.from,baseTo:before.to};
  const readOrganizations=range=>api.nativeAnalysisOrganizations(revision,type,range.from,range.to,organizations,null,selection,signal);
+ const dashboard=scope.data||byWork?A.compare(api,pair,selection,false,signal):null;
  const results=await (byWork?Promise.all([
-  api.nativeAnalysisCompare(revision,type,before.from,before.to,after.from,after.to,organizations,null,selection,false,signal),
-  api.unifiedComparisonWindow(UI.request({...scope,...after},{percent:0,min_count:0,min_amount:0}),{from:before.from,to:before.to},null,0,50)
- ]):Promise.all([readOrganizations(before),readOrganizations(after)]));
+  dashboard,scope.data?A.dailyWindow(api,pair,{selectedNames:selection},signal):
+   api.unifiedComparisonWindow(UI.request({...scope,...after},{percent:0,min_count:0,min_amount:0}),{from:before.from,to:before.to},null,0,50)
+ ]):scope.data?dashboard.then(result=>[result.organization_ranges?.before,result.organization_ranges?.after]):
+  Promise.all([readOrganizations(before),readOrganizations(after)]));
  signal.throwIfAborted();
  if(byWork){
   const [{summary},page]=results;
@@ -373,7 +378,7 @@ function render(model,current){
   if(!current())return false;
   const rows=raw.slice(index*pageSize,(index+1)*pageSize).map(formatPoint);
   pointRows.replaceChildren();
-  UI.table(pointRows,metric,caption,pointHeaders,rows,{title:'Точки динамики периодов',totalRow:false});
+  UI.table(pointRows,metric,caption,pointHeaders,rows,A.tableOutput(snapshot.scope,{title:'Точки динамики периодов',totalRow:false}));
   UI.addTablePrint(pointRows,'Точки динамики периодов',printCaption,pointHeaders,rows,current,{
    label:'Печать страницы',tableClass:'period-dynamics-print period-dynamics-print-points'
   });
@@ -382,14 +387,15 @@ function render(model,current){
   return true;
  };
  renderPage(0);
- UI.table(result,metric,caption,totalHeaders,totalRows,{title:'Итоги двух интервалов',totalRow:false});
+ UI.table(result,metric,caption,totalHeaders,totalRows,A.tableOutput(snapshot.scope,{title:'Итоги двух интервалов',totalRow:false}));
  UI.addTablePrint(result,'Итоги двух интервалов',printCaption,totalHeaders,totalRows,current,{
   label:'Печать итогов',full:true,tableClass:'period-dynamics-print period-dynamics-print-totals'
  });
  const download=UI.el('div',null,'period-dynamics-actions');
+ const metadata=snapshot.scope.data?A.outputContext(snapshot.scope):[['Подразделения',snapshot.scope.organizations.join(', ')]];
  O.tableCsvButton(download,'Динамика периодов',metric,caption,totalHeaders,
   [...exportTotals,[],pointHeaders,...raw],[['Источник',snapshot.source==='daily'?'Дневные отчёты':'Импортированные отчёты'],
-   ['Подразделения',snapshot.scope.organizations.join(', ')],['Состав',snapshot.scope.allNames?'Все работы':snapshot.scope.selectedNames.join(', ')||
+   ...metadata,['Состав',snapshot.scope.allNames?'Все работы':snapshot.scope.selectedNames.join(', ')||
    ('Все работы, кроме выбранных групп ('+snapshot.scope.excludedGroupKeys.length+')')],['Шаг',units[step]]],unit);
  const csv=download.querySelector('button');csv.hidden=false;
  csv.addEventListener('click',event=>{if(!current())event.stopImmediatePropagation();},true);
@@ -415,6 +421,7 @@ async function refresh(scope,ranges){
    return {days,text:roles[role]+' период '+rangeLabel(range.from,end)+' ('+days+' дн.)'};
   });
   const caption=dates.map(item=>item.text).join(' · ')+' · '+A.titles[snapshot.metric]+' ('+O.metricUnit(snapshot.metric)+')'+
+   (scope.dataLabel?' · Данные: '+scope.dataLabel+' · Ревизия '+scope.revision:'')+
    ' · Шаг: '+units[snapshot.step].toLowerCase()+
    (snapshot.descendants?' · Потомки выбранных групп включены в родительский ряд.':'')+
    (dates[0].days!==dates[1].days?' · Интервалы разной длины. Итоги относятся к разному времени.':'');

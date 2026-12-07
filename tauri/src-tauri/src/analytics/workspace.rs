@@ -78,9 +78,9 @@ pub(super) fn workspace(c: &Connection, expected: i64, s: &AnalysisScope) -> Res
  CREATE TEMP TABLE an_issues(report_id TEXT,org TEXT,kind TEXT,other_report_id TEXT,PRIMARY KEY(report_id,org,kind,other_report_id)) WITHOUT ROWID;
  CREATE TEMP TABLE an_valid(org TEXT,start TEXT,end TEXT,report_id TEXT,warned INTEGER,PRIMARY KEY(org,start)) WITHOUT ROWID;
  CREATE TEMP TABLE an_periods(slot INTEGER,start TEXT,PRIMARY KEY(slot,start)) WITHOUT ROWID;
- CREATE TEMP TABLE an_values(slot INTEGER,org TEXT,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,active INTEGER,known_amount REAL,paired_count REAL,source_work TEXT,report_rows INTEGER,priced_rows INTEGER,PRIMARY KEY(slot,org,key)) WITHOUT ROWID;
+ CREATE TEMP TABLE an_values(slot INTEGER,org TEXT,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,active INTEGER,known_amount REAL,paired_count REAL,source_work TEXT,report_rows INTEGER,priced_rows INTEGER,quantified_rows INTEGER,paired_amount REAL,PRIMARY KEY(slot,org,key)) WITHOUT ROWID;
  CREATE TEMP TABLE an_missing(slot INTEGER,org TEXT,start TEXT,PRIMARY KEY(slot,org,start)) WITHOUT ROWID;
- CREATE TEMP TABLE an_combined(slot INTEGER,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,active INTEGER,known_amount REAL,paired_count REAL,source_work TEXT,report_rows INTEGER,priced_rows INTEGER,PRIMARY KEY(slot,key)) WITHOUT ROWID;").map_err(err)?;
+ CREATE TEMP TABLE an_combined(slot INTEGER,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,active INTEGER,known_amount REAL,paired_count REAL,source_work TEXT,report_rows INTEGER,priced_rows INTEGER,quantified_rows INTEGER,paired_amount REAL,PRIMARY KEY(slot,key)) WITHOUT ROWID;").map_err(err)?;
     c.execute("INSERT INTO temp.an_candidates SELECT o.org,r.period_start,r.period_end,r.id,a.warned FROM reports r JOIN analysis_reports a ON a.report_id=r.id AND a.valid=1 JOIN analysis_orgs o ON o.report_id=r.id JOIN analysis_filter_items f ON f.id=?1 AND f.item=o.org WHERE r.report_type=?2",params![s.organizations,s.report_type]).map_err(err)?;
     c.execute("INSERT INTO temp.an_issues SELECT r.id,'','invalid','' FROM reports r JOIN analysis_reports a ON a.report_id=r.id WHERE r.report_type=?1 AND a.valid=0",[&s.report_type]).map_err(err)?;
     // A valid day/month can overlap only the same start; a seven-day window
@@ -104,12 +104,13 @@ const RANGE_VALUES_SQL: &str = "
     SELECT ?1,v.org,COALESCE(g.key,'work:'||x.work),COALESCE(g.name,x.work),
            CASE WHEN g.key IS NULL THEN 'work' ELSE 'group' END,
            SUM(x.count),CASE WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END,
-           MAX(x.count<>0 OR x.amount IS NULL OR x.amount<>0),
-           SUM(x.amount),SUM(x.count) FILTER (WHERE x.amount IS NOT NULL),
-           CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL)
-                     =MAX(x.work) FILTER (WHERE x.amount IS NOT NULL)
-                THEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL) END,
-           COUNT(*),COUNT(x.amount)
+           MAX(x.count IS NULL OR x.count<>0 OR x.amount IS NULL OR x.amount<>0),
+           SUM(x.amount),SUM(x.count) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL),
+           CASE WHEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL)
+                     =MAX(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL)
+                THEN MIN(x.work) FILTER (WHERE x.amount IS NOT NULL AND x.count IS NOT NULL) END,
+           COUNT(*),COUNT(x.amount),COUNT(x.count),
+           SUM(x.amount) FILTER (WHERE x.count IS NOT NULL)
     FROM (
         SELECT DISTINCT v.report_id,v.start
         FROM temp.an_valid v
@@ -149,7 +150,7 @@ pub(super) fn fill_range(c: &Connection, s: &AnalysisScope, q: &RangeQuery, slot
 
 pub(super) fn fill_range_values(c: &Connection, s: &AnalysisScope, slot: i64) -> Result<(), String> {
     c.execute(RANGE_VALUES_SQL, params![slot, s.names]).map_err(err)?;
-    c.execute("INSERT INTO temp.an_combined SELECT slot,key,name,kind,SUM(count),CASE WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,MAX(active),SUM(known_amount),SUM(paired_count),CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END,SUM(report_rows),SUM(priced_rows) FROM temp.an_values WHERE slot=?1 GROUP BY key",[slot]).map_err(err)?;
+    c.execute("INSERT INTO temp.an_combined SELECT slot,key,name,kind,SUM(count),CASE WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,MAX(active),SUM(known_amount),SUM(paired_count),CASE WHEN COUNT(source_work)=COUNT(paired_count) AND MIN(source_work)=MAX(source_work) THEN MIN(source_work) END,SUM(report_rows),SUM(priced_rows),SUM(quantified_rows),SUM(paired_amount) FROM temp.an_values WHERE slot=?1 GROUP BY key",[slot]).map_err(err)?;
     validate_numbers(c, "SELECT count,amount FROM temp.an_combined")?;
     validate_numbers(c, "SELECT count,amount FROM temp.an_values")?;
     validate_numbers(
@@ -166,7 +167,7 @@ pub(super) fn validate_numbers(c: &Connection, sql: &str) -> Result<(), String> 
     let mut stmt = c.prepare(sql).map_err(err)?;
     let mut rows = stmt.query([]).map_err(err)?;
     while let Some(r) = rows.next().map_err(err)? {
-        finite(r.get(0).map_err(err)?)?;
+        r.get::<_, Option<f64>>(0).map_err(err)?.map(finite).transpose()?;
         r.get::<_, Option<f64>>(1).map_err(err)?.map(finite).transpose()?;
     }
     Ok(())
@@ -194,19 +195,36 @@ pub(super) fn tree_indexed(c: &Connection) -> Result<bool, String> {
 // The catalog includes assigned works even if they are absent from the
 // reporting history. In analytical series they appear only below their group.
 pub(super) fn create_tree_catalog(c: &Connection) -> Result<(), String> {
-    c.execute_batch("CREATE TEMP TABLE an_tree_catalog(
+    create_tree_catalog_from(c, "SELECT work FROM report_rows")
+}
+
+fn create_tree_catalog_from(c: &Connection, works: &str) -> Result<(), String> {
+    c.execute_batch(&format!("CREATE TEMP TABLE an_tree_catalog(
         key TEXT PRIMARY KEY,name TEXT,kind TEXT,parent_key TEXT,work TEXT
     ) WITHOUT ROWID;
     INSERT INTO an_tree_catalog
         SELECT key,name,'group',parent_key,NULL FROM analysis_group_nodes;
     INSERT INTO an_tree_catalog SELECT 'work:'||w.work,w.work,'work',g.key,w.work
-        FROM (SELECT work FROM report_rows UNION SELECT work FROM analysis_groups) w
-        LEFT JOIN analysis_groups g ON g.work=w.work WHERE w.work<>'';").map_err(err)
+        FROM ({works} UNION SELECT work FROM analysis_groups) w
+        LEFT JOIN analysis_groups g ON g.work=w.work WHERE w.work<>'';")).map_err(err)
 }
 
 pub(super) fn create_name_catalog(tx: &Connection, all_series: bool) -> Result<bool, String> {
+    create_name_catalog_from(tx, all_series, "SELECT work FROM report_rows")
+}
+
+pub(super) fn create_daily_identity_catalog(tx: &Connection) -> Result<bool, String> {
+    // This catalog identifies saved selections across a source switch.
+    // Source-specific availability is derived from the scoped facts separately.
+    create_name_catalog_from(
+        tx, false,
+        "SELECT x.work FROM main.report_rows x JOIN main.reports r ON r.id=x.report_id WHERE r.report_type='day'",
+    )
+}
+
+fn create_name_catalog_from(tx: &Connection, all_series: bool, works: &str) -> Result<bool, String> {
     if tree_indexed(tx)? {
-        create_tree_catalog(tx)?;
+        create_tree_catalog_from(tx, works)?;
         if all_series {
             tx.execute_batch("CREATE TEMP TABLE unified_names AS
                 SELECT key,name,kind,CASE WHEN COUNT(*) OVER(PARTITION BY name)>1
@@ -236,7 +254,7 @@ pub(super) fn create_name_catalog(tx: &Connection, all_series: bool) -> Result<b
     };
     tx.execute_batch(&format!("CREATE TEMP TABLE unified_names AS WITH candidates AS (
             SELECT g.key,g.name,'group' kind FROM analysis_groups g GROUP BY g.key,g.name
-            UNION ALL SELECT 'work:'||x.work,x.work,'work' FROM report_rows x
+            UNION ALL SELECT 'work:'||x.work,x.work,'work' FROM ({works}) x
             WHERE NOT EXISTS(SELECT 1 FROM analysis_groups g WHERE g.work=x.work) GROUP BY x.work
         ) {labels}")).map_err(err)?;
     if all_series { return Ok(false); }

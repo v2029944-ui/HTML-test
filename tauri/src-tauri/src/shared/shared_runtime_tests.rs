@@ -154,18 +154,27 @@ fn cached_analytics_can_overlap_and_write_still_refreshes_the_generation() {
     let network = tempfile::tempdir().unwrap();
     let selected = connect(&runtime, network.path());
     let peer_status = connect(&peer, network.path());
-    let (entered, entered_rx) = mpsc::channel();
-    let (release_a, release_a_rx) = mpsc::channel();
-    let (release_b, release_b_rx) = mpsc::channel();
     let token = &selected.workspace_token;
+    let reader_watchdog = Duration::from_secs(30);
+    let pin_fresh_check = || {
+        // Instant::elapsed saturates at zero until this test-only stamp.
+        // Keep the cache fresh for the existing reader watchdog window.
+        let checked = Instant::now() + reader_watchdog;
+        runtime.state.write().unwrap().last_read_check = Some(checked);
+        checked
+    };
+    let checked = pin_fresh_check();
     std::thread::scope(|threads| {
+        let (entered, entered_rx) = mpsc::channel();
+        let (release_a, release_a_rx) = mpsc::channel();
+        let (release_b, release_b_rx) = mpsc::channel();
         for release in [release_a_rx, release_b_rx] {
             let entered = entered.clone();
             let runtime = &runtime;
             threads.spawn(move || {
                 runtime.execute(Some(token), Access::CachedRead, |store| {
                     entered.send(store.db_path()).unwrap();
-                    release.recv_timeout(Duration::from_secs(30)).unwrap();
+                    release.recv_timeout(reader_watchdog).unwrap();
                     assert!(store.db_path().is_file());
                     Ok(())
                 }).unwrap();
@@ -177,15 +186,18 @@ fn cached_analytics_can_overlap_and_write_still_refreshes_the_generation() {
         release_a.send(()).unwrap();
         release_b.send(()).unwrap();
     });
+    assert_eq!(runtime.state.read().unwrap().last_read_check, Some(checked));
 
-    // Keep a fresh positive check while a peer publishes a newer generation.
-    runtime.sync().unwrap();
     peer.execute(Some(&peer_status.workspace_token), Access::Write, |store| {
         store.save(data("peer"))
     }).unwrap();
-    assert!(runtime.execute::<()>(Some(token), Access::Write, |_| {
+    // Even a fresh cached-read decision must not authorize a stale write.
+    pin_fresh_check();
+    assert!(Runtime::can_read_cached(&runtime.state.read().unwrap()));
+    let error = runtime.execute::<()>(Some(token), Access::Write, |_| {
         panic!("a write must validate the generation even during the read interval")
-    }).is_err());
+    }).unwrap_err();
+    assert!(error.contains("Общая база обновилась"), "{error}");
     let current = runtime.status().unwrap();
     assert_ne!(current.workspace_token, *token);
     assert_eq!(read(&runtime, &current.workspace_token)["reports"][0]["id"], "peer");
@@ -531,7 +543,7 @@ fn enabled_retention_keeps_three_snapshots_and_delayed_client_can_sync() {
     assert_eq!(snapshots(), 8);
     let enabled = writer.set_snapshot_retention(&team.workspace_token, true).unwrap();
     assert!(enabled.retention_enabled);
-    assert_eq!(enabled.retention_limit, 3);
+    assert_eq!(enabled.retention_limit, Some(3));
     assert_eq!(snapshots(), 3);
     write(9);
     assert_eq!(snapshots(), 3);
@@ -749,7 +761,7 @@ fn shared_deletions_survive_a_second_clients_sync_and_restart() {
             assert_eq!(days.iter().map(|day| day["date"].as_str().unwrap()).collect::<Vec<_>>(), expected);
             let totals = store.aggregate(revision, &ReadFilter::default())?;
             let expected_count: i64 = (6 - remaining..=5).sum();
-            assert_eq!((totals.rows, totals.count, totals.amount), (remaining, expected_count as f64, Some(expected_count as f64 * 10.0)));
+            assert_eq!((totals.rows, totals.count, totals.amount), (remaining, Some(expected_count as f64), Some(expected_count as f64 * 10.0)));
             Ok(())
         }).unwrap();
     }

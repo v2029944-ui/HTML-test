@@ -12,6 +12,9 @@ async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,c
     return {tag,value:'',dataset:{}, options: [], style: {setProperty() {},removeProperty() {}}, classList: {toggle() {}},
       append(...children) { this.options.push(...children); }, prepend(...children) { this.options.unshift(...children); },
       replaceChildren(...children) { this.options = children; },
+      querySelector(selector) {
+        return selector==='[aria-pressed=true]'?this.options.find(child=>child.attrs?.['aria-pressed']==='true'):null;
+      },
       querySelectorAll(selector) {
         return this.options.flatMap(child=>[
           ...(selector==='input[type=checkbox]'&&child.tag==='input'&&child.type==='checkbox'?[child]:[]),
@@ -59,6 +62,15 @@ async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,c
     return visit(dialog);
   }
   const ui = window.unifiedUI = {revision:1, notice(message) {notices.push(message);}, onSnapshot(fn) {this.configure = fn;}, api:{
+    async nativeDailyFilterContext({scope}){
+      const id=scope.data.source_id;
+      calls.push(['scope',id,scope.revision]);
+      if(id==='b'&&ui.hold)await ui.hold;
+      if(id==='b'&&ui.fail)throw Error('fixture');
+      const last=id==='b'?'2025-02-01':'2026-11-29';
+      return {revision:scope.revision,data:scope.data,sources:ui.sources||[{id:'a',name:'Первый'},{id:'b',name:'Второй'}],
+        first_day:id==='b'?'2024-12-01':'2024-01-03',last_day:last};
+    },
     async unifiedNameOptions() { calls.push('catalog');return {total_rows:choices.length}; },
     async unifiedWorkPickerAtPage(revision,search,page,parent){
       calls.push(['picker',revision,search,page,parent]);
@@ -84,7 +96,7 @@ async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,c
     '--filter-at-side':one('#refRoot').dataset.filterSidebar?'1':''
   })[key]||''});
   const observer=class {observe(){}};
-  const ctx={window,document,getComputedStyle,matchMedia:()=>({matches:width<=680}),ResizeObserver:observer,IntersectionObserver:observer,...timers};
+  const ctx={window,document,AbortController,getComputedStyle,matchMedia:()=>({matches:width<=680}),ResizeObserver:observer,IntersectionObserver:observer,...timers};
   const run = name => vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../'+name+'.js'),'utf8'),ctx);
   run('analysis-summary');
   run('native-period-selection');
@@ -96,66 +108,78 @@ async function fixture(storage = new Map(), width = 1440, timers = {setTimeout,c
   const date = panel.querySelectorAll('[data-date]')[0];date.dataset={date:'start'};
   panel.querySelectorAll('[data-shift]')[1].dataset.shift='1';
   controls.init();await ui.configure({revision:1,org_names:['A']});
-  const source = async val=>{const n=panel.querySelector('#referenceSource');n.value=val;n.onchange();await new Promise(r=>setImmediate(r));};
+  const activate=async()=>{window.sharedWorkspace={state:{mode:'shared',folder:'/fixture',daily_source_filters:true,workspace_token:'f32'}};
+    await ui.configure({revision:1,org_names:['A']});};
+  const source=async name=>{
+    const n=one('#referenceData');n.onclick({currentTarget:n});findInDialog(name).onclick();
+    await new Promise(r=>setImmediate(r));
+  };
   const selectPeriod=value=>{const n=one('[data-period-selection]');n.value=value;return n.onchange();};
-  return {selectPeriod, controls, calls, ui, source, seen, notices, one, panel, choices, window, findInDialog, checkboxInDialog, closeDialog:()=>modal.close(), draft:()=>draft, open:()=>{date.onclick();return draft;}};
+  return {selectPeriod, controls, calls, ui, activate, source, seen, notices, one, panel, choices, window, findInDialog, checkboxInDialog, closeDialog:()=>modal.close(), draft:()=>draft, open:()=>{date.onclick();return draft;}};
 }
 
-test('an imported week and its comparison base can use different saved weekdays', async () => {
-  const {controls,source,open,one,selectPeriod,draft} = await fixture();
+
+test('weekly filters retain complete calendar weeks for both daily ranges',async()=>{
+  const {controls,open,one,selectPeriod,draft}=await fixture();
   selectPeriod('week:single');
-  await source('imported');
-  const d=open(), candidates=await d.weeksForDay('2026-11-07');
-  assert.deepEqual(candidates.map(x=>x.start),['2026-11-04','2026-11-06']);
-  assert.equal((await d.weeksForDay('2026-11-16'))[0].start,'2026-11-16');
-  d.apply('2026-11-07','week','2026-11-04');
-  assert.equal(controls.scope.from,'2026-11-04');
-  assert.equal(controls.scope.displayTo,'2026-11-10');
+  const d=open();
+  assert.equal(d.weeksForDay,undefined);
+  d.apply('2026-11-07','week');
+  assert.equal(controls.scope.type,'day');
+  assert.equal(controls.scope.from,'2026-11-02');
+  assert.equal(controls.scope.to,'2026-11-08');
   const compare=one('[data-compare]');compare.value='custom';compare.onchange();
-  draft().apply('2026-11-07','week','2026-11-06');
-  assert.equal(controls.scope.baseFrom,'2026-11-06');
-  assert.equal(controls.scope.baseTo,'2026-11-06');
-  assert.equal(controls.scope.displayBaseTo,'2026-11-12');
+  draft().apply('2026-10-31','week');
+  assert.equal(controls.scope.baseFrom,'2026-10-26');
+  assert.equal(controls.scope.baseTo,'2026-11-01');
 });
 
-test('year-ago monthly scope and CSV keys describe the whole leap February', async () => {
-  const {controls,selectPeriod,source,one}=await fixture();
-  selectPeriod('month:range');
-  await source('imported');
+
+test('year-ago monthly scope uses inclusive day bounds for leap February',async()=>{
+  const {controls,selectPeriod,open,one}=await fixture();
+  selectPeriod('month:single');
+  open().apply('2025-02-01','month');
   const compare=one('[data-compare]');compare.value='year';compare.onchange();
   assert.equal(controls.scope.displayBaseTo,'2024-02-29');
-  assert.equal(controls.scope.baseTo,'2024-02-01');
+  assert.equal(controls.scope.baseTo,'2024-02-29');
 });
 
-test('a failed bounds read retries before publishing; catalog reads stay tied to the current snapshot', async () => {
-  const {controls,calls,source,ui}=await fixture();
-  ui.fail=true;await source('imported');
+
+test('a failed named bounds read retries before publishing and reuses catalog metadata',async()=>{
+  const {controls,calls,activate,source,ui}=await fixture();
+  await activate();
+  const count=()=>calls.filter(v=>v==='catalog').length;
+  const reads=count();
+  ui.fail=true;await source('Второй');
   assert.equal(controls.scope,null);
   await controls.setMetric('count');
   assert.equal(controls.scope,null);
   ui.fail=false;await controls.setMetric('amount');
-  assert.equal(controls.scope.from,'2026-11-16');
-  assert.equal(calls.filter(v=>v==='catalog').length,1);
+  assert.equal(controls.scope.data.source_id,'b');
+  assert.equal(count(),reads);
   await ui.configure({revision:1,org_names:['B']});
-  assert.equal(calls.filter(v=>v==='catalog').length,2);
+  assert.equal(count(),reads+1);
 });
 
-test('a pending or failed source read cannot shift dates from the previous source', async () => {
-  const {controls,panel,source,ui,one,notices} = await fixture();
+
+test('pending named bounds disable date shifts and preserve the applied date windows',async()=>{
+  const {controls,panel,activate,source,ui,one}=await fixture();
+  await activate();
+  const dates=['from','to','baseFrom','baseTo'];
+  const previous=dates.map(key=>controls.scope[key]);
   let release;
   ui.hold=new Promise(resolve=>{release=resolve;});
-  await source('imported');
+  await source('Второй');
   const next=panel.querySelectorAll('[data-shift]')[1];
   assert.equal(next.disabled,true);
   release();await new Promise(r=>setImmediate(r));
-  assert.equal(controls.scope.from,'2026-11-16');
+  assert.deepEqual(dates.map(key=>controls.scope[key]),previous);
+  assert.equal(controls.scope.data.source_id,'b');
   assert.equal(next.disabled,false);
-  await source('daily');await ui.configure({revision:1,org_names:['A']});ui.fail=true;await source('imported');
+  await source('Первый');ui.fail=true;await source('Второй');
   assert.equal(next.disabled,true);
   ui.fail=false;await one('[data-retry-periods]').onclick();
-  assert.equal(controls.scope.from,'2026-11-16');
-  next.onclick();assert.equal(controls.scope.from,'2026-11-16');
-  assert.match(notices.at(-1),/граница загруженных отчётов/);
+  assert.deepEqual(dates.map(key=>controls.scope[key]),previous);
 });
 
 test('a daily calendar draft cannot change a new snapshot with the same revision', async () => {
@@ -190,24 +214,24 @@ test('calendar bounds follow the source and still allow an explicit search for m
   assert.equal(open().outsideLabel,null,'an empty source keeps its calendar usable');
 });
 
-test('opening a calendar after a draft source switch reads only the new source bounds',async()=>{
-  const {controls,calls,source,one,selectPeriod,draft,panel}=await fixture();
+
+test('a calendar opened from a draft uses the selected source and current revision',async()=>{
+  const {controls,calls,activate,source,selectPeriod,draft,panel}=await fixture();
+  await activate();
   const before=controls.scope;
   controls.openFilters();
   selectPeriod('month:single');
-  await source('imported');
-  assert.equal(calls.filter(call=>call[0]==='month').length,0);
+  await source('Второй');
+  assert.ok(!calls.some(call=>call[0]==='scope'&&call[1]==='b'));
   await panel.querySelectorAll('[data-date]')[0].onclick();
   const calendar=draft();
+  assert.deepEqual(calls.at(-1),['scope','b',1]);
   assert.equal(calendar.initial,'2025-02-28');
   assert.equal(calendar.allowed.has('2024-11-01'),false);
   assert.equal(calendar.allowed.has('2025-02-01'),true);
   assert.equal(calendar.allowed.has('2025-03-01'),false);
   calendar.apply('2024-12-01','month');
   assert.equal(controls.scope,before);
-  await one('[data-apply-filters]').onclick();
-  assert.equal(controls.scope.from,'2024-12-01');
-  assert.equal(calls.filter(call=>call[0]==='month').length,1);
 });
 
 test('the all-works label does not undercount groups with names also used by works', async () => {
@@ -539,21 +563,18 @@ test('baseline manual end supports leap February while keeping a single month in
   assert.equal(controls.scope.baseTo,'2024-02-29');
 });
 
-test('editing imported weekly baseline end keeps the actual report weekday', async () => {
-  const {controls,selectPeriod,source,open,one,draft}=await fixture();
-  selectPeriod('week:single');
-  await source('imported');
-  open().apply('2026-11-07','week','2026-11-04');
+
+test('editing a weekly baseline end expands to Sunday in the daily scope',async()=>{
+  const {controls,selectPeriod,one,draft}=await fixture();
+  selectPeriod('week:range');
   one('[data-base-start]').onclick();
-  draft().apply('2026-11-07','week','2026-11-04');
+  draft().apply('2026-11-07','week');
   one('[data-base-end]').onclick();
   const end=draft();
-  assert.equal(end.spanFor('2026-11-18','week')[0],'2026-11-18');
-  end.apply('2026-11-18','week','2026-11-18');
-  assert.equal(controls.scope.baseFrom,'2026-11-04');
-  assert.equal(controls.scope.displayBaseTo,'2026-11-24');
-  end.apply('2026-11-16','week','2026-11-16');
-  assert.equal(controls.scope.displayBaseTo,'2026-11-24','a different weekday must not corrupt the baseline');
+  assert.equal(end.spanFor('2026-11-18','week')[0],'2026-11-16');
+  end.apply('2026-11-18','week');
+  assert.equal(controls.scope.baseFrom,'2026-11-02');
+  assert.equal(controls.scope.baseTo,'2026-11-22');
 });
 
 test('one selection applies the year and single-period mode and shows actual dates for both sides', async () => {
@@ -632,18 +653,20 @@ test('period and metric edits update the report only after Apply and are discard
   assert.equal(one('.filter-fold').open,false);
 });
 
-test('changing the report source in a draft waits until Apply before reading its bounds', async () => {
-  const {controls,one,source,calls} = await fixture();
+
+test('changing the data source in a draft waits until Apply before reading its bounds', async () => {
+  const {controls,one,activate,source,calls} = await fixture();
+  await activate();
   const initial=controls.scope, reads=calls.length;
   controls.openFilters();
-  await source('imported');
+  await source('Второй');
   assert.equal(calls.length,reads);
   assert.equal(controls.scope,initial);
   await one('[data-apply-filters]').onclick();
-  assert.equal(controls.scope.source,'imported');
-  assert.equal(controls.scope.from,'2026-11-16');
+  assert.equal(controls.scope.data.source_id,'b');
+  assert.equal(controls.scope.type,'day');
+  assert.equal(controls.scope.from,initial.from);
 });
-
 
 test('confirming the work picker changes only the draft until the shared filter is applied', async () => {
   const {controls,one,findInDialog,checkboxInDialog} = await fixture();
@@ -851,4 +874,26 @@ test('work picker offers reopening after a snapshot change and discards the old 
   await findInDialog('Повторить загрузку').onclick();
   assert.ok(findInDialog('Новая работа'));
   assert.equal(findInDialog('Применить').disabled,false);
+});
+
+test('same personal source survives rename, while switching to scoped shared clears the source',async()=>{
+  const f=await fixture();
+  f.window.sharedWorkspace={state:{mode:'personal',daily_source_filters:true,workspace_token:'personal'}};
+  await f.ui.configure({revision:1,org_names:['A']});
+  await f.source('Первый');
+  assert.equal(f.controls.scope.data.source_id,'a');
+  f.ui.sources=[{id:'a',name:'Новое имя'},{id:'b',name:'Второй'}];
+  f.ui.revision=null;
+  f.ui.configure(null);
+  f.ui.revision=2;
+  await f.ui.configure({revision:2,org_names:['A']});
+  assert.equal(f.controls.scope.data.source_id,'a');
+  assert.equal(f.controls.scope.dataLabel,'Новое имя');
+  f.window.sharedWorkspace.state={mode:'shared',folder:'/fixture/shared',daily_source_filters:true,workspace_token:'shared'};
+  f.ui.sources=[{id:'other',name:'Общий источник'}];
+  f.ui.configure(null);
+  assert.equal(f.one('#referenceData').textContent,'Общий итог');
+  await f.ui.configure({revision:2,org_names:['A']});
+  assert.equal(f.controls.scope.data.source_id,null);
+  assert.equal(f.controls.scope.dataLabel,'Общий итог');
 });

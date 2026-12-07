@@ -84,8 +84,21 @@ function table(root,metric,caption,headers,rows,options={}){
 const originalCsv=O.tableCsvButton;
 // Original makeTable calls this binding. Native exports capture the whole SQL query.
 tableCsvButton=function(root,title,metric,caption,headers,rows,context,unit){
+ if(context?.unavailable)return;
+ if(typeof context?.pageCurrent==='function'){
+  originalCsv(root,title+' — текущая страница',metric,caption,headers,rows,context.metadata,unit);
+  const action=root.lastElementChild;
+  action.hidden=false;
+  action.textContent='Скачать CSV страницы';
+  action.setAttribute('aria-label','Скачать CSV страницы: '+title);
+  action.title='Скачать строки текущей страницы в CSV';
+  action.addEventListener('click',event=>{
+   if(!action.isConnected||!context.pageCurrent())event.stopImmediatePropagation();
+  },true);
+  return;
+ }
  if(context&&typeof context.export==='function'){
-  const button=el('button','Скачать CSV','button secondary');button.hidden=true;button.type='button';
+  const button=el('button','Скачать CSV','button secondary');button.hidden=!context.visible;button.type='button';
   button.addEventListener('click',async()=>{button.disabled=true;try{await context.export();}catch(error){O.notice(error.message||String(error),true);}finally{button.disabled=false;}});root.append(button);return;
  }
  const allRows=context?.allRows===true;
@@ -95,7 +108,7 @@ tableCsvButton=function(root,title,metric,caption,headers,rows,context,unit){
 function addTablePrint(host,title,caption,headers,rows,isCurrent,{label,full=false,tableClass}={}){
  const button=el('button',label||'Печать текущей страницы','button secondary');button.hidden=!label;button.type='button';
  button.addEventListener('click',()=>{
-  if(!isCurrent())return;
+  if(button.isConnected===false||!isCurrent())return;
   const report=$('printReport'),table=el('table',null,tableClass),head=el('thead'),header=el('tr'),body=el('tbody');
   for(const label of headers){const cell=el('th',label);cell.scope='col';header.append(cell);}
   head.append(header);

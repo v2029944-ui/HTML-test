@@ -38,7 +38,8 @@ impl ReportPeriodIndex {
     pub(super) fn detect(conn: &Connection) -> Result<Self, String> {
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
-             WHERE type='index' AND name='reports_by_period' AND tbl_name='reports')",
+             WHERE type='index' AND name='reports_by_period' AND tbl_name='reports')
+             AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name='reports')",
             [],
             |row| row.get(0),
         )
@@ -58,19 +59,28 @@ impl ReportPeriodIndex {
 }
 
 pub(super) fn allow_missing_amount(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch("
+    rebuild_rows(conn, "REAL NOT NULL")
+}
+
+pub(super) fn allow_missing_quantity(conn: &Connection) -> Result<(), String> {
+    rebuild_rows(conn, "REAL")?;
+    initialize(conn)
+}
+
+fn rebuild_rows(conn: &Connection, quantity_type: &str) -> Result<(), String> {
+    conn.execute_batch(&format!("
         DROP TRIGGER read_model_report_insert;
         DROP TRIGGER read_model_report_update;
         DROP TRIGGER read_model_report_delete;
         CREATE TABLE report_rows_v2 (
           report_id TEXT NOT NULL, row_index INTEGER NOT NULL,
           organization TEXT NOT NULL, work TEXT NOT NULL,
-          count REAL NOT NULL, amount REAL,
+          count {quantity_type}, amount REAL,
           PRIMARY KEY(report_id,row_index)) WITHOUT ROWID;
         INSERT INTO report_rows_v2 SELECT report_id,row_index,organization,work,count,amount FROM report_rows;
         DROP TABLE report_rows;
         ALTER TABLE report_rows_v2 RENAME TO report_rows;
-    ").map_err(err)
+    ")).map_err(err)
 }
 
 pub(super) fn initialize(conn: &Connection) -> Result<(), String> {
@@ -155,15 +165,15 @@ pub struct IndexedRow {
     pub row_index: i64,
     pub organization: String,
     pub work: String,
-    pub count: f64,
+    pub count: Option<f64>,
     pub amount: Option<f64>,
 }
 #[derive(Debug, Serialize)]
 pub struct Aggregate {
     pub rows: i64,
-    pub count: f64,
+    pub count: Option<f64>,
     pub amount: Option<f64>,
-    /// SUM(amount) / SUM(count) when all amounts are known and count is nonzero.
+    /// SUM(amount) / SUM(count) when both columns are known and count is nonzero.
     pub weighted_average: Option<f64>,
 }
 
@@ -259,7 +269,8 @@ fn check_index(conn: &Connection, filter: &ReadFilter) -> Result<(), String> {
 struct IndexInputRow {
     organization: String,
     work: String,
-    count: f64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    count: Option<f64>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     amount: Option<f64>,
 }
@@ -267,7 +278,8 @@ impl IndexInputRow {
     fn validate(&self) -> Result<(), String> {
         if self.organization.len() > MAX_TOKEN_BYTES
             || self.work.len() > MAX_TOKEN_BYTES
-            || !self.count.is_finite()
+            || self.count.is_some_and(|n| !n.is_finite())
+            || (self.count.is_none() && self.amount.is_none())
             || self.amount.is_some_and(|n| !n.is_finite())
         {
             return Err("Invalid index row: finite numbers and <=64 KiB labels required.".into());
@@ -461,7 +473,11 @@ pub(super) fn index_value(tx: &Transaction<'_>, id: &str, report: &Value) -> Res
                 .ok_or("Missing organization")?
                 .into(),
             work: value["work"].as_str().ok_or("Missing work")?.into(),
-            count: value["count"].as_f64().ok_or("Invalid count")?,
+            count: match value.get("count") {
+                Some(Value::Null) => None,
+                Some(count) => Some(count.as_f64().ok_or("Invalid count")?),
+                None => return Err("Missing count".into()),
+            },
             amount: match value.get("amount") {
                 Some(Value::Null) => None,
                 Some(amount) => Some(amount.as_f64().ok_or("Invalid amount")?),
@@ -496,7 +512,7 @@ pub(super) fn index_raw_report_in(
     tx.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS row_stage(
             row_index INTEGER PRIMARY KEY, organization TEXT NOT NULL, work TEXT NOT NULL,
-            count REAL NOT NULL, amount REAL
+            count REAL, amount REAL
          ); DELETE FROM temp.row_stage;",
     ).map_err(err)?;
     let (rowid, kind, start, end): (i64, String, String, String) = tx
@@ -596,6 +612,14 @@ pub(super) fn read_report_page_in(
 }
 
 impl Storage {
+    pub fn supports_nullable_daily_quantity(&self) -> Result<bool, String> {
+        let conn = self.connect()?;
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('report_rows') WHERE name='count' AND [notnull]=0)",
+            [], |row| row.get(0),
+        ).map_err(err)
+    }
+
     pub fn revision(&self) -> Result<i64, String> {
         let _guard = self.gate.lock().map_err(err)?;
         let connection = self.connect_analysis()?;
@@ -712,13 +736,10 @@ impl Storage {
         check_revision(&tx, expected_revision)?;
         check_metadata_bounds(&tx)?;
         check_index(&tx, filter)?;
-        let (rows,count,amount):(i64,f64,Option<f64>)=tx.query_row(&format!("SELECT COUNT(*),COALESCE(SUM(x.count),0),CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END FROM report_rows x JOIN reports r ON r.id=x.report_id WHERE {predicate}"),rusqlite::params_from_iter(values),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
-        let average = if count == 0.0 {
-            None
-        } else {
-            amount.map(|amount| amount / count)
-        };
-        if !count.is_finite() || amount.is_some_and(|n| !n.is_finite()) || average.is_some_and(|n| !n.is_finite()) {
+        let (rows,count,amount,quantified):(i64,Option<f64>,Option<f64>,i64)=tx.query_row(&format!("SELECT COUNT(*),CASE WHEN COUNT(*)=0 THEN 0.0 ELSE SUM(x.count) END,CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(x.amount)=COUNT(*) THEN SUM(x.amount) END,COUNT(x.count) FROM report_rows x JOIN reports r ON r.id=x.report_id WHERE {predicate}"),rusqlite::params_from_iter(values),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(err)?;
+        let average = count.filter(|count| rows==quantified && *count != 0.0)
+            .zip(amount).map(|(count, amount)| amount / count);
+        if (quantified > 0 && count.is_none_or(|n| !n.is_finite())) || amount.is_some_and(|n| !n.is_finite()) || average.is_some_and(|n| !n.is_finite()) {
             return Err("Aggregate numeric overflow".into());
         }
         Ok(Aggregate {

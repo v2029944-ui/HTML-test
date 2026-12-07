@@ -150,7 +150,7 @@
       if(cancelled)restoreOpener(opener,expectedInteraction);
     }
   }
-  async function referenceChangesPrint(request,onRows,signal){
+  async function streamChangesPrint(args,onRows,signal){
     /** @type {TauriIpcChannel<{kind:'ready',control:string}|{kind:'done'}|{kind:'rows',offset:number,rows:unknown[]}>} */
     const batches=new tauri.core.Channel();
     /** @type {string|null} */
@@ -175,13 +175,13 @@
     });
     signal?.addEventListener('abort',abort,{once:true});
     try{
-      const [comparable]=await Promise.all([tracked('reference_changes_print',{request,batches},'reads'),delivered]);
+      const [comparable]=await Promise.all([tracked('reference_changes_print',{...args,batches},'reads'),delivered]);
       return comparable;
     }finally{signal?.removeEventListener('abort',abort);}
   }
-  async function cancellableRead(command,args,signal){
+  async function cancellableRead(command,args,signal,kind='reads'){
     if(signal?.aborted)throw signal.reason;
-    if(!signal)return tracked(command,args,'reads');
+    if(!signal)return tracked(command,args,kind);
     /** @type {TauriIpcChannel<string>} */
     const control=new tauri.core.Channel();
     let eventName=null;
@@ -196,11 +196,22 @@
     };
     signal.addEventListener('abort',abort,{once:true});
     try{
-      return await tracked(command,{...args,control},'reads');
+      return await tracked(command,{...args,control},kind);
     }finally{
       signal.removeEventListener('abort',abort);
       control.onmessage=()=>{};
     }
+  }
+  /**
+   * @template {keyof IpcCommands} Command
+   * @param {Command} command
+   * @param {IpcCommands[NoInfer<Command>]['args']} args
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<IpcCommands[Command]['result']>}
+   * @param {'reads' | 'saves'} [kind]
+   */
+  function checkedCancellableCall(command,args,signal,kind='reads'){
+    return /** @type {Promise<IpcCommands[Command]['result']>} */ (cancellableRead(command,args,signal,kind));
   }
   function workTimelines(revision,reportType,from,to,organizations,keys,grouping=null,selectedNames=null,signal){
     if(signal?.aborted)return Promise.resolve([]);
@@ -212,17 +223,33 @@
    * @param {Command} command
    * @param {IpcCommands[NoInfer<Command>]['args']} args
    * @param {(progress: ImportProgress)=>void} [onProgress]
+   * @param {AbortSignal} [signal]
    */
-  function applyImport(command,args,onProgress){
+  function applyImport(command,args,onProgress,signal){
+    if(signal)return checkedCancellableCall(command,args,signal,'saves');
     if(operations.updating||typeof onProgress!=='function'||typeof tauri.core.Channel!=='function')
       return checkedCall(command,args,'saves');
     const progress=new tauri.core.Channel(onProgress);
     return checkedCall(command,{...args,progress},'saves').finally(()=>{progress.onmessage=()=>{};});
   }
   window.desktopAPI=Object.freeze({
-    referenceChangesPrint,
+    referenceChangesPrint:(request,onRows,signal)=>streamChangesPrint({request},onRows,signal),
+    /** @param {IpcCommands['native_daily_changes']['args']['request']} dailyRequest */
+    nativeDailyChangesPrint:(dailyRequest,onRows,signal)=>streamChangesPrint({dailyRequest},onRows,signal),
+    /** @param {IpcCommands['native_daily_changes']['args']['request']} request @param {AbortSignal} [signal] */
+    nativeDailyChanges:(request,signal)=>checkedCancellableCall('native_daily_changes',{request},signal),
     referenceChanges:(request,signal)=>cancellableRead('reference_changes',{request},signal),
     /** @param {ReferenceChangesRequest} request @param {string} destination */
+    /**
+     * @param {IpcCommands['native_daily_changes_csv']['args']['request']} request
+     * @param {string} destination
+     * @param {AbortSignal} [signal]
+     */
+    nativeDailyChangesCsv:(request,destination,signal)=>
+      checkedCancellableCall('native_daily_changes_csv',{request,destination},signal,'saves'),
+    /** @param {IpcCommands['native_daily_summary_csv']['args']['request']} request @param {string} destination @param {AbortSignal} [signal] */
+    nativeDailySummaryCsv:(request,destination,signal)=>
+      checkedCancellableCall('native_daily_summary_csv',{request,destination},signal,'saves'),
     referenceChangesCsv:(request,destination)=>checkedCall('reference_changes_csv',{request,destination},'saves'),
     /** @param {ReferenceChangesRequest} request @param {string} destination */
     referenceSummaryCsv:(request,destination)=>checkedCall('reference_summary_csv',{request,destination},'saves'),
@@ -248,12 +275,25 @@
     },
     unifiedChangesPage:(request,options,after=null,signal)=>cancellableRead('unified_changes_page',{request,options,after},signal),
     unifiedChangesPageAtPage:(request,options,pageIndex=0,signal)=>cancellableRead('unified_changes_page',{request,options,after:null,pageIndex},signal),
+    /**
+     * @param {IpcCommands['unified_changes_page']['args']} args
+     * @param {AbortSignal} [signal]
+     */
+    unifiedDailyChangesPage:({request,options,pageIndex,dailyData},signal)=>
+      checkedCancellableCall('unified_changes_page',{request,options,pageIndex,dailyData},signal),
     analysisCacheDiagnostics:()=>tracked('analysis_cache_diagnostics',{},'reads'),
     unifiedChangesCsv:(request,options,destination)=>tracked('unified_changes_csv',{request,options,destination},'saves'),
+    /** @param {IpcCommands['unified_changes_csv']['args']} args @param {AbortSignal} [signal] */
+    unifiedDailyChangesCsv:({request,options,dailyData,destination},signal)=>
+      checkedCancellableCall('unified_changes_csv',{request,options,dailyData,destination},signal,'saves'),
     referenceTrendCsv:(request,options,destination)=>tracked('reference_trend_csv',{request,options,destination},'saves'),
     referenceDetailCsv:(payload,destination)=>tracked('reference_detail_csv',{payload,destination},'saves'),
     unifiedPatternPage:(request,mode,windowSize,options,after=null,signal)=>cancellableRead('unified_pattern_page',{request,mode,windowSize,options,after},signal),
     unifiedPatternPageAtPage:(request,mode,windowSize,options,pageIndex=0,signal)=>cancellableRead('unified_pattern_page',{request,mode,windowSize,options,after:null,pageIndex},signal),
+    /** @param {Omit<IpcCommands['unified_pattern_page']['args'], 'mode'>} args @param {AbortSignal} [signal] */
+    unifiedDailyDeviationsPage:(args,signal)=>checkedCancellableCall('unified_pattern_page',{...args,mode:'usual'},signal),
+    /** @param {Omit<IpcCommands['unified_pattern_page']['args'], 'mode'>} args @param {AbortSignal} [signal] */
+    unifiedDailyFrequencyPage:(args,signal)=>checkedCancellableCall('unified_pattern_page',{...args,mode:'regularity'},signal),
     unifiedComparisonPage:(request,before,organization=null,after=null,limit=50)=>tracked('unified_comparison_page',{request,before,organization,after,limit},'reads'),
     unifiedOrganizationWorkWindow:(request,pageIndex=0,limit=50,selectedKeys=null,signal)=>cancellableRead(
       'unified_organization_work_window',{request,pageIndex,limit,...(selectedKeys?{selectedKeys}:{})},signal),
@@ -265,28 +305,28 @@
     /** @param {number} revision @param {string|null} handle @param {string} id @param {string} name @param {string[]} works */
     unifiedGroupSave:(revision,handle,id,name,works)=>checkedCall('unified_group_save',{revision,handle,id,name,works},'saves'),
     /** @param {number} revision @param {import('./ipc-contract').GroupTreeAction} action */
-    unifiedGroupTreeEdit:(revision,action)=>checkedCall('unified_group_tree_edit',{revision,action},'saves'),
+    unifiedGroupTreeEdit:(revision,action,expectedGeneration)=>checkedCall('unified_group_tree_edit',{revision,action,...(expectedGeneration===undefined?{}:{expectedGeneration})},'saves'),
     /** @param {number} revision @param {string[]} works @param {string|null} group */
     unifiedWorksAssign:(revision,works,group)=>checkedCall('unified_works_assign',{revision,works,group},'saves'),
     /** @param {number} revision @param {string} work @param {string|null} group */
     unifiedWorkAssign:(revision,work,group)=>checkedCall('unified_work_assign',{revision,work,group},'saves'),
     unifiedGroupsPreview:(revision,source)=>tracked('unified_groups_preview',{revision,source},'reads'),
-    unifiedGroupsImport:(revision,source,hash,confirmed,createRecovery)=>tracked('unified_groups_import',{
-      revision,source,hash,confirmed,...(createRecovery===false?{createRecovery}:{}),
+    unifiedGroupsImport:(revision,source,hash,confirmed,createRecovery,expectedGeneration)=>tracked('unified_groups_import',{
+      revision,source,hash,confirmed,...(expectedGeneration===undefined?{}:{expectedGeneration}),...(createRecovery===false?{createRecovery}:{}),
     },'saves'),
     /** @param {number} revision @param {string[]|null} handles @param {number} confirmedCount @param {string|null} backup */
-    unifiedGroupsDelete:(revision,handles,confirmedCount,backup)=>checkedCall('unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:true},'saves'),
+    unifiedGroupsDelete:(revision,handles,confirmedCount,backup,expectedGeneration)=>checkedCall('unified_groups_delete',{revision,handles,confirmedCount,backup,confirmed:true,...(expectedGeneration===undefined?{}:{expectedGeneration})},'saves'),
     /** @param {number} revision @param {string} destination */
     unifiedGroupsExport:(revision,destination)=>checkedCall('unified_groups_export',{revision,destination},'saves'),
     unifiedCatalogPreview:(revision,source)=>tracked('unified_catalog_preview',{revision,source},'reads'),
     unifiedCatalogApply:(revision,source,hash,confirmed)=>tracked('unified_catalog_apply',{revision,source,hash,confirmed},'saves'),
     unifiedRenameOrganizations:(revision,names,destination)=>tracked('unified_rename_organizations',{revision,names,destination},'saves'),
     /** @param {number} revision */
-    unifiedClearReports:revision=>checkedCall('unified_clear_reports',{revision},'saves'),
+    unifiedClearReports:(revision,expectedGeneration)=>checkedCall('unified_clear_reports',{revision,...(expectedGeneration===undefined?{}:{expectedGeneration})},'saves'),
     /** @param {number} revision @param {UnifiedReportDeletion} scope */
     unifiedReportDeletionCount:(revision,scope)=>checkedCall('unified_report_deletion_count',{revision,scope}),
     /** @param {number} revision @param {UnifiedReportDeletion} scope @param {number} confirmedCount */
-    unifiedDeleteReports:(revision,scope,confirmedCount)=>checkedCall('unified_delete_reports',{revision,scope,confirmedCount},'saves'),
+    unifiedDeleteReports:(revision,scope,confirmedCount,expectedGeneration)=>checkedCall('unified_delete_reports',{revision,scope,confirmedCount,...(expectedGeneration===undefined?{}:{expectedGeneration})},'saves'),
     managementReportPage:(revision,filter,after=null,limit=50)=>tracked('unified_report_page',{revision,filter,after,limit},'reads'),
     managementReportWindow:(revision,filter,pageIndex=0,limit=50)=>tracked('unified_report_window',{revision,filter,pageIndex,limit},'reads'),
     managementReportSummary:(revision,filter)=>tracked('unified_report_summary',{revision,filter},'reads'),
@@ -325,10 +365,10 @@
     nativeReportQualityPage:(revision,id,scope,offset=0,limit=50)=>tracked(
       'native_report_quality_page',{revision,id,scope,offset,limit},'reads'),
     /** @param {number} revision @param {string} id */
-    nativeDeleteReport:(revision,id)=>checkedCall(
-      'native_delete_report',{revision,id},'saves'),
-    nativeSettingsEdit:(revision,action)=>tracked(
-      'native_settings_edit',{revision,action},'saves'),
+    nativeDeleteReport:(revision,id,expectedGeneration)=>checkedCall(
+      'native_delete_report',{revision,id,...(expectedGeneration===undefined?{}:{expectedGeneration})},'saves'),
+    nativeSettingsEdit:(revision,action,expectedGeneration)=>tracked(
+      'native_settings_edit',{revision,action,...(expectedGeneration===undefined?{}:{expectedGeneration})},'saves'),
     /** @param {IpcCommands['native_analysis_index_page']['args']['after']} after */
     nativeAnalysisIndexPage:(revision,reportType,after=null,limit=20)=>checkedCall(
       'native_analysis_index_page',{revision,reportType,after,limit}),
@@ -338,6 +378,26 @@
       'native_analysis_index_settings',{revision},'reads'),
     nativeAnalysisRange:(revision,reportType,from,to,organizations,selectedName=null,selectedNames=null,signal)=>cancellableRead(
       'native_analysis_range',{revision,reportType,from,to,organizations,selectedName,selectedNames},signal),
+    /**
+     * @param {IpcCommands['native_daily_analysis_summary']['args']['request']} request
+     * @param {IpcCommands['native_daily_analysis_summary']['args']['selectedNames']} selectedNames
+     * @param {AbortSignal} [signal]
+     */
+    nativeDailyAnalysisSummary:(request,selectedNames=null,signal)=>
+      checkedCancellableCall('native_daily_analysis_summary',{request,selectedNames},signal),
+    /** @param {IpcCommands['native_daily_filter_context']['args']['request']} request @param {AbortSignal} [signal] */
+    nativeDailyFilterContext:(request,signal)=>checkedCancellableCall('native_daily_filter_context',{request},signal),
+    /** @param {IpcCommands['native_daily_source_rollup']['args']['request']} request @param {AbortSignal} [signal] */
+    nativeDailySourceRollup:(request,signal)=>
+      checkedCancellableCall('native_daily_source_rollup',{request,selectedNames:null},signal),
+    /** @param {IpcCommands['native_daily_analysis_compare']['args']} args @param {AbortSignal} [signal] */
+    nativeDailyAnalysisCompare:(args,signal)=>checkedCancellableCall('native_daily_analysis_compare',args,signal),
+    /** @param {IpcCommands['native_daily_structure']['args']} args @param {AbortSignal} [signal] */
+    nativeDailyStructure:(args,signal)=>checkedCancellableCall('native_daily_structure',args,signal),
+    /** @param {IpcCommands['native_daily_analysis_compare_window']['args']} args @param {AbortSignal} [signal] */
+    nativeDailyAnalysisCompareWindow:(args,signal)=>checkedCancellableCall('native_daily_analysis_compare_window',args,signal),
+    /** @param {IpcCommands['native_daily_analysis_trends']['args']} args @param {AbortSignal} [signal] */
+    nativeDailyAnalysisTrends:(args,signal)=>checkedCancellableCall('native_daily_analysis_trends',args,signal),
     nativeAnalysisTimeline:(revision,reportType,from,to,organizations,selectedName=null,grouping=null,selectedNames=null)=>tracked(
       'native_analysis_timeline',{revision,reportType,from,to,organizations,selectedName,grouping,selectedNames},'reads'),
     nativeOrganizationTrends:(revision,reportType,from,to,organizations,selectedName=null,grouping=null,selectedNames=null)=>tracked(
@@ -379,9 +439,20 @@
     nativeFolderImportApply:(request,reviewToken)=>checkedCall('native_folder_import_apply',{request,reviewToken},'saves'),
     /** @param {string} source @param {WideOptions} options */
     nativeWideImportPreview:(source,options)=>checkedCall('native_wide_import_preview',{source,options}),
-    /** @param {string} source @param {WideOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] */
-    nativeWideImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
-      'native_wide_import_apply',{source,options,reviewToken,confirmation},onProgress),
+    /** @param {string} source @param {WideOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] @param {AbortSignal} [signal] */
+    nativeWideImportApply:(source,options,reviewToken,confirmation,onProgress,signal)=>applyImport(
+      'native_wide_import_apply',{source,options,reviewToken,confirmation},onProgress,signal),
+    /** @param {string} workspaceToken */
+    nativePartsImportSources:workspaceToken=>checkedCall('native_parts_import_sources',{workspaceToken}),
+    /** @param {IpcCommands['native_parts_import_preview']['args']} args */
+    nativePartsImportPreview:(args,signal)=>checkedCancellableCall('native_parts_import_preview',args,signal),
+    /** @param {IpcCommands['native_parts_import_apply']['args']} args */
+    nativePartsImportApply:(args,signal)=>checkedCancellableCall('native_parts_import_apply',args,signal,'saves'),
+    /** @param {IpcCommands['smoke_personal_rename_source']['args']} args */
+    smokePersonalRenameSource:args=>checkedCall('smoke_personal_rename_source',args,'saves'),
+    /** @param {IpcCommands['shared_workspace_rename_parts_source']['args']} args */
+    nativePersonalRenamePartsSource:args=>checkedCall('native_personal_rename_parts_source',args,'saves'),
+    sharedWorkspaceRenamePartsSource:args=>checkedCall('shared_workspace_rename_parts_source',args,'saves'),
     nativeLegacyImportSheets:source=>tracked(
       'native_legacy_import_sheets',{source},'reads'),
     nativeImportFolderContext:source=>tracked('native_import_folder_context',{source},'reads'),
@@ -389,9 +460,9 @@
     nativeImportSheets:(source,rule=null)=>checkedCall('native_import_sheets',{source,...(rule?{rule}:{})}),
     /** @param {string} source @param {LegacyOptions} options */
     nativeLegacyImportPreview:(source,options)=>checkedCall('native_legacy_import_preview',{source,options}),
-    /** @param {string} source @param {LegacyOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] */
-    nativeLegacyImportApply:(source,options,reviewToken,confirmation,onProgress)=>applyImport(
-      'native_legacy_import_apply',{source,options,reviewToken,confirmation},onProgress),
+    /** @param {string} source @param {LegacyOptions} options @param {string} reviewToken @param {NativeWideConfirmation} confirmation @param {(progress: ImportProgress)=>void} [onProgress] @param {AbortSignal} [signal] */
+    nativeLegacyImportApply:(source,options,reviewToken,confirmation,onProgress,signal)=>applyImport(
+      'native_legacy_import_apply',{source,options,reviewToken,confirmation},onProgress,signal),
     chooseSqliteBackupPath:async defaultPath=>{
       if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
       if(typeof tauri.dialog.save!=='function')throw Error('Диалог резервного копирования недоступен.');
@@ -402,9 +473,12 @@
     nativeScheduledBackup:enabled=>tracked('native_scheduled_backup',{enabled},'saves'),
     nativeOpenBackupFolder:destination=>tracked('native_open_backup_folder',{destination},'reads'),
     nativeRestorePending:()=>checkedCall('native_restore_pending',{}),
-    chooseRestoreBackupPath:async()=>{
+    /** @param {IpcCommands['smoke_personal_switch_settings']['args']} args */
+    nativePersonalSwitchSettings:args=>checkedCall('native_personal_switch_settings',args,args.action==='status'?'reads':'saves'),
+    smokePersonalSwitchSettings:args=>checkedCall('smoke_personal_switch_settings',args,args.action==='status'?'reads':'saves'),
+    chooseRestoreBackupPath:async({title='Проверить резервную копию SQLite',defaultPath}={})=>{
       if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
-      return nativePicker('open',{multiple:false,directory:false,title:'Проверить резервную копию SQLite',filters:[{name:'База SQLite',extensions:['sqlite3']}]});
+      return nativePicker('open',{multiple:false,directory:false,title,...(defaultPath?{defaultPath}:{}),filters:[{name:'База SQLite',extensions:['sqlite3']}]});
     },
     chooseRestoreDestination:async defaultPath=>{
       if(operations.updating)throw Error('Дождитесь завершения обновления программы.');

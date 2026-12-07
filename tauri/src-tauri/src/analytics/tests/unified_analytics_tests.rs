@@ -158,12 +158,12 @@ fn large_adjacent_search_keeps_filtered_totals_with_bounded_sql_work() {
         ticks += 1;
         ticks >= 8000
     }));
-    prepare_unified(&conn, &scope, &query, None, &options)
+    prepare_unified(&conn, &scope, &query, None, &options, false)
         .expect("adjacent-period search exceeded its SQLite instruction budget");
     let summary = changes_summary(&conn, &query).unwrap();
     assert_eq!(summary.rows, 1110);
-    assert_eq!(summary.count.base, 1110.);
-    assert_eq!(summary.count.current, 2220.);
+    assert_eq!(summary.count.as_ref().unwrap().base, 1110.);
+    assert_eq!(summary.count.as_ref().unwrap().current, 2220.);
     assert_eq!(count_sql(&conn, "SELECT count(*) FROM unified_visible").unwrap(), 1110);
 }
 
@@ -939,7 +939,7 @@ fn changes_compare_the_available_pairs_for_one_original_work() {
     };
     let page = store.unified_changes_page(revision, &scope, &query(), None, &options, None).unwrap();
     let row = &page.rows[0];
-    assert_eq!(row.count.current, 6.);
+    assert_eq!(row.count.as_ref().unwrap().current, 6.);
     assert_eq!(row.amount.as_ref().unwrap().delta, 10.);
     assert_eq!(row.average.current, Some(47.));
     assert_eq!(row.average.delta, Some(-37.));

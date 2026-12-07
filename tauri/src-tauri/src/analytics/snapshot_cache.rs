@@ -64,6 +64,7 @@ fn clear_preparation(
     for (kind, name) in objects {
         if matches!(name.as_str(), "analysis_filters" | "analysis_filter_items")
             || super::temporary_filters::group_exclusion_object(&name)
+            || super::daily_source::lease_object(&name)
         {
             continue;
         }
@@ -190,8 +191,12 @@ impl Analytics<'_> {
         let version: i64 = tx
             .pragma_query_value(Some("main"), "data_version", |row| row.get(0))
             .map_err(AnalysisReadError::from)?;
-        let identity =
-            analysis_presentation::fingerprint(&tx, revision, scope, json!([schema, version]))?;
+        if let Some(data) = self.daily_data {
+            data.install(&tx)?;
+        }
+        let identity = analysis_presentation::fingerprint(
+            &tx, revision, scope, json!([schema, version, self.daily_data]),
+        )?;
         let preparation = format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&parameters).map_err(err)?)

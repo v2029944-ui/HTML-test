@@ -234,7 +234,9 @@ impl Checkout {
     fn retain_inner(&mut self, publication: Option<&Publication>) -> Result<(), String> {
         let snapshot = &mut self.snapshot;
         let local = &mut snapshot.local;
-        if local.temporary.is_none() {
+        // The legacy cache fingerprint covers only the legacy wire tables.
+        // A parts checkout is re-imported from verified bytes on restart.
+        if self.storage.parts_checkout || local.temporary.is_none() {
             return Ok(());
         }
         let parent = local.path.parent().ok_or("Нет папки кэша общей базы.")?;

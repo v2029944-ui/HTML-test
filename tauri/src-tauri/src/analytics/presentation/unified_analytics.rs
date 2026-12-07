@@ -137,10 +137,17 @@ fn prepare_unified(
     q: &ChangeQuery,
     g: Option<&str>,
     o: &UnifiedChangeOptions,
+    source_scoped: bool,
 ) -> Result<String, String> {
     validate_options(o)?;
     presentation_functions(c)?;
-    advanced_analysis::prepare_changes(c, s, q, g)?;
+    advanced_analysis::prepare_calendar_changes(c, s, q, g, source_scoped)?;
+    if source_scoped {
+        // Sequential rows require evidence for both sides. An absent work
+        // in an incomplete bucket cannot be compared against a synthetic zero.
+        c.execute_batch("DELETE FROM temp.an_changes WHERE NOT base_observed OR NOT current_observed")
+            .map_err(err)?;
+    }
     // Every metric and flag is computed in SQL before filtering, sorting or
     // LIMIT. This never materializes report history or all change rows in Rust.
     let mut expressions = Vec::new();
@@ -158,9 +165,9 @@ fn prepare_unified(
     }
     c.execute_batch(&format!("CREATE TEMP TABLE unified_values AS WITH averages AS (
         SELECT *, coalesce(ba,b_known) bamount,coalesce(ca,a_known) camount,
-        CASE WHEN ba IS NOT NULL AND bc>0 THEN ba/bc WHEN ba IS NULL AND b_paired>0 THEN b_known/b_paired END bavg,
-        CASE WHEN ca IS NOT NULL AND cc>0 THEN ca/cc WHEN ca IS NULL AND a_paired>0 THEN a_known/a_paired END cavg,
-        (ba IS NOT NULL AND ca IS NOT NULL) OR same_source_work average_comparable FROM an_changes
+        CASE WHEN ba IS NOT NULL AND b_incomplete=0 AND bc>0 THEN ba/bc WHEN b_paired>0 THEN b_paired_amount/b_paired END bavg,
+        CASE WHEN ca IS NOT NULL AND a_incomplete=0 AND cc>0 THEN ca/cc WHEN a_paired>0 THEN a_paired_amount/a_paired END cavg,
+        (ba IS NOT NULL AND ca IS NOT NULL AND b_incomplete=0 AND a_incomplete=0) OR same_source_work average_comparable FROM an_changes
     ) SELECT *,classic_normalized(name) normalized_name,(base_observed AND current_observed AND (bc=0 AND ba=0) AND (cc<>0 OR camount<>0)) is_new,(base_observed AND current_observed AND (bc<>0 OR bamount<>0) AND (cc=0 AND ca=0)) is_gone,{} FROM averages",expressions.join(","))).map_err(err)?;
     let direction = match o.direction.as_str() {
         "significant-up" => significant_direction(o, ">"),
@@ -218,7 +225,7 @@ fn unified_change_order(o: &UnifiedChangeOptions) -> String {
         format!("{section},{main},org COLLATE classic_ru,key,start")
     }
 }
-const COLS: &str = "start,base,org,key,name,kind,bc,ba,cc,ca,bamount,camount,bavg,cavg,average_comparable,base_observed,current_observed";
+const COLS: &str = "start,base,org,key,name,kind,bc,ba,cc,ca,bamount,camount,bavg,cavg,average_comparable,base_observed,current_observed,b_incomplete,a_incomplete";
 
 fn unified_change_value(row: &rusqlite::Row<'_>, q: &ChangeQuery) -> Result<ChangeValue, String> {
     let mut value = change_value(row, q)?;
@@ -227,9 +234,11 @@ fn unified_change_value(row: &rusqlite::Row<'_>, q: &ChangeQuery) -> Result<Chan
     let after = number(11)?;
     if row.get::<_, bool>("base_observed").map_err(err)?
         && row.get::<_, bool>("current_observed").map_err(err)? {
-        value.status = status_with_observed_amounts(
-            value.count.base, number(7)?, value.count.current, number(9)?, before, after,
-        ).into();
+        if let Some(count) = &value.count {
+            value.status = status_with_observed_amounts(
+                count.base,number(7)?,count.current,number(9)?,before,after,
+            ).into();
+        }
     }
     value.amount = before.zip(after).map(|(b, a)| measure(b, a, q.min_amount, q.percent)).transpose()?;
     if value.amount.is_none() {
@@ -561,11 +570,26 @@ impl Analytics<'_> {
                 works: "SELECT COUNT(DISTINCT key) FROM temp.an_period_values",
                 range_slots: false,
             },
-            |tx| prepare_unified(tx, s, q, grouping, options).map(|_| ()),
+            |tx| prepare_unified(tx, s, q, grouping, options, self.daily_data.is_some()).map(|_| ()),
             |tx| {
-                let fingerprint = fingerprint(&tx, revision, s, json!([q, grouping, options]))?;
+                let parameters = match self.daily_data {
+                    Some(data) => json!([q, grouping, options, data]),
+                    None => json!([q, grouping, options]),
+                };
+                let fingerprint = fingerprint(&tx, revision, s, parameters)?;
                 let cursor_offset = page_offset(after, &fingerprint)?;
-                let totals = changes_summary(&tx, q)?;
+                let mut totals = changes_summary(&tx, q)?;
+                if self.daily_data.is_some() {
+                    if totals.rows == 0 {
+                        totals.count = None;
+                        totals.amount = None;
+                    }
+                    if totals.partial_pairs > 0 {
+                        totals.average.delta = None;
+                        totals.average.percent = None;
+                        totals.average.flags = None;
+                    }
+                }
                 let unique = |pred: &str| {
                     count_sql(&tx,&format!("SELECT count(*) FROM (SELECT org,key FROM unified_values WHERE {pred} GROUP BY org,key)"))
                 };
@@ -648,50 +672,67 @@ impl Analytics<'_> {
         grouping: Option<&str>,
         options: &UnifiedChangeOptions,
         destination: &Path,
-    ) -> Result<(), String> {
-        let mut conn = self.database.connect()?;
-        let tx = conn.transaction().map_err(err)?;
-        workspace(&tx, revision, s)?;
-        let order = prepare_unified(&tx, s, q, grouping, options)?;
-        let (missing_pairs, partial_pairs) = change_pair_coverage(&tx)?;
-        export(destination, |w| {
-            use Cell::*;
-            csv_record(
-                w,
-                &[
-                    Text("filters"),
-                    Text(&serde_json::to_string(options).map_err(err)?),
-                ],
-            )?;
-            if missing_pairs > 0 || partial_pairs > 0 {
-                let coverage = format!(
-                    "Пар с неполным покрытием отчётами: {partial_pairs}. Пар без отчётов за один или оба периода: {missing_pairs}."
-                );
-                csv_record(w, &[Text("Качество данных"), Text(&coverage)])?;
-            }
-            let missing_amount_rows = count_sql(&tx, "SELECT COUNT(*) FROM unified_visible WHERE ba IS NULL OR ca IS NULL")?;
-            if missing_amount_rows > 0 {
-                let coverage = format!("Строк сравнения с незаполненной суммой: {missing_amount_rows}. Сумма и среднее учитывают заполненные ячейки.");
-                csv_record(w, &[Text("Качество данных"), Text(&coverage)])?;
-            }
-            let metrics: Vec<_> = options.metrics.iter().map(String::as_str).collect();
-            changes_csv_header(w, &metrics)?;
-            let mut stmt = tx
-                .prepare(&format!(
-                    "SELECT {COLS} FROM unified_visible ORDER BY {order}"
-                ))
+    ) -> Result<(), AnalysisReadError> {
+        self.with_snapshot(revision, s, |tx| {
+            let order = prepare_unified(tx, s, q, grouping, options, self.daily_data.is_some())?;
+            let (missing_pairs, partial_pairs) = change_pair_coverage(tx)?;
+            crate::storage::csv_export::export_checked(destination, |w| {
+                use Cell::*;
+                csv_record(
+                    w,
+                    &[
+                        Text("filters"),
+                        Text(&serde_json::to_string(options).map_err(err)?),
+                    ],
+                )?;
+                if let Some(data) = self.daily_data {
+                    let name = match &data.source_id {
+                        Some(id) => tx.query_row(
+                            "SELECT name FROM main.report_data_sources WHERE id=?1",
+                            [id], |row| row.get::<_, String>(0),
+                        )?,
+                        None => "Общий итог".into(),
+                    };
+                    csv_record(w, &[Text("Данные"), Text(&name)])?;
+                    csv_record(w, &[Text("Ревизия"), Text(&revision.to_string())])?;
+                    csv_record(w, &[Text("Интервал отбора"), Text(&q.from), Text(&q.to)])?;
+                    csv_record(w, &[Text("Правило соседних периодов"), Text(&q.method), Text(grouping.unwrap_or("day"))])?;
+                    let mut orgs = tx.prepare("SELECT item FROM analysis_filter_items WHERE id=?1 ORDER BY ordinal")?;
+                    let names = orgs.query_map([&s.organizations], |row| row.get::<_, String>(0))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    csv_record(w, &[Text("Выбранные подразделения"), Text(&names.join(", "))])?;
+                }
+                if missing_pairs > 0 || partial_pairs > 0 {
+                    let coverage = format!(
+                        "Пар с неполным покрытием отчётами: {partial_pairs}. Пар без отчётов за один или оба периода: {missing_pairs}."
+                    );
+                    csv_record(w, &[Text("Качество данных"), Text(&coverage)])?;
+                }
+                let missing_amount_rows = count_sql(&tx, "SELECT COUNT(*) FROM unified_visible WHERE ba IS NULL OR ca IS NULL")?;
+                if missing_amount_rows > 0 {
+                    let coverage = format!("Строк сравнения с незаполненной суммой: {missing_amount_rows}. Сумма и среднее учитывают заполненные ячейки.");
+                    csv_record(w, &[Text("Качество данных"), Text(&coverage)])?;
+                }
+                let metrics: Vec<_> = options.metrics.iter().map(String::as_str).collect();
+                changes_csv_header(w, &metrics)?;
+                let mut stmt = tx
+                    .prepare(&format!(
+                        "SELECT {COLS} FROM unified_visible ORDER BY {order}"
+                    ))
+                    .map_err(err)?;
+                // ?1 is present only in the search ordering.
+                let mut rows = if order.contains("?1") {
+                    stmt.query([normalized(&options.search)])
+                } else {
+                    stmt.query([])
+                }
                 .map_err(err)?;
-            // ?1 is present only in the search ordering.
-            let mut rows = if order.contains("?1") {
-                stmt.query([normalized(&options.search)])
-            } else {
-                stmt.query([])
-            }
-            .map_err(err)?;
-            while let Some(r) = rows.next().map_err(err)? {
-                change_csv(w, &unified_change_value(r, q)?, &metrics)?
-            }
-            Ok(())
+                while let Some(r) = rows.next()? {
+                    self.check_read_control()?;
+                    change_csv(w, &unified_change_value(r, q)?, &metrics)?
+                }
+                Ok(())
+            }, || self.check_read_control())
         })
     }
 }
@@ -781,7 +822,7 @@ impl Storage {
         options: &UnifiedChangeOptions,
         destination: &Path,
     ) -> Result<(), String> {
-        self.analysis().unified_changes_csv(revision, s, q, grouping, options, destination)
+        self.analysis().unified_changes_csv(revision, s, q, grouping, options, destination).map_err(Into::into)
     }
 }
 

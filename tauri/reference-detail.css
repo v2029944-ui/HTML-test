@@ -57,7 +57,7 @@
 /* Keep the plot in place when the orientation field wraps onto its own row. */
 #refNative:not([data-panel="comparison"]) #refComparisonDates,
 #refComparisonDates[hidden] {display:none!important}
-#refNative[data-panel="overviewPanel"] .dashboard-filter-panel :is(.period-toolbar,label:has(> #periodType),label:has(> #unifiedSource)),
+#refNative[data-panel="overviewPanel"] .dashboard-filter-panel :is(.period-toolbar,label:has(> #periodType)),
 #refNative[data-panel="comparison"] :is(#periodComparisonFilters,#comparisonPeriodOverride,#comparisonRangeGroup,#comparisonPeriodLabel,label:has(> #comparisonScope)),
 #refNative[data-panel="structurePanel"] :is(label:has(> #structureBase),label:has(> #structureCurrent),#structurePeriodOverride),
 #refNative[data-panel="usualPanel"] :is(label:has(> #usualPeriod),#usualPeriodOverride),

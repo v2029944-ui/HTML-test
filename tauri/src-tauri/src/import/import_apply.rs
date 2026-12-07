@@ -27,6 +27,7 @@ pub struct ImportPreview {
     counts: ImportCounts,
     generation: String,
     quality: QualityCounts,
+    personal_period: Option<PersonalPeriodPlan>,
     plan_hash: String,
 }
 impl ImportPreview {
@@ -42,8 +43,18 @@ impl ImportPreview {
     // A deterministic review identity for native UI revalidation. A second
     // preparation must compare both the live DB generation and the conflict plan.
     pub fn review_identity(&self) -> (&str, &str) {
-        (&self.generation, &self.plan_hash)
+        (&self.generation, self.personal_period.as_ref()
+            .map_or(self.plan_hash.as_str(), |plan| plan.digest.as_str()))
     }
+    pub fn period_replacement_blocked(&self) -> bool {
+        self.personal_period.as_ref().is_some_and(|plan| plan.blocked)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct PersonalPeriodPlan {
+    digest: String,
+    blocked: bool,
 }
 /// Folder replacement and quality notices require independent explicit acknowledgments.
 #[derive(Clone, Copy, Default)]
@@ -114,6 +125,17 @@ impl ImportJob {
         *state = JobState::Cancelled;
         self.cancelled.store(true, Ordering::Release);
         true
+    }
+    pub(super) fn commit(&self, tx: rusqlite::Transaction<'_>) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(err)?;
+        match *state {
+            JobState::Cancelled => return Err("Import cancelled before commit.".into()),
+            JobState::Committed => return Err("Import job was already used.".into()),
+            JobState::Open => {}
+        }
+        tx.commit().map_err(err)?;
+        *state = JobState::Committed;
+        Ok(())
     }
     fn completed(&self) {
         *self.state.lock().unwrap_or_else(|p| p.into_inner()) = JobState::Committed;
@@ -300,15 +322,65 @@ fn conflicts(
     ensure_import_active(cancel)?;
     Ok((counts, plan_hash))
 }
+
+/// Capture exact targets with a known manual origin. Cross-type matches never
+/// enter the deletion table. The same temporary table is rebuilt in Apply.
+fn personal_period_plan(
+    conn: &Connection, prepared: &PreparedImport<'_>, cancel: &AtomicBool,
+) -> Result<PersonalPeriodPlan, String> {
+    conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS personal_period_targets(report_id TEXT PRIMARY KEY)
+        WITHOUT ROWID; DELETE FROM temp.personal_period_targets;").map_err(err)?;
+    let mut hash = Sha256::new();
+    hash.update(b"personal-period-targets-v1\0");
+    let mut blocked = false;
+    let mut after = 0;
+    while let Some(report) = prepared.next_report(after).map_err(err)? {
+        ensure_import_active(cancel)?;
+        if !matches!(report.kind.as_str(), "week" | "month") {
+            return Err("Личная v6: добавлять можно только недельные и месячные отчёты.".into());
+        }
+        let mut stmt = conn.prepare("SELECT r.id,
+                CASE WHEN octet_length(o.source_name)<=65536 THEN o.source_name END,
+                CASE WHEN octet_length(o.folder)<=65536 THEN o.folder END,
+                CASE WHEN octet_length(o.mode)<=65536 THEN o.mode END,
+                COALESCE(r.source_name=o.source_name AND o.mode='manual'
+                    AND NOT EXISTS(SELECT 1 FROM composed_report_days d WHERE d.report_id=r.id),0)
+            FROM reports r LEFT JOIN report_source_ownership o ON o.report_id=r.id
+            WHERE r.report_type=?1 AND r.period_start=?2 AND r.period_end=?3 ORDER BY r.id LIMIT 2"
+        ).map_err(err)?;
+        let mut rows = stmt.query(params![report.kind, report.start, report.end]).map_err(err)?;
+        let mut matches = 0;
+        while let Some(row) = rows.next().map_err(err)? {
+            let id: String = row.get(0).map_err(err)?;
+            let name: Option<String> = row.get(1).map_err(err)?;
+            let folder: Option<String> = row.get(2).map_err(err)?;
+            let mode: Option<String> = row.get(3).map_err(err)?;
+            let known = row.get::<_, bool>(4).map_err(err)?
+                && name.as_deref().is_some_and(|name| {
+                    let path = std::path::Path::new(name);
+                    path.file_name() == Some(path.as_os_str())
+                })
+                && folder.as_deref().is_some_and(|folder| std::path::Path::new(folder).is_absolute());
+            hash.update(serde_json::to_vec(&(report.ordinal, &id, known, name, folder, mode)).map_err(err)?);
+            conn.execute("INSERT INTO temp.personal_period_targets VALUES(?1)", [id]).map_err(err)?;
+            matches += 1;
+            blocked |= !known || matches > 1;
+        }
+        after = report.ordinal;
+    }
+    Ok(PersonalPeriodPlan {digest: format!("{:x}", hash.finalize()), blocked})
+}
 impl Storage {
     // Import calls must not trigger the legacy full-history migration/load path.
     // Normal startup (or revision()) initializes first; import only opens that DB.
     fn import_connection(&self) -> Result<Connection, String> {
+        self.ensure_personal_writable()?;
         let conn = Connection::open_with_flags(
             self.db_path(),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
         )
         .map_err(|e| format!("Initialize storage before importing: {e}"))?;
+        self.check_schema_version(&conn)?;
         conn.busy_timeout(Duration::from_millis(10)).map_err(err)?;
         conn.execute_batch(
             "PRAGMA synchronous=FULL; PRAGMA cache_size=-2048; PRAGMA temp_store=FILE;",
@@ -357,12 +429,43 @@ impl Storage {
         prepared.validate(cancel).map_err(err)?;
         let _guard = lock_import_gate(&self.gate, cancel)?;
         let conn = self.import_connection()?;
-        with_sql_cancel(&conn, cancel, || {
-            let tx = rusqlite::Transaction::new_unchecked(&conn, TransactionBehavior::Deferred)
+        self.inspect_import_snapshot(&conn, prepared, cancel, false)
+    }
+
+    pub(crate) fn preview_personal_period_import(&self, prepared: &PreparedImport<'_>) -> Result<ImportPreview, String> {
+        if !self.personal_parts_read_only || self.parts_checkout || prepared.mode() != ImportMode::Manual {
+            return Err("Предпросмотр периода доступен только для ручного импорта в личной v6.".into());
+        }
+        let cancel = &AtomicBool::new(false);
+        prepared.validate(cancel).map_err(err)?;
+        let mut after = 0;
+        while let Some(report) = prepared.next_report(after).map_err(err)? {
+            if !matches!(report.kind.as_str(), "week" | "month") {
+                return Err("Разрешён предпросмотр только недельных и месячных отчётов.".into());
+            }
+            after = report.ordinal;
+        }
+        let _guard = lock_import_gate(&self.gate, cancel)?;
+        // The conflict scan uses a TEMP table. The personal main database
+        // is opened read-only by connect().
+        let conn = self.connect()?;
+        self.inspect_import_snapshot(&conn, prepared, cancel, true)
+    }
+
+    fn inspect_import_snapshot(
+        &self,
+        conn: &Connection,
+        prepared: &PreparedImport<'_>,
+        cancel: &AtomicBool,
+        personal_period: bool,
+    ) -> Result<ImportPreview, String> {
+        with_sql_cancel(conn, cancel, || {
+            let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Deferred)
                 .map_err(err)?;
             let revision = read_model::revision(&tx)?;
             let generation = generation(&tx)?;
             let (counts, plan_hash) = conflicts(&tx, prepared, cancel)?;
+            let personal_period = personal_period.then(|| personal_period_plan(&tx, prepared, cancel)).transpose()?;
             ensure_import_active(cancel)?;
             Ok(ImportPreview {
                 operation: prepared.operation_id().into(),
@@ -371,10 +474,80 @@ impl Storage {
                 generation,
                 plan_hash,
                 quality: prepared.quality().clone(),
+                personal_period,
                 counts,
             })
         })
     }
+    /// The command validates the personal profile and binds the
+    /// receipt key to the exact review and the freshly prepared workbook.
+    pub(crate) fn apply_personal_period_import(
+        &self,
+        lease: &super::AppRestoreLock,
+        prepared: &PreparedImport<'_>,
+        preview: &ImportPreview,
+        reviewed: bool,
+        receipt_key: &str,
+        confirmation: ImportConfirmation,
+        job: &ImportJob,
+        progress: impl FnMut(ImportProgress),
+        verify_profile: impl FnOnce() -> Result<(), String>,
+    ) -> Result<ImportReceipt, String> {
+        if confirmation.replace_source {
+            return Err("Архивный отчёт доступен только для чтения.".into());
+        }
+        if !self.personal_parts_read_only || self.parts_checkout
+            || prepared.mode() != ImportMode::Manual || prepared.report_count() == 0
+            || preview.personal_period.is_none()
+        {
+            return Err("Личная v6: доступно только ручное добавление недельных или месячных отчётов.".into());
+        }
+        let mut after = 0;
+        while let Some(report) = prepared.next_report(after).map_err(err)? {
+            job.check()?;
+            if !matches!(report.kind.as_str(), "week" | "month") {
+                return Err("Личная v6: добавлять можно только недельные и месячные отчёты.".into());
+            }
+            after = report.ordinal;
+        }
+        prepared.validate(job.cancellation()).map_err(err)?;
+        let _gate = lock_import_gate(&self.gate, job.cancellation())?;
+        let overview = preview.counts();
+        let confirmed = !preview.period_replacement_blocked()
+            && (overview.replacements == 0 || confirmation.replace_exact)
+            && (overview.cross_type_overlaps == 0 || confirmation.accept_cross_type);
+        let catalog = if reviewed && confirmed {
+            self.unified_prepare_import_catalog(
+                &self.connect()?, prepared, preview.revision, job.cancellation_handle(),
+            )?
+        } else {
+            None
+        };
+        lease.with_personal_excel_transaction(self, true, job, |tx| {
+            verify_import_database(tx, preview)?;
+            if let Some(done) = receipt(tx, receipt_key)? {
+                prepared.validate_source_and_database(job.cancellation()).map_err(err)?;
+                verify_profile()?;
+                return Ok(done);
+            }
+            if !reviewed {
+                return Err("Excel, профиль или ревизия изменились. Проверьте файл заново.".into());
+            }
+            if preview.period_replacement_blocked() {
+                return Err("Архивный отчёт доступен только для чтения.".into());
+            }
+            if let Some(settings) = &catalog {
+                settings.attach(tx)?;
+            }
+            let result = with_sql_cancel(tx, job.cancellation(), || {
+                write_prepared_import(tx, prepared, preview, confirmation, job, progress,
+                    catalog.as_ref(), receipt_key, Instant::now())
+            })?;
+            verify_profile()?;
+            Ok(result)
+        })
+    }
+
     pub fn apply_import(
         &self,
         prepared: &PreparedImport<'_>,
@@ -383,6 +556,18 @@ impl Storage {
         job: &ImportJob,
         progress: impl FnMut(ImportProgress),
     ) -> Result<ImportReceipt, String> {
+        if self.parts_checkout {
+            if prepared.mode() != ImportMode::Manual {
+                return Err("В общей базе F-32 этот импорт доступен только вручную.".into());
+            }
+            let mut after = 0;
+            while let Some(report) = prepared.next_report(after).map_err(err)? {
+                if !matches!(report.kind.as_str(), "week" | "month") {
+                    return Err("Загрузите дневной отчёт F-32 с указанием источника.".into());
+                }
+                after = report.ordinal;
+            }
+        }
         // A completed receipt is still authoritative for a cancelled retry.
         let _guard = match lock_import_gate(&self.gate, &job.cancelled) {
             Ok(g) => g,
@@ -450,14 +635,10 @@ fn apply_in_connection_inner(
     preview: &ImportPreview,
     confirmation: ImportConfirmation,
     job: &ImportJob,
-    mut progress: impl FnMut(ImportProgress),
+    progress: impl FnMut(ImportProgress),
     catalog:Option<&super::management::PreparedCatalogSettings>,
 ) -> Result<ImportReceipt, String> {
-    if std::fs::canonicalize(conn.path().ok_or("Import requires a file database")?).map_err(err)?
-        != preview.database
-    {
-        return Err("Preview belongs to a different database.".into());
-    }
+    verify_import_database(conn, preview)?;
     let started = Instant::now();
     let waiting = Instant::now();
     let tx = loop {
@@ -479,20 +660,52 @@ fn apply_in_connection_inner(
         job.completed();
         return Ok(done);
     }
+    let committed = write_prepared_import(&tx, prepared, preview, confirmation, job, progress,
+        catalog, prepared.operation_id(), started)?;
+    job.commit(tx)?;
+    Ok(committed)
+}
+
+fn verify_import_database(conn: &Connection, preview: &ImportPreview) -> Result<(), String> {
+    if std::fs::canonicalize(conn.path().ok_or("Import requires a file database")?).map_err(err)?
+        != preview.database
+    {
+        return Err("Preview belongs to a different database.".into());
+    }
+    Ok(())
+}
+
+fn write_prepared_import(
+    tx: &rusqlite::Transaction<'_>,
+    prepared: &PreparedImport<'_>,
+    preview: &ImportPreview,
+    confirmation: ImportConfirmation,
+    job: &ImportJob,
+    mut progress: impl FnMut(ImportProgress),
+    catalog: Option<&super::management::PreparedCatalogSettings>,
+    receipt_key: &str,
+    started: Instant,
+) -> Result<ImportReceipt, String> {
     job.check()?;
     if preview.operation != prepared.operation_id() {
         return Err("Preview belongs to a different prepared import.".into());
     }
-    if generation(&tx)? != preview.generation {
+    if generation(tx)? != preview.generation {
         return Err("Database generation changed; preview again.".into());
     }
-    read_model::check_revision(&tx, preview.revision)?;
-    let (counts, plan_hash) = conflicts(&tx, prepared, &job.cancelled)?;
+    read_model::check_revision(tx, preview.revision)?;
+    let (counts, plan_hash) = conflicts(tx, prepared, &job.cancelled)?;
     if counts != preview.counts
         || plan_hash != preview.plan_hash
         || prepared.quality() != &preview.quality
     {
         return Err("Import conflicts changed; preview again.".into());
+    }
+    if let Some(expected) = &preview.personal_period {
+        let current = personal_period_plan(tx, prepared, &job.cancelled)?;
+        if &current != expected || current.blocked {
+            return Err("Цели замены изменились или недоступны. Проверьте Excel заново.".into());
+        }
     }
     if prepared.quality().requires_acknowledgment() && !confirmation.accept_quality {
         return Err("Quality notices need explicit acknowledgment.".into());
@@ -528,6 +741,8 @@ fn apply_in_connection_inner(
         .and_then(|first| first.provenance.map(|_| first.id));
     let deletion_plan=if prepared.mode()==ImportMode::Folder {
         Some("import_source_plan")
+    } else if confirmation.replace_exact && preview.personal_period.is_some() {
+        Some("personal_period_targets")
     } else if confirmation.replace_exact {
         // Plan ALL old exact matches before removing an anchor. Incoming report
         // order must not make a complete manual replacement look like a partial
@@ -650,7 +865,8 @@ fn apply_in_connection_inner(
             }
             for row in page {
                 if row.row_index != rows + 1
-                    || !row.count.is_finite()
+                    || row.count.is_some_and(|count| !count.is_finite())
+                    || (row.count.is_none() && row.amount.is_none())
                     || row.amount.is_some_and(|amount| !amount.is_finite())
                     || row.organization.len() > 65536
                     || row.work.len() > 65536
@@ -695,15 +911,15 @@ fn apply_in_connection_inner(
     if reports != prepared.report_count() || all_rows != prepared.row_count() {
         return Err("Prepared report manifest mismatch.".into());
     }
-    if let Some(settings)=catalog {settings.publish(&tx,preview.revision,&job.cancelled)?;}
+    if let Some(settings)=catalog {settings.publish(tx,preview.revision,&job.cancelled)?;}
     // Detect source/index changes during I/O; external filesystem changes after this
     // observation cannot be synchronized with SQLite and are not claimed atomic.
     prepared
         .validate_source_and_database(&job.cancelled)
         .map_err(err)?;
     let committed = ImportReceipt {
-        operation_id: prepared.operation_id().into(),
-        revision: read_model::revision(&tx)?,
+        operation_id: receipt_key.into(),
+        revision: read_model::revision(tx)?,
         reports,
         rows: all_rows,
         replaced: counts.replacements,
@@ -728,15 +944,6 @@ fn apply_in_connection_inner(
     if let Some(check_source) = &job.check_source {
         check_source()?;
     }
-    let mut state = job.state.lock().map_err(err)?;
-    match *state {
-        JobState::Cancelled => return Err("Import cancelled before commit.".into()),
-        JobState::Committed => return Err("Import job was already used.".into()),
-        JobState::Open => {}
-    }
-    tx.commit().map_err(err)?;
-    *state = JobState::Committed;
-    // No fallible cleanup or callback after commit: receipt is the only outcome.
     Ok(committed)
 }
 

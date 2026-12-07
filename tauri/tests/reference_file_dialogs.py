@@ -403,7 +403,7 @@ class OwnedFileDialogs:
             time.sleep(.05)
         raise AssertionError('Owned file dialog did not appear: ' + expected)
 
-    def open_file_for_preview(self, hwnd, owner, title, source, screenshot):
+    def open_file_for_preview(self, hwnd, owner, title, source, screenshot, *, followed_by_modal=False):
         sources = {'Проверить резервную копию SQLite': ('.sqlite3', 'open-backup'),
                    'Выберите XLSX для нативного импорта': ('.xlsx', 'open-xlsx')}
         assert title in sources, 'Only a read-only preview Open may be accepted'
@@ -412,7 +412,8 @@ class OwnedFileDialogs:
         assert self.native.window_class(hwnd) == '#32770'
         source = Path(source)
         assert source.is_absolute() and source.is_file() and source.suffix == suffix
-        return self._select_verified_path(hwnd, owner, title, source, screenshot, action)
+        return self._select_verified_path(hwnd, owner, title, source, screenshot, action,
+                                          followed_by_modal=followed_by_modal)
 
     def save_rename_backup(self, hwnd, owner, directory, screenshot):
         title = 'Сохранить резервную копию SQLite'
@@ -424,7 +425,7 @@ class OwnedFileDialogs:
         self._select_verified_path(hwnd, owner, title, path, screenshot, 'save-rename-backup')
         return path
 
-    def _select_verified_path(self, hwnd, owner, title, source, screenshot, action):
+    def _select_verified_path(self, hwnd, owner, title, source, screenshot, action, *, followed_by_modal=False):
         facts, _ = self.inspect(hwnd, title, screenshot)
         controls = self.rename_save_controls if action == 'save-rename-backup' else self.backup_open_controls
         edit, opened = controls(hwnd, facts)
@@ -454,7 +455,9 @@ class OwnedFileDialogs:
                 'fileNameClass': 'Edit', 'delivery': 'SendInput Unicode + Enter' if is_save else 'WM_SETTEXT + BM_CLICK verified IDOK'}
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
-            if not self.user32.IsWindowVisible(hwnd) and self.user32.IsWindowEnabled(owner):
+            # The caller can immediately verify a new native confirmation
+            # without having to observe the brief re-enable of its owner.
+            if not self.user32.IsWindowVisible(hwnd) and (followed_by_modal or self.user32.IsWindowEnabled(owner)):
                 return fact
             time.sleep(.05)
         raise AssertionError('File dialog did not return: ' + title)

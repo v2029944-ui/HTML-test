@@ -3,7 +3,7 @@
   'use strict';
   const raw = (name, args = {}) => window.__TAURI__.core.invoke(name, args);
   let state = null, bootstrap = null, ready = false, timer = null, busy = false;
-  let automaticCheck = null, statusRefresh = null;
+  let automaticCheck = null, statusRefresh = null, activationBackup = null;
   let transfer = null, renderedTransferPage = null;
   const transferBatchLimit = 25;
   const selectedTransferIds = new Set();
@@ -51,6 +51,100 @@
   }
 
   const node = id => document.getElementById(id);
+  const sharedActivationControl = selected => selected?.mode === 'shared' &&
+    (selected.shared_parts_activation_available === true || selected.shared_parts_activation_smoke === true);
+  const canActivateParts = selected => sharedActivationControl(selected) && selected.available &&
+    !selected.pending && !selected.report_parts && Number.isSafeInteger(selected.generation) && selected.generation > 0;
+  const supportsSharedReturn = selected => selected?.mode === 'shared' && selected.report_parts &&
+    (selected.shared_parts_return_available === true || selected.shared_parts_activation_smoke === true) &&
+    Number.isSafeInteger(selected.retention_limit);
+  const saveInProgress = () => Boolean(window.tauriOperations?.updating || window.tauriOperations?.saves);
+  let partsSettingsKey = null;
+  async function renderPartsSettings() {
+    const panel = node('reportPartsSettings');
+    if (!panel) return;
+    const selected = state;
+    const personal = selected?.mode === 'personal' && (selected.personal_excel === true || selected.diagnostic_personal_excel === true);
+    const revision = personal ? window.unifiedUI?.revision : null;
+    panel.hidden = !selected?.report_parts && !personal;
+    const fields = node('reportPartsNames'), message = node('reportPartsSettingsStatus');
+    if (panel.hidden || !selected.available || selected.pending || (personal && !Number.isSafeInteger(revision))) {
+      partsSettingsKey = null;
+      fields.replaceChildren();
+      message.textContent = panel.hidden ? '' : personal ? 'Загрузка источников…' : 'Общая база недоступна.';
+      return;
+    }
+    const key = selected.workspace_token + ':' + (personal ? revision : selected.generation);
+    const current = () => state?.workspace_token === selected.workspace_token &&
+      (personal ? window.unifiedUI?.revision === revision : state.generation === selected.generation);
+    if (partsSettingsKey === key) return;
+    partsSettingsKey = key;
+    fields.replaceChildren();message.textContent = 'Загрузка источников…';
+    try {
+      const sources = await invoke('native_parts_import_sources', {});
+      if (partsSettingsKey !== key || !current()) return;
+      sources.forEach((source, index) => {
+        const row = document.createElement('div'), label = document.createElement('label');
+        const input = document.createElement('input'), save = document.createElement('button');
+        label.textContent = 'Название источника ' + (index === 0 ? 'А' : 'Б');
+        input.value = source.name;input.maxLength = 200;input.required = true;label.append(input);
+        save.className = 'button secondary';save.type = 'button';save.textContent = 'Сохранить название';
+        save.disabled = true;
+        input.addEventListener('input', () => {save.disabled = input.value.trim() === source.name;});
+        save.addEventListener('click', async () => {
+          const name = input.value.trim();
+          if (!name) {message.textContent = 'Введите непустое название источника.';input.focus();return;}
+          if (!current()) {
+            message.textContent = (personal ? 'Личная' : 'Общая') + ' база обновилась. Проверьте названия источников.';return;
+          }
+          if (busy || saveInProgress()) return;
+          const restoreFocus = document.activeElement === save;
+          busy = true;
+          input.disabled = save.disabled = true;
+          let failed = false;
+          try {
+            if (personal) {
+              const rename = selected.diagnostic_personal_excel === true
+                ? window.desktopAPI.smokePersonalRenameSource : window.desktopAPI.nativePersonalRenamePartsSource;
+              const result = await rename({
+                workspaceToken:selected.workspace_token,revision,sourceId:source.id,name
+              });
+              if (!current()) return;
+              const snapshot = await window.unifiedUI.refreshWorkspace();
+              if (state?.workspace_token === selected.workspace_token && snapshot?.revision === result.revision) {
+                await renderPartsSettings();
+                if (state?.workspace_token === selected.workspace_token && window.unifiedUI.revision === result.revision)
+                  message.textContent = 'Название источника сохранено.';
+              }
+            } else {
+              const result = await window.desktopAPI.sharedWorkspaceRenamePartsSource({
+                workspaceToken:selected.workspace_token,generation:selected.generation,sourceId:source.id,name
+              });
+              if (state?.workspace_token !== selected.workspace_token) return;
+              await apply(result, true);
+              if (state?.workspace_token === result.workspace_token) message.textContent = 'Название источника сохранено.';
+            }
+          } catch (error) {
+            failed = true;
+            if (current()) message.textContent = statusMessage(error);
+          } finally {
+            busy = false;
+            input.disabled = false;
+            save.disabled = input.value.trim() === source.name;
+            schedule();
+            if (failed && restoreFocus && partsSettingsKey === key && input.isConnected &&
+                (document.activeElement === document.body || document.activeElement === save) &&
+                input.getClientRects().length) input.focus({preventScroll:true});
+          }
+        });
+        row.append(label, save);fields.append(row);
+      });
+      message.textContent = '';
+    } catch (error) {
+      if (partsSettingsKey === key) {partsSettingsKey = null;message.textContent = statusMessage(error);}
+    }
+  }
+
   function render(error) {
     const status = node('sharedWorkspaceStatus'), message = node('sharedWorkspaceMessage');
     let label;
@@ -93,13 +187,39 @@
       reset.hidden = !shared || state.pending;
       reset.disabled = busy || Boolean(window.tauriOperations?.updating || window.tauriOperations?.saves);
     }
+    const activate = node('sharedWorkspaceActivateParts');
+    if (activate) {
+      activate.hidden = !sharedActivationControl(state) || Boolean(state.report_parts);
+      activate.disabled = busy || !canActivateParts(state) || saveInProgress();
+    }
+    const activationUnavailable = node('sharedPartsActivationUnavailable');
+    if (activationUnavailable) {
+      activationUnavailable.hidden = !shared || !state.available || state.pending ||
+        state.report_parts || sharedActivationControl(state);
+    }
+    const returnButton = node('sharedWorkspaceReturnToV4');
+    if (returnButton) {
+      returnButton.hidden = !supportsSharedReturn(state);
+      returnButton.disabled = busy || !state?.available || state.pending || saveInProgress() ||
+        !Number.isSafeInteger(window.unifiedUI?.revision);
+    }
+    const returnStatus = node('sharedPartsReturnUnavailable');
+    if (returnStatus) returnStatus.hidden = !shared || !state.report_parts || supportsSharedReturn(state);
+    const backup = node('sharedPartsActivationBackup');
+    if (backup) {
+      const text = activationBackup && 'Проверенная резервная копия до включения источников: ' + activationBackup;
+      if (backup.textContent !== (text || '')) backup.textContent = text || '';
+      backup.hidden = !text;
+    }
     const retention = node('sharedSnapshotRetention'), retentionStatus = node('sharedSnapshotRetentionStatus');
     if (retention && retentionStatus) {
       retention.hidden = !shared || !Number.isSafeInteger(state?.retention_limit);
       retention.disabled = busy || !state?.available || state.pending;
       retention.textContent = state?.retention_enabled ? 'Выключить очистку снимков' : 'Включить очистку снимков';
       const warning = state?.retention_warning ? 'Очистка снимков: ' + statusMessage(state.retention_warning) : '';
-      const description = state?.retention_enabled ? 'Автоочистка включена. В папке будет храниться до ' + state.retention_limit + ' снимков.' : '';
+      const description = state?.retention_enabled ? (state.report_parts
+        ? 'Автоочистка включена. Сохраняются последние ' + state.retention_limit + ' снимка и два проверенных снимка активации.'
+        : 'Автоочистка включена. В папке будет храниться до ' + state.retention_limit + ' снимков.') : '';
       const retentionText = [description, warning].filter(Boolean).join(' ');
       if (retentionStatus.textContent !== retentionText) retentionStatus.textContent = retentionText;
       retentionStatus.hidden = !shared || !retentionText;
@@ -118,10 +238,14 @@
   async function apply(result, force = false) {
     const previous = state;
     state = accepted(result);
+    if (previous?.folder !== state.folder) activationBackup = null;
+    void renderPartsSettings();
     if (previous?.workspace_token !== state.workspace_token) { transfer = null; selectedTransferIds.clear(); }
     if (previous && (previous.workspace_token !== state.workspace_token || (previous.available && !state.available))) {
-      window.nativeFolderAutoImport?.forgetWorkspaceSession();
+      const sameSharedFolder = previous.mode === 'shared' && state.mode === 'shared' && previous.folder === state.folder;
+      window.nativeFolderAutoImport?.forgetWorkspaceSession(sameSharedFolder && (state.report_parts || state.pending));
     }
+    window.nativeFolderAutoImport?.setPartsMode?.(Boolean(state.auto_import_blocked || state.report_parts));
     if (force || !previous || state.workspace_token !== previous.workspace_token ||
         state.available !== previous.available || state.pending !== previous.pending) {
       render();
@@ -239,15 +363,95 @@
     } finally { busy = false; render(error); schedule(); }
   }
 
+  function sharedActivationReview(result, selection) {
+    if (result?.folder !== selection.folder || result.generation !== selection.generation ||
+        !Number.isSafeInteger(result.revision) || result.revision < 0 || !/^[0-9a-f]{64}$/.test(result.digest)) {
+      throw Error('Не удалось подтвердить версию общей базы. Синхронизируйте её и повторите попытку.');
+    }
+    return {folder: result.folder, generation: result.generation, revision: result.revision, digest: result.digest};
+  }
+
+  async function activateParts() {
+    if (busy || !canActivateParts(state) || saveInProgress()) return;
+    const selection = state, workspaceToken = selection.workspace_token;
+    busy = true;
+    render();
+    let message = '', receipt = null;
+    const requireCurrent = () => {
+      if (state !== selection || saveInProgress()) {
+        throw Error('Состояние общей базы изменилось. Повторите подтверждение.');
+      }
+    };
+    const review = async () => {
+      const result = await raw('shared_workspace_parts_activation_preview', {workspaceToken});
+      requireCurrent();
+      return sharedActivationReview(result, selection);
+    };
+    try {
+      const preview = await review();
+      const confirmed = await window.confirm(
+        'Включить источники отчётов для общей базы?\n\n' + preview.folder +
+        '\nПоколение ' + preview.generation + ', ревизия SQLite ' + preview.revision +
+        '\nSHA-256: ' + preview.digest + '\n\n' +
+        'Перед публикацией программа создаст и проверит резервную копию на этом компьютере. ' +
+        'Сохранённые отчёты останутся в базе. Автоимпорт из папки Excel будет недоступен. Сохранённые правила и данные останутся. ' +
+        'Перенос составных дней между базами отложен.\n\n' +
+        'Продолжая, вы подтверждаете, что проверили обновление всех компьютеров, которые работают с этой папкой, ' +
+        'до одной версии с поддержкой источников отчётов и закрыли старые сеансы. Сброс общей базы создаёт пустые отчёты и не служит возвратом к v4.'
+      );
+      if (confirmed !== true) return;
+      requireCurrent();
+      const latest = await review();
+      if (latest.revision !== preview.revision || latest.digest !== preview.digest) {
+        throw Error('Общая база изменилась. Повторите подтверждение для текущей ревизии.');
+      }
+      // The native Apply must still revalidate the full preview under the publication lock.
+      receipt = await raw('shared_workspace_parts_activation_apply', {workspaceToken, preview, clientsConfirmed: true});
+      if (state !== selection) {
+        await apply(await raw('shared_workspace_status'));
+        if (state.folder !== selection.folder || !state.report_parts) return;
+        activationBackup = receipt.backupPath;
+      } else {
+        activationBackup = receipt.backupPath;
+        await apply(receipt.status, true);
+      }
+      message = 'Источники отчётов включены.';
+    } catch (failure) {
+      message = receipt ? 'Источники отчётов включены. Не удалось обновить экран: ' + statusMessage(failure) : statusMessage(failure);
+      if (!receipt) try { await apply(await raw('shared_workspace_status')); } catch { /* Keep the original failure visible. */ }
+    } finally { busy = false; render(message); schedule(); }
+  }
+
+  async function returnSharedToV4() {
+    const selection = state, revision = window.unifiedUI?.revision;
+    if (busy || !supportsSharedReturn(selection) || !selection.available || selection.pending ||
+        saveInProgress() || !Number.isSafeInteger(revision)) return;
+    busy = true;
+    render();
+    let message = '';
+    try {
+      const receipt = await raw('shared_workspace_return_to_v4', {
+        workspaceToken: selection.workspace_token, revision
+      });
+      if (receipt && state?.workspace_token === selection.workspace_token) {
+        message = 'База v4 проверена и сохранена в отдельной папке: ' + receipt.folder +
+          '. Резерв текущей v6: ' + receipt.v6Backup + '. Для работы с v4 выберите новую общую папку.';
+      }
+    } catch (failure) {
+      if (state?.workspace_token === selection.workspace_token) message = statusMessage(failure);
+    } finally { busy = false; render(message); schedule(); }
+  }
+
   async function changeSnapshotRetention() {
     if (busy || state?.mode !== 'shared' || !state.available || state.pending || !Number.isSafeInteger(state.retention_limit)) return;
-    const {folder, workspace_token: token, retention_limit: limit, retention_enabled: active} = state;
+    const {folder, workspace_token: token, retention_limit: limit, retention_enabled: active, report_parts: parts} = state;
     busy = true;
     render();
     let error = '';
     try {
       if (!active && !await window.confirm('Включить автоочистку снимков в папке ' + folder + '?\n' +
-          'В папке будет храниться до ' + limit + ' последних снимков. Остальные снимки будут удалены. ' +
+          (parts ? 'Сохранятся последние ' + limit + ' снимка, исходный снимок v4 и снимок активации A/B. ' :
+            'В папке будет храниться до ' + limit + ' последних снимков. Остальные снимки будут удалены. ') +
           'Перед включением обновите приложение на всех компьютерах, которые работают с этой папкой.')) return;
       if (token !== state.workspace_token || state.pending || !state.available) return;
       await apply(await raw('shared_workspace_set_snapshot_retention', {workspaceToken: token, enabled: !active}));
@@ -338,6 +542,9 @@
         const text=document.createElement('span');
         text.textContent=[entry.reportType,entry.start===entry.end?entry.start:entry.start+' — '+entry.end,
           entry.sourceName||'Импортированный отчёт',
+          entry.status==='composed_source'?'Составной отчёт A/B — перенос недоступен':
+          entry.status==='composed_dependency'?'Зависит от составного отчёта A/B — перенос недоступен':
+          entry.status==='composed_target'?'Период пересекается с составным днём A/B в базе назначения — перенос недоступен':
           entry.status==='conflict'?'Конфликт идентификатора или периода — перенос недоступен':
           entry.status==='organization_conflict'?'Подразделение отсутствует в '+(toPersonal?'личной':'общей')+' базе — перенос недоступен':
           entry.status==='duplicate'?'Уже есть в '+(toPersonal?'личной':'общей')+' базе — перенос не требуется':'Можно перенести'].join(' · ');
@@ -397,8 +604,19 @@
     // Entries selected on earlier pages were marked ready; Rust rechecks
     // every ID and both revisions before writing.
     busy=true;render();transferMessage('');
+    let confirmed=false;
     try{
+      const checked=await raw('shared_workspace_transfer_preview',{
+        workspaceToken:token,page:preview.pageIndex,direction,period:review.period,
+        selection:{sourceRevision:preview.sourceRevision,targetRevision:preview.targetRevision,selectedIds:ids}
+      });
+      if(review!==transfer||token!==state?.workspace_token||state.pending||!state.available||
+         window.tauriOperations?.updating||window.tauriOperations?.saves||
+         checked?.sourceRevision!==preview.sourceRevision||checked?.targetRevision!==preview.targetRevision){
+        throw Error('Одна из баз изменилась. Повторите проверку.');
+      }
       if(!await window.confirm('Добавить '+ids.length+' отчётов в '+target+' базу? '+source+' база сохранится. Перед переносом будет сохранена проверенная копия '+backupTarget+' базы.'))return;
+      confirmed=true;
       if(review!==transfer||token!==state?.workspace_token||state.pending||!state.available||
          window.tauriOperations?.updating||window.tauriOperations?.saves)return;
       const receipt=await raw('shared_workspace_transfer_apply',{
@@ -415,6 +633,10 @@
         '. Резервная копия '+backupTarget+' базы: '+receipt.backupPath+
         '. '+source+' база сохранена без изменений.'+refreshError);
     }catch(error){
+      if(!confirmed){
+        transferMessage(statusMessage(error)+' Измените выбор или заново проверьте отчёты.');
+        return;
+      }
       clearTransferReview();
       // A failed publication may already be staged in the private journal.
       const publicationUncertain=!toPersonal&&/публикац|не подтвержден|синхрониз|сети/i.test(statusMessage(error));
@@ -451,6 +673,8 @@
     bindDatabaseFolder('sharedDatabasePath', true);
     node('sharedWorkspaceDiscard').addEventListener('click', discard);
     node('sharedWorkspaceReset')?.addEventListener('click', resetShared);
+    node('sharedWorkspaceActivateParts')?.addEventListener('click', activateParts);
+    node('sharedWorkspaceReturnToV4')?.addEventListener('click', returnSharedToV4);
     node('sharedSnapshotRetention')?.addEventListener('click', changeSnapshotRetention);
     node('sharedWorkspaceRetry').addEventListener('click', () => check(true));
     node('personalTransferPreview')?.addEventListener('click',()=>previewTransfer(0,true));
@@ -463,7 +687,16 @@
     });
     node('personalTransferApply')?.addEventListener('click',applyTransfer);
     window.addEventListener('pagehide', () => { ready = false; clearTimeout(timer); }, {once:true});
-    try { await initial(); render(); }
+    window.unifiedUI?.onView?.('storage', renderPartsSettings);
+    window.unifiedUI?.onSnapshot?.(() => {
+      if (state?.diagnostic_personal_excel === true) return renderPartsSettings();
+    });
+    try {
+      await initial();
+      window.nativeFolderAutoImport?.setPartsMode?.(Boolean(state.auto_import_blocked || state.report_parts));
+      render();
+      void renderPartsSettings();
+    }
     catch (failure) { render(statusMessage(failure)); }
     schedule();
   }

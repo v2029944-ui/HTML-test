@@ -5,10 +5,19 @@ mod windows_taskbar;
 #[cfg(windows)]
 mod windows_caption;
 mod storage;
+#[path = "commands/guarded_updater.rs"]
+mod guarded_updater;
+#[cfg(not(feature = "ci-webview2"))]
+#[path = "commands/personal_switch_settings.rs"]
+mod personal_switch_settings;
+#[cfg(feature = "ci-webview2")]
+#[path = "commands/personal_switch_smoke.rs"]
+mod personal_switch_smoke;
 #[path = "commands/native_shared_runtime.rs"]
 mod native_shared_runtime;
 use native_shared_runtime::{shared_workspace_status,shared_workspace_choose_folder,shared_workspace_connect,shared_workspace_sync,shared_workspace_disconnect,shared_workspace_discard_pending,shared_workspace_transfer_preview,shared_workspace_transfer_apply};
-use native_shared_runtime::{shared_workspace_reset_apply, shared_workspace_reset_preview, shared_workspace_set_snapshot_retention};
+use native_shared_runtime::{shared_workspace_reset_apply, shared_workspace_reset_preview, shared_workspace_set_snapshot_retention, shared_workspace_rename_parts_source};
+use native_shared_runtime::{shared_workspace_parts_activation_apply, shared_workspace_parts_activation_preview};
 #[path = "commands/native_import.rs"]
 mod native_import;
 #[path = "commands/native_management.rs"]
@@ -34,7 +43,7 @@ mod native_pagination;
 use native_pagination::{unified_report_window, unified_report_org_window, unified_report_rows_window, native_quality_matrix_reports_at_page};
 #[path = "commands/native_reference_changes.rs"]
 mod native_reference_changes;
-use native_reference_changes::{reference_changes,reference_changes_csv,reference_changes_print,reference_summary_csv};
+use native_reference_changes::{native_daily_changes,native_daily_changes_csv,native_daily_summary_csv,reference_changes,reference_changes_csv,reference_changes_print,reference_summary_csv};
 use native_coverage::{native_quality_matrix_page,native_quality_matrix_reports};
 #[path = "commands/native_name_selection.rs"]
 mod native_name_selection;
@@ -49,6 +58,7 @@ use native_report_quality::native_report_quality_page;
 use native_management::{native_catalog_page, native_delete_report, native_member_page, native_settings_edit};
 
 use native_import::{
+    native_parts_import_sources, native_parts_import_preview, native_parts_import_apply,
     native_wide_import_preview, native_wide_import_apply, native_preview_quality_page, native_preview_quality_csv,
     native_folder_import_session, native_folder_import_preview, native_folder_import_apply,
     native_import_sheets, native_legacy_import_sheets, native_legacy_import_preview, native_legacy_import_apply,
@@ -109,11 +119,9 @@ async fn native_metric_preview(
     workspace_token: Option<String>,
 ) -> Result<storage::MetricReview, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
+        app.state::<storage::shared_runtime::Runtime>().preview_metric_import(
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
-            |routed_storage| routed_storage.metric_preview(&source),
+            storage::MetricImport::Json { source: &source },
         )
     })
     .await
@@ -128,11 +136,10 @@ async fn native_metric_apply(
     workspace_token: Option<String>,
 ) -> Result<storage::MetricReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |routed_storage| routed_storage.metric_apply(&source, &review_token),
+        app.state::<storage::shared_runtime::Runtime>().apply_workspace_metric_import(
+            &app.state::<storage::AppRestoreLock>(), workspace_token.as_deref(),
+            storage::MetricImport::Json { source: &source },
+            &review_token,
         )
     })
     .await
@@ -153,11 +160,9 @@ async fn native_metric_xlsx_preview(
     workspace_token: Option<String>,
 ) -> Result<storage::MetricReview, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
+        app.state::<storage::shared_runtime::Runtime>().preview_metric_import(
             workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
-            |routed_storage| routed_storage.metric_xlsx_preview(&source, &profile, &start, &end),
+            storage::MetricImport::Xlsx { source: &source, profile: &profile, start: &start, end: &end },
         )
     })
     .await
@@ -174,13 +179,10 @@ async fn native_metric_xlsx_apply(
     workspace_token: Option<String>,
 ) -> Result<storage::MetricReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |routed_storage| {
-                routed_storage.metric_xlsx_apply(&source, &profile, &start, &end, &review_token)
-            },
+        app.state::<storage::shared_runtime::Runtime>().apply_workspace_metric_import(
+            &app.state::<storage::AppRestoreLock>(), workspace_token.as_deref(),
+            storage::MetricImport::Xlsx { source: &source, profile: &profile, start: &start, end: &end },
+            &review_token,
         )
     })
     .await
@@ -281,14 +283,7 @@ async fn native_settings_bootstrap(
             &app,
             workspace_token.as_deref(),
             crate::storage::shared_runtime::Access::Read,
-            |routed_storage| {
-                let store = routed_storage;
-                let revision = store.revision()?;
-                let job = ManagementJob::new();
-                // A bounded, streaming settings index, never the full reports JSON.
-                store.management_index_settings(revision, &job)?;
-                store.management_bootstrap(revision)
-            },
+            storage::Storage::prepare_management_bootstrap,
         )
     })
     .await
@@ -344,26 +339,11 @@ async fn native_group_rename(
     workspace_token: Option<String>,
 ) -> Result<i64, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |routed_storage| {
-                if name.trim().is_empty() || name.len() > 1024 {
-                    return Err("Group name must contain 1..1024 UTF-8 bytes".to_string());
-                }
-                let handle = handle
-                    .parse::<i64>()
-                    .map_err(|_| "Invalid group handle".to_string())?;
-                let store = routed_storage;
-                let job = Arc::new(ManagementJob::new());
-                let mut editor =
-                    store.management_begin_settings(revision, 256 * 1024 * 1024, job)?;
-                editor.apply(crate::storage::SettingsEdit::RenameGroup { handle, name })?;
-                // Settings-only transactional publication. No report write or full load.
-                Ok(store.management_commit_settings(editor)?.revision)
-            },
-        )
+        use crate::storage::shared_runtime::ReportIndependentEdit;
+        let handle = handle.parse::<i64>().map_err(|_| "Invalid group handle".to_string())?;
+        native_management::save_staged_settings(
+            &app, workspace_token.as_deref(), revision, ReportIndependentEdit::RenameGroup { handle, name },
+        ).map(|receipt| receipt.revision)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -511,7 +491,9 @@ async fn native_restore_schedule(
                         return Err("Личная база изменилась. Проверьте копию ещё раз.".into());
                     }
                 }
-                routed_storage.schedule_restore(std::path::Path::new(&source), &verification)
+                app.state::<storage::AppRestoreLock>().schedule_legacy_restore(
+                    routed_storage, std::path::Path::new(&source), &verification,
+                )
             },
         )
     })
@@ -536,7 +518,7 @@ async fn native_restore_cancel(
             &app,
             workspace_token.as_deref(),
             crate::storage::shared_runtime::Access::PersonalOnly,
-            |routed_storage| routed_storage.cancel_scheduled_restore(),
+            |routed_storage| app.state::<storage::AppRestoreLock>().cancel_legacy_restore(routed_storage),
         )
     })
     .await
@@ -744,14 +726,15 @@ fn main() {
                 }
             }
         })
-        .plugin(
-            tauri_plugin_updater::Builder::new()
-                .pubkey(option_env!("ANALIZ_UPDATER_PUBLIC_KEY").unwrap_or(""))
-                .build(),
-        )
+        .plugin(guarded_updater::GuardedUpdater::new(
+            option_env!("ANALIZ_UPDATER_PUBLIC_KEY").unwrap_or(""),
+        ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
+            #[cfg(feature = "ci-webview2")]
+            let personal_smoke = personal_switch_smoke::confirmed_profile(smoke.as_ref().map(|(root, _)| root.as_path()))
+                .map_err(std::io::Error::other)?;
             let root = app.path().document_dir()?.join("Анализ работ");
             #[cfg(feature = "ci-webview2")]
             let root = smoke.as_ref().map(|(root, _)| root.clone()).unwrap_or(root);
@@ -762,8 +745,7 @@ fn main() {
             }
             // Hold one exclusive lock for the entire application lifetime.
             // Offline recovery runs before ANY native SQLite connection opens.
-            let lease = storage::AppRestoreLock::acquire(&root).map_err(std::io::Error::other)?;
-            let restored = storage::apply_pending_restore_or_open_original(&root)
+            let (lease, restored) = storage::AppRestoreLock::acquire_for_startup(&root)
                 .map_err(std::io::Error::other)?;
             let private_root = app.path().app_local_data_dir()?.join("shared-runtime");
             #[cfg(feature = "ci-webview2")]
@@ -773,8 +755,25 @@ fn main() {
                 .unwrap_or(private_root);
             let runtime = storage::shared_runtime::Runtime::with_cache(root.clone(), private_root)
                 .map_err(std::io::Error::other)?;
+            #[cfg(feature = "ci-webview2")]
+            if personal_smoke.is_some() {
+                runtime.bind_personal_excel(&lease).map_err(std::io::Error::other)?;
+            }
+            #[cfg(not(feature = "ci-webview2"))]
+            runtime.bind_personal_excel(&lease).map_err(std::io::Error::other)?;
             app.manage(LastBackup::default());
             app.manage(lease);
+            #[cfg(not(feature = "ci-webview2"))]
+            app.manage(personal_switch_settings::PersonalSwitchWindow::default());
+            #[cfg(feature = "ci-webview2")]
+            if let Some(profile) = personal_smoke {
+                runtime.enable_diagnostic_personal_excel().map_err(std::io::Error::other)?;
+                app.manage(profile);
+            }
+            #[cfg(feature = "ci-webview2")]
+            if native_shared_runtime::parts_activation_smoke_available().map_err(std::io::Error::other)? {
+                runtime.allow_shared_parts_activation_smoke().map_err(std::io::Error::other)?;
+            }
             app.manage(runtime);
             app.manage(storage::RestoreLaunchInfo(restored));
             #[cfg(any(windows, feature = "ci-webview2"))]
@@ -826,6 +825,16 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(feature = "ci-webview2")]
+            personal_switch_smoke::smoke_personal_v2,
+            #[cfg(feature = "ci-webview2")]
+            personal_switch_smoke::smoke_personal_update_resource,
+            #[cfg(feature = "ci-webview2")]
+            personal_switch_smoke::smoke_personal_excel,
+            #[cfg(feature = "ci-webview2")]
+            personal_switch_smoke::smoke_personal_rename_source,
+            #[cfg(feature = "ci-webview2")]
+            personal_switch_smoke::smoke_personal_switch_settings,
             set_window_caption,
             shared_workspace_status,
             native_shared_runtime::open_database_folder,
@@ -836,13 +845,21 @@ fn main() {
             shared_workspace_discard_pending,
             shared_workspace_reset_preview,
             shared_workspace_reset_apply,
+            shared_workspace_parts_activation_preview,
+            shared_workspace_parts_activation_apply,
+            native_shared_runtime::shared_workspace_return_to_v4,
             shared_workspace_set_snapshot_retention,
+            shared_workspace_rename_parts_source,
+            native_shared_runtime::native_personal_rename_parts_source,
             shared_workspace_transfer_preview,
             shared_workspace_transfer_apply,
             reference_changes,
+            native_daily_changes,
+            native_daily_changes_csv,
             reference_changes_csv,
             reference_changes_print,
             reference_summary_csv,
+            native_daily_summary_csv,
             unified_period_options,
             unified_name_options,
             unified_changes_page,
@@ -900,6 +917,11 @@ fn main() {
             native_analysis_index_settings,
             native_analysis_name_options,
             native_analysis_range,
+            native_daily_analysis_summary,
+            native_daily_analysis_compare,
+            native_daily_structure,
+            native_daily_analysis_compare_window,
+            native_daily_analysis_trends,
             native_analysis_timeline,
             native_analysis_ranking,
             native_analysis_organization_trends,
@@ -908,6 +930,8 @@ fn main() {
             analysis_cache_diagnostics,
             native_analysis_compare,
             native_daily_rollup,
+            native_daily_filter_context,
+            native_daily_source_rollup,
             native_changes_page,
             native_changes_csv,
             native_pattern_page,
@@ -918,6 +942,8 @@ fn main() {
             native_backup_sqlite,
             native_scheduled_backup,
             native_open_backup_folder,
+            #[cfg(not(feature = "ci-webview2"))]
+            personal_switch_settings::native_personal_switch_settings,
             native_restore_pending,
             native_restore_preview,
             native_restore_copy,
@@ -927,6 +953,9 @@ fn main() {
             native_folder_import_session,
             native_folder_import_preview,
             native_folder_import_apply,
+            native_parts_import_sources,
+            native_parts_import_preview,
+            native_parts_import_apply,
             native_wide_import_preview,
             native_wide_import_apply,
             native_preview_quality_page,

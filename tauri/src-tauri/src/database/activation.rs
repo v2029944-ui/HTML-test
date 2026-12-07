@@ -7,7 +7,22 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+// Only startup can consume a confirmed personal switch. No IPC arms it.
+#[allow(dead_code)]
+#[path = "personal_switch.rs"]
+mod personal_switch;
+pub(crate) use personal_switch::wal_start::{PersonalSwitchReview, PersonalSwitchStatus};
+
 const REQUEST: &str = ".analiz-restore-pending.json";
+
+fn check_personal_restore_version(path: &Path) -> Result<(), String> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
+    if version > STORAGE_SCHEMA_VERSION {
+        return Err("Формат резервной копии пока не поддерживается для замены личной базы. Проверьте резерв, восстановив его в отдельный файл.".into());
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,18 +33,86 @@ pub struct RestoreLaunchResult {
 pub struct RestoreLaunchInfo(pub Option<RestoreLaunchResult>);
 
 pub struct AppRestoreLock {
+    root: PathBuf,
+    install_or_restore: Mutex<()>,
+    // Drop the SQLite reservation before the process releases the profile.
+    personal_confirmation: Mutex<Option<personal_switch::wal_start::PersonalConfirmation>>,
+    personal_excel_file: Mutex<Option<fs::File>>,
     _file: fs::File,
 }
 impl AppRestoreLock {
+    /// The caller retains the one startup lease for the application's lifetime.
+    pub fn acquire_for_startup(root: &Path) -> Result<(Self, Option<RestoreLaunchResult>), String> {
+        let lease = Self::acquire(root)?;
+        let restored = match personal_switch::wal_start::apply_reviewed_switch(root, &lease)? {
+            Some(version @ (5 | 6)) => Some(RestoreLaunchResult {
+                restored: true,
+                message: format!("Проверенная личная база v{version} открыта. Прежняя база сохранена отдельно."),
+            }),
+            Some(4) => Some(RestoreLaunchResult {
+                restored: true,
+                message: "Личная база v4 возвращена. Составная база сохранена отдельно.".into(),
+            }),
+            Some(_) => return Err("Неподдерживаемая версия личной базы.".into()),
+            None => apply_pending_restore_or_open_original(root)?,
+        };
+        Ok((lease, restored))
+    }
+
     pub fn acquire(root: &Path) -> Result<Self, String> {
         fs::create_dir_all(root).map_err(err)?;
+        let root = fs::canonicalize(root).map_err(err)?;
         let path = root.join(".analiz-app-running.lock");
         let file = fs::OpenOptions::new().create(true).read(true).write(true)
             .open(&path).map_err(err)?;
         file.try_lock_exclusive().map_err(|_| {
             "Другой экземпляр приложения уже использует данные. Закройте его перед запуском.".to_string()
         })?;
-        Ok(Self { _file: file })
+        Ok(Self { root, install_or_restore: Mutex::new(()), personal_confirmation: Mutex::new(None),
+            personal_excel_file: Mutex::new(None), _file: file })
+    }
+
+    // Never wait for an installer while holding the workspace lock.
+    fn lock_install_or_restore(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        self.install_or_restore.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock =>
+                "Дождитесь завершения установки обновления или операции с личной базой.".into(),
+            std::sync::TryLockError::Poisoned(_) =>
+                "Не удалось подтвердить состояние обновления и личной базы. Перезапустите приложение.".into(),
+        })
+    }
+
+    pub(crate) fn install_update<T>(&self, install: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let _operation = self.lock_install_or_restore()?;
+        let pending = personal_switch::present(&request_file(&self.root))?;
+        // The in-memory reservation also covers an uncertain marker removal.
+        let confirmed = self.personal_confirmation.try_lock().map_err(err)?.is_some();
+        if pending || confirmed {
+            return Err("Завершите или отмените восстановление или переключение личной базы перед обновлением.".into());
+        }
+        install()
+    }
+
+    pub(crate) fn schedule_legacy_restore(&self, store: &Storage, source: &Path, digest: &str) -> Result<ScheduledRestore, String> {
+        let _operation = self.lock_install_or_restore()?;
+        self.check_legacy_restore_target(store)?;
+        store.schedule_restore(source, digest)
+    }
+
+    pub(crate) fn cancel_legacy_restore(&self, store: &Storage) -> Result<bool, String> {
+        let _operation = self.lock_install_or_restore()?;
+        self.check_legacy_restore_target(store)?;
+        store.cancel_scheduled_restore()
+    }
+
+    fn check_legacy_restore_target(&self, store: &Storage) -> Result<(), String> {
+        if fs::canonicalize(store.root()).map_err(err)? != self.root {
+            return Err("Блокировка относится к другому личному профилю.".into());
+        }
+        if self.personal_confirmation.try_lock().map_err(err)?.is_some() {
+            return Err("Завершите или отмените подтверждённое переключение личной базы.".into());
+        }
+        Ok(())
     }
 }
 
@@ -151,10 +234,14 @@ impl Storage {
         digest: &str,
         write_request: impl FnOnce(&mut dyn Write, &RestoreRequest) -> Result<(), String>,
     ) -> Result<ScheduledRestore, String> {
+        self.ensure_personal_writable()?;
         let root = fs::canonicalize(&self.root).map_err(err)?;
         if fs::symlink_metadata(request_file(&root)).is_ok() {
             return Err("Восстановление уже запланировано. Перезапустите программу перед новым запросом.".into());
         }
+        // Independent copies support F-32, but the personal database still opens v4.
+        let source = recovery::validate_backup(&self.db_path(), source)?;
+        check_personal_restore_version(&source)?;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_nanos();
         let tag = format!("{}-{stamp}",std::process::id());
         let req = RestoreRequest {
@@ -165,7 +252,8 @@ impl Storage {
             digest: digest.to_owned(),
         };
         let candidate = leaf(&root, &req.stage, ".analiz-restore-stage-")?;
-        let copied = self.restore_verified_copy(source, digest, &candidate)?;
+        let copied = self.restore_verified_copy(&source, digest, &candidate)?;
+        check_personal_restore_version(&candidate)?;
         // Publish only a complete, synced request. The verified candidate
         // remains available for recovery if publication fails.
         super::file_publish::write_new_file_before(
@@ -263,6 +351,7 @@ pub fn apply_pending_restore(root: &Path) -> Result<Option<RestoreLaunchResult>,
     }
 
     ensure_regular(&candidate)?;
+    check_personal_restore_version(&candidate)?;
     let target = recovery::check_snapshot(&candidate)?;
     if target.verification != req.digest {
         return Err("Подготовленная копия изменилась или повреждена. Рабочая база не затронута.".into());
