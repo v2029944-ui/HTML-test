@@ -656,7 +656,7 @@ fn personal_v6_adds_single_periods_under_the_existing_install_and_restore_lock()
         let base = store.revision()?;
         let flags = ImportConfirmation::default();
         let apply = |job: &ImportJob| store.apply_personal_period_import(&lease, &week, &preview, true, &key,
-            flags, job, || Ok(()));
+            flags, job, |_| {}, || Ok(()));
         lease.install_update(|| {
             assert!(apply(&refused).unwrap_err().contains("установки обновления"));
             Ok(())
@@ -668,7 +668,7 @@ fn personal_v6_adds_single_periods_under_the_existing_install_and_restore_lock()
         fs::remove_file(&pending).map_err(err)?;
         assert!(result.unwrap_err().contains("запрос восстановления"));
         let cancelled = ImportJob::new();
-        assert!(store.apply_personal_period_import(&lease, &week, &preview, true, &key, flags, &cancelled, || {
+        assert!(store.apply_personal_period_import(&lease, &week, &preview, true, &key, flags, &cancelled, |_| {}, || {
             assert!(cancelled.cancel());
             Ok(())
         }).unwrap_err().contains("cancelled"));
@@ -680,10 +680,10 @@ fn personal_v6_adds_single_periods_under_the_existing_install_and_restore_lock()
         assert!(changed.unwrap_err().contains("source changed"));
         assert_eq!(store.revision()?, base);
 
-        assert!(store.apply_personal_period_import(&lease, &week, &preview, false, &key, flags, &ImportJob::new(),
+        assert!(store.apply_personal_period_import(&lease, &week, &preview, false, &key, flags, &ImportJob::new(), |_| {},
             || Ok(())).unwrap_err().contains("ревизия"));
         let job = ImportJob::new();
-        let receipt = store.apply_personal_period_import(&lease, &week, &preview, true, &key, flags, &job, || {
+        let receipt = store.apply_personal_period_import(&lease, &week, &preview, true, &key, flags, &job, |_| {}, || {
             assert!(lease.install_update::<()>(|| panic!("installer acquired the active period transaction"))
                 .unwrap_err().contains("установки обновления"));
             Ok(())
@@ -692,17 +692,17 @@ fn personal_v6_adds_single_periods_under_the_existing_install_and_restore_lock()
         assert_eq!((receipt.reports, receipt.rows, receipt.replaced), (1, 1, 0));
         let latest = store.revision()?;
         assert!(store.apply_personal_period_import(&lease, &older_month, &older_month_preview, true, &"5".repeat(64),
-            flags, &ImportJob::new(), || Ok(())).unwrap_err().to_lowercase().contains("revision"));
+            flags, &ImportJob::new(), |_| {}, || Ok(())).unwrap_err().to_lowercase().contains("revision"));
         assert_eq!(store.revision()?, latest);
         let restaged = import_apply_tests::prepared(&area, &workbook, "week", "2024-03-04");
         assert_ne!(restaged.operation_id(), week.operation_id());
         let repeated = store.preview_personal_period_import(&restaged)?;
         assert_eq!(repeated.counts().replacements, 1);
         assert_eq!(store.apply_personal_period_import(&lease, &restaged, &repeated, false, &key, flags,
-            &ImportJob::new(), || Ok(()))?, receipt);
+            &ImportJob::new(), |_| {}, || Ok(()))?, receipt);
         assert_eq!(store.revision()?, latest);
         assert!(store.apply_personal_period_import(&lease, &restaged, &repeated, true, &"2".repeat(64),
-            flags, &ImportJob::new(), || Ok(())).unwrap_err().contains("только для чтения"));
+            flags, &ImportJob::new(), |_| {}, || Ok(())).unwrap_err().contains("только для чтения"));
 
         let pair = root.join("month.xlsx");
         import_wide_apply_tests::fixture_at(&pair, 1, false, false, true, "2024-04-01", "Работа");
@@ -714,13 +714,13 @@ fn personal_v6_adds_single_periods_under_the_existing_install_and_restore_lock()
         assert!(month_preview.quality().requires_acknowledgment());
         let before_month = store.revision()?;
         assert!(store.apply_personal_period_import(&lease, &month, &month_preview, true, &"3".repeat(64),
-            flags, &ImportJob::new(), || Ok(())).unwrap_err().contains("acknowledgment"));
+            flags, &ImportJob::new(), |_| {}, || Ok(())).unwrap_err().contains("acknowledgment"));
         assert_eq!(store.revision()?, before_month);
         assert_eq!(store.apply_personal_period_import(&lease, &month, &month_preview, true, &"3".repeat(64),
-            ImportConfirmation { accept_quality: true, ..flags }, &ImportJob::new(), || Ok(()))?.reports, 1);
+            ImportConfirmation { accept_quality: true, ..flags }, &ImportJob::new(), |_| {}, || Ok(()))?.reports, 1);
         let day = import_apply_tests::prepared(&area, &workbook, "day", "2024-03-04");
         assert!(store.apply_personal_period_import(&lease, &day, &month_preview, true, &"4".repeat(64),
-            flags, &ImportJob::new(), || Ok(())).unwrap_err().contains("один новый недельный"));
+            flags, &ImportJob::new(), |_| {}, || Ok(())).unwrap_err().contains("только недельные и месячные"));
         Ok(())
     }).unwrap();
     assert_eq!(protected(), original);
@@ -753,4 +753,224 @@ fn personal_v6_adds_single_periods_under_the_existing_install_and_restore_lock()
         Ok(())
     }).unwrap();
     assert_eq!(protected(), original);
+}
+
+const BATCH_ORGS: [&str; 4] = ["Сектор Альфа", "Сектор Бета", "Сектор Гамма", "Сектор Дельта"];
+
+fn legacy_period_batch_book(path: &Path) {
+    use std::io::Write;
+    use zip::{write::SimpleFileOptions, ZipWriter};
+
+    // Same small layout and values as the synthetic three-week acceptance book.
+    let blocks: [[&[f64]; 4]; 3] = [
+        [&[1.25, 0.75], &[2.5], &[1.5, 0.5], &[1.]],
+        [&[0.5], &[1.25, 2.], &[3.5], &[0.75, 1., 2.]],
+        [&[0.25, 0.5, 0.75], &[2.], &[1.25, 0.75], &[3., 1.5]],
+    ];
+    let mut rows = vec![String::new(); 16];
+    fn text(col: char, row: usize, value: &str) -> String {
+        format!(r#"<c r="{col}{row}" t="inlineStr"><is><t>{value}</t></is></c>"#)
+    }
+    for (cols, block) in [['A','B','C'], ['E','F','G'], ['I','J','K']].into_iter().zip(blocks) {
+        let [work, count, amount] = cols;
+        if work == 'A' {
+            rows[2] += &text(work, 2, "Работа, № по каталогу");
+        }
+        rows[2] += &text(count, 2, "Количество");
+        rows[2] += &text(amount, 2, "На сумму");
+        let mut row = 3;
+        let mut add = |name: &str, qty: f64| {
+            rows[row] += &text(work, row, name);
+            rows[row] += &format!(r#"<c r="{count}{row}"><v>{qty}</v></c><c r="{amount}{row}"><v>{}</v></c>"#, qty*10.);
+            row += 1;
+        };
+        for (org, details) in BATCH_ORGS.into_iter().zip(block) {
+            add(org, details.iter().sum());
+            for (i, qty) in details.iter().enumerate() {
+                add(&format!("Контрольная работа {}", i+1), *qty);
+            }
+        }
+        add("Итого", block.into_iter().flatten().sum());
+    }
+    let mut book = ZipWriter::new(fs::File::create(path).unwrap());
+    book.start_file("xl/worksheets/sheet1.xml", SimpleFileOptions::default()).unwrap();
+    write!(book, "<worksheet><sheetData>").unwrap();
+    for (row, cells) in rows.iter().enumerate().skip(2).filter(|(_, cells)| !cells.is_empty()) {
+        write!(book, r#"<row r="{row}">{cells}</row>"#).unwrap();
+    }
+    write!(book, "</sheetData></worksheet>").unwrap();
+    book.start_file("xl/worksheets/sheet2.xml", SimpleFileOptions::default()).unwrap();
+    write!(book, "<worksheet><sheetData>").unwrap();
+    let catalog = [BATCH_ORGS[0], "Услуга только из справочника 1",
+                   BATCH_ORGS[2], "Услуга только из справочника 3",
+                   BATCH_ORGS[1], "Услуга только из справочника 2",
+                   BATCH_ORGS[3], "Услуга только из справочника 4", "Итого"];
+    for (i, value) in catalog.into_iter().enumerate() {
+        let row = i+1;
+        write!(book, r#"<row r="{row}">{}</row>"#, text('A', row, value)).unwrap();
+    }
+    write!(book, "</sheetData></worksheet>").unwrap();
+    for (name, xml) in [
+        ("xl/workbook.xml", r#"<workbook xmlns:r="r"><sheets><sheet name="Лист1" r:id="r1"/><sheet name="работы" r:id="r2"/></sheets></workbook>"#),
+        ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml" Type="worksheet"/><Relationship Id="r2" Target="worksheets/sheet2.xml" Type="worksheet"/></Relationships>"#),
+    ] {
+        book.start_file(name, SimpleFileOptions::default()).unwrap();
+        book.write_all(xml.as_bytes()).unwrap();
+    }
+    book.finish().unwrap();
+}
+
+#[test]
+fn personal_v6_new_period_batch_commits_or_rolls_back_as_one_workbook() {
+    use crate::storage::{ImportConfirmation, ImportJob, ManagementReportFilter};
+    use analiz_import_core::{LegacyOptions, Limits, StageArea};
+    use shared_runtime::Access;
+    use std::{cell::Cell, sync::atomic::AtomicBool};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    save(root, json!({
+        "reports":[{"id":"archive","type":"week","start":"2023-12-25","end":"2023-12-31",
+            "rows":[{"work":"Архивная работа","organization":BATCH_ORGS[0],"count":1,"amount":700}]}],
+        "settings":{"orgNames":BATCH_ORGS,"groups":[],"catalog":[]}
+    }));
+    arm_from_live(root);
+    let (lease, outcome) = startup(root).unwrap();
+    assert!(matches!(outcome, Startup::PersonalReady(6)));
+    let live = root.join(LIVE);
+    {
+        let mut conn = Connection::open(&live).unwrap();
+        for (slot, count, amount, issues) in [(1, Some(15.), 130., None),
+                (2, None, 60., Some(r#"[{"reason":"Замечание B"}]"#))] {
+            let id: String = conn.query_row("SELECT id FROM report_data_sources WHERE slot=?1", [slot], |r| r.get(0)).unwrap();
+            let row = report_parts::PartRow {
+                organization: BATCH_ORGS[0], work: "Ремонт", count, amount: Some(amount)
+            };
+            let part = report_parts::DayPart {
+                day: "2024-01-02", source_id: &id, file_sha256: [slot; 32],
+                organizations: &BATCH_ORGS[..1], rows: &[row]
+            };
+            let revision = read_model::revision(&conn).unwrap();
+            report_parts::apply_day_part_with_rows(&mut conn, revision, &part, false, issues, None,
+                |visit| visit(row)).unwrap();
+        }
+    }
+    let db_text = |sql| {
+        Connection::open_with_flags(&live, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+            .query_row(sql, [], |row| row.get::<_, String>(0)).unwrap()
+    };
+    let parts = || db_text("SELECT json_array(
+        (SELECT json_group_array(json_array(source_id, work,count,amount)) FROM
+            (SELECT * FROM daily_report_part_rows ORDER BY day,source_id,row_no)),
+        (SELECT json_group_array(json_array(source_id,issues)) FROM
+            (SELECT * FROM daily_report_part_quality ORDER BY day,source_id)))");
+    let protected = parts();
+    assert!(protected.contains("Замечание B"));
+    let persisted = || db_text("SELECT json_array(
+        (SELECT revision FROM storage_revision),
+        (SELECT json_group_array(json_array(id,hex(json))) FROM (SELECT * FROM reports ORDER BY id)),
+        (SELECT json_group_array(json_array(operation_id,reports,rows)) FROM (SELECT * FROM import_receipts ORDER BY operation_id)),
+        (SELECT CAST(json AS TEXT) FROM kv WHERE name='settings'))");
+    let workbook = root.join("three-weeks.xlsx");
+    legacy_period_batch_book(&workbook);
+    let area = StageArea::open(root.join("batch-stage")).unwrap();
+    let cancel = AtomicBool::new(false);
+    let stage = |kind: &str, start: &str| {
+        let mut stage = area.ingest(&workbook, Limits::default(), &cancel, |_| {}).unwrap();
+        stage.convert_legacy(&LegacyOptions {
+            sheet: "xl/worksheets/sheet1.xml".into(), kind: kind.into(), start: start.into(),
+            organizations: BATCH_ORGS.map(str::to_owned), mappings: None, period_dates: None,
+        }, &cancel, |_| {}).unwrap();
+        stage.prepare(&cancel, |_| {}).unwrap()
+    };
+    let runtime = shared_runtime::Runtime::with_cache(root.to_owned(), root.join("shared-runtime")).unwrap();
+    prepare_like_frontend(&runtime);
+    let status = runtime.status().unwrap();
+    let token = Some(status.workspace_token.as_str());
+    runtime.execute(token, Access::PersonalOnly, |store| {
+        let week = stage("week", "2024-01-08");
+        let preview = store.preview_personal_period_import(&week)?;
+        assert_eq!((preview.counts().new_reports, preview.counts().replacements), (3, 0));
+        assert_eq!((week.report_count(), week.row_count()), (3, 21));
+        let before = persisted();
+        let flags = ImportConfirmation::default();
+        let key = "9".repeat(64);
+        let job = ImportJob::new();
+        let progress = Cell::new(None);
+        let stopped = store.apply_personal_period_import(&lease, &week, &preview, true, &key, flags, &job,
+            |update| {
+                if update.phase == "copy" && update.reports == 1 && progress.get().is_none() {
+                    progress.set(Some(update.reports));
+                    assert!(job.cancel());
+                }
+            }, || Ok(()));
+        assert!(stopped.unwrap_err().to_lowercase().contains("cancel"));
+        assert_eq!(progress.get(), Some(1), "cancel happened after the first staged report");
+        assert_eq!(persisted(), before);
+        assert_eq!(parts(), protected);
+
+        let committed = store.apply_personal_period_import(&lease, &week, &preview, true, &key, flags,
+            &ImportJob::new(), |_| {}, || Ok(()))?;
+        assert_eq!((committed.reports,committed.rows,committed.replaced), (3,21,0));
+        assert_eq!(db_text("SELECT CAST(COUNT(*) AS TEXT) FROM import_receipts"), "1");
+        let saved = persisted();
+        let repeat = store.preview_personal_period_import(&week)?;
+        assert_eq!(repeat.counts().replacements, 3);
+        assert_eq!(store.apply_personal_period_import(&lease, &week, &repeat, false, &key, flags,
+            &ImportJob::new(), |_| {}, || Ok(()))?, committed);
+        assert!(store.apply_personal_period_import(&lease, &week, &repeat, true, &"8".repeat(64), flags,
+            &ImportJob::new(), |_| {}, || Ok(())).unwrap_err().contains("только для чтения"));
+
+        let mixed = stage("week", "2024-01-22");
+        let preview = store.preview_personal_period_import(&mixed)?;
+        assert_eq!((preview.counts().new_reports, preview.counts().replacements), (2,1));
+        assert!(store.apply_personal_period_import(&lease, &mixed, &preview, true, &"7".repeat(64), flags,
+            &ImportJob::new(), |_| {}, || Ok(())).unwrap_err().contains("только для чтения"));
+        let overlap = stage("month", "2024-01-01");
+        let preview = store.preview_personal_period_import(&overlap)?;
+        assert_eq!(preview.counts().cross_type_overlaps, 4);
+        assert!(store.apply_personal_period_import(&lease, &overlap, &preview, true, &"6".repeat(64),
+            ImportConfirmation {accept_cross_type:true, ..flags}, &ImportJob::new(),
+            |_| {}, || Ok(())).unwrap_err().contains("пересекающиеся"));
+        assert_eq!(persisted(), saved);
+        assert_eq!(parts(), protected);
+
+        let month = stage("month", "2024-04-01");
+        let preview = store.preview_personal_period_import(&month)?;
+        assert_eq!(store.apply_personal_period_import(&lease, &month, &preview, true, &"5".repeat(64),
+            flags, &ImportJob::new(), |_| {}, || Ok(()))?.reports, 3);
+        assert_eq!(db_text("SELECT CAST(COUNT(*) AS TEXT) FROM import_receipts"), "2");
+        Ok(())
+    }).unwrap();
+    drop(runtime);
+    drop(lease);
+    assert_eq!(parts(), protected);
+
+    let (_lease, _, runtime) = ordinary_runtime(root);
+    let (revision, _) = prepare_like_frontend(&runtime);
+    let status = runtime.status().unwrap();
+    runtime.execute_cached_read(Some(status.workspace_token.as_str()), None, |store| {
+        let week = ManagementReportFilter {report_type: Some("week".into()), ..Default::default()};
+        let mut actual = store.management_report_page(revision, &week, None, 20)?;
+        actual.sort_by(|a,b| a.start.cmp(&b.start));
+        assert_eq!(actual.iter().map(|r| (r.start.as_str(), r.end.as_str(), r.rows, r.amount)).collect::<Vec<_>>(), [
+            ("2023-12-25","2023-12-31",1,Some(700.)), ("2024-01-08","2024-01-14",6,Some(75.)),
+            ("2024-01-15","2024-01-21",7,Some(110.)), ("2024-01-22","2024-01-28",8,Some(100.)),
+        ]);
+        for report in &actual[1..] {
+            let details = store.management_report_rows_window(revision, &report.id, 0, 50)?;
+            assert!(details.rows.iter().all(|r| r.work.starts_with("Контрольная работа")));
+        }
+        let query: analytics::DailySummaryRequest = serde_json::from_value(json!({
+            "revision":revision, "data":{}, "organizations":BATCH_ORGS,
+            "base":{"from":"2024-01-02","to":"2024-01-02"}, "current":{"from":"2024-01-08","to":"2024-01-28"}
+        })).unwrap();
+        let totals = store.analysis_daily_summary(&query, &[], &[], None)?;
+        assert_eq!((totals.base.available_total.amount, totals.base.available_total.count), (Some(190.),Some(15.)));
+        assert_eq!((totals.current.available_reports, totals.current.available_total.amount), (0,None));
+        Ok(())
+    }).unwrap();
+    assert_eq!(parts(), protected);
+    assert_eq!(db_text("SELECT CAST(json_array_length(json_extract(CAST(json AS TEXT),'$.catalog')) AS TEXT)
+        FROM kv WHERE name='settings'"), "4");
 }

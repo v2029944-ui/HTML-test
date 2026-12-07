@@ -1078,8 +1078,15 @@ function init(showConfirmation){
  const personalParts=()=>workspaceState()?.mode==='personal'&&workspaceState().diagnostic_personal_excel===true;
  const partsMode=()=>(workspaceState()?.report_parts===true||personalParts())&&$('importType').value==='day';
  const personalPeriodReview=()=>Boolean(review&&personalParts()&&(options?.kind==='week'||options?.kind==='month'));
- const personalPeriodPreviewOnly=()=>personalPeriodReview()&&
-  (review.reportCount!==1||review.conflicts?.new_reports!==1||review.conflicts?.replacements!==0);
+ function personalPeriodBlock(){
+  if(!personalPeriodReview())return '';
+  const {reportCount,conflicts}=review;
+  if(conflicts?.replacements>0)return 'Книга содержит сохранённый период. Замена в личной v6 пока недоступна.';
+  if(reportCount>1&&conflicts?.cross_type_overlaps!==0)return 'Книга содержит периоды, пересекающиеся с сохранёнными.';
+  if(!Number.isSafeInteger(reportCount)||reportCount<1||conflicts?.new_reports!==reportCount||conflicts?.replacements!==0)
+   return 'Не удалось подтвердить, что все периоды в книге новые.';
+  return '';
+ }
  function listPartSources(){
   const state=workspaceState(),personal=personalParts(),revision=UI.revision;
   const key=state?.workspace_token+':'+(personal?revision:state?.generation);
@@ -1203,7 +1210,7 @@ function init(showConfirmation){
   const confirmation=$('uploadConfirmation');
   if(confirmation)confirmation.hidden=!review;
   $('inspectFile').className='button '+(sourcePath&&layout&&!review?'primary':'secondary');
-  const save=$('saveImport'),previewOnly=personalPeriodPreviewOnly();
+  const save=$('saveImport'),previewOnly=Boolean(personalPeriodBlock());
   save.disabled=importBusy||!review||!workspaceReady()||previewOnly;
   save.textContent=previewOnly?'Только предпросмотр':workspaceReady()?(workspaceState()?.mode==='shared'?'Сохранить в общую базу':'Сохранить в личную базу'):'База назначения недоступна';
   const heading=$('uploadSaveHeading'),jump=$('uploadToConfirmation');
@@ -1431,10 +1438,10 @@ function init(showConfirmation){
   return result;
  }
  function renderReview(result){
-  const diagnosticPeriod=personalPeriodReview(),previewOnly=personalPeriodPreviewOnly();
+  const diagnosticPeriod=personalPeriodReview(),periodBlock=personalPeriodBlock(),previewOnly=Boolean(periodBlock);
   syncReplacement(diagnosticPeriod?null:result);
   const destination=$('uploadConfirmationNote');
-  if(destination)destination.textContent=(workspaceState()?.mode==='shared'?'Общая база':'Личная база')+' · '+result.reportCount+' '+reportNoun(result.reportCount)+' · '+result.rowCount+' '+rowNoun(result.rowCount)+(previewOnly?'. Сохранение отчётов недоступно.':'. Перед сохранением Excel будет проверен повторно.');
+  if(destination)destination.textContent=(workspaceState()?.mode==='shared'?'Общая база':'Личная база')+' · '+result.reportCount+' '+reportNoun(result.reportCount)+' · '+result.rowCount+' '+rowNoun(result.rowCount)+(previewOnly?'. '+periodBlock:'. Перед сохранением Excel будет проверен повторно.');
   const c=result.conflicts||{},q=result.quality||{},root=$('importPreview');root.replaceChildren();const summary=el('div',undefined,'kpi-grid');
   const cells=result.processedCellCount;
   const metrics=[
@@ -1465,7 +1472,7 @@ function init(showConfirmation){
   if(sequential)root.append(el('p','Последовательные дневные колонки загружаются вручную после проверки. Настройка автоимпорта для них не сохраняется.','muted small'));
   if(!previewOnly&&result.catalogEntries>0)root.append(el('p','Услуг в справочнике Excel: '+result.catalogEntries+'. Новые названия будут добавлены вместе с отчётами.'));
 
-  status('unifiedImportStatus',previewOnly?'Проверка завершена. Отчёты не изменены.':'Проверка завершена. Просмотрите периоды, замены, пересечения и замечания до сохранения.');
+  status('unifiedImportStatus',previewOnly?'Проверка завершена. Отчёты не изменены. '+periodBlock:'Проверка завершена. Просмотрите периоды, замены, пересечения и замечания до сохранения.');
  }
  function renderImportDates(result){
   $('importPeriodDates').replaceChildren();if($('importFormat').value!=='daily-wide'){
@@ -1569,7 +1576,7 @@ function init(showConfirmation){
   finally{finishPersonalImport();importBusy=false;importLock();}
  }
  $('saveImport').addEventListener('click',async()=>{
-  if(importBusy||!review||!sourcePath||!options||!workspaceReady()||personalPeriodPreviewOnly())return;
+  if(importBusy||!review||!sourcePath||!options||!workspaceReady()||personalPeriodBlock())return;
   const diagnosticPeriod=personalPeriodReview();
   const replace=$('replaceExisting').checked;
   const parts=Boolean(review.source);

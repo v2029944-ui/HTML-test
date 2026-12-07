@@ -430,21 +430,33 @@ impl Storage {
         receipt_key: &str,
         confirmation: ImportConfirmation,
         job: &ImportJob,
+        progress: impl FnMut(ImportProgress),
         verify_profile: impl FnOnce() -> Result<(), String>,
     ) -> Result<ImportReceipt, String> {
         if confirmation.replace_exact || confirmation.replace_source {
             return Err("Архивный отчёт доступен только для чтения.".into());
         }
         if !self.personal_parts_read_only || self.parts_checkout
-            || prepared.mode() != ImportMode::Manual || prepared.report_count() != 1
-            || !prepared.next_report(0).map_err(err)?
-                .is_some_and(|report| matches!(report.kind.as_str(), "week" | "month"))
+            || prepared.mode() != ImportMode::Manual || prepared.report_count() == 0
         {
-            return Err("Диагностическая v6: разрешено добавить только один новый недельный или месячный отчёт.".into());
+            return Err("Диагностическая v6: доступно только ручное добавление недельных или месячных отчётов.".into());
+        }
+        let mut after = 0;
+        while let Some(report) = prepared.next_report(after).map_err(err)? {
+            job.check()?;
+            if !matches!(report.kind.as_str(), "week" | "month") {
+                return Err("Диагностическая v6: добавлять можно только недельные и месячные отчёты.".into());
+            }
+            after = report.ordinal;
         }
         prepared.validate(job.cancellation()).map_err(err)?;
         let _gate = lock_import_gate(&self.gate, job.cancellation())?;
-        let catalog = if reviewed && preview.counts.replacements == 0 {
+        let overview = preview.counts();
+        // Keep the existing explicit acknowledgment for a single cross-type
+        // overlap. This batch path only appends wholly new, disjoint periods.
+        let overlaps = prepared.report_count() > 1 && overview.cross_type_overlaps != 0;
+        let new_periods = overview.replacements == 0 && overview.new_reports == prepared.report_count();
+        let catalog = if reviewed && new_periods && !overlaps {
             self.unified_prepare_import_catalog(
                 &self.connect()?, prepared, preview.revision, job.cancellation_handle(),
             )?
@@ -461,14 +473,17 @@ impl Storage {
             if !reviewed {
                 return Err("Excel, профиль или ревизия изменились. Проверьте файл заново.".into());
             }
-            if preview.counts.replacements != 0 {
+            if !new_periods {
                 return Err("Архивный отчёт доступен только для чтения.".into());
+            }
+            if overlaps {
+                return Err("Книга содержит периоды, пересекающиеся с сохранёнными. Доступен только предпросмотр.".into());
             }
             if let Some(settings) = &catalog {
                 settings.attach(tx)?;
             }
             let result = with_sql_cancel(tx, job.cancellation(), || {
-                write_prepared_import(tx, prepared, preview, confirmation, job, |_| {},
+                write_prepared_import(tx, prepared, preview, confirmation, job, progress,
                     catalog.as_ref(), receipt_key, Instant::now())
             })?;
             verify_profile()?;

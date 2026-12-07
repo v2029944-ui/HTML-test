@@ -71,16 +71,18 @@ test('both Excel previews show workbook cells independently of imported rows', a
  }
 });
 test('a diagnostic personal week or month uses manual preview without enabling report or folder writes',async()=>{
- for(const [kind,format,start,end] of [
-  ['week','legacy','2024-01-08','2024-01-14'],
-  ['month','daily-wide','2024-02-01','2024-02-29']
+ for(const [kind,format,start,end,reportCount,conflicts] of [
+  ['week','legacy','2024-01-08','2024-01-14',1,{new_reports:0,replacements:1,cross_type_overlaps:0}],
+  ['month','daily-wide','2024-02-01','2024-02-29',1,{new_reports:0,replacements:1,cross_type_overlaps:0}],
+  ['week','legacy','2024-01-08','2024-01-14',3,{new_reports:2,replacements:1,cross_type_overlaps:0}],
+  ['week','legacy','2024-01-08','2024-01-14',3,{new_reports:3,replacements:0,cross_type_overlaps:1}]
  ]){
   const calls=[];
   const preview=layout=>async(_source,options)=>{
    calls.push(layout);
    assert.equal(options.kind,kind);
    assert.equal(options.start,start);
-   return {reviewToken:'a'.repeat(64),reportCount:1,rowCount:1,conflicts:{replacements:1},
+   return {reviewToken:'a'.repeat(64),reportCount,rowCount:reportCount,conflicts,
     sampleReports:[{kind,start,end,rows:1,issues:1}],sampleReportIssues:[{reason:'Замечание из XLSX'}]};
   };
   const unexpected=()=>assert.fail('Preview dispatched an unrelated action');
@@ -101,6 +103,8 @@ test('a diagnostic personal week or month uses manual preview without enabling r
   assert.ok(text(ui.nodes.importPreview).includes(end));
   assert.match(text(ui.nodes.importPreview),/Замечание из XLSX/);
   assert.match(ui.nodes.unifiedImportStatus.textContent,/Отчёты не изменены/);
+  assert.match(ui.nodes.unifiedImportStatus.textContent,conflicts.replacements>0?
+   /Замена в личной v6 пока недоступна/:/периоды, пересекающиеся с сохранёнными/);
   assert.equal(ui.nodes.saveImport.textContent,'Только предпросмотр');
   assert.equal(ui.nodes.saveImport.disabled,true);
   assert.equal(ui.nodes.replaceExisting.parentElement.hidden,true);
@@ -112,16 +116,19 @@ test('a diagnostic personal week or month uses manual preview without enabling r
  }
 });
 test('a new diagnostic personal period requires confirmation and uses cancellable manual Apply',async()=>{
- for(const [kind,format,start] of [['week','legacy','2024-03-04'],['month','daily-wide','2024-04-01']]){
+ for(const [kind,format,start,reportCount,crossType] of [
+  ['week','legacy','2024-03-04',1,1],['month','daily-wide','2024-04-01',1,1],
+  ['week','legacy','2024-03-04',3,0],['month','legacy','2024-04-01',3,0]
+ ]){
   const calls=[];
   const preview=async(_source,options)=>{
    assert.equal(options.kind,kind);
-   return {reviewToken:'a'.repeat(64),reportCount:1,rowCount:1,
-    conflicts:{new_reports:1,replacements:0,cross_type_overlaps:1},quality:{issues:1},sampleReports:[]};
+   return {reviewToken:'a'.repeat(64),reportCount,rowCount:reportCount,
+    conflicts:{new_reports:reportCount,replacements:0,cross_type_overlaps:crossType},quality:{issues:1},sampleReports:[]};
   };
   const apply=async(_source,options,token,flags,_onProgress,signal)=>{
    calls.push([options.kind,token,flags,signal]);
-   return {reports:1,rows:1,revision:2};
+   return {reports:reportCount,rows:reportCount,revision:2};
   };
   const ui=mount({chooseWideXlsx:async()=>'/tmp/new-period.xlsx',nativeLegacyImportPreview:preview,
    nativeWideImportPreview:preview,nativeLegacyImportApply:apply,nativeWideImportApply:apply});
@@ -139,6 +146,7 @@ test('a new diagnostic personal period requires confirmation and uses cancellabl
   ui.window.confirm=prompt=>{prompts.push(prompt);return false;};
   await ui.nodes.saveImport.click();
   assert.equal(calls.length,0);
+  assert.match(prompts[0],new RegExp('атомарно сохранить '+reportCount+' '));
   assert.match(prompts[0],/с замечаниями к Excel/);
   ui.window.confirm=()=>true;
   await ui.nodes.saveImport.click();
@@ -146,7 +154,7 @@ test('a new diagnostic personal period requires confirmation and uses cancellabl
   const [actualKind,token,flags,signal]=calls[0];
   assert.equal(actualKind,kind);
   assert.equal(token,'a'.repeat(64));
-  assert.deepEqual({...flags},{replaceExact:false,acceptCrossType:true,acceptQuality:true});
+  assert.deepEqual({...flags},{replaceExact:false,acceptCrossType:crossType>0,acceptQuality:true});
   assert.equal(signal.aborted,false);
  }
 });

@@ -201,6 +201,7 @@ fn publish_diagnostic_period(
     expected: &str,
     confirmation: &NativeWideConfirmation,
     job: &ImportJob,
+    progress: impl FnMut(ImportProgress),
     verify: &dyn Fn() -> Result<(), String>,
 ) -> Result<ImportReceipt, String> {
     if confirmation.backup_destination.is_some()
@@ -224,7 +225,7 @@ fn publish_diagnostic_period(
         ImportConfirmation {
             replace_exact: confirmation.replace_exact, replace_source: false,
             accept_quality: confirmation.accept_quality, accept_cross_type: confirmation.accept_cross_type,
-        }, job, verify)
+        }, job, progress, verify)
 }
 
 fn with_prepared<T>(
@@ -402,7 +403,8 @@ pub async fn native_wide_import_apply(
     progress: Option<JavaScriptChannelId>,
     control: Option<JavaScriptChannelId>,
 ) -> Result<ImportReceipt, String> {
-    let progress = stream_import_progress(webview.clone(), progress);
+    #[allow(unused_mut)] // Only the diagnostic branch borrows the callback.
+    let mut progress = stream_import_progress(webview.clone(), progress);
     let access = manual_import_access(&options.kind);
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(not(feature = "ci-webview2"))]
@@ -413,7 +415,7 @@ pub async fn native_wide_import_apply(
                 with_prepared(store, stage, file, options.clone(), |prepared, preview, options| {
                     publish_diagnostic_period(store, lease, prepared, preview, options, &options.organizations,
                         b"wide-manual-review-v1\0", workspace_token.as_deref().ok_or("Не указан профиль.")?,
-                        &review_token, &confirmation, job, verify)
+                        &review_token, &confirmation, job, &mut progress, verify)
                 })
             })?
         {
@@ -640,7 +642,8 @@ pub async fn native_legacy_import_apply(
     progress: Option<JavaScriptChannelId>,
     control: Option<JavaScriptChannelId>,
 ) -> Result<ImportReceipt, String> {
-    let progress = stream_import_progress(webview.clone(), progress);
+    #[allow(unused_mut)] // Only the diagnostic branch borrows the callback.
+    let mut progress = stream_import_progress(webview.clone(), progress);
     let access = manual_import_access(&options.kind);
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(not(feature = "ci-webview2"))]
@@ -651,7 +654,7 @@ pub async fn native_legacy_import_apply(
                 with_legacy_prepared(store, stage, file, options.clone(), |prepared, preview, options| {
                     publish_diagnostic_period(store, lease, prepared, preview, options, &options.organizations,
                         b"legacy-manual-review-v1\0", workspace_token.as_deref().ok_or("Не указан профиль.")?,
-                        &review_token, &confirmation, job, verify)
+                        &review_token, &confirmation, job, &mut progress, verify)
                 })
             })?
         {
