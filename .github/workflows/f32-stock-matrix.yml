@@ -23,12 +23,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 24
     env:
-      # Candidate run/job already bound. Confirm successful metadata and actual checkout,
-      # then fill artifact ID and both independently checked digests before any use.
-      F32_SOURCE_RUN: '47815927718'
-      F32_SOURCE_JOB: '146617967627'
+      # Pin the checkout from this job's successful log, then verify the stock artifact.
+      F32_SOURCE_RUN: '47828627207'
+      F32_SOURCE_JOB: '146661330231'
       F32_ARTIFACT_ID: '0'
-      F32_BUILD_COMMIT: '4b4a50cd5a23e937ee4043cddb886c20605185b8'
+      F32_BUILD_COMMIT: 'UNSET'
       F32_ARCHIVE_SHA256: 'UNSET'
       F32_SETUP_SHA256: 'UNSET'
     steps:

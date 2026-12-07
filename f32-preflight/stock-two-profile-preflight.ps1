@@ -14,8 +14,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $Repo = 'v2029944-ui/HTML-test'
-$Head = 'f2dd5f61c6de32fb5d91108aaf5ffe328cf41918'
-$Tree = 'ce02f3d1d432416f6b660db16e1215947128c65f'
+$Head = '76d8bd6d47d2d8c0dd1b67333132bc63bbe34c6c'
+$Tree = '28c639b0ce57bcce10dd215c1d719798640c3011'
 $Workflow = 420138938
 $ArtifactName = 'Tauri-Windows-experimental'
 $Branch = 'test/f32-stock-matrix-f2dd5f6'
