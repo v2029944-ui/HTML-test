@@ -19,7 +19,7 @@ $Base = '7dc23c6896ecbe3fdd5d9c525712ab3188ae9f5c'
 $Tree = '5d04efe4f0db1b826e2a89a63086da6926e40374'
 $Workflow = 420138938
 $ArtifactName = 'Tauri-Windows-experimental'
-$Branch = 'test/f32-stock-matrix-f2dd5f6'
+$Branch = 'test/f32-stock-matrix-programdata'
 $ExeName = 'analiz-rabot-tauri.exe'
 
 function Require([bool]$Condition, [string]$Reason) {
@@ -533,6 +533,10 @@ try {
     Require (!(Test-Path -LiteralPath $candidateRoot)) 'Scratch path exists'
     Private-Directory $candidateRoot
     $root = $candidateRoot
+    $summary.checkpoint = 'hidden-and-junction-fixture'
+    & (Join-Path $PSScriptRoot 'test-stock-local-path.ps1') -FixtureParent $root
+    $summary.pathFixture = 'passed'
+    $summary.checkpoint = 'scratch-download-directory'
     $download = Join-Path $root 'download'
     Private-Directory $download
     $summary.stage = 'installer-verification'
@@ -730,6 +734,7 @@ try {
     $summary.cleanup = @($cleanup.ToArray())
     if ($cleanup.Count) { $summary.preflightComplete = $false; $summary.stage = 'cleanup-incomplete' }
     if ($proofPath -and $summary.preflightComplete -and !$summary.Contains('failure') -and
+        $summary.Contains('pathFixture') -and $summary.pathFixture -ceq 'passed' -and
         $summary.matrix -is [System.Collections.IDictionary] -and $summary.matrix.status -ceq 'OBSERVED_SHARED_SUBSET') {
         $summary.status = 'OBSERVED_SHARED_SUBSET'
     }

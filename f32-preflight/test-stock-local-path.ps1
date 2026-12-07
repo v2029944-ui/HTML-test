@@ -1,4 +1,6 @@
 # Local Windows PowerShell 5.1 test. Loads only the helper definitions.
+param([string]$FixtureParent = $env:TEMP)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT' -or $PSVersionTable.PSEdition -ne 'Desktop') {
@@ -18,7 +20,7 @@ foreach ($name in @('Require', 'LocalPath', 'Preflight-Failure')) {
     . ([scriptblock]::Create($definition.Extent.Text))
 }
 
-$root = Join-Path (LocalPath $env:TEMP) ('f32-path-fixture-' + [guid]::NewGuid().ToString('N'))
+$root = Join-Path (LocalPath $FixtureParent) ('f32-path-fixture-' + [guid]::NewGuid().ToString('N'))
 $hidden = Join-Path $root 'hidden'
 $junction = Join-Path $root 'junction'
 $child = Join-Path $hidden 'child'
