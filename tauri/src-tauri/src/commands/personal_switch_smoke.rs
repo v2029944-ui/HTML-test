@@ -125,6 +125,23 @@ impl Profile {
         Ok(())
     }
 
+    fn chosen_archive_name<'a>(&self, path: &'a str) -> Result<&'a str, String> {
+        let path = Path::new(path);
+        let denied = "Выберите сохранённую копию v4 в папке этого диагностического профиля.";
+        let name = path.file_name().and_then(|name| name.to_str()).ok_or(denied)?;
+        let expected = self.root.join(name);
+        let exact = path.as_os_str() == expected.as_os_str();
+        #[cfg(windows)]
+        let exact = exact || expected.to_str().and_then(|value| value.strip_prefix(r"\\?\"))
+            .is_some_and(|value| path.as_os_str() == std::ffi::OsStr::new(value));
+        if !exact || !local_metadata(&expected)?.is_file() {
+            return Err(denied.into());
+        }
+        #[cfg(windows)]
+        single_link(&expected)?;
+        Ok(name)
+    }
+
     fn workbook(&self, file: &str) -> Result<PathBuf, String> {
         if file.len() > 100 || !file.ends_with(".xlsx")
             || !file.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
@@ -296,6 +313,7 @@ pub(crate) async fn smoke_personal_v2(
 #[tauri::command]
 pub async fn smoke_personal_switch_settings(
     app: AppHandle, window: WebviewWindow, workspace_token: String, revision: i64, action: String,
+    archive: Option<String>,
 ) -> Result<PersonalSwitchStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let profile = app.try_state::<Profile>().ok_or(UNAVAILABLE)?;
@@ -311,7 +329,7 @@ pub async fn smoke_personal_switch_settings(
         match action.as_str() {
             "status" => (),
             "prepare" => {
-                let (prepared, rollback) = runtime.execute(token, Access::PersonalOnly, |store| {
+                let (prepared, mut current, rollback, selected) = runtime.execute(token, Access::PersonalOnly, |store| {
                     let current = status(store, owned.as_ref())?;
                     if current.pending_version.is_some() {
                         return Err("Сначала завершите или отмените ожидающую операцию.".into());
@@ -323,20 +341,35 @@ pub async fn smoke_personal_switch_settings(
                     };
                     let nonce = profile.sequence.fetch_add(1, Ordering::Relaxed);
                     let id = if rollback { format!("diag-r-{nonce}") } else { format!("diag-a-{nonce}") };
-                    let prepared = lease.review_smoke_personal_switch(store, &id, rollback)?;
-                    Ok((prepared, rollback))
+                    let selected = archive.as_deref().map(|path|
+                        lease.verify_diagnostic_v4_archive(profile.chosen_archive_name(path)?)
+                    ).transpose()?;
+                    let prepared = lease.review_diagnostic_switch(store, &id, rollback, selected.as_ref())?;
+                    Ok((prepared, current, rollback, selected))
                 })?;
-                let prompt = if rollback {
-                    "Копии проверены. Вернуть личную базу к v4 при следующем запуске? Текущая v6 будет сохранена отдельно."
+                let Some(prepared) = prepared else {
+                    current.archive_choice_required = Some(true);
+                    return Ok(current);
+                };
+                let prompt = if let Some(path) = archive.as_deref() {
+                    format!("Копия {} проверена. Вернуть личную базу к v4 при следующем запуске? Текущая v6 будет сохранена отдельно.",
+                        profile.chosen_archive_name(path)?)
+                } else if rollback {
+                    "Копии проверены. Вернуть личную базу к v4 при следующем запуске? Текущая v6 будет сохранена отдельно.".into()
                 } else {
-                    "Копии проверены. Перейти на личную v6 при следующем запуске? Исходная v4 будет сохранена отдельно."
+                    "Копии проверены. Перейти на личную v6 при следующем запуске? Исходная v4 будет сохранена отдельно.".into()
                 };
                 if app.dialog().message(prompt).parent(&window)
                     .buttons(MessageDialogButtons::OkCancel).blocking_show()
                 {
                     let result = runtime.execute(token, Access::PersonalOnly, |store| {
                         status(store, None)?;
-                        lease.confirm_personal_switch(&prepared)
+                        if let Some(selected) = &selected {
+                            profile.chosen_archive_name(archive.as_deref().ok_or(UNAVAILABLE)?)?;
+                            lease.confirm_diagnostic_archive_switch(&prepared, selected)
+                        } else {
+                            lease.confirm_personal_switch(&prepared)
+                        }
                     });
                     // If publishing the marker had an uncertain result, status
                     // verifies both the stored request and the live reservation.

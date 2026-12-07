@@ -8,6 +8,7 @@ export interface SmokePersonalSwitchSettingsArgs {
   workspaceToken: string;
   revision: number;
   action: string;
+  archive?: string | null;
 }
 
 export interface SmokePersonalRenameSourceArgs {
@@ -487,6 +488,7 @@ export interface PersonalSwitchStatus {
   pendingVersion: number | null;
   targetSchema: number | null;
   canCancel: boolean;
+  archiveChoiceRequired?: boolean;
 }
 
 export interface SharedStartupTimings {

@@ -33,6 +33,52 @@ pub(crate) struct PersonalSwitchStatus {
     pub pending_version: Option<i64>,
     pub target_schema: Option<i64>,
     pub can_cancel: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_choice_required: Option<bool>,
+}
+
+#[cfg(any(test, feature = "ci-webview2"))]
+pub(crate) struct DiagnosticV4Archive {
+    name: String,
+    witness: Witness,
+    sha256: [u8; 32],
+}
+
+#[cfg(any(test, feature = "ci-webview2"))]
+fn read_diagnostic_archive(path: &Path) -> Result<(fs::File, [u8; 32]), String> {
+    ensure_regular(path)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Open the leaf itself and permit only readers while hashing and inspecting.
+        options.custom_flags(0x00200000).share_mode(1);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0o4000); // Do not block on a substituted FIFO.
+    }
+    let mut file = options.open(path).map_err(err)?;
+    let metadata = file.metadata().map_err(err)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err("Копия v4 должна быть обычным локальным файлом.".into());
+        }
+    }
+    if !metadata.is_file() || opened_file_path(&file)? != path {
+        return Err("Копия v4 должна быть обычным локальным файлом этого профиля.".into());
+    }
+    let mut bytes = [0; 65536];
+    let mut hash = Sha256::new();
+    loop {
+        let count = file.read(&mut bytes).map_err(err)?;
+        if count == 0 { return Ok((file, hash.finalize().into())); }
+        hash.update(&bytes[..count]);
+    }
 }
 
 pub(in crate::storage::activation) struct PersonalConfirmation {
@@ -105,11 +151,40 @@ impl AppRestoreLock {
     pub(crate) fn review_smoke_personal_switch(
         &self, store: &Storage, confirmation: &str, rollback: bool,
     ) -> Result<PersonalSwitchReview, String> {
+        self.review_diagnostic_switch(store, confirmation, rollback, None)?
+            .ok_or_else(|| "В диагностическом профиле больше одной исходной v4.".into())
+    }
+
+    #[cfg(any(test, feature = "ci-webview2"))]
+    pub(crate) fn verify_diagnostic_v4_archive(&self, name: &str) -> Result<DiagnosticV4Archive, String> {
+        self.inspect_diagnostic_v4_archive(name).map(|(archive, _)| archive)
+    }
+
+    #[cfg(any(test, feature = "ci-webview2"))]
+    fn inspect_diagnostic_v4_archive(&self, name: &str) -> Result<(DiagnosticV4Archive, fs::File), String> {
+        let path = leaf(&self.root, name, &format!("{RETAINED_PREFIX}{}", profile_prefix(&self.root)))?;
+        let (handle, sha256) = read_diagnostic_archive(&path)?;
+        let witness = inspect(&path)?;
+        if witness.schema != 4 {
+            return Err("Выберите сохранённую копию личной базы v4.".into());
+        }
+        Ok((DiagnosticV4Archive { name: name.into(), witness, sha256 }, handle))
+    }
+
+    #[cfg(any(test, feature = "ci-webview2"))]
+    pub(crate) fn review_diagnostic_switch(
+        &self, store: &Storage, confirmation: &str, rollback: bool, selected: Option<&DiagnosticV4Archive>,
+    ) -> Result<Option<PersonalSwitchReview>, String> {
         let root = &self.root;
         if store.parts_checkout || fs::canonicalize(store.root()).map_err(err)? != *root {
             return Err("Диагностическая база не совпадает с заблокированным личным профилем.".into());
         }
-        let previous_v4 = if rollback {
+        let previous_v4 = if let Some(archive) = selected {
+            if !rollback {
+                return Err("Архив v4 можно выбрать только для возврата из v6.".into());
+            }
+            Some((archive.name.clone(), archive.witness.digest.clone()))
+        } else if rollback {
             let prefix = format!("{RETAINED_PREFIX}{}", profile_prefix(root));
             let mut previous = None;
             for entry in fs::read_dir(root).map_err(err)? {
@@ -120,7 +195,7 @@ impl AppRestoreLock {
                 };
                 let reviewed = inspect(&entry.path())?;
                 if reviewed.schema == 4 && previous.replace((name.to_owned(), reviewed.digest)).is_some() {
-                    return Err("В диагностическом профиле больше одной исходной v4.".into());
+                    return Ok(None);
                 }
             }
             Some(previous.ok_or("В диагностическом профиле нет сохранённой v4.")?)
@@ -134,10 +209,25 @@ impl AppRestoreLock {
         let reserve = root.join(format!("{RESERVE_PREFIX}{}{confirmation}.sqlite3", profile_prefix(root)));
         store.restore_verified_copy(&snapshot, &verification, &reserve)?;
         if let Some((file, digest)) = previous_v4 {
-            self.review_personal_rollback(confirmation, &verification, &file, &digest)
+            self.review_personal_rollback(confirmation, &verification, &file, &digest).map(Some)
         } else {
-            self.review_personal_activation(confirmation, &verification)
+            self.review_personal_activation(confirmation, &verification).map(Some)
         }
+    }
+
+    #[cfg(any(test, feature = "ci-webview2"))]
+    pub(crate) fn confirm_diagnostic_archive_switch(
+        &self, review: &PersonalSwitchReview, selected: &DiagnosticV4Archive,
+    ) -> Result<(), String> {
+        self.confirm_personal_switch_with(review, |root, request| {
+            let (current, _handle) = self.inspect_diagnostic_v4_archive(&selected.name)?;
+            if current.sha256 != selected.sha256 || current.witness != selected.witness
+                || request.incoming != selected.witness
+            {
+                return Err("Выбранная копия v4 изменилась. Проверьте её заново.".into());
+            }
+            publish_request(root, request)
+        })
     }
 
     pub(crate) fn review_personal_activation(
@@ -256,6 +346,7 @@ impl AppRestoreLock {
             schema,
             pending_version: if request.is_some() { Some(i64::from(VERSION)) } else { legacy.then_some(1) },
             target_schema: request.as_ref().map(|request| request.incoming.schema),
+            archive_choice_required: None,
             can_cancel: owned.is_some_and(|review|
                 request.as_ref() == Some(&review.0)
                     && intent.as_ref().is_some_and(|held| held.request == review.0)),

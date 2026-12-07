@@ -239,3 +239,38 @@ test('late diagnostic confirmation cannot update settings for a different worksp
     assert.doesNotMatch(f.node('databaseRestoreStatus').textContent,/v6.*после перезапуска/);
   }
 });
+
+test('ambiguous diagnostic rollback reuses the SQLite chooser and never submits stale or cancelled choices', async () => {
+  for (const path of [null, '/profile/selected.sqlite3', '/profile/declined.sqlite3', '/profile/stale.sqlite3']) {
+    const f = mount();
+    f.state.diagnostic_personal_switch=true;
+    const idle={schema:6,pendingVersion:null,targetSchema:null,canCancel:false};
+    f.api.smokePersonalSwitchSettings=async args=>{
+      f.calls.push(['switch',args]);
+      if (args.action==='status') return idle;
+      if (!args.archive) return {...idle,archiveChoiceRequired:true};
+      if (args.archive.includes('declined')) return idle;
+      return {schema:6,pendingVersion:2,targetSchema:4,canCancel:true};
+    };
+    f.api.chooseRestoreBackupPath=async()=>{
+      f.calls.push(['sqlite-picker']);
+      if (path?.includes('stale')) f.state.workspace_token='other';
+      return path;
+    };
+    await f.refresh();
+    await f.click('preparePersonalSwitch');
+    assert.equal(f.calls.filter(([action])=>action==='sqlite-picker').length,1);
+    const submitted=f.calls.filter(([,args])=>args?.archive);
+    if (path && !path.includes('stale')) {
+      assert.deepEqual({...submitted[0][1]},{workspaceToken:'first',revision:2,action:'prepare',archive:path});
+      if (path.includes('declined')) {
+        assert.match(f.node('databaseRestoreStatus').textContent,/не подтверждено/);
+        assert.equal(f.node('cancelDatabaseRestore').hidden,true);
+      } else assert.match(f.node('databaseRestoreStatus').textContent,/v4.*после перезапуска/);
+    } else {
+      assert.equal(submitted.length,0);
+      assert.equal(f.node('cancelDatabaseRestore').hidden,true);
+      assert.doesNotMatch(f.node('databaseRestoreStatus').textContent,/v4.*после перезапуска/);
+    }
+  }
+});

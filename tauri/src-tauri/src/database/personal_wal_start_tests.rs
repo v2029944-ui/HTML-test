@@ -810,7 +810,12 @@ fn diagnostic_status_distinguishes_pending_versions_and_cancels_only_its_confirm
 }
 
 #[test]
-fn second_return_refuses_ambiguous_v4_archives_and_preserves_every_copy() {
+fn second_return_requires_explicit_archive_and_keeps_every_copy_for_either_choice() {
+    check_second_return(true);
+    check_second_return(false);
+}
+
+fn check_second_return(select_first: bool) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let live = root.join(LIVE);
@@ -859,4 +864,47 @@ fn second_return_refuses_ambiguous_v4_archives_and_preserves_every_copy() {
         .contains("больше одной исходной v4"));
     assert!(!request_file(root).exists());
     assert_eq!(database_hashes(), before);
+    assert!(lease.review_diagnostic_switch(&store, "choice", true, None).unwrap().is_none());
+    assert_eq!(database_hashes(), before);
+    assert!(lease.verify_diagnostic_v4_archive(first_v6.file_name().unwrap().to_str().unwrap()).is_err());
+    assert!(lease.verify_diagnostic_v4_archive("../reports.sqlite3").is_err());
+
+    let (selected_path, other, amount, setting) = if select_first {
+        (&first_v4, &second_v4, 100., "Первая v4")
+    } else {
+        (&second_v4, &first_v4, 140., "Вторая v4")
+    };
+    let selected = lease.verify_diagnostic_v4_archive(selected_path.file_name().unwrap().to_str().unwrap()).unwrap();
+    let wrong = tempfile::tempdir().unwrap();
+    let wrong_store = Storage::new(wrong.path().into()).unwrap();
+    assert!(lease.review_diagnostic_switch(&wrong_store, "wrong", true, Some(&selected)).is_err());
+    assert_eq!(database_hashes(), before);
+
+    let review = lease.review_diagnostic_switch(&store, "second-back", true, Some(&selected)).unwrap().unwrap();
+    let prepared = database_hashes();
+    assert!(lease.review_diagnostic_switch(&store, "second-back", true, Some(&selected)).is_err());
+    assert_eq!(database_hashes(), prepared);
+    assert!(!request_file(root).exists());
+    let original = fs::read(selected_path).unwrap();
+    fs::write(selected_path, fs::read(other).unwrap()).unwrap();
+    assert!(lease.confirm_diagnostic_archive_switch(&review, &selected).unwrap_err()
+        .contains("копия v4 изменилась"));
+    assert!(!request_file(root).exists());
+    fs::write(selected_path, original).unwrap();
+    assert_eq!(database_hashes(), prepared);
+
+    let second_v6 = root.join(&review.0.retained_file);
+    let outgoing = inspect(&live).unwrap();
+    lease.confirm_diagnostic_archive_switch(&review, &selected).unwrap();
+    drop(store);
+    drop(lease);
+    let (_lease, outcome) = startup(root).unwrap();
+    assert!(matches!(outcome, Startup::PersonalReady(4)));
+    assert_data(&live, &selected.witness, amount, setting);
+    assert_eq!(inspect(&second_v6).unwrap(), outgoing);
+    assert!(!request_file(root).exists());
+    let after = database_hashes();
+    for (path, hash) in prepared {
+        if path != live { assert_eq!(after.get(&path), Some(&hash), "{path:?}"); }
+    }
 }

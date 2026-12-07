@@ -205,9 +205,11 @@
       showRestoreStep('complete');
       status('databaseRestoreStatus', 'Восстановление запланировано. Закройте приложение и запустите снова. Изменения, внесённые до перезапуска, останутся в страховочной копии.');
     });
-    async function readPending(context, action = 'status') {
+    async function readPending(context, action = 'status', archive = null) {
       if (!diagnosticSwitch()) return api.nativeRestorePending();
-      const result = await api.smokePersonalSwitchSettings({workspaceToken: context.token, revision: context.revision, action});
+      const result = await api.smokePersonalSwitchSettings({
+        workspaceToken: context.token, revision: context.revision, action, ...(archive ? {archive} : {})
+      });
       if (!Number.isSafeInteger(result?.schema) || ![null, 1, 2].includes(result.pendingVersion) ||
           (result.pendingVersion === 2 && ![4, 5, 6].includes(result.targetSchema))) {
         throw Error('Не удалось проверить состояние переключения.');
@@ -225,8 +227,19 @@
       review = null;
       status('databaseRestoreStatus', 'Проверка копий личной базы…');
       try {
-        const result = await readPending(context, 'prepare');
+        let result = await readPending(context, 'prepare');
         requireCurrent(context);
+        if (result.archiveChoiceRequired === true) {
+          status('databaseRestoreStatus', 'Найдено несколько копий v4. Выберите нужную копию этого профиля.');
+          const archive = await api.chooseRestoreBackupPath();
+          requireCurrent(context);
+          if (!archive) {
+            status('databaseRestoreStatus', 'Копия не выбрана. Личная база сохранена.');
+            return;
+          }
+          result = await readPending(context, 'prepare', archive);
+          requireCurrent(context);
+        }
         acceptPending(result);
         status('databaseRestoreStatus', pending ? switchReminder() : 'Переключение не подтверждено. Личная база сохранена.');
       } catch (error) {
