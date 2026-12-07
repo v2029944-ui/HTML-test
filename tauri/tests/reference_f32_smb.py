@@ -543,11 +543,11 @@ def check_installed_reviewed_changes(writer, observer, folder, native_select, ge
         {'id': 'f32-replacement', 'name': 'Новая группа F-32', 'works': ['Монтаж, м']},
     ]}, ensure_ascii=False), encoding='utf-8')
     exchange = page.locator('#groupExchange')
-    if not exchange.evaluate('node => node.open'):
-        exchange.locator(':scope > summary').click()
     recovery_root = writer.data / 'group-import-backups'
     before_reserves = set(recovery_root.glob('*/groups.json'))
     for accepted in (False, True):
+        if not exchange.evaluate('node => node.open'):
+            exchange.locator(':scope > summary').click()
         page.locator('#importGroups').locator('xpath=ancestor::label[1]').click()
         native_select(writer, group_file, 'groups-import', f'f32-groups-import-{accepted}')
         dialog = page.get_by_role('dialog', name='Заменить текущие группы?')
