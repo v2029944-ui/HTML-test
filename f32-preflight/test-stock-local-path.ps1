@@ -12,13 +12,21 @@ $errors = $null
 $source = Join-Path $PSScriptRoot 'stock-two-profile-preflight.ps1'
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$errors)
 if ($errors -and $errors.Count -ne 0) { throw 'Preflight has parse errors' }
-foreach ($name in @('Require', 'LocalPath', 'Preflight-Failure')) {
+foreach ($name in @('Require', 'Account-Description', 'LocalPath', 'Preflight-Failure')) {
     $definition = $ast.Find({ param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
     }, $false)
     if ($null -eq $definition) { throw 'Preflight helper is missing' }
     . ([scriptblock]::Create($definition.Extent.Text))
 }
+
+$sampleRun = '0123456789abcdef0123456789abcdef'
+$sampleA = Account-Description $sampleRun 'A'
+$sampleB = Account-Description $sampleRun 'B'
+$otherRun = Account-Description '1123456789abcdef0123456789abcdef' 'A'
+Require ($sampleA -ceq "F32-$sampleRun/A" -and $sampleB -ceq "F32-$sampleRun/B" -and
+    $sampleA.Length -le 48 -and $sampleB.Length -le 48 -and $sampleA -cne $otherRun) 'Invalid or ambiguous account ownership description'
+Write-Output 'PASS: account descriptions keep the full run GUID and distinct client labels within the platform limit'
 
 $root = Join-Path (LocalPath $FixtureParent) ('f32-path-fixture-' + [guid]::NewGuid().ToString('N'))
 $hidden = Join-Path $root 'hidden'

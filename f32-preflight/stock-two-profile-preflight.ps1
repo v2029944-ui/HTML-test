@@ -19,11 +19,14 @@ $Base = '7dc23c6896ecbe3fdd5d9c525712ab3188ae9f5c'
 $Tree = '5d04efe4f0db1b826e2a89a63086da6926e40374'
 $Workflow = 420138938
 $ArtifactName = 'Tauri-Windows-experimental'
-$Branch = 'test/f32-stock-matrix-desktop-probe'
+$Branch = 'test/f32-stock-matrix-account-marker'
 $ExeName = 'analiz-rabot-tauri.exe'
 
 function Require([bool]$Condition, [string]$Reason) {
     if (!$Condition) { throw $Reason }
+}
+function Account-Description([ValidatePattern('^[0-9a-f]{32}$')][string]$RunId, [ValidateSet('A','B')][string]$Label) {
+    "F32-$RunId/$Label"
 }
 function Preflight-Failure([string]$Checkpoint, [Management.Automation.ErrorRecord]$Record) {
     $exception = $Record.Exception
@@ -625,14 +628,15 @@ try {
         $name = 'f32' + [guid]::NewGuid().ToString('N').Substring(0, 16)
         Require ($null -eq (Get-LocalUser -Name $name -ErrorAction SilentlyContinue)) 'Temporary account collision'
         $secret = New-EphemeralPassword
-        $description = "F32 disposable runner $runKey/$label"
+        $description = Account-Description $runKey $label
         try {
             $account = New-LocalUser -Name $name -Password $secret -Description $description
+            Require ($account.Name -ceq $name -and $account.Description -ceq $description) 'Created account ownership mismatch'
         } catch {
             $secret.Dispose()
             try {
                 $account = Get-LocalUser -Name $name -ErrorAction SilentlyContinue
-                if ($account -and $account.Description -ceq $description) {
+                if ($account -and $account.Name -ceq $name -and $account.Description -ceq $description) {
                     $created.Add([pscustomobject]@{ label = $label; name = $name; sid = $account.SID.Value; password = $null; pid = $null })
                 }
             } catch { $cleanup.Add("account-intent-$label") }
@@ -774,8 +778,12 @@ try {
     $summary.failure = Preflight-Failure $checkpoint $_
 } finally {
     foreach ($client in $created) {
+        $sid = [Security.Principal.SecurityIdentifier]::new($client.sid)
+        $expectedDescription = Account-Description $runKey $client.label
         try {
             if ($client.password) { $client.password.Dispose(); $client.password = $null }
+            $account = Get-LocalUser -SID $sid
+            Require ($account.Name -ceq $client.name -and $account.Description -ceq $expectedDescription) 'Profile account ownership mismatch'
             $max = [Diagnostics.Stopwatch]::StartNew()
             do {
                 $owned = @(Get-CimInstance Win32_Process | Where-Object {
@@ -796,9 +804,8 @@ try {
             }
         } catch { $cleanup.Add("profile-$($client.label)") }
         try {
-            $sid = [Security.Principal.SecurityIdentifier]::new($client.sid)
             $account = Get-LocalUser -SID $sid
-            Require ($account.Name -ceq $client.name -and $account.Description -ceq "F32 disposable runner $runKey/$($client.label)") 'Account ownership mismatch'
+            Require ($account.Name -ceq $client.name -and $account.Description -ceq $expectedDescription) 'Account ownership mismatch'
             Remove-LocalUser -SID $sid
             Require ($null -eq (Get-LocalUser -SID $sid -ErrorAction SilentlyContinue)) 'Temporary account persisted'
         } catch { $cleanup.Add("account-$($client.label)") }
