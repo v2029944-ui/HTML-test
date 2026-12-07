@@ -122,7 +122,8 @@ def check_personal_period_apply(page, profile, database, confirmations, pending)
     assert ipc(page, 'review_rollback') is True
     confirm_in_card(page, confirmations, pending, ROLLBACK, accept=True)
     marker = require_fixture_file(pending, profile).read_bytes()
-    assert json.loads(marker)['version'] == 2
+    rollback = json.loads(marker)
+    assert rollback['version'] == 2
     blocked = state()
     assert (blocked[0], blocked[2]) == (before[0], before[2])
     try:
@@ -155,9 +156,11 @@ def check_personal_period_apply(page, profile, database, confirmations, pending)
         inspect(item, replay=True)
         assert state() == after
 
-    return {'cancelBeforeFirstApply': True, 'confirmedPendingRejected': ['week', 'month'],
-            'savedAfterCancellingPending': ['week', 'month'], 'replayReturnedSameReceipt': True,
-            'newReviewAfterApplyReadOnly': True}
+    return ({
+        'cancelBeforeFirstApply': True, 'confirmedPendingRejected': ['week', 'month'],
+        'savedAfterCancellingPending': ['week', 'month'], 'replayReturnedSameReceipt': True,
+        'newReviewAfterApplyReadOnly': True,
+    }, rollback)
 
 
 def check_reopened_personal_periods(page, database, confirmations, source_ids, imported):

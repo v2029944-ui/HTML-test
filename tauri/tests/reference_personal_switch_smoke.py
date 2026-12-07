@@ -4,6 +4,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 from contextlib import closing
+from hashlib import sha256
 
 from playwright.sync_api import expect
 from reference_personal_excel import check_personal_excel, confirm_excel, review_excel, saved_parts
@@ -48,6 +49,25 @@ def verified_sources(path, profile):
     assert [slot for slot, _, _ in sources] == [1, 2]
     assert len({source_id for _, source_id, _ in sources}) == 2
     return sources
+
+
+def reviewed_rollback_files(profile, request, nonce):
+    candidate = request['incoming_file']
+    prefix = '.analiz-personal-candidate-'
+    assert candidate.startswith(prefix) and candidate.endswith(f'-diag-r-{nonce}.sqlite3'), request
+    suffix = candidate.removeprefix(prefix)
+    assert request['retained_file'] == f'.analiz-personal-saved-{suffix}', request
+    return (require_fixture_file(profile / candidate, profile),
+            require_fixture_file(profile / f'.analiz-personal-reviewed-{suffix}', profile))
+
+
+def stored_period_rows(path, profile):
+    path = require_fixture_file(path, profile)
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        assert db.execute('PRAGMA quick_check').fetchall() == [('ok',)]
+        return db.execute("""SELECT r.report_type,r.period_start,r.period_end,x.amount,x.work
+            FROM reports r JOIN report_rows x ON x.report_id=r.id
+            WHERE r.report_type IN ('week','month') ORDER BY r.period_start""").fetchall()
 
 
 def set_fixture_label(profile, initial_orgs, schema, label):
@@ -105,8 +125,9 @@ def confirm_in_card(page, confirmations, pending, prompt, accept):
 
 
 def check_personal_v2_installed(workspace, installed_page, ready, navigate, api, confirmations_type):
-    from reference_personal_period_apply import check_personal_period_apply, check_reopened_personal_periods
-    from reference_personal_period_preview import check_personal_period_preview, seed_period_archives
+    from reference_personal_period_apply import NEW_PERIODS, check_personal_period_apply, check_reopened_personal_periods
+    from reference_personal_period_preview import ARCHIVES, check_personal_period_preview, seed_period_archives
+    from windows_smoke import assert_rejected
 
     profile = workspace / 'personal-v2'
     profile.mkdir()
@@ -235,8 +256,14 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         assert snapshot(database, profile) == reopened
         confirmations = confirmations_type(pid, database)
         periods = check_personal_period_preview(page, profile, database, confirmations, previous_token)
-        period_apply = check_personal_period_apply(page, profile, database, confirmations, pending)
+        period_apply, cancelled_rollback = check_personal_period_apply(page, profile, database, confirmations, pending)
 
+    cancelled_candidate, cancelled_reserve = reviewed_rollback_files(profile, cancelled_rollback, 0)
+    original_v4 = require_fixture_file(profile / activation['retained_file'], profile)
+    assert snapshot(cancelled_candidate, profile) == snapshot(original_v4, profile) == before
+    assert snapshot(cancelled_reserve, profile) == reopened
+    preserved_files = {path: sha256(path.read_bytes()).digest()
+                       for path in (cancelled_candidate, cancelled_reserve, original_v4)}
     settings_v6 = set_fixture_label(profile, orgs, 6, V6_LABEL)
     with installed_page(data_root=profile, personal_v2_token=token) as (page, _, pid):
         open_card(page, reports=3)
@@ -247,10 +274,23 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         navigate(page, 'databases')
         # Restoring the first A file would really change 130 back to 100.
         pending_excel = review_excel(page, confirmations, 'a.xlsx', a_id, orgs)
+        # The diagnostic nonce restarts at zero. Its first reviewed v6 copy
+        # is still present after cancelling the previous confirmed rollback.
+        assert_rejected(lambda: ipc(page, 'review_rollback'),
+                        f'Rollback overwrote {cancelled_reserve.name}', 'файл назначения уже существует')
+        assert not pending.exists() and snapshot(database, profile) == updated
+        assert {path: sha256(path.read_bytes()).digest() for path in preserved_files} == preserved_files
+
         assert ipc(page, 'review_rollback') is True
         confirm_in_card(page, confirmations, pending, ROLLBACK, accept=True)
         rollback = json.loads(require_fixture_file(pending, profile).read_text(encoding='utf-8'))
         assert rollback['version'] == 2 and snapshot(database, profile) == updated
+        candidate, reserve = reviewed_rollback_files(profile, rollback, 1)
+        assert snapshot(candidate, profile) == before
+        assert snapshot(reserve, profile) == updated
+        assert stored_period_rows(candidate, profile) == list(ARCHIVES)
+        assert stored_period_rows(reserve, profile) == [*ARCHIVES, *NEW_PERIODS]
+        assert saved_parts(reserve, a_id, b_id) == imported
         marker_bytes = pending.read_bytes()
         confirm_excel(page, confirmations, pending_excel, accept=True,
                       expected_error='подтверждённое переключение личной базы')
@@ -268,7 +308,10 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         assert archived == updated
         assert verified_sources(retained, profile) == sources
         assert saved_parts(retained, a_id, b_id) == imported
-        assert snapshot(profile / activation['retained_file'], profile) == before
+        assert snapshot(original_v4, profile) == before
+        assert stored_period_rows(database, profile) == stored_period_rows(original_v4, profile) == list(ARCHIVES)
+        assert stored_period_rows(retained, profile) == [*ARCHIVES, *NEW_PERIODS]
+        assert {path: sha256(path.read_bytes()).digest() for path in preserved_files} == preserved_files
         assert 'v4 возвращена' in api(page, 'nativeRestoreLaunchInfo')['message']
         expect(page.locator('#databaseRestoreStatus')).to_contain_text('v4 возвращена')
         return {'unconfirmedProfileDenied': True, 'nativeCancellationVerified': True,
@@ -284,4 +327,6 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
                                     'bWarningRetained': True, 'confirmedPendingDenied': True},
                 'restoredSchema': current[0], 'archivedSchema': archived[0],
                 'archivedRevision': archived[1], 'archivedSetting': archived[2]['orgNames'][1],
-                'periodPreview': periods, 'periodApply': period_apply}
+                'periodPreview': periods, 'periodApply': period_apply,
+                'rollbackCollision': {'occupiedDestinationRefused': True, 'freeDestinationUsed': True,
+                                      'earlierCopiesPreserved': True, 'v4AndV6PeriodsPreserved': True}}
