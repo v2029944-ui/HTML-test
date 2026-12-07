@@ -9,7 +9,7 @@ permissions:
   actions: read
   contents: read
 concurrency:
-  group: f32-stock-matrix-programdata
+  group: f32-stock-matrix-desktop-probe
   cancel-in-progress: false
 jobs:
   preflight:
@@ -18,7 +18,7 @@ jobs:
       github.event.repository.private == false &&
       github.event.pull_request.draft == true &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.head.ref == 'test/f32-stock-matrix-programdata' &&
+      github.event.pull_request.head.ref == 'test/f32-stock-matrix-desktop-probe' &&
       github.run_attempt == 1
     runs-on: windows-latest
     timeout-minutes: 24

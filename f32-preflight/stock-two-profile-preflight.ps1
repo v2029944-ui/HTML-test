@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [ValidateSet('Controller', 'Client', 'MatrixClient')][string]$Mode = 'Controller',
+    [ValidateSet('Controller', 'DesktopProbe', 'Client', 'MatrixClient')][string]$Mode = 'Controller',
     [long]$SourceRun,
     [long]$SourceJob,
     [long]$ArtifactId,
@@ -19,11 +19,20 @@ $Base = '7dc23c6896ecbe3fdd5d9c525712ab3188ae9f5c'
 $Tree = '5d04efe4f0db1b826e2a89a63086da6926e40374'
 $Workflow = 420138938
 $ArtifactName = 'Tauri-Windows-experimental'
-$Branch = 'test/f32-stock-matrix-programdata'
+$Branch = 'test/f32-stock-matrix-desktop-probe'
 $ExeName = 'analiz-rabot-tauri.exe'
 
 function Require([bool]$Condition, [string]$Reason) {
     if (!$Condition) { throw $Reason }
+}
+function Preflight-Failure([string]$Checkpoint, [Management.Automation.ErrorRecord]$Record) {
+    $exception = $Record.Exception
+    $failure = [ordered]@{ checkpoint = $Checkpoint; type = $exception.GetType().Name
+        hresult = $exception.HResult; line = $Record.InvocationInfo.ScriptLineNumber }
+    if ($exception.InnerException -is [ComponentModel.Win32Exception]) {
+        $failure.nativeCode = $exception.InnerException.NativeErrorCode
+    }
+    $failure
 }
 function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 function LocalPath([string]$Path) {
@@ -81,6 +90,10 @@ public static class F32Native {
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll", SetLastError=true)]
+    static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetExitCodeProcess(IntPtr handle, out uint exitCode);
+    [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool TerminateProcess(IntPtr handle, uint exitCode);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
     static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder path, ref int size);
@@ -98,9 +111,12 @@ public static class F32Native {
     [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
     static extern bool GetUserObjectInformation(IntPtr handle, int kind, StringBuilder text, int capacity, out int size);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint relation);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
 
     static Exception LastError() { return new Win32Exception(Marshal.GetLastWin32Error()); }
-    public static int StartClient(string name, SecureString secret, string exe, string command, string cwd) {
+    static Child LaunchClient(string name, SecureString secret, string exe, string command, string cwd) {
         var info = new Startup();
         info.size = Marshal.SizeOf(typeof(Startup));
         info.desktop = @"WinSta0\Default";
@@ -112,9 +128,28 @@ public static class F32Native {
             if (!Start(name, Environment.MachineName, pointer, 1, exe, new StringBuilder(command),
                     0x08000000, IntPtr.Zero, cwd, ref info, out child)) throw LastError();
             CloseHandle(child.thread);
-            CloseHandle(child.process);
-            return child.pid;
+            return child;
         } finally { Marshal.ZeroFreeGlobalAllocUnicode(pointer); }
+    }
+    public static int StartClient(string name, SecureString secret, string exe, string command, string cwd) {
+        var child = LaunchClient(name, secret, exe, command, cwd);
+        CloseHandle(child.process);
+        return child.pid;
+    }
+    public static long RunDesktopProbe(string name, SecureString secret, string exe, string command, string cwd) {
+        var child = LaunchClient(name, secret, exe, command, cwd);
+        try {
+            uint wait = WaitForSingleObject(child.process, 30000); // Preserve early exits even if the PID is gone.
+            if (wait == 258) return -1;
+            uint code;
+            if (wait != 0 || !GetExitCodeProcess(child.process, out code)) throw LastError();
+            return code;
+        } finally { CloseHandle(child.process); }
+    }
+    public static bool IsOwnVisibleWindow(IntPtr window) {
+        uint pid;
+        return IsWindowVisible(window) && GetWindowThreadProcessId(window, out pid) != 0
+            && pid == (uint)Process.GetCurrentProcess().Id;
     }
     public static string Folder(string id, uint flags) {
         var folder = new Guid(id);
@@ -205,7 +240,7 @@ function Resolve-ProfileFolder([string]$Id, [string]$Profile) {
     }
     LocalPath $path
 }
-function Invoke-Client {
+function Invoke-Client([switch]$DesktopOnly) {
     $cfgPath = LocalPath $ClientConfig
     $config = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -214,18 +249,21 @@ function Invoke-Client {
     $root = Split-Path (Split-Path $cfgPath -Parent) -Parent
     Require ((Split-Path $root -Leaf) -match '^f32-preflight-[0-9a-f]{32}$' -and
         (Split-Path $root -Parent) -ieq $env:ProgramData) 'Unexpected client scratch root'
-    $out = Join-Path (Join-Path $root $config.sid) 'client-proof.json'
+    $fileName = if ($DesktopOnly) { 'desktop-proof.json' } else { 'client-proof.json' }
+    $out = Join-Path (Join-Path $root $config.sid) $fileName
     $proof = [ordered]@{ sid = $config.sid; stage = 'identity'; ready = $false }
     $app = $null
     $installer = $null
     try {
         Initialize-Native
-        $proof.desktop = [F32Native]::ActiveDesktop()
         $proof.session = [Diagnostics.Process]::GetCurrentProcess().SessionId
         $clientToken = ([F32Native]::Inspect($PID))[0]
         Require ($clientToken -eq "$($config.sid)|S-1-16-8192" -and
             'S-1-5-32-544' -notin @($identity.Groups | ForEach-Object Value)) 'Client is not a standard medium-integrity user'
         Require (@(Get-ChildItem Env: | Where-Object Name -Match '^(WEBVIEW2_|ANALIZ_)').Count -eq 0) 'Diagnostic environment override present'
+        $proof.stage = 'active-desktop'
+        $proof.desktop = [F32Native]::ActiveDesktop()
+        Require ($proof.desktop -ceq $config.desktop -and $proof.session -eq $config.session) 'Client desktop or session differs from controller'
 
         $proof.stage = 'known-folders'
         $profile = LocalPath ([F32Native]::Folder('5E6C858F-0E22-4760-9AFE-EA3317B67173', 0))
@@ -246,6 +284,30 @@ function Invoke-Client {
         foreach ($path in @((Join-Path $documents 'Анализ работ'), (Join-Path $local 'local.analiz.rabot.tauri'),
                 (Join-Path $roaming 'local.analiz.rabot.tauri'))) {
             Require (!(Test-Path -LiteralPath $path)) 'App data already exists in client profile'
+        }
+
+        if ($DesktopOnly) {
+            $proof.stage = 'own-window-create'
+            Add-Type -AssemblyName System.Windows.Forms
+            $form = [Windows.Forms.Form]::new()
+            try {
+                $form.Text = 'F32 desktop probe'
+                $form.Show()
+                [Windows.Forms.Application]::DoEvents()
+                $window = $form.Handle
+                $proof.stage = 'own-window-visible'
+                Require ([F32Native]::IsOwnVisibleWindow($window) -and [F32Native]::ActiveDesktop() -ceq $config.desktop) 'Probe window is not visible on the verified active desktop or has a different owner'
+                $proof.stage = 'own-window-close'
+                $form.Close()
+                [Windows.Forms.Application]::DoEvents()
+                Require (![F32Native]::IsWindow($window)) 'Probe window is still open'
+            } finally { $form.Dispose() }
+            $proof.stage = 'desktop-proved'
+            $proof.ready = $true
+            return
+        }
+        foreach ($folder in @('profile','documents','localAppData','roamingAppData')) {
+            Require ($proof.knownFolders[$folder] -ieq $config.verifiedFolders.$folder) 'Client Known Folder changed after desktop probe'
         }
 
         $proof.stage = 'isolated-smb'
@@ -334,7 +396,7 @@ function Invoke-Client {
         $proof.nativeDialogOpenedAndCancelled = $true
         $proof.ready = $true
     } catch {
-        $proof.failureType = $_.Exception.GetType().Name
+        $proof.failure = Preflight-Failure $proof.stage $_
     } finally {
         try {
             if ($app -and !$app.HasExited) {
@@ -352,6 +414,7 @@ function Invoke-Client {
     exit 0
 }
 
+if ($Mode -eq 'DesktopProbe') { Invoke-Client -DesktopOnly; exit 0 }
 if ($Mode -eq 'Client') { Invoke-Client }
 if ($Mode -eq 'MatrixClient') {
     . (Join-Path $PSScriptRoot 'stock-matrix-uia.ps1')
@@ -491,16 +554,6 @@ function New-EphemeralPassword {
     } finally { [Array]::Clear($bytes, 0, $bytes.Length); $rng.Dispose() }
 }
 
-function Preflight-Failure([string]$Checkpoint, [Management.Automation.ErrorRecord]$Record) {
-    $exception = $Record.Exception
-    $failure = [ordered]@{ checkpoint = $Checkpoint; type = $exception.GetType().Name
-        hresult = $exception.HResult; line = $Record.InvocationInfo.ScriptLineNumber }
-    if ($exception.InnerException -is [ComponentModel.Win32Exception]) {
-        $failure.nativeCode = $exception.InnerException.NativeErrorCode
-    }
-    $failure
-}
-
 $summary = [ordered]@{
     status = 'BLOCKED'; stage = 'runner'; preflightComplete = $false
     checkpoint = $null
@@ -602,13 +655,53 @@ try {
     Set-Acl -LiteralPath $root -AclObject $rootAcl
     $inputDir = Join-Path $root 'input'
     Private-Directory $inputDir -Readers $sids
-    [IO.File]::WriteAllBytes((Join-Path $inputDir 'setup.exe'), [IO.File]::ReadAllBytes((Join-Path $download 'setup.exe')))
     $worker = Join-Path $inputDir 'worker.ps1'
     [IO.File]::WriteAllBytes($worker, [IO.File]::ReadAllBytes($PSCommandPath))
     foreach ($name in @('stock-matrix-uia.ps1','stock-matrix-observer.py','observe_recovery.py')) {
         [IO.File]::WriteAllBytes((Join-Path $inputDir $name),
             [IO.File]::ReadAllBytes((LocalPath (Join-Path $PSScriptRoot $name))))
     }
+
+    $summary.stage = 'client-desktop-probe'
+    $summary.desktopProbes = @()
+    $powershell = Join-Path $PSHOME 'powershell.exe'
+    $verifiedFolders = @{}
+    foreach ($client in $created) {
+        $result = [ordered]@{ client = $client.label; ready = $false }
+        $output = Join-Path $root $client.sid
+        Private-Directory $output -Writers @($client.sid)
+        $configPath = Join-Path $inputDir "$($client.sid).json"
+        $expected = [ordered]@{ sid = $client.sid; profilesRoot = $profilesRoot; desktop = $summary.desktop; session = $session }
+        $expected | ConvertTo-Json -Compress | Set-Content -LiteralPath $configPath -Encoding UTF8
+        $arguments = '"' + $powershell + '" -NoLogo -NoProfile -NonInteractive -STA -File "' +
+            $worker + '" -Mode DesktopProbe -ClientConfig "' + $configPath + '"'
+        $checkpoint = 'desktop-client-launch'
+        try {
+            $result.exitCode = [F32Native]::RunDesktopProbe($client.name, $client.password, $powershell, $arguments, $inputDir)
+            $checkpoint = 'desktop-client-exit'
+            Require ($result.exitCode -ne -1) 'Temporary desktop probe timed out'
+            $receipt = LocalPath (Join-Path $output 'desktop-proof.json')
+            $probe = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+            if ($probe.PSObject.Properties['failure']) { $result.workerFailure = $probe.failure }
+            $checkpoint = 'desktop-client-witness'
+            Require ($result.exitCode -eq 0 -and $probe.ready -and $probe.stage -ceq 'desktop-proved' -and
+                $probe.sid -ceq $client.sid -and $probe.session -eq $session -and
+                $probe.desktop -ceq $summary.desktop) 'Temporary client did not prove its desktop or own window'
+            $checkpoint = 'desktop-client-profile'
+            $profileWitness = Get-CimInstance Win32_UserProfile -Filter "SID='$($client.sid)'"
+            Require ($profileWitness -and !$profileWitness.Special -and $profileWitness.SID -ceq $client.sid -and
+                (LocalPath $profileWitness.LocalPath) -ieq $probe.knownFolders.profile) 'Probe profile does not match the registered SID'
+            $verifiedFolders[$client.sid] = $probe.knownFolders
+            $result.ready = $true
+        } catch { $result.failure = Preflight-Failure $checkpoint $_ }
+        $summary.desktopProbes += $result
+    }
+    Require ($summary.desktopProbes.Count -eq 2 -and $summary.desktopProbes[0].ready -and
+        $summary.desktopProbes[1].ready) 'Both desktop probes must succeed before installation'
+    foreach ($folder in @('profile','documents','localAppData','roamingAppData')) {
+        Require ($verifiedFolders[$sids[0]].$folder -ine $verifiedFolders[$sids[1]].$folder) 'Probe Known Folder overlaps between clients'
+    }
+    [IO.File]::WriteAllBytes((Join-Path $inputDir 'setup.exe'), [IO.File]::ReadAllBytes((Join-Path $download 'setup.exe')))
 
     $summary.stage = 'smb-acl'
     $shareName = "f32-$runKey" + '$'
@@ -635,13 +728,11 @@ try {
     $summary.smb = [ordered]@{ allowedSids = $aclSids; controllerDenied = $true; encryptionRequired = $true }
 
     $summary.stage = 'clients'
-    $powershell = Join-Path $PSHOME 'powershell.exe'
     foreach ($client in $created) {
-        $output = Join-Path $root $client.sid
-        Private-Directory $output -Writers @($client.sid)
         $clientConfigPath = Join-Path $inputDir "$($client.sid).json"
-        [ordered]@{ sid = $client.sid; profilesRoot = $profilesRoot; share = $unc; setupHash = $SetupSha256 } |
-            ConvertTo-Json -Compress | Set-Content -LiteralPath $clientConfigPath -Encoding UTF8
+        [ordered]@{ sid = $client.sid; profilesRoot = $profilesRoot; share = $unc; setupHash = $SetupSha256
+            desktop = $summary.desktop; session = $session; verifiedFolders = $verifiedFolders[$client.sid] } |
+            ConvertTo-Json -Depth 4 -Compress | Set-Content -LiteralPath $clientConfigPath -Encoding UTF8
         $arguments = '"' + $powershell + '" -NoLogo -NoProfile -NonInteractive -STA -File "' +
             $worker + '" -Mode Client -ClientConfig "' + $clientConfigPath + '"'
         $client.pid = [F32Native]::StartClient($client.name, $client.password, $powershell, $arguments, $inputDir)
