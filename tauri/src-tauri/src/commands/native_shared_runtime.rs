@@ -220,8 +220,8 @@ pub async fn shared_workspace_return_to_v4(
         let destination = destination.into_path().map_err(|error| error.to_string())?;
         let review = runtime.review_shared_return(&workspace_token, &context, &destination, &backup)?;
         let prompt = format!(
-            "Восстановить v4 в отдельной общей папке?\n\nИсходная папка A/B: {}\nПоколение {}, ревизия {}, SHA-256: {}\n\nРезерв v4: {}\nПапка назначения: {}\n\nТекущая v6 будет проверена и сохранена отдельно. Остановите запись других клиентов до завершения операции. После подтверждения исходная папка останется подключённой. Для работы с v4 все клиенты явно переподключаются к новой папке.",
-            review.source.display(), review.generation, review.revision, review.digest,
+            "Восстановить v4 в отдельной общей папке?\n\nИсходная папка A/B: {}\nПоколение {}, локальная ревизия {}, SHA-256 снимка: {}\n\nРезерв v4: {}\nПапка назначения: {}\n\nТекущая v6 будет проверена и сохранена отдельно. Остановите запись других клиентов до завершения операции. После подтверждения исходная папка останется подключённой. Для работы с v4 все клиенты явно переподключаются к новой папке.",
+            review.source.display(), review.generation, review.local_revision, review.digest,
             review.activation_backup.display(), review.destination.display(),
         );
         if !app.dialog().message(prompt).parent(&window)

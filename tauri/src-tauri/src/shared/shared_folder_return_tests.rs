@@ -8,7 +8,20 @@ struct Fixture {
     root: TempDir,
     review: SharedReturnReview,
     operation: PathBuf,
+    local_revision: i64,
     legacy: Value,
+}
+
+impl Fixture {
+    fn publish(&self) -> Result<SharedReturnReceipt, String> {
+        publish_shared_return(&self.review, &self.operation, self.local_revision)
+    }
+
+    fn publish_with(
+        &self, before: impl FnOnce() -> Result<(), String>, after: impl FnOnce() -> Result<(), String>,
+    ) -> Result<SharedReturnReceipt, String> {
+        publish_return_with(&self.review, &self.operation, self.local_revision, before, after)
+    }
 }
 
 fn subdir(parent: &Path, name: &str) -> PathBuf {
@@ -25,6 +38,10 @@ fn fingerprints(folder: &Path) -> BTreeMap<String, [u8; 32]> {
 }
 
 fn fixture() -> Fixture {
+    fixture_with_local_rule(false)
+}
+
+fn fixture_with_local_rule(configure_rule: bool) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let base = root.path().canonicalize().unwrap();
     let origin = subdir(&base, "original");
@@ -48,6 +65,20 @@ fn fixture() -> Fixture {
     let owner = Runtime::new(base.join("owner")).unwrap();
     owner.grant(origin.clone()).unwrap();
     let status = owner.connect(&origin).unwrap();
+    if configure_rule {
+        let excel = subdir(&base, "excel");
+        fs::write(excel.join("rule.xlsx"), b"Synthetic checked file metadata").unwrap();
+        let token = Some(status.workspace_token.as_str());
+        owner.execute(token, Access::Local, |store| store.set_folder(excel.to_string_lossy().into_owned())).unwrap();
+        let listing = owner.execute(token, Access::Read, Storage::list_excel).unwrap();
+        owner.execute(token, Access::Local, |store| store.set_rule_checked(
+            "rule.xlsx".into(), serde_json::from_value(json!({
+                "type":"day", "format":"legacy", "start":"2024-02-01", "sheet":""
+            })).unwrap(), listing["revision"].as_i64().unwrap(), listing["folder"].as_str().unwrap().into(),
+            listing["files"][0]["nativeSignature"].as_str().unwrap().into(),
+        )).unwrap();
+        assert_eq!(owner.status().unwrap().generation, Some(1));
+    }
     let activation = owner.preview_parts_activation(&status.workspace_token).unwrap();
     let receipt = owner.activate_parts(&status.workspace_token, &activation, true).unwrap();
     let activation_backup = PathBuf::from(receipt.backup_path).canonicalize().unwrap();
@@ -72,9 +103,9 @@ fn fixture() -> Fixture {
     let revision = owner.execute(Some(&status.workspace_token), Access::Read, |store| store.revision()).unwrap();
     let review = SharedReturnReview {
         digest: generation_digest(&origin, generation).unwrap().unwrap(),
-        source: origin, destination, activation_backup, activation_verification, generation, revision,
+        source: origin, destination, activation_backup, activation_verification, generation, local_revision: revision,
     };
-    Fixture { root, review, operation, legacy }
+    Fixture { root, review, operation, local_revision: revision, legacy }
 }
 
 fn no_snapshot(f: &Fixture) {
@@ -87,7 +118,7 @@ fn returns_exact_shared_data_and_keeps_source_and_v6_backup() {
     let f = fixture();
     let source = fingerprints(&f.review.source);
     let v4 = Sha256::digest(fs::read(&f.review.activation_backup).unwrap());
-    let receipt = publish_shared_return(&f.review, &f.operation).unwrap();
+    let receipt = f.publish().unwrap();
     let new_cache = subdir(f.root.path(), "reopened");
     let checkout = Checkout::open(&f.review.destination, &new_cache).unwrap();
     assert_eq!(checkout.storage.load().unwrap(), f.legacy);
@@ -105,7 +136,8 @@ fn returns_exact_shared_data_and_keeps_source_and_v6_backup() {
         [], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
     assert_eq!(amounts, (130., 60.));
-    assert_eq!(crate::storage::read_model::revision(&conn).unwrap(), f.review.revision);
+    let published = Checkout::open(&f.review.source, &new_cache).unwrap();
+    assert_eq!(read_model::revision(&conn).unwrap(), published.storage.revision().unwrap());
     assert_eq!(fingerprints(&f.review.source), source);
     assert_eq!(Sha256::digest(fs::read(&f.review.activation_backup).unwrap()), v4);
     if let Some(stock) = std::env::var_os("F32_RETURN_STOCK_TEST") {
@@ -124,7 +156,7 @@ fn returns_exact_shared_data_and_keeps_source_and_v6_backup() {
         assert_eq!(head_with_format(&f.review.destination).unwrap(), (2, false));
         assert_eq!(fingerprints(&f.review.source), source);
         let occupied = fingerprints(&f.review.destination);
-        assert!(publish_shared_return(&f.review, &f.operation).unwrap_err().contains("обновилась"));
+        assert!(f.publish().unwrap_err().contains("обновилась"));
         assert_eq!(fingerprints(&f.review.destination), occupied);
     }
 }
@@ -134,14 +166,17 @@ fn rejects_stale_review_corrupt_or_unrelated_backup_without_publishing() {
     let mut f = fixture();
     let source = fingerprints(&f.review.source);
     let original = f.review.clone();
-    f.review.revision -= 1;
-    assert!(publish_shared_return(&f.review, &f.operation).unwrap_err().contains("Ревизия"));
+    f.review.local_revision -= 1;
+    assert!(f.publish().unwrap_err().contains("Ревизия"));
     f.review = original.clone();
     f.review.generation -= 1;
-    assert!(publish_shared_return(&f.review, &f.operation).unwrap_err().contains("поколение"));
+    assert!(f.publish().unwrap_err().contains("поколение"));
+    f.review = original.clone();
+    f.review.digest = "0".repeat(64);
+    assert!(f.publish().unwrap_err().contains("Контрольная сумма"));
     f.review = original.clone();
     f.review.activation_verification = "0".repeat(64);
-    assert!(publish_shared_return(&f.review, &f.operation).unwrap_err().contains("резерв v4 изменился"));
+    assert!(f.publish().unwrap_err().contains("резерв v4 изменился"));
 
     let other = Storage::new(f.root.path().join("different")).unwrap();
     other.save(json!({"reports":[],"settings":f.legacy["settings"]})).unwrap();
@@ -149,16 +184,85 @@ fn rejects_stale_review_corrupt_or_unrelated_backup_without_publishing() {
     other.backup_sqlite_verified(&other_path).unwrap();
     f.review.activation_verification = other.restore_preview(&other_path).unwrap().verification;
     f.review.activation_backup = other_path.canonicalize().unwrap();
-    assert!(publish_shared_return(&f.review, &f.operation).unwrap_err().contains("до активации"));
+    assert!(f.publish().unwrap_err().contains("до активации"));
 
     let bad = f.root.path().join("corrupt.sqlite3");
     fs::write(&bad, b"bad SQLite").unwrap();
     f.review = original;
     f.review.activation_backup = bad.canonicalize().unwrap();
-    assert!(publish_shared_return(&f.review, &f.operation).is_err());
+    assert!(f.publish().is_err());
     no_snapshot(&f);
     assert_eq!(fingerprints(&f.review.source), source);
     assert!(!f.operation.join(READY).exists());
+}
+
+#[test]
+fn return_keeps_published_revisions_when_local_excel_rules_advance_the_checkout() {
+    let f = fixture_with_local_rule(true);
+    let original = fingerprints(&f.review.source);
+    let backup = fs::read(&f.review.activation_backup).unwrap();
+    let preceding = bounded_legacy_revision(&f, 1);
+    let reserve = Connection::open_with_flags(&f.review.activation_backup, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert!(read_model::revision(&reserve).unwrap() > preceding);
+    drop(reserve);
+
+    // Runtime restores the owner's local config after opening the published v6.
+    let checkout = Checkout::open(&f.review.source, &f.operation).unwrap();
+    let published_revision = checkout.storage.revision().unwrap();
+    let owner = Runtime::new(f.root.path().join("owner")).unwrap();
+    let token = owner.status().unwrap().workspace_token;
+    let current_revision = || owner.execute(Some(&token), Access::Read, Storage::revision).unwrap();
+    let local_before = current_revision();
+    assert_ne!(local_before, published_revision);
+    let rules = owner.execute(Some(&token), Access::Read, Storage::list_excel).unwrap();
+    assert_eq!(rules["rules"]["rule.xlsx"]["start"], "2024-02-01");
+
+    let review = || {
+        let context = owner.preview_shared_return(&token, current_revision()).unwrap();
+        owner.review_shared_return(&token, &context, &f.review.destination, &f.review.activation_backup).unwrap()
+    };
+    let stale = review();
+    owner.execute(Some(&token), Access::Local, |store| {
+        store.set_folder(rules["folder"].as_str().unwrap().into())
+    }).unwrap();
+    assert!(current_revision() > local_before);
+    assert!(owner.publish_reviewed_shared_return(&token, &stale).is_err());
+    let reviewed = review();
+    assert_eq!(serde_json::to_value(&reviewed).unwrap()["revision"], current_revision());
+    let foreign = SharedReturnReview { source: subdir(f.root.path(), "foreign").canonicalize().unwrap(), ..reviewed.clone() };
+    assert!(owner.publish_reviewed_shared_return(&token, &foreign).is_err());
+
+    let snapshot = path(&f.review.source, reviewed.generation);
+    let original_snapshot = fs::read(&snapshot).unwrap();
+    let mut damaged = original_snapshot.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&snapshot, damaged).unwrap();
+    assert!(owner.publish_reviewed_shared_return(&token, &reviewed).is_err());
+    fs::write(&snapshot, original_snapshot).unwrap();
+    no_snapshot(&f);
+
+    let receipt = owner.publish_reviewed_shared_return(&token, &reviewed).unwrap();
+    assert_eq!(receipt.revision, preceding);
+    assert_eq!(fs::read(path(&f.review.destination, 1)).unwrap(), fs::read(path(&f.review.source, 1)).unwrap());
+    let v6 = Connection::open_with_flags(&receipt.v6_backup, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    assert_eq!(read_model::revision(&v6).unwrap(), published_revision);
+    let query = "SELECT sum(count),sum(amount),sum(count IS NULL) FROM daily_report_part_rows";
+    let totals: (f64, f64, i64) = v6.query_row(query, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+    assert_eq!(totals, (15., 190., 1));
+    assert_eq!(owner.publish_reviewed_shared_return(&token, &reviewed).unwrap(), receipt);
+    assert_eq!(fingerprints(&f.review.source), original);
+    assert_eq!(fs::read(&f.review.activation_backup).unwrap(), backup);
+    assert_eq!(owner.execute(Some(&token), Access::Read, Storage::list_excel).unwrap()["rules"], rules["rules"]);
+}
+
+fn bounded_legacy_revision(f: &Fixture, generation: u64) -> i64 {
+    let mut file = open_regular(&path(&f.review.source, generation)).unwrap();
+    let (digest, reset) = snapshot_header(&mut file, generation).unwrap();
+    let mut payload = NamedTempFile::new_in(&f.operation).unwrap();
+    assert_eq!(transfer_snapshot(&mut file, payload.as_file_mut(), reset).unwrap(), digest);
+    let payload = payload.into_temp_path();
+    let conn = Connection::open_with_flags(&payload, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    read_model::revision(&conn).unwrap()
 }
 
 #[test]
@@ -167,12 +271,12 @@ fn occupied_destination_and_busy_source_leave_data_unchanged() {
     let source = fingerprints(&f.review.source);
     fs::write(f.review.destination.join("occupied.txt"), b"existing").unwrap();
     let occupied = fingerprints(&f.review.destination);
-    assert!(publish_shared_return(&f.review, &f.operation).unwrap_err().contains("пустую"));
+    assert!(f.publish().unwrap_err().contains("пустую"));
     assert_eq!(fingerprints(&f.review.destination), occupied);
 
     fs::remove_file(f.review.destination.join("occupied.txt")).unwrap();
     let writer = lock_publication(&f.review.source).unwrap();
-    assert!(publish_shared_return(&f.review, &f.operation).is_err());
+    assert!(f.publish().is_err());
     drop(writer);
     no_snapshot(&f);
     assert_eq!(fingerprints(&f.review.source), source);
@@ -182,15 +286,15 @@ fn occupied_destination_and_busy_source_leave_data_unchanged() {
 fn interruption_and_lost_ack_retry_the_same_publication() {
     let f = fixture();
     let source = fingerprints(&f.review.source);
-    let error = publish_return_with(&f.review, &f.operation, || Err("interrupted".into()), || Ok(())).unwrap_err();
+    let error = f.publish_with(|| Err("interrupted".into()), || Ok(())).unwrap_err();
     assert_eq!(error, "interrupted");
     no_snapshot(&f);
     let private_backup = f.operation.join(READY).join(V6);
     let v6 = Sha256::digest(fs::read(&private_backup).unwrap());
-    let error = publish_return_with(&f.review, &f.operation, || Ok(()), || Err("reply lost".into())).unwrap_err();
+    let error = f.publish_with(|| Ok(()), || Err("reply lost".into())).unwrap_err();
     assert_eq!(error, "reply lost");
     let published = fingerprints(&f.review.destination);
-    let proof = publish_return_with(&f.review, &f.operation,
+    let proof = f.publish_with(
         || panic!("must not publish again"), || panic!("must not publish again")).unwrap();
     assert_eq!(proof.generation, 1);
     assert_eq!(proof.v6_backup, private_backup);
@@ -199,46 +303,47 @@ fn interruption_and_lost_ack_retry_the_same_publication() {
     assert_eq!(Sha256::digest(fs::read(&proof.v6_backup).unwrap()), v6);
 
     let unrelated = subdir(f.root.path(), "another-operation");
-    assert!(publish_shared_return(&f.review, &unrelated).unwrap_err().contains("пустую"));
+    assert!(publish_shared_return(&f.review, &unrelated, f.review.local_revision).unwrap_err().contains("пустую"));
     assert_eq!(fingerprints(&f.review.destination), published);
 }
 
 #[test]
 fn corrupted_kept_v6_backup_blocks_retry() {
     let f = fixture();
-    publish_return_with(&f.review, &f.operation, || Err("interrupted".into()), || Ok(())).unwrap_err();
+    f.publish_with(|| Err("interrupted".into()), || Ok(())).unwrap_err();
     let kept = f.operation.join(READY).join(V6);
     fs::write(kept, b"bad SQLite").unwrap();
-    assert!(publish_shared_return(&f.review, &f.operation).is_err());
+    assert!(f.publish().is_err());
     no_snapshot(&f);
 }
 
 #[test]
 fn changed_backup_or_second_clients_new_head_invalidates_prepared_return() {
     let f = fixture();
-    publish_return_with(&f.review, &f.operation, || Err("interrupted".into()), || Ok(())).unwrap_err();
+    f.publish_with(|| Err("interrupted".into()), || Ok(())).unwrap_err();
     let original_backup = fs::read(&f.review.activation_backup).unwrap();
     fs::write(&f.review.activation_backup, b"invalid replacement").unwrap();
-    assert!(publish_shared_return(&f.review, &f.operation).is_err());
+    assert!(f.publish().is_err());
     no_snapshot(&f);
     fs::write(&f.review.activation_backup, original_backup).unwrap();
 
     let peer = Runtime::new(f.root.path().join("peer")).unwrap();
     peer.grant(f.review.source.clone()).unwrap();
     let status = peer.connect(&f.review.source).unwrap();
-    let source_id: String = peer.execute(Some(&status.workspace_token), Access::Read, |store| {
-        store.connect()?.query_row(
+    let (source_id, peer_revision): (String, i64) = peer.execute(Some(&status.workspace_token), Access::Read, |store| {
+        let id = store.connect()?.query_row(
             "SELECT id FROM report_data_sources WHERE slot=1", [], |row| row.get(0),
-        ).map_err(err)
+        ).map_err(err)?;
+        Ok((id, store.revision()?))
     }).unwrap();
-    peer.apply_shared_day_part(Some(&status.workspace_token), f.review.revision, &DayPart {
+    peer.apply_shared_day_part(Some(&status.workspace_token), peer_revision, &DayPart {
         day: "2024-01-08", source_id: &source_id, file_sha256: [3; 32],
         organizations: &["North"],
         rows: &[PartRow { organization: "North", work: "Work", count: Some(2.), amount: Some(135.) }],
     }, false).unwrap();
     assert_eq!(head(&f.review.source).unwrap(), f.review.generation + 1);
     let latest = fingerprints(&f.review.source);
-    assert!(publish_shared_return(&f.review, &f.operation).unwrap_err().contains("поколение"));
+    assert!(f.publish().unwrap_err().contains("поколение"));
     no_snapshot(&f);
     assert_eq!(fingerprints(&f.review.source), latest);
 }
@@ -246,11 +351,11 @@ fn changed_backup_or_second_clients_new_head_invalidates_prepared_return() {
 #[test]
 fn unexpected_file_after_interruption_is_left_in_place() {
     let f = fixture();
-    publish_return_with(&f.review, &f.operation, || Err("interrupted".into()), || Ok(())).unwrap_err();
+    f.publish_with(|| Err("interrupted".into()), || Ok(())).unwrap_err();
     let unknown = f.review.destination.join("unknown-staged-file");
     fs::write(&unknown, b"could belong to another tool").unwrap();
     let contents = fingerprints(&f.review.destination);
-    assert!(publish_shared_return(&f.review, &f.operation).unwrap_err().contains("пустую"));
+    assert!(f.publish().unwrap_err().contains("пустую"));
     assert_eq!(fingerprints(&f.review.destination), contents);
     assert_eq!(head(&f.review.destination).unwrap(), 0);
 }
@@ -262,9 +367,9 @@ fn runtime_return_preserves_managed_f32_and_retries_the_same_destination() {
     owner.grant(f.review.source.clone()).unwrap();
     let workspace = owner.connect(&f.review.source).unwrap();
     let token = &workspace.workspace_token;
-    let current = owner.preview_shared_return(token, f.review.revision).unwrap();
+    let current = owner.preview_shared_return(token, f.review.local_revision).unwrap();
     assert_eq!(current.digest, f.review.digest);
-    assert!(owner.preview_shared_return(token, f.review.revision - 1).is_err());
+    assert!(owner.preview_shared_return(token, f.review.local_revision - 1).is_err());
     let impostor = f.root.path().join("different.sqlite3");
     let separate = Storage::new(f.root.path().join("different-profile")).unwrap();
     separate.backup_sqlite_verified(&impostor).unwrap();
@@ -282,7 +387,7 @@ fn runtime_return_preserves_managed_f32_and_retries_the_same_destination() {
         fs::rename(f.review.source.join(name), f.operation.join(name)).unwrap();
     }
     assert!(owner.publish_reviewed_shared_return(token, &review).is_err());
-    assert!(publish_shared_return(&review, &f.operation).unwrap_err().contains("Контрольная запись"));
+    assert!(publish_shared_return(&review, &f.operation, f.review.local_revision).unwrap_err().contains("Контрольная запись"));
     no_snapshot(&f);
     for name in management_names {
         fs::rename(f.operation.join(name), f.review.source.join(name)).unwrap();

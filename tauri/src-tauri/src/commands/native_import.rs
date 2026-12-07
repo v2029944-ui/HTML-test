@@ -117,14 +117,15 @@ fn manual_preview(
     if period && app.state::<Runtime>().status()?.personal_excel {
         let workspace = workspace.ok_or("Не указан профиль.")?;
         let lease = app.state::<crate::storage::AppRestoreLock>();
+        let period_file = personal_period_file_resolver(app)?;
         return execute(app, Some(workspace), Access::PersonalOnly, |store| {
             lease.check_personal_excel(store)?;
-            let file = personal_period_file(app, store, source)?;
+            let file = period_file(store, source)?;
             let workbook = file.to_str().ok_or("Недопустимый путь к Excel.")?;
             let staging = tempfile::tempdir_in(store.root()).map_err(|error| error.to_string())?;
             let mut result = run(store, ManualStage::PersonalPeriod(staging.path(), None), workbook)?;
             lease.check_personal_excel(store)?;
-            if personal_period_file(app, store, source)? != file {
+            if period_file(store, source)? != file {
                 return Err("Файл Excel изменился. Повторите предпросмотр.".into());
             }
             result.review_token = period_review_token(workspace, &result.review_token);
@@ -148,14 +149,21 @@ fn manual_excel_path(source: &str) -> Result<std::path::PathBuf, String> {
     Ok(path)
 }
 
-fn personal_period_file(
-    _app: &tauri::AppHandle, _store: &Storage, source: &str,
-) -> Result<std::path::PathBuf, String> {
+fn personal_period_file_resolver(
+    _app: &tauri::AppHandle,
+) -> Result<impl Fn(&Storage, &str) -> Result<std::path::PathBuf, String> + '_, String> {
+    // Resolving the diagnostic profile reads Runtime status. Do that before
+    // execute takes its write lock, while keeping file checks inside execute.
     #[cfg(feature = "ci-webview2")]
-    if let Some(profile) = crate::personal_switch_smoke::excel_profile(_app)? {
-        return profile.checked_period_workbook(_store, source);
-    }
-    manual_excel_path(source)
+    let profile = crate::personal_switch_smoke::excel_profile(_app)?;
+
+    Ok(move |_store: &Storage, source: &str| {
+        #[cfg(feature = "ci-webview2")]
+        if let Some(profile) = &profile {
+            return profile.checked_period_workbook(_store, source);
+        }
+        manual_excel_path(source)
+    })
 }
 
 fn period_review_token(workspace: &str, token: &str) -> String {
@@ -183,15 +191,16 @@ fn personal_period_apply(
     }
     let workspace = workspace.ok_or("Не указан профиль.")?;
     let lease = app.state::<AppRestoreLock>();
+    let period_file = personal_period_file_resolver(app)?;
     with_personal_import_control(webview, control, |job| {
         crate::native_shared_runtime::execute(app, Some(workspace), Access::PersonalOnly, |store| {
             lease.check_personal_excel(store)?;
-            let file = personal_period_file(app, store, source)?;
+            let file = period_file(store, source)?;
             let workbook = file.to_str().ok_or("Недопустимый путь к Excel.")?;
             let staging = tempfile::tempdir_in(store.root()).map_err(|error| error.to_string())?;
             let verify = || {
                 lease.verify_personal_excel_file(store)?;
-                if personal_period_file(app, store, source)? != file {
+                if period_file(store, source)? != file {
                     return Err("Файл Excel изменился. Повторите предпросмотр.".into());
                 }
                 Ok(())

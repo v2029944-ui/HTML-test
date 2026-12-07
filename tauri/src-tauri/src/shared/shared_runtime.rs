@@ -906,7 +906,7 @@ impl Runtime {
         let _action = WorkspaceAction::enter(self)?;
         // Pin the local selection while the return primitive serializes both shares.
         let state = self.state.write().map_err(err)?;
-        let current = Self::describe_shared_return(&state, token, review.revision)?;
+        let current = Self::describe_shared_return(&state, token, review.local_revision)?;
         if state.selection.folder.as_deref() != Some(review.source.as_path())
             || current.generation != review.generation || current.digest != review.digest
         {
@@ -933,7 +933,7 @@ impl Runtime {
                 return Err("Расположение локальной папки возврата изменилось.".into());
             }
         }
-        shared_return::publish_shared_return(review, &operation)
+        shared_return::publish_shared_return(review, &operation, current.revision)
     }
 
     pub fn set_snapshot_retention(&self, expected_token: &str, enabled: bool) -> Result<WorkspaceStatus, String> {

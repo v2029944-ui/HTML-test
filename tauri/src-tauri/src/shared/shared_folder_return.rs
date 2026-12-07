@@ -3,7 +3,7 @@
 //! directory. This module never changes the selected workspace.
 use super::*;
 use crate::storage::{
-    report_parts::PARTS_SCHEMA_VERSION, shared_runtime::check_local_cache, STORAGE_SCHEMA_VERSION,
+    read_model, report_parts::PARTS_SCHEMA_VERSION, shared_runtime::check_local_cache, STORAGE_SCHEMA_VERSION,
 };
 use rusqlite::{Connection, OpenFlags};
 
@@ -20,7 +20,8 @@ pub(crate) struct SharedReturnReview {
     pub(crate) activation_backup: PathBuf,
     pub(crate) activation_verification: String,
     pub(crate) generation: u64,
-    pub(crate) revision: i64,
+    #[serde(rename = "revision")]
+    pub(crate) local_revision: i64,
     pub(crate) digest: String,
 }
 
@@ -44,7 +45,7 @@ pub(crate) struct SharedReturnReceipt {
 impl SharedReturnReview {
     pub(crate) fn from_managed(
         source: &Path, destination: &Path, activation_backup: &Path, generation: u64,
-        revision: i64, digest: String, verifier: &Storage,
+        local_revision: i64, digest: String, verifier: &Storage,
     ) -> Result<Self, String> {
         let source = directory(source)?;
         let destination = directory(destination)?;
@@ -55,7 +56,7 @@ impl SharedReturnReview {
         separate(&destination, &activation_backup)?;
         let activation_verification = checkpoint::return_reserve(&source)?
             .ok_or("Для этой активации нет контрольной записи возврата.")?;
-        let review = Self { source, destination, activation_backup, activation_verification, generation, revision, digest };
+        let review = Self { source, destination, activation_backup, activation_verification, generation, local_revision, digest };
         review.check_source()?;
         review.check_activation_backup(verifier)?;
         Ok(review)
@@ -135,12 +136,17 @@ fn save_prepared(
     review.check_activation_backup(verifier)?;
     let staging = tempfile::tempdir_in(operation).map_err(err)?;
     let source = Checkout::open(&review.source, staging.path())?;
-    if source.storage.revision()? != review.revision {
-        return Err("Ревизия исходной базы F-32 изменилась.".into());
+    if source.snapshot.generation() != review.generation
+        || source.snapshot.verified_digest().as_deref() != Some(review.digest.as_str())
+    {
+        return Err("Исходный снимок F-32 изменился.".into());
     }
 
+    // The fresh checkout contains the published data without this client's
+    // local preferences. Archive the revision of that verified generation.
+    let published_revision = source.storage.revision()?;
     let archive = staging.path().join(V6);
-    if source.storage.backup_sqlite_verified(&archive)? != review.revision
+    if source.storage.backup_sqlite_verified(&archive)? != published_revision
         || schema_version(&archive)? != PARTS_SCHEMA_VERSION
     {
         return Err("Не удалось проверить копию актуальной базы F-32.".into());
@@ -150,21 +156,41 @@ fn save_prepared(
     verifier.restore_verified_copy(
         &review.activation_backup, &review.activation_verification, &legacy.storage.db_path(),
     )?;
-    let legacy_revision = legacy.storage.revision()?;
-    let publication = legacy.snapshot.prepare_publication(&legacy.storage)?;
 
     // A valid but unrelated v4 backup must not be used for this activation.
-    // Compare the backup's normal wire projection to the exact pre-activation
-    // digest. Account for an old reset header without creating one in the target.
+    // The full reserve may include local config changes since the last v4
+    // publication. Read that publication's revision from its verified payload.
     let floor = read_format_floor(&review.source)?.ok_or("Нет маркера активации F-32.")?;
     let base = floor.number()? - 1;
     let mut preceding = open_regular(&path(&review.source, base))?;
     let (digest, reset) = snapshot_header(&mut preceding, base)?;
-    if digest != floor.base_digest()
-        || transfer_snapshot(&mut preceding, &mut std::io::sink(), reset)? != digest
-        || transfer_snapshot(&mut open_regular(&publication.source)?, &mut std::io::sink(), reset)? != digest
-    {
-        return Err("Резерв v4 не совпадает с подтверждённым снимком до активации.".into());
+    let mismatch = "Резерв v4 не совпадает с подтверждённым снимком до активации.";
+    if digest != floor.base_digest() {
+        return Err(mismatch.into());
+    }
+    let legacy_revision = {
+        check_space(staging.path(), remaining(&mut preceding)?)?;
+        let mut payload = NamedTempFile::new_in(staging.path()).map_err(err)?;
+        if transfer_snapshot(&mut preceding, payload.as_file_mut(), reset)? != digest {
+            return Err(mismatch.into());
+        }
+        let payload = payload.into_temp_path();
+        let wire = Connection::open_with_flags(&payload, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+            .map_err(err)?;
+        read_model::revision(&wire)?
+    };
+
+    // Only the private restored copy takes the published revision. Verify its
+    // entire wire projection with the original digest before publishing it.
+    let changed = legacy.storage.connect()?.execute(
+        "UPDATE storage_revision SET revision=?1 WHERE singleton=1", [legacy_revision],
+    ).map_err(err)?;
+    if changed != 1 {
+        return Err(mismatch.into());
+    }
+    let publication = legacy.snapshot.prepare_publication(&legacy.storage)?;
+    if transfer_snapshot(&mut open_regular(&publication.source)?, &mut std::io::sink(), reset)? != digest {
+        return Err(mismatch.into());
     }
 
     publication.persist(staging.path())?;
@@ -209,16 +235,19 @@ fn mark_attempt(parent: &Path, attempt: &Path) -> Result<(), String> {
 /// long as the v6 reserve or retry receipt is needed. A different reviewed
 /// request requires its own directory. Do not expose the directory via IPC.
 pub(crate) fn publish_shared_return(
-    review: &SharedReturnReview, operation: &Path,
+    review: &SharedReturnReview, operation: &Path, current_local_revision: i64,
 ) -> Result<SharedReturnReceipt, String> {
-    publish_return_with(review, operation, || Ok(()), || Ok(()))
+    publish_return_with(review, operation, current_local_revision, || Ok(()), || Ok(()))
 }
 
 fn publish_return_with(
-    review: &SharedReturnReview, operation: &Path,
+    review: &SharedReturnReview, operation: &Path, current_local_revision: i64,
     before_publish: impl FnOnce() -> Result<(), String>,
     after_publish: impl FnOnce() -> Result<(), String>,
 ) -> Result<SharedReturnReceipt, String> {
+    if review.local_revision != current_local_revision {
+        return Err("Ревизия исходной базы F-32 изменилась.".into());
+    }
     let operation = directory(operation)?;
     check_local_cache(&operation)?;
     review.checked_paths(&operation)?;

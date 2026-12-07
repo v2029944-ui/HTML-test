@@ -13,7 +13,7 @@ from reference_data_smoke import apply_filter_edits, choose_calendar_date
 from reference_print_periods import _check_button, _csv_rows, _number
 from shared_period_controls import common_filters, common_period
 from windows_smoke import (api, assert_rejected, invoke, navigate, quality_evidence_xlsx,
-                           report_delete_action, save_legacy_folder_rule, set_calendar_field, set_folder, source_evidence_xlsx,
+                           report_delete_action, set_calendar_field, set_folder, source_evidence_xlsx,
                            wait_for_app_state, wait_for_text)
 
 FIRST_DAY = '2024-01-06'
@@ -717,12 +717,30 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
     auto_book = workbook(auto_dir / 'new-with-rule.xlsx', first, [16])
     navigate(page, 'upload')
     page.locator('#unifiedUploadImport').click()
-    set_folder(page, auto_dir, [auto_book.name])
-    save_legacy_folder_rule(page, auto_book, 'day', '2024-02-01')
-    saved_rule = api(page, 'list')['rules'][auto_book.name]
+    listing = set_folder(page, auto_dir, [auto_book.name])
+    assert auto_book.name not in listing['rules']
+    before_rule = invoke(page, 'shared_workspace_status')
+    before_rule_files = generations(folder)
+    row = page.locator('#sourceFolderRows tr').filter(has_text=auto_book.name)
+    row.get_by_role('button', name='Настроить правило для ' + auto_book.name, exact=True).click()
+    page.locator('#sourceRuleFormat').select_option('legacy')
+    page.locator('#sourceRuleType').select_option('day')
+    set_calendar_field(page, 'sourceRuleStart', '2024-02-01')
+    confirm(client, page.locator('#sourceRuleSave'), f'Сохранить правило для «{auto_book.name}»?')
+    expect(page.locator('#sourceRuleStatus')).to_have_text('Правило сохранено. Данные SQLite обновлены.', timeout=90_000)
+    rule_listing = api(page, 'list')
+    saved_rule = rule_listing['rules'][auto_book.name]
+    assert {key: saved_rule[key] for key in ('type', 'format', 'start', 'sheet')} == {
+        'type': 'day', 'format': 'legacy', 'start': '2024-02-01', 'sheet': ''}, saved_rule
 
     navigate(page, 'databases')
     context = read_workspace_context(page)
+    assert context['revision'] == rule_listing['revision'] > listing['revision'], context
+    assert (context['folder'], context['generation'], context['token']) == (
+        before_rule['folder'], before_rule['generation'], before_rule['workspace_token']), context
+    assert generations(folder) == before_rule_files, 'Saving the local rule changed the published snapshots'
+    note('f32-local-rule-refresh-without-publication', revision=context['revision'],
+         previousRevision=listing['revision'], generation=context['generation'])
     reviewed = invoke(page, 'shared_workspace_parts_activation_preview', {'workspaceToken': context['token']})
     assert reviewed['folder'] == context['folder'] and reviewed['generation'] == context['generation']
     assert reviewed['revision'] == context['revision'] and re.fullmatch(r'[0-9a-f]{64}', reviewed['digest'])
@@ -737,8 +755,10 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
     wait_for_text(page, '#sharedWorkspaceMessage', 'Источники отчётов включены.', 90_000)
     backup_label = page.locator('#sharedPartsActivationBackup')
     expect(backup_label).to_be_visible()
-    backup = Path(backup_label.inner_text().split(': ', 1)[1])
-    assert backup.resolve().is_relative_to(client.data.resolve()) and backup.is_file(), backup
+    reported_backup = backup_label.inner_text().split(': ', 1)[1]
+    backup = Path(require_private_database(reported_backup, client.data))
+    backup = Path(require_private_database(backup.resolve(), client.data.resolve()))
+    assert backup.is_file(), backup
     with closing(sqlite3.connect(backup.as_uri() + '?mode=ro', uri=True)) as database:
         assert database.execute('PRAGMA integrity_check').fetchone() == ('ok',)
         reserve_version = database.execute('PRAGMA user_version').fetchone()[0]
