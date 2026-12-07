@@ -14,8 +14,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $Repo = 'v2029944-ui/HTML-test'
-$Head = '76d8bd6d47d2d8c0dd1b67333132bc63bbe34c6c'
-$Tree = '28c639b0ce57bcce10dd215c1d719798640c3011'
+$Head = '4fd48a9a8cb7ab4a66efc2d7f572bddad7c5ebeb'
+$Base = '7dc23c6896ecbe3fdd5d9c525712ab3188ae9f5c'
+$Tree = '5d04efe4f0db1b826e2a89a63086da6926e40374'
 $Workflow = 420138938
 $ArtifactName = 'Tauri-Windows-experimental'
 $Branch = 'test/f32-stock-matrix-f2dd5f6'
@@ -373,7 +374,8 @@ function Assert-Artifact {
         Accept = 'application/vnd.github+json'
     } -TimeoutSec 25
     Require ($source.number -eq 465 -and $source.head.repo.full_name -ceq $Repo -and
-        $source.head.sha -ceq $Head) 'Source Draft head changed'
+        $source.head.sha -ceq $Head -and $source.base.sha -ceq $Base -and
+        $source.state -ceq 'open' -and $source.draft) 'Source Draft identity changed'
     $r = Api "actions/runs/$SourceRun"
     Require ($r.id -eq $SourceRun -and $r.repository.full_name -ceq $Repo -and $r.head_repository.full_name -ceq $Repo -and
         $r.head_sha -ceq $Head -and $r.workflow_id -eq $Workflow -and
@@ -383,8 +385,9 @@ function Assert-Artifact {
     Require ($job.id -eq $SourceJob -and $job.run_id -eq $SourceRun -and $job.name -ceq 'verify-and-build' -and
         $job.run_attempt -eq 1 -and $job.head_sha -ceq $Head -and $job.conclusion -ceq 'success') 'Source build job identity or result mismatch'
     $checkout = Api "git/commits/$BuildCommit"
+    $parents = @($checkout.parents | ForEach-Object sha)
     Require ($checkout.sha -ceq $BuildCommit -and $checkout.tree.sha -ceq $Tree -and
-        ($BuildCommit -ceq $Head -or $Head -cin @($checkout.parents | ForEach-Object sha))) 'Build checkout tree mismatch'
+        $parents.Count -eq 2 -and $parents[0] -ceq $Base -and $parents[1] -ceq $Head) 'Build checkout tree or parents mismatch'
     $log = & gh run view $SourceRun --repo $Repo --job $SourceJob --log 2>$null
     Require ($LASTEXITCODE -eq 0) 'Source checkout log unavailable'
     $pattern = '(?m)^verify-and-build\tCheckout\t[^\r\n]*[ ]log -1 --format=%H[ ]*\r?\n' +
@@ -393,6 +396,7 @@ function Assert-Artifact {
     $artifact = Api "actions/artifacts/$ArtifactId"
     Require ($artifact.id -eq $ArtifactId -and $artifact.name -ceq $ArtifactName -and !$artifact.expired -and
         $artifact.workflow_run.id -eq $SourceRun -and $artifact.workflow_run.head_sha -ceq $Head -and
+        $artifact.size_in_bytes -eq 8436798 -and
         $artifact.digest -ceq "sha256:$ArchiveSha256") 'Artifact identity, expiration or archive digest mismatch'
 }
 
@@ -421,10 +425,11 @@ function Save-Installer([string]$Destination) {
     } finally { $request.Dispose(); $http.Dispose() }
     $zipPath = Join-Path $Destination 'source.zip'
     [IO.File]::WriteAllBytes($zipPath, $bytes)
-    Require ((Hash $zipPath) -ceq $ArchiveSha256) 'Downloaded archive SHA-256 mismatch'
+    Require ($bytes.Length -eq 8436798 -and (Hash $zipPath) -ceq $ArchiveSha256) 'Downloaded archive size or SHA-256 mismatch'
     $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
     try {
-        Require ($zip.Entries.Count -eq 1 -and $zip.Entries[0].FullName -ceq 'setup.exe') 'Unexpected artifact archive entries'
+        Require ($zip.Entries.Count -eq 1 -and $zip.Entries[0].FullName -ceq 'setup.exe' -and
+            $zip.Entries[0].Length -eq 8461360) 'Unexpected artifact archive entries or installer size'
         [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.Entries[0], (Join-Path $Destination 'setup.exe'))
     } finally { $zip.Dispose() }
     Require ((Hash (Join-Path $Destination 'setup.exe')) -ceq $SetupSha256) 'Downloaded NSIS SHA-256 mismatch'
@@ -484,7 +489,7 @@ try {
     $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
     $pr = $event.pull_request
     Require ($event.repository.full_name -ceq $Repo -and !$event.repository.private -and
-        $event.action -ceq 'opened' -and $pr.draft -and $pr.base.ref -ceq 'main' -and
+        $event.action -ceq 'opened' -and $pr.draft -and $pr.base.ref -ceq 'main' -and $pr.base.sha -ceq $Base -and
         $pr.head.ref -ceq $Branch -and $pr.head.repo.id -eq $event.repository.id -and
         $pr.base.repo.id -eq $event.repository.id -and $env:GITHUB_REF -ceq "refs/pull/$($pr.number)/merge" -and
         $pr.head.sha -cmatch '^[0-9a-f]{40}$') 'Unexpected Draft PR payload'

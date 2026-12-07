@@ -24,12 +24,12 @@ jobs:
     timeout-minutes: 24
     env:
       # Pin the checkout from this job's successful log, then verify the stock artifact.
-      F32_SOURCE_RUN: '47828627207'
-      F32_SOURCE_JOB: '146661330231'
-      F32_ARTIFACT_ID: '0'
-      F32_BUILD_COMMIT: 'UNSET'
-      F32_ARCHIVE_SHA256: 'UNSET'
-      F32_SETUP_SHA256: 'UNSET'
+      F32_SOURCE_RUN: '47858923451'
+      F32_SOURCE_JOB: '146767396986'
+      F32_ARTIFACT_ID: '16082026191'
+      F32_BUILD_COMMIT: 'c29dfbad60003f00a33fd000d63d3be941566f96'
+      F32_ARCHIVE_SHA256: '80107b55898f9942e8f8056ef15aad7ee5d880989c168871e83859c534ca68f9'
+      F32_SETUP_SHA256: '03bee671ed41c75624f056af2b339fb9552c6c3e369fffeb0c2952a0631623a5'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
