@@ -169,3 +169,73 @@ test('switching databases removes the preceding backup timestamp before the next
  resolve({enabled:false});await new Promise(done=>setImmediate(done));
  assert.match(status.textContent,/Автокопирование выключено/);
 });
+
+test('confirmed diagnostic settings show v1 and v2 separately and cancel only their own v2', async () => {
+  const f = mount();
+  await f.refresh();
+  assert.equal(f.node('preparePersonalSwitch').hidden,true);
+  f.state.diagnostic_personal_switch=true;
+  let status={schema:4,pendingVersion:1,targetSchema:null,canCancel:false};
+  f.api.smokePersonalSwitchSettings=async args=>{
+    f.calls.push(['switch',args]);
+    if(args.action==='prepare' && f.inputs.accept)
+      status={...status,pendingVersion:2,targetSchema:6,canCancel:true};
+    if(args.action==='cancel')
+      status={...status,pendingVersion:null,targetSchema:null,canCancel:false};
+    return status;
+  };
+  await f.refresh();
+  assert.match(f.node('databaseRestoreStatus').textContent,/Восстановление ожидает/);
+  assert.equal(f.node('preparePersonalSwitch').hidden,true);
+  await f.click('cancelDatabaseRestore');
+  assert.deepEqual(f.calls.at(-1),['cancel'],'v1 must still use its original IPC');
+
+  status={schema:4,pendingVersion:2,targetSchema:6,canCancel:false};
+  await f.refresh();
+  assert.match(f.node('databaseRestoreStatus').textContent,/v6.*после перезапуска/);
+  assert.equal(f.node('cancelDatabaseRestore').hidden,true);
+  assert.equal(f.node('importBackup').disabled,true);
+  await f.click('cancelDatabaseRestore');
+  assert.equal(f.calls.filter(call=>call[1]?.action==='cancel').length,0);
+
+  status={schema:4,pendingVersion:null,targetSchema:null,canCancel:false};
+  await f.refresh();
+  assert.match(f.node('preparePersonalSwitch').textContent,/перейти на v6/);
+  await f.click('preparePersonalSwitch');
+  assert.match(f.node('databaseRestoreStatus').textContent,/не подтверждено/);
+  f.inputs.accept=true;
+  await f.click('preparePersonalSwitch');
+  assert.deepEqual({...f.calls.at(-1)[1]},{workspaceToken:'first',revision:2,action:'prepare'});
+  assert.match(f.node('databaseRestoreStatus').textContent,/v6.*после перезапуска/);
+  assert.equal(f.node('cancelDatabaseRestore').hidden,false);
+  await f.click('cancelDatabaseRestore');
+  assert.deepEqual({...f.calls.at(-1)[1]},{workspaceToken:'first',revision:2,action:'cancel'});
+  assert.match(f.node('databaseRestoreStatus').textContent,/отменено/);
+  assert.equal(f.node('cancelDatabaseRestore').hidden,true);
+
+  status={...status,schema:6};
+  await f.refresh();
+  assert.match(f.node('preparePersonalSwitch').textContent,/вернуться к v4/);
+});
+
+test('late diagnostic confirmation cannot update settings for a different workspace or revision', async () => {
+  for (const changed of ['workspace','revision']) {
+    const f = mount();
+    f.state.diagnostic_personal_switch=true;
+    let resolve;
+    f.api.smokePersonalSwitchSettings=async({action})=>action==='prepare'
+      ?new Promise(done=>{resolve=done;})
+      :{schema:4,pendingVersion:null,targetSchema:null,canCancel:false};
+    await f.refresh();
+    const operation=f.click('preparePersonalSwitch');
+    assert.equal(typeof resolve,'function');
+    if(changed==='workspace'){
+      f.state.mode='shared';f.state.workspace_token='other';
+    }else f.ui.revision++;
+    await f.refresh();
+    resolve({schema:4,pendingVersion:2,targetSchema:6,canCancel:true});
+    await operation;
+    assert.equal(f.node('cancelDatabaseRestore').hidden,true);
+    assert.doesNotMatch(f.node('databaseRestoreStatus').textContent,/v6.*после перезапуска/);
+  }
+});

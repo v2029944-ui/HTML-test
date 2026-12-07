@@ -64,6 +64,8 @@ pub struct WorkspaceStatus {
     pub daily_source_filters: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostic_personal_excel: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic_personal_switch: Option<bool>,
     pub workspace_token: String,
     pub retention_enabled: bool,
     pub retention_limit: Option<usize>,
@@ -417,10 +419,10 @@ impl Runtime {
         let retention = state.selection.folder.as_deref().filter(|_| state.available && !parts)
             .map(shared_folder::retention::enabled).transpose();
         #[cfg(feature = "ci-webview2")]
-        let diagnostic_personal = state.diagnostic_personal_excel
-            && state.selection.folder.is_none() && state.personal.personal_parts_read_only;
+        let diagnostic_switch = state.diagnostic_personal_excel && state.selection.folder.is_none();
         #[cfg(not(feature = "ci-webview2"))]
-        let diagnostic_personal = false;
+        let diagnostic_switch = false;
+        let diagnostic_personal = diagnostic_switch && state.personal.personal_parts_read_only;
         WorkspaceStatus {
             personal_database_path: state.personal.db_path().to_string_lossy().into_owned(),
             mode: if state.selection.folder.is_some() {
@@ -443,6 +445,7 @@ impl Runtime {
                 && (diagnostic_personal || (state.selection.folder.is_some()
                     && state.checkout.as_ref().is_some_and(|checkout| checkout.storage.parts_checkout))),
             diagnostic_personal_excel: diagnostic_personal.then_some(true),
+            diagnostic_personal_switch: diagnostic_switch.then_some(true),
             workspace_token: state.token.clone(),
             retention_enabled: retention.as_ref().is_ok_and(|value| *value == Some(true)),
             retention_limit: (!parts).then_some(shared_folder::retention::SNAPSHOTS),

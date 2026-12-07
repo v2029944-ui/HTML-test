@@ -25,6 +25,16 @@ fn reserve_for(root: &Path, request: &Request) -> Result<PathBuf, String> {
 /// request filenames. There is no IPC or serialized review interface.
 pub(crate) struct PersonalSwitchReview(Request);
 
+#[cfg(any(test, feature = "ci-webview2"))]
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PersonalSwitchStatus {
+    pub schema: i64,
+    pub pending_version: Option<i64>,
+    pub target_schema: Option<i64>,
+    pub can_cancel: bool,
+}
+
 pub(in crate::storage::activation) struct PersonalConfirmation {
     request: Request,
     writer_reservation: Connection,
@@ -223,15 +233,61 @@ impl AppRestoreLock {
         published
     }
 
+    #[cfg(any(test, feature = "ci-webview2"))]
+    pub(crate) fn diagnostic_personal_switch_status(
+        &self, store: &Storage, revision: i64, owned: Option<&PersonalSwitchReview>,
+    ) -> Result<PersonalSwitchStatus, String> {
+        if store.parts_checkout || fs::canonicalize(store.root()).map_err(err)? != self.root {
+            return Err("База не совпадает с заблокированным личным профилем.".into());
+        }
+        let live = self.root.join(LIVE);
+        ensure_regular(&live)?;
+        check_wal_sidecars(&live)?;
+        let conn = Connection::open_with_flags(live, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+            .map_err(err)?;
+        if read_model::revision(&conn)? != revision {
+            return Err("Личная база изменилась. Повторите проверку.".into());
+        }
+        let schema = read_schema_version(&conn)?;
+        let request = read_request(&self.root)?;
+        let legacy = request.is_none() && load_request(&self.root)?.is_some();
+        let intent = self.personal_confirmation.lock().map_err(err)?;
+        Ok(PersonalSwitchStatus {
+            schema,
+            pending_version: if request.is_some() { Some(i64::from(VERSION)) } else { legacy.then_some(1) },
+            target_schema: request.as_ref().map(|request| request.incoming.schema),
+            can_cancel: owned.is_some_and(|review|
+                request.as_ref() == Some(&review.0)
+                    && intent.as_ref().is_some_and(|held| held.request == review.0)),
+        })
+    }
+
+    #[cfg(any(test, feature = "ci-webview2"))]
+    pub(crate) fn cancel_owned_personal_switch(&self, owned: &PersonalSwitchReview) -> Result<bool, String> {
+        self.cancel_personal_switch_matching(Some(owned))
+    }
+
     /// Remove only the marker of a verified, unstarted switch. A valid newer
     /// live snapshot of the outgoing schema is safe to keep after a failed
     /// restart, even though it cannot be used to complete the old intent.
     pub(crate) fn cancel_personal_switch(&self) -> Result<bool, String> {
+        self.cancel_personal_switch_matching(None)
+    }
+
+    fn cancel_personal_switch_matching(&self, owned: Option<&PersonalSwitchReview>) -> Result<bool, String> {
         let _operation = self.lock_install_or_restore()?;
         let root = &self.root;
         shared_runtime::check_local_cache(root)?;
         let mut intent = self.personal_confirmation.lock().map_err(err)?;
-        let Some(request) = read_request(root)? else {
+        let request = read_request(root)?;
+        if let Some(review) = owned {
+            if request.as_ref() != Some(&review.0)
+                || !intent.as_ref().is_some_and(|held| held.request == review.0)
+            {
+                return Err("Нет подтверждённого переключения этого окна. Файлы сохранены.".into());
+            }
+        }
+        let Some(request) = request else {
             if intent.is_some() {
                 if present(&request_file(root))? {
                     return Err("Запрос переключения изменился после подтверждения.".into());

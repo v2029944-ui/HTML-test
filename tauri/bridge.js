@@ -472,6 +472,8 @@
     nativeScheduledBackup:enabled=>tracked('native_scheduled_backup',{enabled},'saves'),
     nativeOpenBackupFolder:destination=>tracked('native_open_backup_folder',{destination},'reads'),
     nativeRestorePending:()=>checkedCall('native_restore_pending',{}),
+    /** @param {IpcCommands['smoke_personal_switch_settings']['args']} args */
+    smokePersonalSwitchSettings:args=>checkedCall('smoke_personal_switch_settings',args,args.action==='status'?'reads':'saves'),
     chooseRestoreBackupPath:async()=>{
       if(operations.updating)throw Error('Дождитесь завершения обновления программы.');
       return nativePicker('open',{multiple:false,directory:false,title:'Проверить резервную копию SQLite',filters:[{name:'База SQLite',extensions:['sqlite3']}]});

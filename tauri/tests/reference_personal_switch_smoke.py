@@ -18,6 +18,8 @@ from reference_personal_updater import (
 MARKER = '.analiz-ci-personal-v2'
 ACTIVATE = 'Подтвердить диагностический переход личной базы на v6?'
 ROLLBACK = 'Подтвердить диагностический возврат личной базы к v4?'
+SETTINGS_ACTIVATE = 'Копии проверены. Перейти на личную v6 при следующем запуске? Исходная v4 будет сохранена отдельно.'
+SETTINGS_ROLLBACK = 'Копии проверены. Вернуть личную базу к v4 при следующем запуске? Текущая v6 будет сохранена отдельно.'
 V4_LABEL = 'Синтетическая личная v4'
 V6_LABEL = 'Изменённые настройки личной v6'
 
@@ -125,6 +127,26 @@ def confirm_in_card(page, confirmations, pending, prompt, accept):
     assert trigger.get_attribute('data-result') == str(accept).lower(), trigger.text_content()
 
 
+def confirm_settings_switch(page, confirmations, pending, prompt, accepted, target):
+    trigger = page.locator('#preparePersonalSwitch')
+    expect(trigger).to_be_visible()
+    revision = confirmations.revision()
+    trigger.click()
+    dialog, owner = confirmations.find_dialog(prompt)
+    assert not pending.exists() and confirmations.revision() == revision
+    confirmations.answer(dialog, owner, prompt, 1 if accepted else 2)
+    status = page.locator('#databaseRestoreStatus')
+    if accepted:
+        expect(status).to_contain_text(f'v{target} будет открыта после перезапуска')
+        expect(page.locator('#cancelDatabaseRestore')).to_have_text('Отменить переключение базы')
+        assert pending.exists()
+    else:
+        expect(status).to_contain_text('Переключение не подтверждено')
+        expect(page.locator('#cancelDatabaseRestore')).to_be_hidden()
+        assert not pending.exists()
+    assert confirmations.revision() == revision
+
+
 def check_personal_v2_installed(workspace, installed_page, ready, navigate, api, confirmations_type):
     from reference_personal_period_apply import NEW_PERIODS, check_personal_period_apply, check_reopened_personal_periods
     from reference_personal_period_preview import ARCHIVES, check_personal_period_preview, seed_period_archives
@@ -156,7 +178,11 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         }''')
         assert refusal and 'временного профиля Windows CI' in refusal, refusal
         status = page.evaluate("window.__TAURI__.core.invoke('shared_workspace_status')")
-        assert not status.get('diagnostic_personal_excel')
+        assert not status.get('diagnostic_personal_excel') and not status.get('diagnostic_personal_switch')
+        expect(page.locator('#preparePersonalSwitch')).to_be_hidden()
+        assert_rejected(lambda: invoke(page, 'smoke_personal_switch_settings', {
+            'revision': api(page, 'nativeSettingsBootstrap')['revision'], 'action': 'status'}),
+            'Unconfirmed profile exposed the settings route', 'временного профиля Windows CI')
         orgs = api(page, 'nativeSettingsBootstrap')['org_names']
         assert not pending.exists()
     settings_v4 = set_fixture_label(profile, orgs, 4, V4_LABEL)
@@ -167,6 +193,33 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         confirmations = confirmations_type(pid, database)
         before = snapshot(database, profile)
         assert before[0] == 4 and before[2] == settings_v4
+        status_args = {'revision': before[1], 'action': 'status'}
+        assert invoke(page, 'smoke_personal_switch_settings', status_args) == {
+            'schema': 4, 'pendingVersion': None, 'targetSchema': None, 'canCancel': False}
+        assert_rejected(lambda: invoke(page, 'smoke_personal_switch_settings', {
+            **status_args, 'action': 'prepare', 'revision': before[1] - 1}),
+            'Settings accepted an outdated revision', 'личная база изменилась')
+        assert_rejected(lambda: invoke(page, 'smoke_personal_switch_settings', {
+            **status_args, 'action': 'prepare', 'workspaceToken': 'stale'}),
+            'Settings accepted an outdated workspace', 'выбранная база изменилась')
+        assert not pending.exists() and snapshot(database, profile) == before
+
+        legacy_copy = profile / 'settings-legacy-v1.sqlite3'
+        assert api(page, 'nativeBackupSqlite', str(legacy_copy)) == before[1]
+        verification = api(page, 'nativeRestorePreview', str(legacy_copy))['verification']
+        assert api(page, 'nativeRestoreSchedule', str(legacy_copy), verification, before[1])['restartRequired']
+        assert invoke(page, 'smoke_personal_switch_settings', status_args) == {
+            'schema': 4, 'pendingVersion': 1, 'targetSchema': None, 'canCancel': False}
+        page.evaluate('window.unifiedUI.refreshWorkspace()')
+        cancel = page.locator('#cancelDatabaseRestore')
+        expect(cancel).to_have_text('Отменить запланированное восстановление')
+        expect(cancel).to_be_visible()
+        expect(page.locator('#preparePersonalSwitch')).to_be_hidden()
+        cancel.click()
+        expect(page.locator('#databaseRestoreStatus')).to_contain_text('Восстановление отменено')
+        assert not pending.exists() and snapshot(database, profile) == before
+        expect(page.locator('#preparePersonalSwitch')).to_be_visible()
+
         assert ipc(page, 'review_activation') is True
         confirm_in_card(page, confirmations, pending, ACTIVATE, accept=False)
         assert not pending.exists() and snapshot(database, profile) == before
@@ -187,6 +240,12 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
             marker_bytes = require_fixture_file(pending, profile).read_bytes()
             request = json.loads(marker_bytes)
             assert request['version'] == 2 and snapshot(database, profile) == before
+            assert invoke(page, 'smoke_personal_switch_settings', status_args) == {
+                'schema': 4, 'pendingVersion': 2, 'targetSchema': 6, 'canCancel': False}
+            assert_rejected(lambda: invoke(page, 'smoke_personal_switch_settings', {
+                **status_args, 'action': 'cancel'}),
+                'Settings cancelled a different confirmation', 'подтверждённого переключения этого окна')
+            assert pending.read_bytes() == marker_bytes
 
             refused = invoke_installer(page, rid)
             assert refused == {'error': PENDING_ERROR, 'events': []}, refused
@@ -225,8 +284,17 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
             assert ipc(page, 'cancel') is True
             assert not pending.exists() and snapshot(database, profile) == before
 
-        assert ipc(page, 'review_activation') is True
-        confirm_in_card(page, confirmations, pending, ACTIVATE, accept=True)
+        confirm_settings_switch(page, confirmations, pending, SETTINGS_ACTIVATE, False, 6)
+        confirm_settings_switch(page, confirmations, pending, SETTINGS_ACTIVATE, True, 6)
+        marker = json.loads(require_fixture_file(pending, profile).read_text(encoding='utf-8'))
+        assert marker['version'] == 2
+        cancelled_v6 = require_fixture_file(profile / marker['incoming_file'], profile)
+        digest = sha256(cancelled_v6.read_bytes()).digest()
+        page.locator('#cancelDatabaseRestore').click()
+        expect(page.locator('#databaseRestoreStatus')).to_contain_text('Переключение отменено')
+        assert not pending.exists() and snapshot(database, profile) == before
+        assert sha256(cancelled_v6.read_bytes()).digest() == digest
+        confirm_settings_switch(page, confirmations, pending, SETTINGS_ACTIVATE, True, 6)
         activation = json.loads(require_fixture_file(pending, profile).read_text(encoding='utf-8'))
         assert activation['version'] == 2 and snapshot(database, profile) == before
 
@@ -284,13 +352,12 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         pending_excel = review_excel(page, confirmations, 'a.xlsx', a_id, orgs)
         # The diagnostic nonce restarts at zero. Its first reviewed v6 copy
         # is still present after cancelling the previous confirmed rollback.
-        assert_rejected(lambda: ipc(page, 'review_rollback'),
-                        f'Rollback overwrote {cancelled_reserve.name}', 'файл назначения уже существует')
+        page.locator('#preparePersonalSwitch').click()
+        expect(page.locator('#databaseRestoreStatus')).to_contain_text('Файл назначения уже существует')
         assert not pending.exists() and snapshot(database, profile) == updated
         assert {path: sha256(path.read_bytes()).digest() for path in preserved_files} == preserved_files
 
-        assert ipc(page, 'review_rollback') is True
-        confirm_in_card(page, confirmations, pending, ROLLBACK, accept=True)
+        confirm_settings_switch(page, confirmations, pending, SETTINGS_ROLLBACK, True, 4)
         rollback = json.loads(require_fixture_file(pending, profile).read_text(encoding='utf-8'))
         assert rollback['version'] == 2 and snapshot(database, profile) == updated
         candidate, reserve = reviewed_rollback_files(profile, rollback, 1)
@@ -332,6 +399,7 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         assert {path: sha256(path.read_bytes()).digest() for path in preserved_files} == preserved_files
         assert 'v4 возвращена' in api(page, 'nativeRestoreLaunchInfo')['message']
         expect(page.locator('#databaseRestoreStatus')).to_contain_text('v4 возвращена')
+        expect(page.locator('#preparePersonalSwitch')).to_contain_text('перейти на v6')
         return {'unconfirmedProfileDenied': True, 'nativeCancellationVerified': True,
                 'pendingCancellationVerified': True, 'v6Starts': 2,
                 'updaterProbe': {'pendingDownloadRequests': 0, 'cancelledDownloadRequests': 1,
@@ -349,4 +417,8 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
                 'rollbackCollision': {'occupiedDestinationRefused': True, 'freeDestinationUsed': True,
                                       'earlierCopiesPreserved': True, 'v4AndV6PeriodsPreserved': True},
                 'personalSourceRename': {'name': NAME, 'id': a_id, 'afterRestart': True,
-                                         'partsUnchanged': True, 'pendingDenied': True, 'v4Denied': True}}
+                                         'partsUnchanged': True, 'pendingDenied': True, 'v4Denied': True},
+                'settingsPersonalSwitch': {'activation': True, 'rollback': True,
+                                           'ownedCancellation': True, 'foreignCancellationDenied': True,
+                                           'legacyPendingShownAndCancelled': True,
+                                           'staleContextDenied': True}}

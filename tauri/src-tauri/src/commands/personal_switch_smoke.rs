@@ -1,6 +1,6 @@
 //! Installed WebView2 fixture adapter. No public command or path input.
 use crate::storage::{shared_runtime::{Access, PartsImportConfirmation, PartsImportReview, PartsWorkbook, PersonalSourceRenameReceipt, Runtime},
-    AppRestoreLock, ImportJob, PersonalSwitchReview, Storage};
+    AppRestoreLock, ImportJob, PersonalSwitchReview, PersonalSwitchStatus, Storage};
 use serde::Deserialize;
 use std::{fs, path::{Path, PathBuf}, sync::{atomic::{AtomicU32, AtomicU64, Ordering}, Arc, Mutex}};
 use tauri::{ipc::JavaScriptChannelId, AppHandle, Listener, Manager, State, Webview, WebviewWindow};
@@ -26,6 +26,7 @@ pub(crate) struct Profile {
     token: String,
     sequence: AtomicU32,
     review: Mutex<Option<(PersonalSwitchReview, bool)>>,
+    settings_pending: Mutex<Option<PersonalSwitchReview>>,
 }
 
 fn local_metadata(path: &Path) -> Result<fs::Metadata, String> {
@@ -160,6 +161,7 @@ pub(crate) fn confirmed_profile(root: Option<&Path>) -> Result<Option<Profile>, 
         token,
         sequence: AtomicU32::new(0),
         review: Mutex::new(None),
+        settings_pending: Mutex::new(None),
     };
     crate::storage::shared_runtime::check_local_cache(&profile.root).map_err(|_| UNAVAILABLE.to_string())?;
     profile.verify()?;
@@ -276,6 +278,71 @@ pub(crate) async fn smoke_personal_v2(
                 Ok(cancelled)
             }
         }
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn smoke_personal_switch_settings(
+    app: AppHandle, window: WebviewWindow, workspace_token: String, revision: i64, action: String,
+) -> Result<PersonalSwitchStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let profile = app.try_state::<Profile>().ok_or(UNAVAILABLE)?;
+        let lease = app.state::<AppRestoreLock>();
+        let runtime = app.state::<Runtime>();
+        let mut owned = profile.settings_pending.lock().map_err(|error| error.to_string())?;
+        let token = Some(workspace_token.as_str());
+        let status = |store: &Storage, review: Option<&PersonalSwitchReview>| {
+            profile.verify()?;
+            profile.require_store(store)?;
+            lease.diagnostic_personal_switch_status(store, revision, review)
+        };
+        match action.as_str() {
+            "status" => (),
+            "prepare" => {
+                let (prepared, rollback) = runtime.execute(token, Access::PersonalOnly, |store| {
+                    let current = status(store, owned.as_ref())?;
+                    if current.pending_version.is_some() {
+                        return Err("Сначала завершите или отмените ожидающую операцию.".into());
+                    }
+                    let rollback = match current.schema {
+                        4 => false,
+                        6 => true,
+                        _ => return Err("Эта версия личной базы не поддерживает диагностическое переключение.".into()),
+                    };
+                    let nonce = profile.sequence.fetch_add(1, Ordering::Relaxed);
+                    let id = if rollback { format!("diag-r-{nonce}") } else { format!("diag-a-{nonce}") };
+                    let prepared = lease.review_smoke_personal_switch(store, &id, rollback)?;
+                    Ok((prepared, rollback))
+                })?;
+                let prompt = if rollback {
+                    "Копии проверены. Вернуть личную базу к v4 при следующем запуске? Текущая v6 будет сохранена отдельно."
+                } else {
+                    "Копии проверены. Перейти на личную v6 при следующем запуске? Исходная v4 будет сохранена отдельно."
+                };
+                if app.dialog().message(prompt).parent(&window)
+                    .buttons(MessageDialogButtons::OkCancel).blocking_show()
+                {
+                    let result = runtime.execute(token, Access::PersonalOnly, |store| {
+                        status(store, None)?;
+                        lease.confirm_personal_switch(&prepared)
+                    });
+                    // If publishing the marker had an uncertain result, status
+                    // verifies both the stored request and the live reservation.
+                    *owned = Some(prepared);
+                    result?;
+                }
+            }
+            "cancel" => {
+                let review = owned.as_ref().ok_or("Нет подтверждённого переключения этого окна.")?;
+                runtime.execute(token, Access::PersonalOnly, |store| {
+                    status(store, Some(review))?;
+                    lease.cancel_owned_personal_switch(review)
+                })?;
+                *owned = None;
+            }
+            _ => return Err("Неизвестное действие переключения личной базы.".into()),
+        }
+        runtime.execute(token, Access::PersonalOnly, |store| status(store, owned.as_ref()))
     }).await.map_err(|error| error.to_string())?
 }
 

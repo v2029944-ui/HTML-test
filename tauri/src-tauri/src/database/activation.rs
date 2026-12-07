@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[path = "personal_switch.rs"]
 mod personal_switch;
 #[cfg(feature = "ci-webview2")]
-pub(crate) use personal_switch::wal_start::PersonalSwitchReview;
+pub(crate) use personal_switch::wal_start::{PersonalSwitchReview, PersonalSwitchStatus};
 
 const REQUEST: &str = ".analiz-restore-pending.json";
 

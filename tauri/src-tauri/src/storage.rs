@@ -70,7 +70,7 @@ mod personal_parts;
 mod activation;
 pub use activation::{AppRestoreLock, RestoreLaunchInfo, RestoreLaunchResult, ScheduledRestore, apply_pending_restore_or_open_original};
 #[cfg(feature = "ci-webview2")]
-pub(crate) use activation::PersonalSwitchReview;
+pub(crate) use activation::{PersonalSwitchReview, PersonalSwitchStatus};
 #[path = "reports/metric_reports.rs"]
 mod metric_reports;
 pub use metric_reports::{kinds as metric_kinds, MetricKind, MetricReceipt, MetricReview, MetricSummary};

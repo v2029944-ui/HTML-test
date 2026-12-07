@@ -763,3 +763,48 @@ fn updater_interlock_refuses_unrecognized_markers() {
     }
     lease.install_update(|| Ok(())).unwrap();
 }
+
+#[test]
+fn diagnostic_status_distinguishes_pending_versions_and_cancels_only_its_confirmed_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let original = payload(100, "До перехода");
+    save(root, original.clone());
+    let store = Storage::new_personal(root.into()).unwrap();
+    let outgoing = make_reviewed_reserve(root, "settings-a");
+    let lease = AppRestoreLock::acquire(root).unwrap();
+    let review = lease.review_personal_activation("settings-a", &outgoing.digest).unwrap();
+    let other = make_reviewed_reserve(root, "other-review");
+    let foreign_review = lease.review_personal_activation("other-review", &other.digest).unwrap();
+
+    let status = || lease.diagnostic_personal_switch_status(&store, outgoing.revision, Some(&review)).unwrap();
+    assert!(lease.diagnostic_personal_switch_status(&store, outgoing.revision - 1, Some(&review)).is_err());
+    assert_eq!((status().schema, status().pending_version, status().can_cancel), (4, None, false));
+    let backup = root.join("legacy-backup.sqlite3");
+    store.backup_sqlite_verified(&backup).unwrap();
+    let digest = store.restore_preview(&backup).unwrap().verification;
+    lease.schedule_legacy_restore(&store, &backup, &digest).unwrap();
+    let marker = fs::read(request_file(root)).unwrap();
+    assert_eq!((status().pending_version, status().target_schema, status().can_cancel), (Some(1), None, false));
+    assert!(lease.cancel_owned_personal_switch(&review).is_err());
+    assert_eq!(fs::read(request_file(root)).unwrap(), marker);
+    assert!(lease.cancel_legacy_restore(&store).unwrap());
+
+    lease.confirm_personal_switch(&review).unwrap();
+    let marker = fs::read(request_file(root)).unwrap();
+    let foreign_status = lease.diagnostic_personal_switch_status(&store, outgoing.revision, Some(&foreign_review)).unwrap();
+    assert_eq!((foreign_status.pending_version, foreign_status.target_schema, foreign_status.can_cancel), (Some(2), Some(6), false));
+    assert!(status().can_cancel);
+    assert!(lease.cancel_owned_personal_switch(&foreign_review).is_err());
+    assert!(lease.cancel_legacy_restore(&store).is_err());
+    assert!(lease.install_update::<()>(|| panic!("installer reached with a pending personal switch")).is_err());
+    assert_eq!(fs::read(request_file(root)).unwrap(), marker);
+    assert!(lease.cancel_owned_personal_switch(&review).unwrap());
+    assert_eq!(status().pending_version, None);
+    assert!(!status().can_cancel);
+    assert_eq!(store.load().unwrap(), original);
+    let profile = fs::canonicalize(root).unwrap();
+    assert_eq!(inspect(&reserve_for(&profile, &review.0).unwrap()).unwrap(), outgoing);
+    assert_eq!(inspect(&profile.join(&review.0.incoming_file)).unwrap(), review.0.incoming);
+    assert!(lease.install_update(|| Ok(())).is_ok());
+}

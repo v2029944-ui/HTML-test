@@ -7,8 +7,10 @@
     initialized = true;
     const ui = window.unifiedUI, api = ui.api, byId = ui.$;
     let review = null, saved = null, pending = null, busy = false, sequence = 0, launchMessage = '';
+    let switchStatus = null;
     const workspace = () => window.sharedWorkspace?.state;
     const personal = () => workspace()?.mode === 'personal';
+    const diagnosticSwitch = () => personal() && workspace()?.diagnostic_personal_switch === true;
     const scheduleToggle = byId('scheduledBackupEnabled');
     const hasSchedule = typeof api.nativeScheduledBackup === 'function';
     let scheduleToken, scheduleState = null, scheduleBusy = false, scheduleError = '';
@@ -128,8 +130,16 @@
       byId('databaseRestoreReviewed').hidden = !local || !same(review) || pending !== false;
       byId('scheduleDatabaseRestore').hidden = restoreStep !== 'confirm' || !local || !same(review) || pending !== false;
       byId('scheduleDatabaseRestore').disabled = busy || !ready;
-      byId('cancelDatabaseRestore').hidden = !local || pending !== true;
-      byId('cancelDatabaseRestore').disabled = busy || !ready;
+      const prepare = byId('preparePersonalSwitch');
+      prepare.hidden = !diagnosticSwitch() || ![4, 6].includes(switchStatus?.schema) || pending !== false;
+      prepare.textContent = prepare.hidden ? '' : switchStatus.schema === 4
+        ? 'Проверить копию и перейти на v6…' : 'Проверить копию и вернуться к v4…';
+      prepare.disabled = busy || !ready;
+      const v2 = switchStatus?.pendingVersion === 2;
+      const cancel = byId('cancelDatabaseRestore');
+      cancel.hidden = !local || pending !== true || (v2 && switchStatus.canCancel !== true);
+      cancel.textContent = v2 ? 'Отменить переключение базы' : 'Отменить запланированное восстановление';
+      cancel.disabled = busy || !ready;
     }
     function bind(id, action) {
       byId(id).addEventListener('click', async () => {
@@ -148,6 +158,9 @@
             byId('databaseRestoreError').hidden = false;
           }
           if (same(context) && id === 'importBackup' && !review) status('databaseRestoreStatus', message);
+          if (same(context) && (id === 'preparePersonalSwitch' ||
+              (id === 'cancelDatabaseRestore' && switchStatus?.pendingVersion === 2)))
+            status('databaseRestoreStatus', message);
         } finally { busy = false; render(); }
       });
     }
@@ -192,8 +205,46 @@
       showRestoreStep('complete');
       status('databaseRestoreStatus', 'Восстановление запланировано. Закройте приложение и запустите снова. Изменения, внесённые до перезапуска, останутся в страховочной копии.');
     });
+    async function readPending(context, action = 'status') {
+      if (!diagnosticSwitch()) return api.nativeRestorePending();
+      const result = await api.smokePersonalSwitchSettings({workspaceToken: context.token, revision: context.revision, action});
+      if (!Number.isSafeInteger(result?.schema) || ![null, 1, 2].includes(result.pendingVersion) ||
+          (result.pendingVersion === 2 && ![4, 5, 6].includes(result.targetSchema))) {
+        throw Error('Не удалось проверить состояние переключения.');
+      }
+      return result;
+    }
+    function acceptPending(result) {
+      switchStatus = typeof result === 'object' ? result : null;
+      pending = switchStatus ? switchStatus.pendingVersion !== null : result === true;
+    }
+    const switchReminder = () => 'Личная база v' + switchStatus.targetSchema +
+      ' будет открыта после перезапуска. Проверенные копии сохранены.';
+    bind('preparePersonalSwitch', async context => {
+      if (!diagnosticSwitch() || pending !== false) return;
+      review = null;
+      status('databaseRestoreStatus', 'Проверка копий личной базы…');
+      try {
+        const result = await readPending(context, 'prepare');
+        requireCurrent(context);
+        acceptPending(result);
+        status('databaseRestoreStatus', pending ? switchReminder() : 'Переключение не подтверждено. Личная база сохранена.');
+      } catch (error) {
+        if (same(context)) await refresh();
+        throw error;
+      }
+    });
     bind('cancelDatabaseRestore', async context => {
       if (!personal() || pending !== true) return;
+      if (switchStatus?.pendingVersion === 2) {
+        if (!diagnosticSwitch() || switchStatus.canCancel !== true) return;
+        const result = await readPending(context, 'cancel');
+        requireCurrent(context);
+        acceptPending(result);
+        if (pending) throw Error('Переключение всё ещё ожидает перезапуска.');
+        status('databaseRestoreStatus', 'Переключение отменено. Личная база и проверенные копии сохранены.');
+        return;
+      }
       const cancelled = await api.nativeRestoreCancel();
       requireCurrent(context);
       pending = false;
@@ -211,16 +262,18 @@
         status('databaseBackupStatus', '');
       }
       review = null;
+      switchStatus = null;
       pending = null;
       status('databaseRestoreStatus', personal() ? launchMessage : 'Для восстановления перейдите в личную базу.');
       render();
       if (!same(context) || !personal()) return;
       try {
-        const [scheduled, launch] = await Promise.all([api.nativeRestorePending(), api.nativeRestoreLaunchInfo()]);
+        const [scheduled, launch] = await Promise.all([readPending(context), api.nativeRestoreLaunchInfo()]);
         if (id !== sequence || !same(context)) return;
-        pending = scheduled === true;
+        acceptPending(scheduled);
         launchMessage = launch?.message || '';
-        const reminder = 'Восстановление ожидает перезапуска приложения. Изменения, внесённые до перезапуска, останутся в страховочной копии.';
+        const reminder = switchStatus?.pendingVersion === 2 ? switchReminder() :
+          'Восстановление ожидает перезапуска приложения. Изменения, внесённые до перезапуска, останутся в страховочной копии.';
         status('databaseRestoreStatus', pending ? (launch?.restored === false ? launchMessage + ' ' : '') + reminder : launchMessage);
       } catch (error) {
         if (id === sequence && same(context)) status('databaseRestoreStatus', 'Не удалось проверить состояние восстановления. ' + (error?.message || String(error)));

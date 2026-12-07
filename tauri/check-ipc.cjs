@@ -46,6 +46,7 @@ const structures = [
   ['DailyRollupPage', trends],
   ['DailyRollupPoint', trends],
   ['WorkspaceStatus', sharedRuntime],
+  ['PersonalSwitchStatus', 'database/personal_wal_start.rs', 'Serialize', '#[cfg(any(test, feature = "ci-webview2"))]'],
   ['SharedStartupTimings', sharedRuntime],
   ['PartsActivationPreview', sharedRuntime, 'Serialize, Deserialize'],
   ['PartsActivationReceipt', sharedRuntime],
@@ -129,6 +130,8 @@ const taggedUnions = [
 ];
 const commands = [
   ['shared_workspace_status', sharedCommands, 'SharedWorkspaceStatusArgs', 'WorkspaceStatus'],
+  ['smoke_personal_switch_settings', 'commands/personal_switch_smoke.rs', 'SmokePersonalSwitchSettingsArgs',
+    'PersonalSwitchStatus', 'String', '#[cfg(feature = "ci-webview2")] personal_switch_smoke::'],
   ['smoke_personal_rename_source', 'commands/personal_switch_smoke.rs', 'SmokePersonalRenameSourceArgs',
     'PersonalSourceRenameReceipt', 'String', '#[cfg(feature = "ci-webview2")] personal_switch_smoke::'],
   ['shared_workspace_rename_parts_source', sharedCommands, 'SharedWorkspaceRenamePartsSourceArgs', 'WorkspaceStatus'],

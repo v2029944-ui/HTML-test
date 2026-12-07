@@ -4,6 +4,12 @@ export interface SharedWorkspaceStatusArgs {
 
 }
 
+export interface SmokePersonalSwitchSettingsArgs {
+  workspaceToken: string;
+  revision: number;
+  action: string;
+}
+
 export interface SmokePersonalRenameSourceArgs {
   workspaceToken: string;
   revision: number;
@@ -468,11 +474,19 @@ export interface WorkspaceStatus {
   report_parts: boolean;
   daily_source_filters: boolean;
   diagnostic_personal_excel?: boolean;
+  diagnostic_personal_switch?: boolean;
   workspace_token: string;
   retention_enabled: boolean;
   retention_limit: number | null;
   retention_warning: string | null;
   startup?: SharedStartupTimings;
+}
+
+export interface PersonalSwitchStatus {
+  schema: number;
+  pendingVersion: number | null;
+  targetSchema: number | null;
+  canCancel: boolean;
 }
 
 export interface SharedStartupTimings {
@@ -1131,6 +1145,7 @@ export type GroupTreeAction =
 
 export interface IpcCommands {
   shared_workspace_status: { args: SharedWorkspaceStatusArgs; result: WorkspaceStatus };
+  smoke_personal_switch_settings: { args: SmokePersonalSwitchSettingsArgs; result: PersonalSwitchStatus };
   smoke_personal_rename_source: { args: SmokePersonalRenameSourceArgs; result: PersonalSourceRenameReceipt };
   shared_workspace_rename_parts_source: { args: SharedWorkspaceRenamePartsSourceArgs; result: WorkspaceStatus };
   shared_workspace_parts_activation_preview: { args: PartsActivationPreviewArgs; result: PartsActivationPreview };
