@@ -182,7 +182,7 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         expect(page.locator('#preparePersonalSwitch')).to_be_hidden()
         assert_rejected(lambda: invoke(page, 'smoke_personal_switch_settings', {
             'revision': api(page, 'nativeSettingsBootstrap')['revision'], 'action': 'status'}),
-            'Unconfirmed profile exposed the settings route', 'временного профиля Windows CI')
+            'Unconfirmed profile exposed the settings route', 'временного профиля windows ci')
         orgs = api(page, 'nativeSettingsBootstrap')['org_names']
         assert not pending.exists()
     settings_v4 = set_fixture_label(profile, orgs, 4, V4_LABEL)
