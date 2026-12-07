@@ -876,6 +876,16 @@ fn check_second_return(select_first: bool) {
     };
     let selected = lease.verify_diagnostic_v4_archive(selected_path.file_name().unwrap().to_str().unwrap()).unwrap();
     let wrong = tempfile::tempdir().unwrap();
+    let outside = wrong.path().join("elsewhere.sqlite3");
+    let outside_hash = Sha256::digest(fs::read(selected_path).unwrap());
+    fs::copy(selected_path, &outside).unwrap();
+    assert!(lease.verify_diagnostic_v4_archive(outside.to_str().unwrap()).is_err());
+    let linked_name = format!("{RETAINED_PREFIX}{}outside.sqlite3", profile_prefix(&lease.root));
+    let linked = root.join(&linked_name);
+    fs::hard_link(&outside, &linked).unwrap();
+    assert!(lease.verify_diagnostic_v4_archive(&linked_name).is_err());
+    fs::remove_file(linked).unwrap();
+    assert_eq!(Sha256::digest(fs::read(outside).unwrap()), outside_hash);
     let wrong_store = Storage::new(wrong.path().into()).unwrap();
     assert!(lease.review_diagnostic_switch(&wrong_store, "wrong", true, Some(&selected)).is_err());
     assert_eq!(database_hashes(), before);

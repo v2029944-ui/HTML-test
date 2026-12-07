@@ -63,13 +63,15 @@ fn read_diagnostic_archive(path: &Path) -> Result<(fs::File, [u8; 32]), String> 
     let mut file = options.open(path).map_err(err)?;
     let metadata = file.metadata().map_err(err)?;
     #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Err("Копия v4 должна быть обычным локальным файлом.".into());
-        }
-    }
-    if !metadata.is_file() || opened_file_path(&file)? != path {
+    let single_local_link = has_single_local_link(&file).map_err(err)?;
+    #[cfg(unix)]
+    let single_local_link = {
+        use std::os::unix::fs::MetadataExt;
+        metadata.nlink() == 1
+    };
+    #[cfg(not(any(unix, windows)))]
+    let single_local_link = false;
+    if !single_local_link || !metadata.is_file() || opened_file_path(&file)? != path {
         return Err("Копия v4 должна быть обычным локальным файлом этого профиля.".into());
     }
     let mut bytes = [0; 65536];

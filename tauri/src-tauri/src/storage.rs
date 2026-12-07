@@ -566,6 +566,31 @@ fn opened_file_path(file: &fs::File) -> Result<PathBuf, String> {
     fs::read_link(Path::new("/proc/self/fd").join(file.as_raw_fd().to_string())).map_err(err)
 }
 
+#[cfg(all(windows, any(test, feature = "ci-webview2")))]
+pub(crate) fn has_single_local_link(file: &fs::File) -> std::io::Result<bool> {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    #[repr(C)]
+    struct FileInformation {
+        attributes: u32,
+        times: [u32; 6],
+        volume: u32,
+        size: [u32; 2],
+        links: u32,
+        index: [u32; 2],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(handle: RawHandle, info: *mut FileInformation) -> i32;
+    }
+    let mut info = std::mem::MaybeUninit::<FileInformation>::uninit();
+    // Read the identity of this open file before trusting the archive path.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    Ok(info.links == 1 && info.attributes & 0x400 == 0)
+}
+
 #[cfg(windows)]
 fn opened_file_path(file: &fs::File) -> Result<PathBuf, String> {
     use std::ffi::{c_void, OsString};

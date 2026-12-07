@@ -132,6 +132,10 @@ def confirm_settings_switch(page, confirmations, pending, prompt, accepted, targ
     expect(trigger).to_be_visible()
     revision = confirmations.revision()
     trigger.click()
+    answer_settings_switch(page, confirmations, pending, prompt, accepted, target, revision)
+
+
+def answer_settings_switch(page, confirmations, pending, prompt, accepted, target, revision):
     dialog, owner = confirmations.find_dialog(prompt)
     assert not pending.exists() and confirmations.revision() == revision
     confirmations.answer(dialog, owner, prompt, 1 if accepted else 2)
@@ -145,6 +149,110 @@ def confirm_settings_switch(page, confirmations, pending, prompt, accepted, targ
         expect(page.locator('#cancelDatabaseRestore')).to_be_hidden()
         assert not pending.exists()
     assert confirmations.revision() == revision
+
+
+def check_repeated_personal_rollback(workspace, installed_page, ready, navigate, confirmations_type,
+                                    original_v4, orgs, report_count):
+    from reference_file_dialogs import OwnedFileDialogs
+
+    profile = workspace / 'personal-v2'
+    token = (profile / MARKER).read_text(encoding='ascii')
+    database = profile / 'reports.sqlite3'
+    pending = profile / '.analiz-restore-pending.json'
+    title = 'Проверить резервную копию SQLite'
+
+    def settings(app):
+        page, _, pid = app
+        ready(page, report_count)
+        navigate(page, 'databases')
+        return page, confirmations_type(pid, database)
+
+    def archive_hashes():
+        return {path: sha256(require_fixture_file(path, profile).read_bytes()).hexdigest()
+                for path in profile.glob('.analiz-personal-*.sqlite3')}
+
+    first = snapshot(original_v4, profile)
+    second_label = 'Вторая синтетическая личная v4'
+    set_fixture_label(profile, orgs, 4, second_label)
+    second = snapshot(database, profile)
+    assert first[0] == second[0] == 4 and first[2] != second[2]
+    old_archives = archive_hashes()
+    assert original_v4 in old_archives
+
+    with installed_page(data_root=profile, personal_v2_token=token) as app:
+        page, confirmations = settings(app)
+        trigger = page.locator('#preparePersonalSwitch')
+        status = page.locator('#databaseRestoreStatus')
+        occupied = {path.stem.rsplit('-diag-a-', 1)[1] for path in old_archives
+                    if path.name.startswith('.analiz-personal-reviewed-') and '-diag-a-' in path.stem}
+        # The restart resets the diagnostic counter. Preserve all earlier reservations.
+        for nonce in range(len(occupied)):
+            if str(nonce) not in occupied:
+                break
+            trigger.click()
+            expect(status).to_contain_text('Файл назначения уже существует')
+            expect(trigger).to_be_enabled()
+        assert not pending.exists() and snapshot(database, profile) == second
+        assert archive_hashes() == old_archives
+        confirm_settings_switch(page, confirmations, pending, SETTINGS_ACTIVATE, True, 6)
+        activation = json.loads(pending.read_text(encoding='utf-8'))
+
+    with installed_page(data_root=profile, personal_v2_token=token) as app:
+        settings(app)
+        assert snapshot(database, profile)[0] == 6 and not pending.exists()
+        second_v4 = require_fixture_file(profile / activation['retained_file'], profile)
+        assert snapshot(second_v4, profile) == second
+
+    set_fixture_label(profile, orgs, 6, 'Сохранённая v6 после второго включения')
+    current_v6 = snapshot(database, profile)
+    before_choice = archive_hashes()
+    assert before_choice[original_v4] != before_choice[second_v4]
+    assert all(before_choice[path] == digest for path, digest in old_archives.items())
+
+    with installed_page(data_root=profile, personal_v2_token=token) as app:
+        page, confirmations = settings(app)
+        chooser = OwnedFileDialogs(confirmations)
+        trigger = page.locator('#preparePersonalSwitch')
+        trigger.click()
+        dialog, owner = chooser.find(title)
+        assert confirmations.revision() == current_v6[1] and not pending.exists()
+        chooser.dismiss(dialog, owner, title, 'cancel')
+        expect(page.locator('#databaseRestoreStatus')).to_have_text('Копия не выбрана. Личная база сохранена.')
+        expect(trigger).to_be_enabled()
+        assert not pending.exists() and snapshot(database, profile) == current_v6
+        assert archive_hashes() == before_choice
+
+        for archive, accept in ((original_v4, False), (second_v4, True)):
+            expect(trigger).to_be_enabled()
+            trigger.click()
+            dialog, owner = chooser.find(title)
+            chooser.open_file_for_preview(dialog, owner, title, archive, None, followed_by_modal=True)
+            prompt = (f'Копия {archive.name} проверена. Вернуть личную базу к v4 при следующем запуске? '
+                      'Текущая v6 будет сохранена отдельно.')
+            answer_settings_switch(page, confirmations, pending, prompt, accept, 4, current_v6[1])
+            assert snapshot(database, profile) == current_v6
+            hashes = archive_hashes()
+            assert all(hashes[path] == digest for path, digest in before_choice.items())
+            if not accept:
+                assert not pending.exists()
+                before_choice = hashes
+        rollback = json.loads(pending.read_text(encoding='utf-8'))
+        assert rollback['version'] == 2
+        assert snapshot(profile / rollback['incoming_file'], profile) == second
+        prepared = hashes
+
+    with installed_page(data_root=profile, personal_v2_token=token) as app:
+        page, _ = settings(app)
+        expect(page.locator('#databaseRestoreStatus')).to_contain_text('v4 возвращена')
+        assert not pending.exists() and snapshot(database, profile) == second
+        assert snapshot(original_v4, profile) == first
+        assert snapshot(second_v4, profile) == second
+        retained_v6 = require_fixture_file(profile / rollback['retained_file'], profile)
+        assert retained_v6 not in prepared and snapshot(retained_v6, profile) == current_v6
+        persisted = archive_hashes()
+        assert all(persisted[path] == digest for path, digest in prepared.items())
+    return {'nativePickerCancelUnchanged': True, 'firstV4Declined': True, 'selectedV4Restored': second_label,
+            'earlierV4Preserved': True, 'v6RetainedSeparately': True, 'archiveHashesPreserved': len(prepared)}
 
 
 def check_personal_v2_installed(workspace, installed_page, ready, navigate, api, confirmations_type):
@@ -406,7 +514,7 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         assert 'v4 возвращена' in api(page, 'nativeRestoreLaunchInfo')['message']
         expect(page.locator('#databaseRestoreStatus')).to_contain_text('v4 возвращена')
         expect(page.locator('#preparePersonalSwitch')).to_contain_text('перейти на v6')
-        return {'unconfirmedProfileDenied': True, 'nativeCancellationVerified': True,
+        evidence = {'unconfirmedProfileDenied': True, 'nativeCancellationVerified': True,
                 'pendingCancellationVerified': True, 'v6Starts': 2,
                 'updaterProbe': {'pendingDownloadRequests': 0, 'cancelledDownloadRequests': 1,
                                  'fakeInstallerReached': True, 'latePendingDownloadRequests': 1,
@@ -428,3 +536,6 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
                                            'ownedCancellation': True, 'crossCancellationDeniedInBothDirections': True,
                                            'legacyPendingShownAndCancelled': True,
                                            'staleContextDenied': True}}
+    evidence['repeatedRollback'] = check_repeated_personal_rollback(
+        workspace, installed_page, ready, navigate, confirmations_type, original_v4, orgs, archive_count)
+    return evidence

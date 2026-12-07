@@ -1,4 +1,4 @@
-//! Installed WebView2 fixture adapter. No public command or path input.
+//! Installed WebView2 fixture adapter. File choices stay inside the confirmed CI profile.
 use crate::storage::{shared_runtime::{Access, PartsImportConfirmation, PartsImportReview, PartsWorkbook, PersonalSourceRenameReceipt, Runtime},
     AppRestoreLock, ImportJob, PersonalSwitchReview, PersonalSwitchStatus, Storage};
 use serde::Deserialize;
@@ -53,27 +53,8 @@ fn local_metadata(path: &Path) -> Result<fs::Metadata, String> {
 #[cfg(windows)]
 fn single_link(path: &Path) -> Result<(), String> {
     use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    #[repr(C)]
-    struct FileInformation {
-        attributes: u32,
-        times: [u32; 6],
-        volume: u32,
-        size: [u32; 2],
-        links: u32,
-        index: [u32; 2],
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetFileInformationByHandle(handle: std::os::windows::io::RawHandle, info: *mut FileInformation) -> i32;
-    }
     let file = fs::OpenOptions::new().access_mode(0).open(path).map_err(|_| UNAVAILABLE.to_string())?;
-    let mut info = std::mem::MaybeUninit::<FileInformation>::uninit();
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
-        return Err(UNAVAILABLE.into());
-    }
-    let info = unsafe { info.assume_init() };
-    if info.links != 1 || info.attributes & 0x400 != 0 {
+    if !crate::storage::has_single_local_link(&file).map_err(|_| UNAVAILABLE.to_string())? {
         return Err(UNAVAILABLE.into());
     }
     Ok(())

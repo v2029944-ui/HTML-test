@@ -327,6 +327,12 @@ class BackupOpenControlsTests(unittest.TestCase):
         self.assert_refused()
 
     def test_read_only_preview_sets_and_reads_back_exact_path_before_idok(self):
+        self.check_preview_open(followed_by_modal=False)
+
+    def test_preview_open_can_return_when_the_following_confirmation_owns_the_window(self):
+        self.check_preview_open(followed_by_modal=True)
+
+    def check_preview_open(self, *, followed_by_modal):
         self.dialog.verify_window = Mock()
         self.dialog.inspect = Mock(return_value=(self.facts, 110))
         classes = self.dialog.native.window_class.side_effect
@@ -350,11 +356,13 @@ class BackupOpenControlsTests(unittest.TestCase):
 
         self.dialog.message = Mock(side_effect=message)
         self.dialog.user32.IsWindowVisible.side_effect = lambda hwnd: not (hwnd == 101 and closed)
+        self.dialog.user32.IsWindowEnabled.side_effect = lambda hwnd: hwnd != 100 or not followed_by_modal
         with tempfile.TemporaryDirectory() as scratch:
             backup = Path(scratch) / 'isolated.sqlite3'
             backup.write_bytes(b'test file selection fixture')
             result = self.dialog.open_file_for_preview(
-                101, 100, 'Проверить резервную копию SQLite', backup, None)
+                101, 100, 'Проверить резервную копию SQLite', backup, None,
+                followed_by_modal=followed_by_modal)
         self.assertEqual(result['action'], 'open-backup')
         self.assertEqual([call.args[1] for call in self.dialog.message.call_args_list],
                          [0x000C, 0x000D, 0x00F5])
