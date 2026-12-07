@@ -70,7 +70,7 @@ def stored_period_rows(path, profile):
         assert db.execute('PRAGMA quick_check').fetchall() == [('ok',)]
         return db.execute("""SELECT r.report_type,r.period_start,r.period_end,x.amount,x.work
             FROM reports r JOIN report_rows x ON x.report_id=r.id
-            WHERE r.report_type IN ('week','month') ORDER BY r.period_start""").fetchall()
+            WHERE r.report_type IN ('week','month') ORDER BY r.period_start,x.row_index""").fetchall()
 
 
 def set_fixture_label(profile, initial_orgs, schema, label):
@@ -256,7 +256,9 @@ def check_repeated_personal_rollback(workspace, installed_page, ready, navigate,
 
 
 def check_personal_v2_installed(workspace, installed_page, ready, navigate, api, confirmations_type):
-    from reference_personal_period_apply import NEW_PERIODS, check_personal_period_apply, check_reopened_personal_periods
+    from reference_personal_period_apply import (
+        BATCH_PERIODS, BATCH_STORED_ROWS, NEW_PERIODS, check_personal_period_apply, check_reopened_personal_periods,
+    )
     from reference_personal_period_preview import ARCHIVES, check_personal_period_preview, seed_period_archives
     from windows_smoke import assert_rejected, invoke
 
@@ -453,7 +455,7 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
                        for path in (cancelled_candidate, cancelled_reserve, original_v4)}
     settings_v6 = set_fixture_label(profile, orgs, 6, V6_LABEL)
     with installed_page(data_root=profile, personal_v2_token=token) as (page, _, pid):
-        open_card(page, reports=3)
+        open_card(page, reports=1 + len(NEW_PERIODS) + len(BATCH_PERIODS))
         updated = snapshot(database, profile)
         assert updated[0] == 6 and updated[2] == settings_v6
         assert verified_sources(database, profile) == sources
@@ -478,7 +480,7 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         assert snapshot(candidate, profile) == before
         assert snapshot(reserve, profile) == updated
         assert stored_period_rows(candidate, profile) == list(ARCHIVES)
-        assert stored_period_rows(reserve, profile) == [*ARCHIVES, *NEW_PERIODS]
+        assert stored_period_rows(reserve, profile) == [*ARCHIVES, *NEW_PERIODS, *BATCH_STORED_ROWS]
         assert saved_parts(reserve, a_id, b_id) == imported
         assert verified_sources(reserve, profile) == sources
         marker_bytes = pending.read_bytes()
@@ -509,7 +511,7 @@ def check_personal_v2_installed(workspace, installed_page, ready, navigate, api,
         assert saved_parts(retained, a_id, b_id) == imported
         assert snapshot(original_v4, profile) == before
         assert stored_period_rows(database, profile) == stored_period_rows(original_v4, profile) == list(ARCHIVES)
-        assert stored_period_rows(retained, profile) == [*ARCHIVES, *NEW_PERIODS]
+        assert stored_period_rows(retained, profile) == [*ARCHIVES, *NEW_PERIODS, *BATCH_STORED_ROWS]
         assert {path: sha256(path.read_bytes()).digest() for path in preserved_files} == preserved_files
         assert 'v4 возвращена' in api(page, 'nativeRestoreLaunchInfo')['message']
         expect(page.locator('#databaseRestoreStatus')).to_contain_text('v4 возвращена')

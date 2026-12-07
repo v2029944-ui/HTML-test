@@ -62,7 +62,7 @@ def database_fingerprint(database):
     return tuple(sha256(path.read_bytes()).hexdigest() if path.exists() else None for path in (database, wal))
 
 
-def check_period_reports_and_daily_totals(page, revision, organization, periods):
+def check_period_reports_and_daily_totals(page, revision, organization, periods, *, detail_amounts=None):
     from windows_smoke import api, navigate
 
     navigate(page, 'upload')
@@ -73,7 +73,8 @@ def check_period_reports_and_daily_totals(page, revision, organization, periods)
         expect(record).to_contain_text(formatted)
         record.get_by_role('button', name='Открыть', exact=True).click()
         details = page.locator('#unifiedReportRows').get_by_role('row').filter(has_text=work)
-        expect(details).to_contain_text(formatted)
+        detail_amount = (detail_amounts or {}).get(work, amount)
+        expect(details).to_contain_text(page.evaluate('amount => window.unifiedUI.fmt(amount,"amount")', detail_amount))
         page.get_by_role('button', name='К списку отчётов', exact=True).click()
 
         request = {
@@ -124,7 +125,7 @@ def check_personal_period_preview(page, profile, database, confirmations, previo
 
     def inspect(start, end, reports, rows, replacements):
         page.locator('#inspectFile').click()
-        wait_for_text(page, '#unifiedImportStatus', 'Проверка завершена. Отчёты не изменены.', 90_000)
+        wait_for_text(page, '#unifiedImportStatus', 'Проверка завершена.', 90_000)
         preview = page.locator('#importPreview')
         expect(preview.get_by_role('row').filter(has=page.get_by_text(start, exact=True))).to_contain_text(end)
         cards = preview.locator('.kpi strong')
@@ -132,8 +133,13 @@ def check_personal_period_preview(page, profile, database, confirmations, previo
         expect(cards.nth(1)).to_have_text(str(rows))
         expect(cards.nth(4)).to_have_text(str(replacements))
         expect(save).to_be_visible()
-        expect(save).to_have_text('Только предпросмотр')
-        expect(save).to_be_disabled()
+        if replacements:
+            expect(page.locator('#unifiedImportStatus')).to_contain_text('Замена в личной v6 пока недоступна.')
+            expect(save).to_have_text('Только предпросмотр')
+            expect(save).to_be_disabled()
+        else:
+            expect(save).to_have_text('Сохранить в личную базу')
+            expect(save).to_be_enabled()
         expect(page.locator('#f32ImportSource')).to_be_hidden()
         assert confirmations.revision() == revision and database_fingerprint(database) == baseline
 
@@ -143,7 +149,7 @@ def check_personal_period_preview(page, profile, database, confirmations, previo
     sheet.select_option(label='Second')
     expect(sheet).to_have_value('xl/worksheets/sheet2.xml')
     inspect('2024-01-08', '2024-01-14', 6, 12, replacements=1)
-    # A multi-period workbook stays read-only even without an archived match.
+    # The same layout becomes eligible when every period is new.
     set_calendar_field(page, 'importWeek', '2024-05-06')
     inspect('2024-05-06', '2024-05-12', 6, 12, replacements=0)
 
@@ -174,4 +180,4 @@ def check_personal_period_preview(page, profile, database, confirmations, previo
     return {'archivesOpened': ['week', 'month'], 'dailyFallback': False,
             'previewFormats': ['legacy', 'period-pairs'], 'cancelPreservedPreview': True,
             'staleWorkspaceDenied': True, 'applyDenied': True, 'sqliteUnchanged': True,
-            'multiPeriodWithoutConflictsReadOnly': True}
+            'multiPeriodWithoutConflictsReadyToSave': True}

@@ -832,7 +832,8 @@ fn personal_v6_new_period_batch_commits_or_rolls_back_as_one_workbook() {
     save(root, json!({
         "reports":[{"id":"archive","type":"week","start":"2023-12-25","end":"2023-12-31",
             "rows":[{"work":"Архивная работа","organization":BATCH_ORGS[0],"count":1,"amount":700}]}],
-        "settings":{"orgNames":BATCH_ORGS,"groups":[],"catalog":[]}
+        "settings":{"orgNames":BATCH_ORGS,"groups":[],"custom":"keep",
+            "catalog":[{"organization":BATCH_ORGS[0],"work":"Ранее добавленная услуга"}]}
     }));
     arm_from_live(root);
     let (lease, outcome) = startup(root).unwrap();
@@ -909,6 +910,19 @@ fn personal_v6_new_period_batch_commits_or_rolls_back_as_one_workbook() {
         assert_eq!(persisted(), before);
         assert_eq!(parts(), protected);
 
+        let reached_commit_boundary = Cell::new(false);
+        let failed = store.apply_personal_period_import(&lease, &week, &preview, true, &key, flags,
+            &ImportJob::new(), |update| {
+                if update.phase == "before_commit" {
+                    reached_commit_boundary.set(true);
+                    assert_eq!(update.reports, 3);
+                }
+            }, || Err("Профиль изменился непосредственно перед commit.".into()));
+        assert!(failed.unwrap_err().contains("Профиль изменился"));
+        assert!(reached_commit_boundary.get(), "failure happened after reports, catalog and receipt were staged");
+        assert_eq!(persisted(), before);
+        assert_eq!(parts(), protected);
+
         let committed = store.apply_personal_period_import(&lease, &week, &preview, true, &key, flags,
             &ImportJob::new(), |_| {}, || Ok(()))?;
         assert_eq!((committed.reports,committed.rows,committed.replaced), (3,21,0));
@@ -972,5 +986,8 @@ fn personal_v6_new_period_batch_commits_or_rolls_back_as_one_workbook() {
     }).unwrap();
     assert_eq!(parts(), protected);
     assert_eq!(db_text("SELECT CAST(json_array_length(json_extract(CAST(json AS TEXT),'$.catalog')) AS TEXT)
-        FROM kv WHERE name='settings'"), "4");
+        FROM kv WHERE name='settings'"), "5");
+    assert_eq!(db_text("SELECT json_extract(CAST(json AS TEXT),'$.catalog[0].work')
+        FROM kv WHERE name='settings'"), "Ранее добавленная услуга");
+    assert_eq!(db_text("SELECT json_extract(CAST(json AS TEXT),'$.custom') FROM kv WHERE name='settings'"), "keep");
 }
