@@ -701,7 +701,17 @@ fn runtime_activation_resumes_on_both_sides_of_the_first_snapshot_publication() 
     let staged = journal.with_file_name("pending-admission");
     let plan = Publication::resume(&folder, &staged).unwrap();
     let staged_digest = plan.digest();
-    plan.admit_parts(Some(&staged.join("legacy.sqlite3"))).unwrap();
+    let backup = staged.join("legacy.sqlite3");
+    let exact_backup = root.path().join("exact-activation-reserve.sqlite3");
+    fs::rename(&backup, &exact_backup).unwrap();
+    let foreign = Storage::new(root.path().join("foreign-activation-reserve")).unwrap();
+    foreign.backup_sqlite_verified(&backup).unwrap();
+    assert!(plan.admit_parts(Some(&staged)).unwrap_err().contains("изменилась"));
+    assert_eq!(head(&folder).unwrap(), 1);
+    assert!(!retention::managed_parts(&folder).unwrap());
+    fs::remove_file(&backup).unwrap();
+    fs::rename(&exact_backup, &backup).unwrap();
+    plan.admit_parts(Some(&staged)).unwrap();
     fs::rename(&staged, &journal).unwrap();
     assert_eq!(Publication::resume(&folder, &journal).unwrap().digest(), staged_digest);
     let v4_copy = Connection::open(journal.join("legacy.sqlite3")).unwrap();

@@ -13,6 +13,7 @@ const EXT: &str = ".snapshot";
 const MAGIC: &[u8; 8] = b"ANALIZ02";
 const RESET_MAGIC: &[u8; 8] = b"ANALIZR2";
 const PENDING: &str = "pending.snapshot";
+const ACTIVATION_RESERVE_PROOF: &str = "legacy-reserve.sha256";
 // Reserved in the generation namespace so older clients fail closed even
 // between publishing this marker and publishing the first F-32 generation.
 const FORMAT_FLOOR: &str = "analiz-generation-format.snapshot";
@@ -844,15 +845,91 @@ impl Publication {
     pub(super) fn is_parts_activation(&self) -> bool {
         self.activation
     }
-    pub(super) fn parts_reset_backup(&self) -> Option<&str> {
-        self.parts_reset_backup.as_deref()
-    }
-    pub(super) fn admit_parts(&self, activation_backup: Option<&Path>) -> Result<(), String> {
-        checkpoint::admit(self, activation_backup)
+    pub(super) fn admit_parts(&self, staged: Option<&Path>) -> Result<(), String> {
+        let activation_verification = if self.activation {
+            Some(self.verify_activation_backup_before_admission(staged.ok_or("Не найдена папка резерва активации F-32.")?)?)
+        } else {
+            if self.parts_reset_backup.is_some() {
+                self.verify_staged_sqlite_reserve(staged.ok_or("Не найдена папка резерва сброса F-32.")?)?;
+            }
+            None
+        };
+        if let Some(backup) = &self.replacement_backup {
+            backup.verify()?;
+        }
+        checkpoint::admit(self, activation_verification.as_deref())
     }
 
-    pub(super) fn verify_activation_reserve(&self, verification: &str) -> Result<(), String> {
-        checkpoint::verify_activation_reserve(self, verification)
+    pub(super) fn verify_staged_sqlite_reserve(&self, directory: &Path) -> Result<(), String> {
+        let (filename, version) = if self.activation {
+            ("legacy.sqlite3", super::STORAGE_SCHEMA_VERSION)
+        } else if self.parts_reset_backup.is_some() {
+            ("before-reset.sqlite3", super::report_parts::PARTS_SCHEMA_VERSION)
+        } else {
+            return Ok(());
+        };
+        let conn = Self::open_staged_backup(&directory.join(filename))?;
+        let snapshot = conn.unchecked_transaction().map_err(err)?;
+        let verification = Self::sqlite_backup_verification(&snapshot, version)?;
+        if self.activation {
+            checkpoint::verify_activation_reserve(self, &verification)?;
+        }
+        if self.parts_reset_backup.as_ref().is_some_and(|expected| *expected != verification) {
+            return Err("Резервная копия перед сбросом F-32 изменилась. Сброс остановлен.".into());
+        }
+        Ok(())
+    }
+
+    fn open_staged_backup(backup: &Path) -> Result<rusqlite::Connection, String> {
+        if !fs::symlink_metadata(backup).is_ok_and(|metadata| metadata.file_type().is_file()) {
+            return Err("Обязательная резервная копия отсутствует или не является обычным файлом.".into());
+        }
+        rusqlite::Connection::open_with_flags(
+            backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        ).map_err(err)
+    }
+
+    fn sqlite_backup_verification(conn: &rusqlite::Connection, expected_version: i64) -> Result<String, String> {
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
+        if version != expected_version {
+            return Err("Версия резервной копии не соответствует подтверждённой операции F-32.".into());
+        }
+        Ok(super::recovery::check_snapshot_connection(conn, true)?.verification)
+    }
+
+    pub(super) fn record_activation_reserve(&self, staged: &Path, verification: &str) -> Result<(), String> {
+        let proof = self.activation_reserve_proof(verification);
+        super::file_publish::write_new_file_before(
+            &staged.join(ACTIVATION_RESERVE_PROOF), |file| file.write_all(proof.as_bytes()).map_err(err), || {},
+        )
+    }
+
+    fn activation_reserve_proof(&self, verification: &str) -> String {
+        format!("{}\n{verification}\n", self.digest())
+    }
+
+    fn verify_activation_backup_before_admission(&self, staged: &Path) -> Result<String, String> {
+        let backup = Self::open_staged_backup(&staged.join("legacy.sqlite3"))?;
+        let snapshot = backup.unchecked_transaction().map_err(err)?;
+        let verification = Self::sqlite_backup_verification(&snapshot, super::STORAGE_SCHEMA_VERSION)?;
+        let proof = staged.join(ACTIVATION_RESERVE_PROOF);
+        match fs::symlink_metadata(&proof) {
+            Ok(_) => {
+                let expected = self.activation_reserve_proof(&verification);
+                let mut checked = Vec::new();
+                open_regular(&proof)?.take(expected.len() as u64 + 1).read_to_end(&mut checked).map_err(err)?;
+                if checked != expected.as_bytes() {
+                    return Err("Проверенная копия перед активацией F-32 изменилась.".into());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Older stages can resume an existing exact admission, but a
+                // reserve without a recorded identity cannot claim a new pin.
+                checkpoint::verify_activation_reserve(self, &verification)?;
+            }
+            Err(error) => return Err(err(error)),
+        }
+        Ok(verification)
     }
 
     fn check_discard(&self) -> Result<(), String> {

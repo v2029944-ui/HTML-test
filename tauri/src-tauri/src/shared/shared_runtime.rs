@@ -190,7 +190,7 @@ enum PartsWrite {
     Reviewed(Option<u64>),
 }
 enum PendingReserve {
-    Activation(PathBuf),
+    Activation { path: PathBuf, verification: String },
     Reset { path: PathBuf, verification: String },
     Replacement(shared_folder::ReplacementBackup),
 }
@@ -842,6 +842,7 @@ impl Runtime {
         }
         let checkout = state.checkout.as_ref().ok_or("Общая база недоступна.")?;
         let backup = self.retain_reserve(&checkout.storage, "f32-activation-backups", "legacy.sqlite3")?;
+        let verification = state.personal.restore_preview(&backup)?.verification;
         let mut candidate = checkout.snapshot.fork(&checkout.storage, &self.cache_dir(&state)?)?;
         report_parts::migrate_v4(&mut candidate.storage.connect()?)?;
         candidate.storage.parts_checkout = true;
@@ -849,7 +850,7 @@ impl Runtime {
         state.pending = Some(Pending {
             candidate: Some(candidate),
             publication: None,
-            reserve: Some(PendingReserve::Activation(backup.clone())),
+            reserve: Some(PendingReserve::Activation { path: backup.clone(), verification }),
         });
         if let Err(error) = self.finish_pending(&mut state) {
             Self::unavailable(&mut state, error.clone());
@@ -1008,7 +1009,10 @@ impl Runtime {
         let staging = tempfile::tempdir_in(parent).map_err(err)?;
         candidate.storage.backup_sqlite_verified(&staging.path().join("working.sqlite3"))?;
         match reserve {
-            Some(PendingReserve::Activation(path)) => fs::hard_link(path, staging.path().join("legacy.sqlite3")).map_err(err)?,
+            Some(PendingReserve::Activation { path, verification }) => {
+                fs::hard_link(path, staging.path().join("legacy.sqlite3")).map_err(err)?;
+                publication.record_activation_reserve(staging.path(), verification)?;
+            }
             Some(PendingReserve::Reset { path, .. }) => fs::hard_link(path, staging.path().join("before-reset.sqlite3")).map_err(err)?,
             None | Some(PendingReserve::Replacement(_)) => {}
         }
@@ -1053,13 +1057,12 @@ impl Runtime {
                 Ok(None) | Err(_) => {
                     let candidate = pending.candidate.as_ref().ok_or("Рабочая копия публикации недоступна.")?;
                     let mut publication = match &pending.reserve {
-                        Some(PendingReserve::Activation(_)) => candidate.snapshot.prepare_parts_activation(&candidate.storage)?,
+                        Some(PendingReserve::Activation { .. }) => candidate.snapshot.prepare_parts_activation(&candidate.storage)?,
                         Some(PendingReserve::Reset { verification, .. }) =>
                             candidate.snapshot.prepare_parts_reset(&candidate.storage, verification.clone())?,
                         None | Some(PendingReserve::Replacement(_)) => candidate.snapshot.prepare_publication(&candidate.storage)?,
                     };
                     if let Some(PendingReserve::Replacement(backup)) = &pending.reserve {
-                        backup.verify()?;
                         publication.replacement_backup = Some(backup.clone());
                     }
                     if publication.is_parts() {
@@ -1081,10 +1084,12 @@ impl Runtime {
                 if !publication.is_parts() {
                     return Err("Подготовленный допуск относится не к F-32.".into());
                 }
+                if !publication.is_parts_activation() && !state.selection.parts_checkout {
+                    return Err("Формат подготовленного допуска не соответствует подтверждённой общей базе.".into());
+                }
                 // Also recheck durability on retry after an uncertain local rename.
                 Self::sync_pending_parent(&admission)?;
-                let activation_backup = publication.is_parts_activation().then(|| admission.join("legacy.sqlite3"));
-                publication.admit_parts(activation_backup.as_deref())?;
+                publication.admit_parts(Some(&admission))?;
                 after_admission()?;
                 Self::move_pending_directory(&admission, &directory)?;
             }
@@ -1100,28 +1105,7 @@ impl Runtime {
         if !publication.is_parts_activation() && publication.is_parts() != state.selection.parts_checkout {
             return Err("Формат ожидающей публикации не соответствует подтверждённой общей базе.".into());
         }
-        let reserve = if publication.is_parts_activation() {
-            Some(("legacy.sqlite3", super::STORAGE_SCHEMA_VERSION, None))
-        } else {
-            publication.parts_reset_backup().map(|expected|
-                ("before-reset.sqlite3", report_parts::PARTS_SCHEMA_VERSION, Some(expected)))
-        };
-        if let Some((filename, expected_version, expected_verification)) = reserve {
-            let backup = directory.join(filename);
-            let checked = state.personal.restore_preview(&backup)?;
-            if publication.is_parts_activation() {
-                publication.verify_activation_reserve(&checked.verification)?;
-            }
-            if expected_verification.is_some_and(|expected| checked.verification != expected) {
-                return Err("Резервная копия перед сбросом F-32 изменилась. Сброс остановлен.".into());
-            }
-            let conn = rusqlite::Connection::open_with_flags(&backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(err)?;
-            let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
-            if version != expected_version {
-                return Err("Версия резервной копии не соответствует подтверждённой операции F-32.".into());
-            }
-        }
+        publication.verify_staged_sqlite_reserve(&directory)?;
         if publication.is_parts() {
             Self::sync_pending_parent(&directory)?;
         }

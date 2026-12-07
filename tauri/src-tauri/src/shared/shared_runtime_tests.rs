@@ -1747,3 +1747,118 @@ fn admitted_parts_are_recoverable_when_the_local_journal_is_not_promoted() {
     assert_eq!(shared_folder::generation_digest(&folder, 3).unwrap().as_deref(), Some(digest.as_str()));
     assert_eq!(shared_folder::generation_digest(&folder, 2).unwrap(), root_digest);
 }
+
+#[test]
+fn retry_requires_the_exact_reset_backup_before_shared_admission() {
+    let (profile, author) = runtime_fixture();
+    let (_peer_profile, peer) = runtime_fixture();
+    let share = tempfile::tempdir().unwrap();
+    let legacy = connect(&author, share.path());
+    author.execute(Some(&legacy.workspace_token), Access::Write, |store| store.save(data("saved"))).unwrap();
+    let preview = author.preview_parts_activation(&legacy.workspace_token).unwrap();
+    let active = author.activate_parts(&legacy.workspace_token, &preview, true).unwrap().status;
+    let folder = share.path().canonicalize().unwrap();
+    let observed = connect(&peer, &folder);
+    let base = active.generation.unwrap();
+    let control = folder.join(".analiz-parts-retention-control");
+    let checkpoint = fs::read(&control).unwrap();
+    let before = author.preview_reset(&active.workspace_token).unwrap();
+    let lock = fs::OpenOptions::new().read(true).write(true)
+        .open(folder.join(".analiz-publication.lock")).unwrap();
+    fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+    assert!(author.reset_shared(&active.workspace_token, &before).is_err());
+    drop(lock);
+    let cache = author.cache_dir(&author.state.read().unwrap()).unwrap();
+    let stage = cache.join(ADMISSION_DIRECTORY);
+    let journal = stage.join("pending.snapshot");
+    let backup = stage.join("before-reset.sqlite3");
+    let exact = Publication::resume(&folder, &stage).unwrap();
+    let exact_digest = exact.digest();
+    let journal_bytes = fs::read(&journal).unwrap();
+    let backup_bytes = fs::read(&backup).unwrap();
+    let different = profile.path().join("different-v6.sqlite3");
+    fs::write(&different, &backup_bytes).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&different).unwrap();
+        assert_eq!(conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).unwrap(),
+            report_parts::PARTS_SCHEMA_VERSION);
+        assert_eq!(conn.execute("DELETE FROM reports WHERE id='saved'", []).unwrap(), 1);
+    }
+    let different_bytes = fs::read(&different).unwrap();
+    drop(author);
+
+    for replacement in [None, Some(b"not SQLite".as_slice()), Some(different_bytes.as_slice())] {
+        match replacement {
+            None => fs::remove_file(&backup).unwrap(),
+            Some(bytes) => {
+                // Replace the staged path without changing its retained hard link.
+                if backup.exists() {
+                    fs::remove_file(&backup).unwrap();
+                }
+                fs::write(&backup, bytes).unwrap();
+            }
+        }
+        let author = Runtime::new(profile.path().to_owned()).unwrap();
+        let rejected = author.sync().unwrap();
+        assert!(rejected.pending && !rejected.available);
+        assert_eq!(shared_folder::head(&folder).unwrap(), base);
+        assert!(fs::read(&control).unwrap() == checkpoint, "invalid reserve acquired a shared pin");
+        assert_eq!(fs::read(&journal).unwrap(), journal_bytes);
+        assert!(!cache.join(PENDING_DIRECTORY).exists());
+        assert_eq!(fs::read(&backup).ok().as_deref(), replacement);
+        assert_eq!(read(&peer, &observed.workspace_token)["reports"][0]["id"], "saved");
+        assert!(peer.set_snapshot_retention(&observed.workspace_token, true).unwrap().retention_enabled);
+    }
+
+    fs::remove_file(&backup).unwrap();
+    fs::write(&backup, &backup_bytes).unwrap();
+    let author = Runtime::new(profile.path().to_owned()).unwrap();
+    let held_backup = profile.path().join("held-reset-reserve.sqlite3");
+    {
+        let mut state = author.state.write().unwrap();
+        let error = author.finish_pending_with(&mut state, || {
+            fs::rename(&backup, &held_backup).map_err(err)
+        }).unwrap_err();
+        assert!(error.contains("Резервная копия") || error.contains("резервная копия"), "{error}");
+    }
+    assert_eq!(shared_folder::head(&folder).unwrap(), base);
+    assert!(fs::read(&control).unwrap() != checkpoint, "the valid reserve must have admitted this exact reset");
+    let pending = cache.join(PENDING_DIRECTORY);
+    assert_eq!(fs::read(pending.join("pending.snapshot")).unwrap(), journal_bytes);
+    fs::rename(&held_backup, pending.join("before-reset.sqlite3")).unwrap();
+    drop(author);
+    let author = Runtime::new(profile.path().to_owned()).unwrap();
+    let complete = author.sync().unwrap();
+    assert!(complete.available && !complete.pending);
+    assert_eq!(complete.generation, Some(base + 1));
+    assert_eq!(shared_folder::generation_digest(&folder, base + 1).unwrap(), Some(exact_digest.clone()));
+    assert_eq!(fs::read(&control).unwrap(), checkpoint);
+    assert!(!stage.exists());
+    let observed = peer.sync().unwrap();
+    assert_eq!(observed.generation, Some(base + 1));
+    let reset = read(&peer, &observed.workspace_token);
+    assert_eq!(reset["reports"], json!([]));
+    let organization = reset["settings"]["orgNames"][0].as_str().unwrap();
+    let organizations = [organization];
+    let rows = [PartRow { organization, work: "Work", count: Some(1.), amount: Some(5.) }];
+    let source = peer.execute(Some(&observed.workspace_token), Access::Read, |store| {
+        store.connect()?.query_row("SELECT id FROM report_data_sources WHERE slot=1", [],
+            |row| row.get::<_, String>(0)).map_err(err)
+    }).unwrap();
+    for day in ["2024-03-01", "2024-03-02", "2024-03-03"] {
+        let status = peer.status().unwrap();
+        let token = Some(status.workspace_token.as_str());
+        let revision = peer.execute(token, Access::Read, Storage::revision).unwrap();
+        let part = DayPart {
+            day, source_id: &source, file_sha256: [day.as_bytes()[9]; 32], organizations: &organizations,
+            rows: &rows,
+        };
+        peer.apply_shared_day_part(token, revision, &part, false).unwrap();
+    }
+    assert_eq!(shared_folder::head(&folder).unwrap(), base + 4);
+    assert!(!folder.join(format!("analiz-generation-{:020}.snapshot", base + 1)).exists());
+    assert_eq!(shared_folder::generation_digest(&folder, base + 1).unwrap(), Some(exact_digest));
+    let retained = fs::read_dir(profile.path().join("private-workspace/f32-reset-backups")).unwrap()
+        .next().unwrap().unwrap().path().join("before-reset.sqlite3");
+    assert_eq!(fs::read(retained).unwrap(), backup_bytes);
+}

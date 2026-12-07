@@ -189,11 +189,10 @@ fn publication_proof(publication: &Publication) -> Result<Proof, String> {
     Proof::from_header(publication.parts_header.ok_or(INVALID)?)
 }
 
-/// Register the exact operation before its private pending directory is made
-/// durable. A crash just after admission leaves an explicit, durable refusal.
-pub(super) fn admit(publication: &Publication, activation_backup: Option<&Path>) -> Result<(), String> {
+/// Register the exact operation after checking its durable private stage.
+pub(super) fn admit(publication: &Publication, activation_verification: Option<&str>) -> Result<(), String> {
     let folder = &publication.folder;
-    if activation_backup.is_none() && read(folder)?.is_none() {
+    if activation_verification.is_none() && read(folder)?.is_none() {
         // Existing unregistered diagnostic folders cannot be enrolled later.
         // Preserve their write/recovery path, with retention still disabled.
         return Ok(());
@@ -201,6 +200,11 @@ pub(super) fn admit(publication: &Publication, activation_backup: Option<&Path>)
     let _lock = lock_publication(folder)?;
     let proof = publication_proof(publication)?;
     if let Some(mut state) = read(folder)? {
+        if let Some(verification) = activation_verification {
+            if state.anchor.activation != proof || state.anchor.reserve_verification != verification {
+                return Err("Проверенная копия перед активацией F-32 изменилась.".into());
+            }
+        }
         if state.pin == Some(proof) {
             return Ok(());
         }
@@ -216,7 +220,7 @@ pub(super) fn admit(publication: &Publication, activation_backup: Option<&Path>)
         state.pin = Some(proof);
         return save(folder, &state);
     }
-    let Some(backup) = activation_backup else {
+    let Some(verification) = activation_verification else {
         // The existing diagnostic format remains usable without auto-retention.
         return Ok(());
     };
@@ -224,9 +228,8 @@ pub(super) fn admit(publication: &Publication, activation_backup: Option<&Path>)
         return Err(INVALID.into());
     }
     publication.check_activation_base()?;
-    let reserve = super::super::recovery::check_snapshot(backup)?;
     let anchor = Anchor {
-        folder: folder.clone(), activation: proof, reserve_verification: reserve.verification,
+        folder: folder.clone(), activation: proof, reserve_verification: verification.to_owned(),
     };
     // Required is permanent. Interruption between these writes is fail-closed.
     write_checked(folder, REQUIRED, &anchor)?;

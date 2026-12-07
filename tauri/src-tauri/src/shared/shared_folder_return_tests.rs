@@ -568,6 +568,13 @@ fn damaged_group_reserve_cannot_publish_an_admitted_change() {
     publication.replacement_backup = Some(ReplacementBackup {
         verification: verify_group_recovery(&reserve).unwrap(), path: reserve.clone(),
     });
+    let control = f.review.source.join(".analiz-parts-retention-control");
+    let before_admission = fs::read(&control).unwrap();
+    fs::write(&reserve, br#"{"format":"work-groups","version":1,"groups":[]}"#).unwrap();
+    assert!(publication.admit_parts(None).is_err());
+    assert_eq!(fs::read(&control).unwrap(), before_admission);
+    assert_eq!(head(&f.review.source).unwrap(), before);
+    fs::write(&reserve, bytes).unwrap();
     publication.admit_parts(None).unwrap();
     let journal = subdir(&f.operation, "pending");
     publication.persist(&journal).unwrap();
