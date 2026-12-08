@@ -33,8 +33,7 @@ def validated_share(active, unc):
     obs.require(anchor == control["anchor"] and control["pin"] is None, "Unexpected pending pin or unequal anchors")
     obs.require(PureWindowsPath(unprefix(anchor["folder"])) == PureWindowsPath(unc), "Canonical UNC mismatch")
     obs.require(anchor["activation"]["number"] == captured["activation"], "Activation anchor mismatch")
-    if captured["activation"] is not None:
-        obs.require(captured["contents"]["schema"] == 6, "Wrong active schema")
+    obs.require(captured["activation"] is not None and captured["contents"]["parts"], "Wrong active F-32 format")
     return captured
 
 
@@ -124,7 +123,7 @@ def main():
     current = inventory(active) if a.stage == "before-activation" else validated_share(active, unc)
     result = {"stage": a.stage, "pins": {"run": a.nonce, "installed": a.installed}, "origin": current}
     if a.stage == "before-activation":
-        obs.require(current["activation"] is None and current["contents"]["schema"] == 4, "Wrong starting share")
+        obs.require(current["activation"] is None and current["format"] == "ANALIZ02", "Wrong starting share")
         rows = current["contents"]["reports"]
         obs.require(len(rows) == 1 and rows[0][1:4] == ["day", "2024-01-05", "2024-01-05"], "Missing original day")
         obs.require(sum(r["amount"] for r in rows[0][4]["rows"] if r["amount"] is not None) == 50,
@@ -186,12 +185,14 @@ def main():
     if a.stage == "returned-v4":
         returned = inventory(plain(active.with_name("returned-v4")))
         original = read("before-activation")["origin"]["contents"]
-        obs.require(returned["head"] == 1 and returned["activation"] is None and returned["contents"]["schema"] == 4
+        obs.require(returned["head"] == 1 and returned["activation"] is None and returned["format"] == "ANALIZ02"
                     and all(returned["contents"][key] == original[key] for key in ("reports", "settings")), "Returned v4 differs")
         obs.require(a.v6_archive and a.v6_archive.name == "latest-v6.sqlite3", "Missing verified private v6 archive")
         archive = obs.bounded_read(a.v6_archive)
-        obs.require(json.loads(json.dumps(obs.wire_contents(archive))) == current["contents"], "Archived v6 differs")
-        result["returned"] = {"head": returned["head"], "schema": 4, "digest": returned["generations"]["1"]["digest"],
+        archived = json.loads(json.dumps(obs.wire_contents(archive)))
+        obs.require(archived.pop("schema") == 6
+                    and archived == {key: value for key, value in current["contents"].items() if key != "schema"}, "Archived v6 differs")
+        result["returned"] = {"head": returned["head"], "format": returned["format"], "digest": returned["generations"]["1"]["digest"],
                               "v6ArchiveSha256": obs.digest(archive)}
     with (evidence / (a.stage + ".json")).open("x", encoding="utf-8") as out:
         json.dump(result, out, ensure_ascii=False, indent=2)

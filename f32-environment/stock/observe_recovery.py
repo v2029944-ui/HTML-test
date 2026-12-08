@@ -84,7 +84,7 @@ def sqlite_contents(path, *, replay_wal=False):
             )]
         return dict(revision=revision, reports=reports, issues=issues,
                     settings=json.loads(settings[0]) if settings else None, sources=sources, rows=rows,
-                    schema=db.execute("PRAGMA user_version").fetchone()[0])
+                    schema=db.execute("PRAGMA user_version").fetchone()[0], parts=bool(has_parts))
 
 
 def wire_contents(payload):
@@ -132,6 +132,11 @@ def inventory(folder):
     head = max(generations)
     latest = bounded_read(folder / f"analiz-generation-{head:020}.snapshot")
     require(digest(latest) == generations[head]["sha256"], "Share changed during capture")
+    head_format, _, payload = snapshot(latest, head)
+    contents = wire_contents(payload)
+    # Shared snapshots carry transport tables, not the application SQLite schema version.
+    require(contents["schema"] == 0 and contents["parts"] == (head_format in {"ANALIZ04", "ANALIZR2"}),
+            "Shared tables do not match the published snapshot format")
     if MARKER in files:
         marker = bounded_read(folder / MARKER)
         require(len(marker) == 80 and marker[:8] == b"ANALIZ04", "Invalid activation marker")
@@ -143,9 +148,9 @@ def inventory(folder):
     else:
         first = None
     require(sorted(p.name for p in folder.iterdir()) == sorted(p.name for p in paths), "Share changed during capture")
-    return {"head": head, "activation": first, "files": files,
+    return {"head": head, "format": head_format, "activation": first, "files": files,
             "generations": {str(k): v for k,v in generations.items()},
-            "contents": wire_contents(snapshot(latest, head)[2])}
+            "contents": contents}
 
 
 def lab_path(value, token, leaf):
