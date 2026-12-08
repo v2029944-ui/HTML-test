@@ -30,9 +30,30 @@ function Uia-Invoke($Item) {
     $action = $null
     if ($Item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$action)) {
         $action.Invoke()
-    } else {
-        (Uia-Pattern $Item ([Windows.Automation.TogglePattern]::Pattern) 'Control has neither InvokePattern nor TogglePattern').Toggle()
+        return
     }
+    if ($Item.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$action)) {
+        $action.Toggle()
+        return
+    }
+    $point = [Windows.Point]::new(0, 0)
+    if (!$Item.TryGetClickablePoint([ref]$point)) {
+        $rect = $Item.Current.BoundingRectangle
+        Require (!$rect.IsEmpty) 'Button has no accessible bounds'
+        $point = [Windows.Point]::new(($rect.Left + $rect.Width / 2), ($rect.Top + $rect.Height / 2))
+    }
+    $x = [int][Math]::Floor($point.X)
+    $y = [int][Math]::Floor($point.Y)
+    $hit = [Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($x, $y))
+    $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+    for ($depth=0; $depth -lt 12 -and $hit; $depth++) {
+        if ($hit.Equals($Item)) {
+            [F32Native]::ClickOwnedAppWindow($app.MainWindowHandle, $app.Id, $x, $y)
+            return
+        }
+        $hit = $walker.GetParent($hit)
+    }
+    Require $false 'Hit testing did not resolve to the requested button'
 }
 function Uia-Names($Root, [int]$Limit = 600) {
     foreach ($item in $Root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
@@ -475,7 +496,7 @@ function Invoke-MatrixClient {
         if ($requirement -and $requirement.Length -le 160 -and $requirement -notmatch '[\\\r\n]') { $proof.requirement = $requirement }
         $proof.stack = @([regex]::Matches([string]$_.ScriptStackTrace, '(?m)^at ([a-z0-9<>-]+), .*?(stock-[a-z-]+\.ps1): line ([0-9]+)\r?$', 'IgnoreCase') |
             ForEach-Object { $_.Groups[1].Value + ' ' + $_.Groups[2].Value + ':' + $_.Groups[3].Value })
-        # Only own window / owned dialogs. No keystroke fallback or desktop-wide capture.
+        # Only the verified application window and its owned dialogs are inspected.
         try {
             if ($window) { $proof.visible = @(Uia-Names $window 300 | Select-Object -Unique -First 65) }
             if ($app -and !$app.HasExited) {
