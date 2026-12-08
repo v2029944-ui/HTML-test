@@ -1,7 +1,7 @@
 name: F-32 two Windows profiles and disposable SMB
 'on':
   pull_request:
-    types: [opened]
+    types: [synchronize]
     branches: [main]
     paths:
       - .github/workflows/f32-windows-environment.yml
@@ -16,10 +16,11 @@ jobs:
       github.repository == 'v2029944-ui/HTML-test' &&
       github.event.repository.private == false &&
       github.event.pull_request.draft == true &&
+      github.event.pull_request.number == 470 &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.head.ref == 'test/f32-windows-environment' &&
       github.run_attempt == 1
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

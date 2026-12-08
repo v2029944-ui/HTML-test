@@ -107,14 +107,29 @@ public static class F32Native {
             return child;
         } finally { Marshal.ZeroFreeGlobalAllocUnicode(pointer); }
     }
-    public static long RunProbe(string name, SecureString secret, string exe, string command, string cwd) {
+    public sealed class ProbeProcess {
+        public int Pid;
+        public string Owner;
+        public long ExitCode;
+    }
+    public static ProbeProcess RunProbe(string name, string expectedSid, SecureString secret, string exe, string command, string cwd) {
         var child = LaunchClient(name, secret, exe, command, cwd);
         try {
+            var owner = OwnerAndLevel(child.process);
+            if (!owner.StartsWith(expectedSid + "|", StringComparison.Ordinal))
+                throw new InvalidOperationException("Unexpected worker process owner");
+            var result = new ProbeProcess { Pid = child.pid, Owner = owner };
             uint wait = WaitForSingleObject(child.process, 30000); // Preserve early exits even if the PID is gone.
-            if (wait == 258) return -1;
+            if (wait == 258) {
+                result.ExitCode = -1;
+                if (!TerminateProcess(child.process, 43) && WaitForSingleObject(child.process, 0) != 0)
+                    throw LastError();
+                return result;
+            }
             uint code;
             if (wait != 0 || !GetExitCodeProcess(child.process, out code)) throw LastError();
-            return code;
+            result.ExitCode = code;
+            return result;
         } finally { CloseHandle(child.process); }
     }
     public static bool IsOwnVisibleWindow(IntPtr window) {
@@ -199,6 +214,10 @@ function Resolve-ProfileFolder([string]$Id, [string]$ProfilePath) {
     }
     LocalPath $path
 }
+function Set-ProbeStage([Collections.IDictionary]$Proof, [string]$ProgressFile, [string]$Stage) {
+    $Proof.stage = $Stage
+    [IO.File]::WriteAllText($ProgressFile, $Stage, [Text.Encoding]::ASCII)
+}
 function Invoke-Probe {
     $cfgPath = LocalPath $ClientConfig
     $config = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
@@ -209,9 +228,12 @@ function Invoke-Probe {
     Require ((Split-Path $root -Leaf) -match '^f32-preflight-[0-9a-f]{32}$' -and
         (Split-Path $root -Parent) -ieq $env:ProgramData) 'Unexpected client scratch root'
     $out = Join-Path (Join-Path $root $config.sid) 'probe.json'
+    $progressFile = Join-Path (Split-Path $out -Parent) 'stage.txt'
     $proof = [ordered]@{ sid = $config.sid; stage = 'identity'; ready = $false }
     try {
+        Set-ProbeStage $proof $progressFile 'initializing-native'
         Initialize-Native
+        Set-ProbeStage $proof $progressFile 'identity'
         $proof.session = [Diagnostics.Process]::GetCurrentProcess().SessionId
         $clientToken = ([F32Native]::Inspect($PID))[0]
         Require ($clientToken -eq "$($config.sid)|S-1-16-8192" -and
@@ -220,11 +242,11 @@ function Invoke-Probe {
         $member = [Security.Principal.WindowsPrincipal]::new($identity)
         Require ($member.IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'))) 'Temporary token is not in Users'
         $proof.mediumIntegrity = $true
-        $proof.stage = 'active-desktop'
+        Set-ProbeStage $proof $progressFile 'active-desktop'
         $proof.desktop = [F32Native]::ActiveDesktop()
         Require ($proof.desktop -ceq $config.desktop -and $proof.session -eq $config.session) 'Client desktop or session differs from controller'
 
-        $proof.stage = 'known-folders'
+        Set-ProbeStage $proof $progressFile 'known-folders'
         $profilePath = LocalPath ([F32Native]::Folder('5E6C858F-0E22-4760-9AFE-EA3317B67173', 0))
         Require (IsBelow $profilePath $config.profilesRoot) 'Foreign profile root'
         $documents = Resolve-ProfileFolder 'FDD39AD0-238F-46AF-ADB4-6C85480369C7' $profilePath
@@ -240,7 +262,7 @@ function Invoke-Probe {
         Require ($null -ne $mapped) 'HKCU is not mapped to the expected SID'
         try { Require ($mapped.GetValue('Owner') -ceq $config.sid) 'HKCU marker mismatch' } finally { $mapped.Dispose() }
         $proof.knownFolders = [ordered]@{ profile = $profilePath; documents = $documents; localAppData = $local; roamingAppData = $roaming }
-        $proof.stage = 'own-window-create'
+        Set-ProbeStage $proof $progressFile 'own-window-create'
         Add-Type -AssemblyName System.Windows.Forms
         $form = [Windows.Forms.Form]::new()
         try {
@@ -249,9 +271,9 @@ function Invoke-Probe {
             $form.Show()
             [Windows.Forms.Application]::DoEvents()
             $window = $form.Handle
-            $proof.stage = 'own-window-visible'
+            Set-ProbeStage $proof $progressFile 'own-window-visible'
             Require ([F32Native]::IsOwnVisibleWindow($window) -and [F32Native]::ActiveDesktop() -ceq $config.desktop) 'Probe window is not visible on the verified active desktop or has a different owner'
-            $proof.stage = 'own-window-close'
+            Set-ProbeStage $proof $progressFile 'own-window-close'
             $form.Close()
             [Windows.Forms.Application]::DoEvents()
             Require (![F32Native]::IsWindow($window)) 'Probe window is still open'
@@ -262,18 +284,18 @@ function Invoke-Probe {
         $file = Join-Path $config.share 'control.txt'
         $expected = 'f32:' + $config.runKey + ':' + $config.writerSid
         if ($config.role -ceq 'A') {
-            $proof.stage = 'smb-write'
+            Set-ProbeStage $proof $progressFile 'smb-write'
             Require ($identity.User.Value -ceq $config.writerSid) 'Writer SID mismatch'
             $data = [Text.Encoding]::ASCII.GetBytes($expected)
             $stream = [IO.File]::Open($file, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
             try { $stream.Write($data, 0, $data.Length); $stream.Flush($true) } finally { $stream.Dispose() }
         } else {
-            $proof.stage = 'smb-read'
+            Set-ProbeStage $proof $progressFile 'smb-read'
             Require ($config.role -ceq 'B' -and $identity.User.Value -cne $config.writerSid) 'Reader SID mismatch'
             Require ([IO.File]::ReadAllText($file) -ceq $expected) 'SMB control content differs'
         }
         $proof.smbRole = $config.role
-        $proof.stage = 'probe-complete'
+        Set-ProbeStage $proof $progressFile 'probe-complete'
         $proof.ready = $true
     } catch {
         $proof.failure = Preflight-Failure $proof.stage $_
@@ -335,7 +357,7 @@ try {
     $event = Get-Content -LiteralPath $env:GITHUB_EVENT_PATH -Raw | ConvertFrom-Json
     $pr = $event.pull_request
     Require ($event.repository.full_name -ceq $Repo -and !$event.repository.private -and
-        $event.action -ceq 'opened' -and $pr.draft -and $pr.base.ref -ceq 'main' -and $pr.base.sha -ceq $Base -and
+        $event.action -ceq 'synchronize' -and $pr.number -eq 470 -and $pr.draft -and $pr.base.ref -ceq 'main' -and $pr.base.sha -ceq $Base -and
         $pr.head.ref -ceq $Branch -and $pr.head.repo.id -eq $event.repository.id -and
         $pr.base.repo.id -eq $event.repository.id -and $env:GITHUB_REF -ceq "refs/pull/$($pr.number)/merge" -and
         $pr.head.sha -cmatch '^[0-9a-f]{40}$') 'Unexpected Draft PR payload'
@@ -360,6 +382,7 @@ try {
         $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'Runner has no supported elevated controller'
     Initialize-Native
     $summary.desktop = [F32Native]::ActiveDesktop()
+    $summary.windowsBuild = [Environment]::OSVersion.Version.Build
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
     $profileRegistry = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
     $profilesRoot = LocalPath ([Environment]::ExpandEnvironmentVariables($profileRegistry.ProfilesDirectory))
@@ -453,8 +476,18 @@ try {
                 $worker + '" -Mode Probe -ClientConfig "' + $configPath + '"'
             $checkpoint = 'worker-launch'
             Require ($arguments.Length -lt 1024) 'Worker command exceeds the Win32 limit'
-            $result.exitCode = [F32Native]::RunProbe($client.name, $client.password, $powershell, $arguments, $inputDir)
+            $run = [F32Native]::RunProbe($client.name, $client.sid, $client.password, $powershell, $arguments, $inputDir)
+            $result.pid = $run.Pid
+            $result.owner = $run.Owner
+            $result.exitCode = $run.ExitCode
             $checkpoint = 'worker-exit'
+            $progressFile = Join-Path $output 'stage.txt'
+            if (Test-Path -LiteralPath $progressFile -PathType Leaf) {
+                $phase = [IO.File]::ReadAllText((LocalPath $progressFile))
+                if ($phase -cmatch '^(initializing-native|identity|active-desktop|known-folders|own-window-(create|visible|close)|smb-(write|read)|probe-complete)$') {
+                    $result.lastStage = $phase
+                }
+            }
             Require ($result.exitCode -ne -1) 'Temporary client timed out'
             $checkpoint = 'worker-receipt'
             $receipt = LocalPath (Join-Path $output 'probe.json')
