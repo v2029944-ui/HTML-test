@@ -90,47 +90,9 @@ function Matrix-Picker($App, [string]$Title, [string]$Path, [bool]$Folder) {
         Require ($items.Count -le 1) 'Ambiguous native picker'
         if ($items.Count -eq 1) { $items[0] }
     } $Title
-    $walker = [Windows.Automation.TreeWalker]::RawViewWalker
-    $pathLabel = '^(Имя файла|Имя папки|Папка|File name|Folder name|Folder):?$'
-    $value = Wait-Observed {
-        $controls = [Collections.Generic.List[object]]::new()
-        $fields = @(foreach ($control in $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
-            $current = $control.Current
-            $type = $current.ControlType.ProgrammaticName
-            if ($type -notin @('ControlType.Edit','ControlType.ComboBox') -or !$current.IsEnabled) { continue }
-            $pattern = $null
-            $writable = $control.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -and !$pattern.Current.IsReadOnly
-            $parent = $walker.GetParent($control)
-            $knownParent = $false
-            for ($depth=0; $depth -lt 4 -and $parent -and !$parent.Equals($dialog); $depth++) {
-                if (([string]$parent.Current.Name).Trim() -match $pathLabel -or $parent.Current.AutomationId -eq '1148') {
-                    $knownParent = $true
-                    break
-                }
-                $parent = $walker.GetParent($parent)
-            }
-            $known = ([string]$current.Name).Trim() -match $pathLabel -or $current.AutomationId -in @('1148','1152')
-            $controls.Add([ordered]@{ type=$type; name=$current.Name; id=$current.AutomationId
-                offscreen=$current.IsOffscreen; direct=$known; underPathField=$knownParent; writable=$writable })
-            if ($writable -and !$current.IsOffscreen -and ($known -or $knownParent)) {
-                [pscustomobject]@{ type=$type; direct=$known; value=$pattern }
-            }
-        })
-        $edits = @($fields | Where-Object type -eq 'ControlType.Edit')
-        if ($edits.Count) { $fields = $edits }
-        $direct = @($fields | Where-Object direct)
-        if ($direct.Count) { $fields = $direct }
-        if ($fields.Count -eq 1) { $proof.Remove('pickerFields'); return $fields[0].value }
-        $proof.pickerFields = @($controls.ToArray() | Select-Object -First 16)
-    } 'unique writable native picker path field' 12
-    $value.SetValue($Path)
-    Require ($value.Current.Value -ceq $Path) 'Native picker did not retain the exact requested path'
-    $want = if ($Folder) { '^(Выбор папки|Выбрать папку|Select Folder)$' } else { '^(Открыть|Open)$' }
-    $items = @($dialog.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
-        Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
-            $_.Current.Name -match $want -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
-    Require ($items.Count -eq 1) 'Native picker has no unique accept action'
-    Uia-Invoke $items[0]
+    # The shell lists the files in UIA but omits the native filename edit control.
+    [F32Native]::ChooseNativeFile([IntPtr]$dialog.Current.NativeWindowHandle, $App.MainWindowHandle,
+        $App.Id, $Title, $Path, $Folder)
 }
 function Matrix-Choice($Root, [string]$Name, [string]$Option) {
     $combo = Uia-Named $Root $Name 'ComboBox'
@@ -448,6 +410,13 @@ function Invoke-MatrixClient {
         $proof.errorType = $_.Exception.GetType().Name
         $proof.errorLine = $_.InvocationInfo.ScriptLineNumber
         $requirement = [string]$_.Exception.Data['F32Requirement']
+        $native = $_.Exception.InnerException
+        if ($native -is [ComponentModel.Win32Exception]) {
+            $proof.nativeError = $native.NativeErrorCode
+            $proof.nativeApi = [string]$native.Data['F32Api']
+        }
+        if (!$requirement -and $native) { $requirement = [string]$native.Data['F32Requirement'] }
+        if ($native -and $native.Data['F32PickerControls']) { $proof.pickerFields = [string]$native.Data['F32PickerControls'] }
         if ($requirement -and $requirement.Length -le 160 -and $requirement -notmatch '[\\\r\n]') { $proof.requirement = $requirement }
         $proof.stack = @([regex]::Matches([string]$_.ScriptStackTrace, '(?m)^at ([a-z0-9<>-]+), .*?(stock-[a-z-]+\.ps1): line ([0-9]+)\r?$', 'IgnoreCase') |
             ForEach-Object { $_.Groups[1].Value + ' ' + $_.Groups[2].Value + ':' + $_.Groups[3].Value })

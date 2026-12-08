@@ -120,10 +120,21 @@ public static class F32Native {
     delegate bool DesktopWindowCallback(IntPtr window, IntPtr context);
     [DllImport("user32.dll", SetLastError=true)]
     static extern bool EnumDesktopWindows(IntPtr desktop, DesktopWindowCallback callback, IntPtr context);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, DesktopWindowCallback callback, IntPtr context);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern int GetClassNameW(IntPtr window, StringBuilder name, int capacity);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW", ExactSpelling=true, SetLastError=true)]
+    static extern IntPtr SendText(IntPtr window, uint message, UIntPtr size, string text, uint flags, uint timeout, out UIntPtr result);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW", ExactSpelling=true, SetLastError=true)]
+    static extern IntPtr ReadText(IntPtr window, uint message, UIntPtr size, StringBuilder text, uint flags, uint timeout, out UIntPtr result);
+    [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", ExactSpelling=true, SetLastError=true)]
+    static extern IntPtr SendControl(IntPtr window, uint message, UIntPtr parameter, IntPtr data, uint flags, uint timeout, out UIntPtr result);
 
     static Exception LastError() { return new Win32Exception(Marshal.GetLastWin32Error()); }
     static Exception LaunchError(string api) {
@@ -135,6 +146,66 @@ public static class F32Native {
         var error = new InvalidOperationException("Temporary account token verification failed");
         error.Data["F32Check"] = check;
         return error;
+    }
+
+    static string WindowClass(IntPtr window) {
+        var buffer = new StringBuilder(128);
+        GetClassNameW(window, buffer, buffer.Capacity);
+        return buffer.ToString();
+    }
+
+    static string ControlText(IntPtr window, int capacity) {
+        const uint getText = 0x000d, abortIfHung = 2;
+        var buffer = new StringBuilder(capacity);
+        UIntPtr result;
+        if (ReadText(window, getText, (UIntPtr)capacity, buffer, abortIfHung, 5000, out result) == IntPtr.Zero)
+            throw LaunchError("WM_GETTEXT");
+        return buffer.ToString();
+    }
+
+    public static void ChooseNativeFile(IntPtr accessibleWindow, IntPtr main, int appPid, string title, string path, bool folder) {
+        const uint root = 2, rootOwner = 3, parent = 1, setText = 0x000c, buttonClick = 0x00f5, abortIfHung = 2;
+        const int fileNameCombo = 1148, fileNameEdit = 1152, accept = 1;
+        var dialog = GetAncestor(accessibleWindow, root);
+        uint pid;
+        GetWindowThreadProcessId(dialog, out pid);
+        if (dialog == IntPtr.Zero || dialog == main || pid != (uint)appPid || GetAncestor(dialog, rootOwner) != GetAncestor(main, rootOwner) ||
+            WindowClass(dialog) != "#32770" || !IsWindowVisible(dialog) || ControlText(dialog, 160) != title)
+            throw new InvalidOperationException("The native picker did not resolve to the owned dialog");
+        var fields = new List<IntPtr>();
+        var buttons = new List<IntPtr>();
+        var controls = new List<string>();
+        EnumChildWindows(dialog, delegate(IntPtr window, IntPtr ignored) {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner != pid || !IsWindowVisible(window) || !IsWindowEnabled(window)) return true;
+            string kind = WindowClass(window);
+            int id = GetDlgCtrlID(window);
+            if (kind == "Button" && id == accept) buttons.Add(window);
+            if (kind != "Edit") return true;
+            if (controls.Count < 8) controls.Add(kind + ":" + id + "/" + GetDlgCtrlID(GetAncestor(window, parent)));
+            for (var ancestor = window; ancestor != IntPtr.Zero && ancestor != dialog; ancestor = GetAncestor(ancestor, parent)) {
+                int control = GetDlgCtrlID(ancestor);
+                if (control == fileNameEdit || control == fileNameCombo) { fields.Add(window); break; }
+            }
+            return true;
+        }, IntPtr.Zero);
+        if (fields.Count != 1 || buttons.Count != 1) {
+            var failure = new InvalidOperationException("Expected one native filename editor and one native accept button");
+            failure.Data["F32Requirement"] = failure.Message;
+            failure.Data["F32PickerControls"] = String.Join(", ", controls.ToArray());
+            throw failure;
+        }
+        string label = ControlText(buttons[0], 80).Replace("&", "");
+        string[] labels = folder ? new[] { "Выбор папки", "Выбрать папку", "Select Folder" } : new[] { "Открыть", "Open" };
+        if (Array.IndexOf(labels, label) < 0) throw new InvalidOperationException("Unexpected native picker accept action");
+        UIntPtr result;
+        if (SendText(fields[0], setText, UIntPtr.Zero, path, abortIfHung, 5000, out result) == IntPtr.Zero)
+            throw LaunchError("WM_SETTEXT");
+        if (result == UIntPtr.Zero || ControlText(fields[0], path.Length + 2) != path)
+            throw new InvalidOperationException("The native filename editor did not retain the exact test path");
+        if (SendControl(buttons[0], buttonClick, UIntPtr.Zero, IntPtr.Zero, abortIfHung, 5000, out result) == IntPtr.Zero)
+            throw LaunchError("BM_CLICK");
     }
     const string ChromiumStartupMutex = @"Local\ChromeProcessSingletonStartup!";
 
