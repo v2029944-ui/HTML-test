@@ -23,7 +23,8 @@ function Preflight-Failure([string]$Checkpoint, [Management.Automation.ErrorReco
         $failure.causeHresult = $cause.HResult
         if ($cause -is [ComponentModel.Win32Exception]) { $failure.nativeCode = $cause.NativeErrorCode }
         $api = $cause.Data['F32Api']
-        if ($api -in @('LogonUserW', 'CreateProcessWithTokenW')) { $failure.nativeApi = $api }
+        if ($api -in @('LogonUserW', 'CreateProcessWithTokenW', 'OpenWindowStationW', 'OpenInputDesktop',
+            'GetUserObjectSecurity', 'SetUserObjectSecurity', 'EnumDesktopWindows', 'PostMessageW')) { $failure.nativeApi = $api }
         $check = $cause.Data['F32Check']
         if ($check -in @('logon-sid', 'logon-group', 'process-sid', 'process-integrity')) { $failure.tokenCheck = $check }
     }
@@ -47,14 +48,18 @@ function IsBelow([string]$Path, [string]$RootPath) {
 function Initialize-Native {
     $nativeSource = @'
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 
 public static class F32Native {
+    const string InteractiveDesktop = @"WinSta0\Default";
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
     struct Startup {
         public int size;
@@ -90,11 +95,23 @@ public static class F32Native {
     [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint thread);
-    [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(int flags, bool inherit, int access);
+    [DllImport("user32.dll", SetLastError=true)] static extern IntPtr OpenInputDesktop(int flags, bool inherit, int access);
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    static extern IntPtr OpenWindowStationW(string name, bool inherit, int access);
+    [DllImport("user32.dll")] static extern bool CloseWindowStation(IntPtr station);
+    [DllImport("user32.dll", SetLastError=true)]
+    static extern bool GetUserObjectSecurity(IntPtr handle, ref int information, [Out] byte[] security, int length, out int needed);
+    [DllImport("user32.dll", SetLastError=true)]
+    static extern bool SetUserObjectSecurity(IntPtr handle, ref int information, byte[] security);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
     static extern bool GetUserObjectInformation(IntPtr handle, int kind, StringBuilder text, int capacity, out int size);
-    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
+    delegate bool DesktopWindowCallback(IntPtr window, IntPtr context);
+    [DllImport("user32.dll", SetLastError=true)]
+    static extern bool EnumDesktopWindows(IntPtr desktop, DesktopWindowCallback callback, IntPtr context);
+    [DllImport("user32.dll", ExactSpelling=true, SetLastError=true)]
+    static extern bool PostMessageW(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
 
@@ -109,33 +126,168 @@ public static class F32Native {
         error.Data["F32Check"] = check;
         return error;
     }
-    static Child LaunchClient(string name, string expectedSid, SecureString secret, string exe, string command, string cwd, bool gui) {
-        const int interactiveLogon = 2, defaultProvider = 0;
+    public sealed class DesktopAccess {
+        const int ReadControl = 0x20000, WriteDac = 0x40000, DaclInformation = 4;
+        const int ReadObjects = 1, CreateWindow = 2, CreateMenu = 4, Enumerate = 0x40, WriteObjects = 0x80;
+        readonly SecurityIdentifier userA, userB;
+        readonly byte[] originalDesktop, originalStation;
+        readonly Dictionary<string, IntPtr> tokens = new Dictionary<string, IntPtr>(StringComparer.Ordinal);
+        IntPtr desktop, station;
+        public int VerifiedGrants { get; private set; }
+        public bool DesktopRestored { get; private set; }
+        public bool StationRestored { get; private set; }
+
+        public DesktopAccess(string sidA, string sidB) {
+            userA = new SecurityIdentifier(sidA);
+            userB = new SecurityIdentifier(sidB);
+            using (var caller = WindowsIdentity.GetCurrent()) {
+                if (!userA.IsAccountSid() || !userB.IsAccountSid() || userA.Equals(userB) ||
+                    userA.Equals(caller.User) || userB.Equals(caller.User))
+                    throw new InvalidOperationException("Expected two distinct temporary account SIDs");
+            }
+            ActiveDesktop();
+            try {
+                station = OpenWindowStationW("WinSta0", false, ReadControl | WriteDac);
+                if (station == IntPtr.Zero) throw LaunchError("OpenWindowStationW");
+                desktop = OpenInputDesktop(0, false, ReadControl | WriteDac | ReadObjects | WriteObjects);
+                if (desktop == IntPtr.Zero) throw LaunchError("OpenInputDesktop");
+                if (!String.Equals(ObjectName(station) + "\\" + ObjectName(desktop), InteractiveDesktop,
+                        StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("The input desktop changed");
+                originalDesktop = ReadDacl(desktop);
+                originalStation = ReadDacl(station);
+            } catch {
+                CloseHandles();
+                throw;
+            }
+        }
+
+        static byte[] ReadDacl(IntPtr handle) {
+            int information = DaclInformation, size;
+            if (GetUserObjectSecurity(handle, ref information, null, 0, out size) ||
+                Marshal.GetLastWin32Error() != 122 || size <= 0)
+                throw LaunchError("GetUserObjectSecurity");
+            var bytes = new byte[size];
+            if (!GetUserObjectSecurity(handle, ref information, bytes, size, out size))
+                throw LaunchError("GetUserObjectSecurity");
+            return bytes;
+        }
+
+        static void SetDacl(IntPtr handle, byte[] descriptor) {
+            int information = DaclInformation;
+            if (!SetUserObjectSecurity(handle, ref information, descriptor)) throw LaunchError("SetUserObjectSecurity");
+        }
+
+        internal IntPtr ClientToken(string name, string expectedSid, SecureString secret) {
+            var sid = new SecurityIdentifier(expectedSid);
+            if (!userA.Equals(sid) && !userB.Equals(sid)) throw TokenError("logon-sid");
+            // Use the same logon session for the console and GUI of this account.
+            IntPtr token;
+            if (tokens.TryGetValue(expectedSid, out token)) return token;
+            const int interactiveLogon = 2, defaultProvider = 0;
+            var pointer = Marshal.SecureStringToGlobalAllocUnicode(secret);
+            try {
+                if (!LogonUserW(name, Environment.MachineName, pointer, interactiveLogon, defaultProvider, out token))
+                    throw LaunchError("LogonUserW");
+            } finally { Marshal.ZeroFreeGlobalAllocUnicode(pointer); }
+            try {
+                using (var identity = new WindowsIdentity(token)) {
+                    if (!sid.Equals(identity.User)) throw TokenError("logon-sid");
+                    if (!identity.Groups.Contains(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null)) ||
+                        identity.Groups.Contains(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null)))
+                        throw TokenError("logon-group");
+                }
+                tokens.Add(expectedSid, token);
+                return token;
+            } catch {
+                CloseHandle(token);
+                throw;
+            }
+        }
+
+        internal void Grant(string expectedSid) {
+            if (!tokens.ContainsKey(expectedSid)) throw TokenError("logon-sid");
+            var sid = new SecurityIdentifier(expectedSid);
+            ActiveDesktop();
+            var descriptor = new RawSecurityDescriptor(ReadDacl(desktop), 0);
+            var dacl = descriptor.DiscretionaryAcl;
+            if (dacl == null) throw new InvalidOperationException("The desktop has no explicit DACL");
+            int index = 0;
+            while (index < dacl.Count && (dacl[index].AceFlags & AceFlags.Inherited) == 0) index++;
+            // Only ordinary window, menu and object access. No hooks, switching or permission changes.
+            var rights = ReadObjects | CreateWindow | CreateMenu | Enumerate | WriteObjects;
+            dacl.InsertAce(index, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, rights, sid, false, null));
+            var expected = new byte[descriptor.BinaryLength];
+            descriptor.GetBinaryForm(expected, 0);
+            SetDacl(desktop, expected);
+            RequireDacl(desktop, expected);
+            VerifiedGrants++;
+        }
+
+        static bool SameDacl(byte[] left, byte[] right) {
+            return StructuralComparisons.StructuralEqualityComparer.Equals(left, right);
+        }
+
+        static void RequireDacl(IntPtr handle, byte[] expected) {
+            if (!SameDacl(ReadDacl(handle), expected))
+                throw new InvalidOperationException("The user object DACL does not match the expected bytes");
+        }
+
+        static void RestoreDacl(IntPtr handle, byte[] original) {
+            if (SameDacl(ReadDacl(handle), original)) return;
+            SetDacl(handle, original);
+            RequireDacl(handle, original);
+        }
+
+        public void Restore() {
+            try {
+                RestoreDacl(desktop, originalDesktop);
+                DesktopRestored = true;
+            } finally {
+                try {
+                    // The console launch uses Windows' implicit grant. Restore it if it changed WinSta0.
+                    RestoreDacl(station, originalStation);
+                    StationRestored = true;
+                } finally { CloseHandles(); }
+            }
+        }
+
+        void CloseHandles() {
+            foreach (var token in tokens.Values) CloseHandle(token);
+            tokens.Clear();
+            if (desktop != IntPtr.Zero) { CloseDesktop(desktop); desktop = IntPtr.Zero; }
+            if (station != IntPtr.Zero) { CloseWindowStation(station); station = IntPtr.Zero; }
+        }
+
+        internal IntPtr FindVisibleWindow(int pid) {
+            IntPtr found = IntPtr.Zero;
+            if (!EnumDesktopWindows(desktop, delegate(IntPtr window, IntPtr context) {
+                uint owner;
+                if (found == IntPtr.Zero && IsWindowVisible(window) &&
+                    GetWindowThreadProcessId(window, out owner) != 0 && owner == (uint)pid)
+                    found = window;
+                return true;
+            }, IntPtr.Zero)) throw LaunchError("EnumDesktopWindows");
+            return found;
+        }
+    }
+
+    static Child LaunchClient(string name, string expectedSid, SecureString secret, string exe, string command, string cwd, bool gui, DesktopAccess access) {
         const int logonWithProfile = 1, createNoWindow = 0x08000000;
         var info = new Startup();
         info.size = Marshal.SizeOf(typeof(Startup));
-        IntPtr token;
-        var pointer = Marshal.SecureStringToGlobalAllocUnicode(secret);
-        try {
-            if (!LogonUserW(name, Environment.MachineName, pointer, interactiveLogon, defaultProvider, out token))
-                throw LaunchError("LogonUserW");
-        } finally { Marshal.ZeroFreeGlobalAllocUnicode(pointer); }
-        try {
-            using (var identity = new WindowsIdentity(token)) {
-                if (!String.Equals(identity.User.Value, expectedSid, StringComparison.Ordinal))
-                    throw TokenError("logon-sid");
-                if (!identity.Groups.Contains(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null)) ||
-                    identity.Groups.Contains(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null)))
-                    throw TokenError("logon-group");
-            }
-            Child child;
-            // Null desktop lets Windows grant this verified temporary account access to the runner desktop.
-            if (!CreateProcessWithTokenW(token, logonWithProfile, exe, new StringBuilder(command),
-                    gui ? 0 : createNoWindow, IntPtr.Zero, cwd, ref info, out child))
-                throw LaunchError("CreateProcessWithTokenW");
-            CloseHandle(child.thread);
-            return child;
-        } finally { CloseHandle(token); }
+        var token = access.ClientToken(name, expectedSid, secret);
+        if (gui) {
+            access.Grant(expectedSid);
+            info.desktop = InteractiveDesktop;
+        }
+        Child child;
+        // The console probes retain the documented implicit account-specific startup grant.
+        if (!CreateProcessWithTokenW(token, logonWithProfile, exe, new StringBuilder(command),
+                gui ? 0 : createNoWindow, IntPtr.Zero, cwd, ref info, out child))
+            throw LaunchError("CreateProcessWithTokenW");
+        CloseHandle(child.thread);
+        return child;
     }
     public sealed class ProbeProcess {
         public int Pid;
@@ -145,8 +297,8 @@ public static class F32Native {
         public string[] KnownFolders;
         public int FolderError;
     }
-    public static ProbeProcess RunProbe(string name, string expectedSid, SecureString secret, string exe, string command, string cwd, bool gui) {
-        var child = LaunchClient(name, expectedSid, secret, exe, command, cwd, gui);
+    public static ProbeProcess RunProbe(string name, string expectedSid, SecureString secret, string exe, string command, string cwd, bool gui, DesktopAccess access) {
+        var child = LaunchClient(name, expectedSid, secret, exe, command, cwd, gui, access);
         bool verified = false;
         try {
             var owner = OwnerAndLevel(child.process);
@@ -155,7 +307,7 @@ public static class F32Native {
             if (!String.Equals(owner, expectedSid + "|S-1-16-8192", StringComparison.Ordinal))
                 throw TokenError("process-integrity");
             var result = new ProbeProcess { Pid = child.pid, Owner = owner };
-            if (gui) ObserveWindow(child, result);
+            if (gui) ObserveWindow(child, result, access);
             uint wait = WaitForSingleObject(child.process, 30000); // Preserve early exits even if the PID is gone.
             if (wait == 258) {
                 result.ExitCode = -1;
@@ -176,7 +328,7 @@ public static class F32Native {
             } finally { CloseHandle(child.process); }
         }
     }
-    static void ObserveWindow(Child child, ProbeProcess result) {
+    static void ObserveWindow(Child child, ProbeProcess result, DesktopAccess access) {
         if (WaitForSingleObject(child.process, 0) != 258) return;
         Process process;
         try { process = Process.GetProcessById(child.pid); }
@@ -185,19 +337,16 @@ public static class F32Native {
             using (var controller = Process.GetCurrentProcess())
                 result.SameSession = process.SessionId == controller.SessionId;
             var elapsed = Stopwatch.StartNew();
-            IntPtr window = IntPtr.Zero;
             while (WaitForSingleObject(child.process, 200) == 258 && elapsed.ElapsedMilliseconds < 10000) {
-                try { process.Refresh(); window = process.MainWindowHandle; }
-                catch (InvalidOperationException) {
-                    if (WaitForSingleObject(child.process, 0) == 0) return;
-                    throw;
-                }
+                var window = access.FindVisibleWindow(child.pid);
                 uint pid;
-                if (IsWindowVisible(window) && GetWindowThreadProcessId(window, out pid) != 0 && pid == (uint)child.pid) {
+                if (window != IntPtr.Zero && GetWindowThreadProcessId(window, out pid) != 0 && pid == (uint)child.pid) {
                     result.WindowVisible = true;
                     try { result.KnownFolders = KnownFolders(child.process); }
                     catch (Exception error) { result.FolderError = error.HResult; }
-                    if (process.CloseMainWindow() && WaitForSingleObject(child.process, 5000) == 0)
+                    if (!PostMessageW(window, 0x10, IntPtr.Zero, IntPtr.Zero) && WaitForSingleObject(child.process, 0) != 0)
+                        throw LaunchError("PostMessageW");
+                    if (WaitForSingleObject(child.process, 5000) == 0)
                         result.WindowClosed = !IsWindow(window);
                     return;
                 }
@@ -313,6 +462,7 @@ $cleanup = New-Object 'Collections.Generic.List[string]'
 $root = $null
 $shareAttempted = $false
 $proofPath = $null
+$desktopAccess = $null
 try {
     Require ($env:OS -ceq 'Windows_NT' -and $PSVersionTable.PSEdition -ceq 'Desktop' -and [Environment]::Is64BitProcess -and
         $env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and
@@ -455,6 +605,10 @@ exit /b %errorlevel%
 
 
     $summary.stage = 'temporary-clients'
+    $summary.checkpoint = 'desktop-acl-snapshot'
+    $desktopAccess = [F32Native+DesktopAccess]::new($sids[0], $sids[1])
+    $summary.desktopAcl = [ordered]@{ snapshot = $true; verifiedGrants = 0; desktopRestored = $false; stationRestored = $false }
+    $summary.checkpoint = $null
     $controlPath = Join-Path $shareDirectory 'control.txt'
     Require (!(Test-Path -LiteralPath $controlPath)) 'Expected a new SMB control file'
     $marker = "f32:${runKey}:$($sids[0])"
@@ -470,7 +624,7 @@ exit /b %errorlevel%
         $checkpoint = 'command-launch'
         try {
             Require ($command.Length -lt 1024) 'Worker command exceeds the Win32 limit'
-            $run = [F32Native]::RunProbe($client.name, $client.sid, $client.password, $cmd, $command, $inputDir, $false)
+            $run = [F32Native]::RunProbe($client.name, $client.sid, $client.password, $cmd, $command, $inputDir, $false, $desktopAccess)
             $result.command = [ordered]@{ pid = $run.Pid; owner = $run.Owner; exitCode = $run.ExitCode }
             $checkpoint = 'command-results'
             $progressFile = Join-Path $output 'stage.txt'
@@ -488,7 +642,7 @@ exit /b %errorlevel%
         } catch { $result.commandFailure = Preflight-Failure $checkpoint $_ }
         $checkpoint = 'window-launch'
         try {
-            $gui = [F32Native]::RunProbe($client.name, $client.sid, $client.password, $notepad, ('"' + $notepad + '"'), $inputDir, $true)
+            $gui = [F32Native]::RunProbe($client.name, $client.sid, $client.password, $notepad, ('"' + $notepad + '"'), $inputDir, $true, $desktopAccess)
             $result.window = [ordered]@{ pid = $gui.Pid; owner = $gui.Owner; exitCode = $gui.ExitCode; visible = $gui.WindowVisible
                 closed = $gui.WindowClosed; sameSession = $gui.SameSession; folderError = $gui.FolderError }
             $checkpoint = 'window-outcome'
@@ -520,7 +674,8 @@ exit /b %errorlevel%
         } catch { $result.windowFailure = Preflight-Failure $checkpoint $_ }
         $summary.probes += $result
     }
-    Require ($summary.probes.Count -eq 2 -and $summary.probes[0].ready -and $summary.probes[1].ready) 'Both temporary clients must succeed'
+    Require ($summary.probes.Count -eq 2 -and $desktopAccess.VerifiedGrants -eq 2 -and
+        $summary.probes[0].ready -and $summary.probes[1].ready) 'Both temporary clients must succeed'
     $summary.stage = 'cross-client-evidence'
     foreach ($folder in @('profile','documents','localAppData','roamingAppData')) {
         Require ($verifiedFolders[$sids[0]].$folder -ine $verifiedFolders[$sids[1]].$folder) 'Known Folder overlaps between clients'
@@ -536,6 +691,16 @@ exit /b %errorlevel%
     $checkpoint = if ($summary.checkpoint) { $summary.checkpoint } else { $summary.stage }
     $summary.failure = Preflight-Failure $checkpoint $_
 } finally {
+    if ($desktopAccess) {
+        try { $desktopAccess.Restore() }
+        catch {
+            $cleanup.Add('desktop-acl')
+            $summary.desktopAcl.restoreFailure = Preflight-Failure 'desktop-acl-restore' $_
+        }
+        $summary.desktopAcl.verifiedGrants = $desktopAccess.VerifiedGrants
+        $summary.desktopAcl.desktopRestored = $desktopAccess.DesktopRestored
+        $summary.desktopAcl.stationRestored = $desktopAccess.StationRestored
+    }
     foreach ($client in $created) {
         $sid = [Security.Principal.SecurityIdentifier]::new($client.sid)
         $expectedDescription = Account-Description $runKey $client.label
