@@ -8,6 +8,7 @@ using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Threading;
 
 public static class F32Native {
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
@@ -73,6 +74,8 @@ public static class F32Native {
     static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     static extern IntPtr OpenMutexW(uint access, bool inherit, string name);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    static extern IntPtr CreateMutexW(IntPtr attributes, bool initialOwner, string name);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
     [DllImport("kernel32.dll", SetLastError=true)]
@@ -118,9 +121,18 @@ public static class F32Native {
         error.Data["F32Check"] = check;
         return error;
     }
+    const string ChromiumStartupMutex = @"Local\ChromeProcessSingletonStartup!";
+
     public static int ChromiumStartupMutexStatus() {
         // Match the access requested by Chromium 131's CreateMutex call, without creating an object.
-        var mutex = OpenMutexW(0x001f0001, false, @"Local\ChromeProcessSingletonStartup!");
+        var mutex = OpenMutexW(0x001f0001, false, ChromiumStartupMutex);
+        if (mutex == IntPtr.Zero) return Marshal.GetLastWin32Error();
+        if (!CloseHandle(mutex)) throw LastError();
+        return 0;
+    }
+
+    public static int SessionMutexCreationStatus() {
+        var mutex = CreateMutexW(IntPtr.Zero, false, @"Local\F32Probe-" + Guid.NewGuid().ToString("N"));
         if (mutex == IntPtr.Zero) return Marshal.GetLastWin32Error();
         if (!CloseHandle(mutex)) throw LastError();
         return 0;
@@ -217,6 +229,23 @@ public static class F32Native {
             IntPtr token;
             if (!tokens.TryGetValue(sid, out token)) throw TokenError("logon-sid");
             return token.ToInt64();
+        }
+
+        public Mutex CreateChromiumStartupMutex() {
+            // Pre-create only Chromium's startup mutex. The test logons never get directory-level access.
+            var security = new MutexSecurity();
+            security.SetAccessRuleProtection(true, false);
+            using (var controller = WindowsIdentity.GetCurrent()) {
+                security.AddAccessRule(new MutexAccessRule(controller.User, MutexRights.FullControl, AccessControlType.Allow));
+            }
+            foreach (var token in tokens.Values) {
+                security.AddAccessRule(new MutexAccessRule(LogonSessionSid(token), MutexRights.FullControl, AccessControlType.Allow));
+            }
+            bool created;
+            var mutex = new Mutex(false, ChromiumStartupMutex, out created, security);
+            if (created) return mutex;
+            mutex.Dispose();
+            throw new InvalidOperationException("Refusing to use a Chromium mutex created by another process");
         }
 
         public sealed class WindowObjectAccess {

@@ -67,10 +67,10 @@ function Read-BrowserDiagnostics([string]$Path) {
     $lines = @(Get-Content -LiteralPath (LocalPath $Path) -Tail 160)
     $markers = @($rules.Keys | Where-Object { $lines -match $rules[$_] })
     $singleton = @(foreach ($line in ($lines -match $rules.processSingleton)) {
-        $source = [regex]::Match($line, '(?i)\b([a-z0-9_]{1,60}\.(?:cc|cpp)\(\d{1,5}\))\]').Groups[1].Value
-        $errorCode = [regex]::Match($line, '(?i)(?:error(?: code)?[: =]+|\()(0x[0-9a-f]{8}|\d{1,5})\b').Groups[1].Value
+        $source = [regex]::Match($line, '(?i)\b([a-z0-9_]{1,60}\.(?:cc|cpp)(?:\(\d{1,5}\)|:\d{1,5}))\]').Groups[1].Value
+        $errorCode = [regex]::Match($line, '(?i)(?:error(?: code)?[: =]+(\d{1,5})\b|\b(0x[0-9a-f]{8})\b)').Groups
         $signature = [regex]::Match($line, '(?i)Failed to create a ProcessSingleton|CreateMutex failed|Lock file can not be created|Lock file exists but is writable').Value
-        [ordered]@{ source=$source; signature=$signature; code=$errorCode }
+        [ordered]@{ source=$source; signature=$signature; code=($errorCode[1].Value + $errorCode[2].Value) }
     })
     $lockCodes = @(foreach ($line in ($lines -match 'Lock file can not be created')) {
         $found = [regex]::Match($line, '(?i)error code[: =]+(\d{1,5})\b')
@@ -169,6 +169,7 @@ try {
     $proof.exeHash = Hash $exe
     $proof.checkpoint = 'stock-window'
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+    $proof.sessionMutexCreate = [F32Native]::SessionMutexCreationStatus()
     $proof.chromiumMutexBefore = [F32Native]::ChromiumStartupMutexStatus()
     $previous = @(Owned-Processes 'analiz-rabot-tauri' $cfg.sid $exe)
     $proof.launchAlreadyRunning = $previous.Count -eq 1

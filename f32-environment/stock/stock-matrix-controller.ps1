@@ -3,6 +3,7 @@
     $matrix = $summary.matrix
     $summary.stage = 'stock-matrix'
     $matrixBudget = [Diagnostics.Stopwatch]::StartNew()
+    $startupMutex = $null
     try {
         $active = Join-Path $shareDirectory "f32-$runKey\active"
         Require (!(Test-Path -LiteralPath $active)) 'Unexpected active synthetic folder'
@@ -81,6 +82,12 @@
         $fixtures = Join-Path $inputDir 'observe_recovery.py'
         & $python -B $fixtures fixtures $bookDir 'СМУ16'
         Require ($LASTEXITCODE -eq 0 -and @(Get-ChildItem -LiteralPath $bookDir -File -Filter '*.xlsx').Count -eq 9) 'Fixture generation failed'
+        $matrix.checkpoint = 'webview2-startup-mutex'
+        $matrix.controllerMutexCreate = [F32Native]::SessionMutexCreationStatus()
+        $matrix.controllerStartupMutexBefore = [F32Native]::ChromiumStartupMutexStatus()
+        Require ($matrix.controllerMutexCreate -eq 0) 'Controller cannot create a session-local mutex'
+        $startupMutex = $desktopAccess.CreateChromiumStartupMutex()
+        $matrix.startupMutexCreated = $true
         $a = Run-Client $created[0] $null 'Install' 0
         $b = Run-Client $created[1] $null 'Install' 0
         Require ($a.version -ceq $b.version -and $a.exeHash -ceq $b.exeHash -and $a.installerHash -ceq $b.installerHash) 'Temporary profiles installed different binaries'
@@ -133,7 +140,11 @@
     } catch {
         $matrix.failureType = $_.Exception.GetType().Name
         $matrix.failureLine = $_.InvocationInfo.ScriptLineNumber
+        if ($_.Exception.InnerException -is [ComponentModel.Win32Exception]) {
+            $matrix.failureNativeCode = $_.Exception.InnerException.NativeErrorCode
+        }
     } finally {
+        if ($startupMutex) { $startupMutex.Dispose(); $matrix.startupMutexReleased = $true }
         if (Test-Path Variable:priorTemp) { $env:TEMP = $priorTemp; $env:TMP = $priorTmp }
     }
 }
