@@ -281,6 +281,12 @@
   }
 
   async function connect() {
+    if (automaticCheck) {
+      const selected = state;
+      await automaticCheck;
+      // Sync can advance the revision of the selected share while the click is waiting.
+      if (!ready || selected?.mode !== state?.mode || selected?.folder !== state?.folder) return;
+    }
     if (busy || !state || state.pending || window.tauriOperations?.updating || window.tauriOperations?.saves) return;
     busy = true;
     render();

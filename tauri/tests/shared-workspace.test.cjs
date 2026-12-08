@@ -558,6 +558,30 @@ test('a personal-base switch clicked during automatic sync survives an unchanged
  assert.ok(!states.includes(true),'an unchanged background read must preserve control focus');
 });
 
+test('a folder selection clicked during automatic sync opens once after the same share updates',async()=>{
+ const f=fixture(team);await f.window.sharedWorkspace.init();
+ f.scenario.selected='fixture/returned-v4';
+ let finish;f.scenario.syncResult=new Promise(resolve=>{finish=resolve;});
+ const poll=f.tick(),button='sharedWorkspaceConnect';
+ assert.equal(f.node(button).disabled,false);
+ const first=f.click(button),second=f.click(button);
+ assert.ok(!f.calls.some(c=>c.name==='shared_workspace_choose_folder'));
+ finish({...team,generation:1,workspace_token:'team-1'});
+ await Promise.all([poll,first,second]);
+ assert.equal(f.calls.filter(c=>c.name==='shared_workspace_choose_folder').length,1);
+ assert.deepEqual(f.calls.filter(c=>c.name==='shared_workspace_connect').map(c=>c.args.folder),['fixture/returned-v4']);
+});
+
+test('an automatic sync that changes the selected folder cancels a waiting folder selection',async()=>{
+ const f=fixture(team);await f.window.sharedWorkspace.init();
+ f.scenario.selected='fixture/returned-v4';
+ let finish;f.scenario.syncResult=new Promise(resolve=>{finish=resolve;});
+ const poll=f.tick(),selection=f.click('sharedWorkspaceConnect');
+ finish({...team,folder:'fixture/another-team',workspace_token:'another-team'});
+ await Promise.all([poll,selection]);
+ assert.ok(!f.calls.some(c=>c.name==='shared_workspace_choose_folder'));
+});
+
 test('an automatic sync that changes the workspace invalidates a waiting disconnect',async()=>{
  const f=fixture(team);await f.window.sharedWorkspace.init();f.scenario.accept=true;
  let finish;f.scenario.syncResult=new Promise(done=>{finish=done;});
