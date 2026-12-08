@@ -23,13 +23,15 @@
             $matrix.checkpoint = "observer-$Stage"
             $log = Join-Path $ev "$Stage.log"
             $ErrorActionPreference = 'Continue'
-            & $python -B $Script $Stage $root $runKey @Arguments 2> $log
+            $receipt = @(& $python -B $Script $Stage $root $runKey @Arguments 2> $log)
             if ($LASTEXITCODE -ne 0) {
                 $matrix.observerFailed = $Stage
                 $matrix.observerExitCode = $LASTEXITCODE
-                if (Test-Path -LiteralPath $log -PathType Leaf) {
+                if ($receipt.Count -eq 1 -and $receipt[0] -cmatch '^\{"type":') {
+                    $matrix.observerError = $receipt[0] | ConvertFrom-Json
+                } elseif (Test-Path -LiteralPath $log -PathType Leaf) {
                     $matrix.observerError = @(Get-Content -LiteralPath $log -Tail 16 | Where-Object {
-                        $_ -cmatch '^\s*(RuntimeError|AssertionError|sqlite3\.[A-Za-z]+): [A-Za-z0-9 ,._()+-]{1,140}\s*$'
+                        $_ -cmatch '^\s*(RuntimeError|AssertionError|ValueError|sqlite3\.[A-Za-z]+): [A-Za-z0-9 ,._()+-]{1,140}\s*$'
                     } | Select-Object -Last 1)
                 }
                 throw 'Snapshot observer rejected the evidence'

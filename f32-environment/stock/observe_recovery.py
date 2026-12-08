@@ -7,7 +7,9 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import sqlite3
+import sys
 from tempfile import TemporaryDirectory
+import traceback
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -57,8 +59,9 @@ def snapshot(data, generation):
     return magic.decode(), claim.hex(), payload
 
 
-def sqlite_contents(path):
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+def sqlite_contents(path, *, replay_wal=False):
+    flags = "?mode=ro" if replay_wal else "?mode=ro&immutable=1"
+    with closing(sqlite3.connect(path.resolve().as_uri() + flags, uri=True)) as db:
         require(db.execute("pragma integrity_check").fetchone() == ("ok",), "SQLite integrity failure")
         has_parts = db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_report_part_rows'"
@@ -89,6 +92,25 @@ def wire_contents(payload):
         db = Path(temp) / "wire.sqlite3"
         db.write_bytes(payload)
         return sqlite_contents(db)
+
+
+def run_observer(main):
+    try:
+        main()
+    except Exception as error:
+        names = {"observe_recovery.py", "stock-personal-observer.py", "stock-matrix-observer.py"}
+        frames = [(Path(frame.filename).name, frame.lineno) for frame in traceback.extract_tb(error.__traceback__)
+                  if Path(frame.filename).name in names]
+        receipt = {"type": type(error).__name__, "frames": frames[-8:]}
+        if isinstance(error, OSError):
+            receipt.update(errno=error.errno, winerror=getattr(error, "winerror", None))
+        if isinstance(error, sqlite3.Error):
+            receipt["code"] = getattr(error, "sqlite_errorname", None)
+        message = str(error)
+        if isinstance(error, ValueError) and re.fullmatch(r"[A-Za-z0-9 ,._()+-]{1,140}", message):
+            receipt["check"] = message
+        print(json.dumps(receipt), flush=True)
+        sys.exit(1)
 
 
 def inventory(folder):

@@ -4,6 +4,7 @@ import json
 import os
 import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import observe_recovery as obs
 from observe_recovery import plain
@@ -15,8 +16,16 @@ def fingerprint(value):
 
 def read_database(path):
     wal = path.with_name(path.name + "-wal")
-    obs.require(not wal.exists() or wal.stat().st_size == 0, "Personal database still has a nonempty WAL")
-    return obs.wire_contents(obs.bounded_read(path))
+    main = obs.bounded_read(path)
+    log = obs.bounded_read(wal) if wal.exists() else b""
+    if not log:
+        return obs.wire_contents(main)
+    # Read the committed state from a private copy. Opening the originals can modify their WAL sidecars.
+    with TemporaryDirectory(prefix="f32-personal-observer-") as temp:
+        copy = Path(temp) / path.name
+        copy.write_bytes(main)
+        copy.with_name(wal.name).write_bytes(log)
+        return obs.sqlite_contents(copy, replay_wal=True)
 
 
 def record(contents):
@@ -50,6 +59,8 @@ def main():
         result["retained"][path.name] = {**record(read_database(path)), "sha256": obs.digest(obs.bounded_read(path))}
     v4 = next((r for r in live["reports"] if r[1:4] == ("day", "2024-01-05", "2024-01-05")), None)
     obs.require(v4 is not None, "Missing the original legacy report")
+    obs.require([(row["count"], row["amount"]) for row in v4[4]["rows"]] == [(1, 50)],
+                "Unexpected original legacy values")
     result["legacy"] = fingerprint(v4)
     if args.stage == "personal-v4":
         obs.require(live["schema"] == 4 and len(live["reports"]) == 1 and not result["retained"], "Wrong initial personal state")
@@ -76,4 +87,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    obs.run_observer(main)
