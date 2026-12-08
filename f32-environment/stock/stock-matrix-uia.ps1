@@ -45,17 +45,17 @@ function Uia-Invoke($Item) {
     }
     Require $false 'Control exposes no accessible activation pattern'
 }
-function Uia-Names($Root, [int]$Limit = 600) {
+function Uia-Names($Root, [int]$Limit = 600, [switch]$IncludeOffscreen) {
     foreach ($item in $Root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
         if ($Limit-- -le 0) { break }
-        if (!$item.Current.IsOffscreen -and $item.Current.Name) {
+        if (($IncludeOffscreen -or !$item.Current.IsOffscreen) -and $item.Current.Name) {
             ([string]$item.Current.Name -replace '[\x00-\x1f]+', ' ').Trim()
         }
     }
 }
-function Uia-Text($Root, [string]$Pattern, [int]$Seconds = 22) {
+function Uia-Text($Root, [string]$Pattern, [int]$Seconds = 22, [switch]$IncludeOffscreen) {
     Wait-Observed {
-        $seen = @(Uia-Names $Root | Where-Object { $_ -match $Pattern })
+        $seen = @(Uia-Names $Root -IncludeOffscreen:$IncludeOffscreen | Where-Object { $_ -match $Pattern })
         if ($seen.Count) { return $seen[0] }
     } $Pattern $Seconds
 }
@@ -279,8 +279,8 @@ function Matrix-Import($App, $Window, $Book, [string]$Books, [bool]$Personal = $
         if ($matching.Count -eq 1) { $matching[0] }
     } ('preview row for ' + $Book.date)
     if ($Book.source) {
-        $null = Uia-Text $Window ("Источник:\s*" + [regex]::Escape($Book.source))
-        if ($Book.warning) { $null = Uia-Text $Window 'Есть замечания к качеству Excel' }
+        $null = Uia-Text $Window ("^Источник:\s*" + [regex]::Escape($Book.source) + '$') -IncludeOffscreen
+        if ($Book.warning) { $null = Uia-Text $Window 'Есть замечания к качеству Excel' -IncludeOffscreen }
     }
     Matrix-Mark ('confirm-' + $Book.file)
     Uia-Button $Window 'Перейти к сохранению'
