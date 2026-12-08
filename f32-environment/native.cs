@@ -153,6 +153,38 @@ public static class F32Native {
         return 0;
     }
 
+    const uint DirectoryQuery = 1, DirectoryTraverse = 2, DirectoryCreateObject = 4, DirectoryCreateSubdirectory = 8;
+    const uint SessionNamedObjectAccess = DirectoryQuery | DirectoryTraverse | DirectoryCreateObject | DirectoryCreateSubdirectory;
+
+    static int OpenSessionDirectory(uint access, out IntPtr handle) {
+        int session;
+        using (var process = Process.GetCurrentProcess()) { session = process.SessionId; }
+        if (session <= 0) throw new InvalidOperationException("Expected the active Windows session");
+        string path = @"\Sessions\" + session + @"\BaseNamedObjects";
+        var name = new UnicodeString { length = (ushort)(path.Length * 2), capacity = (ushort)(path.Length * 2 + 2) };
+        name.value = Marshal.StringToHGlobalUni(path);
+        IntPtr namePointer = IntPtr.Zero;
+        try {
+            namePointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeString)));
+            Marshal.StructureToPtr(name, namePointer, false);
+            var attributes = new ObjectAttributes {
+                size = Marshal.SizeOf(typeof(ObjectAttributes)), name = namePointer, attributes = 0x40
+            };
+            int status = NtOpenDirectoryObject(out handle, access, ref attributes);
+            return status < 0 ? (int)RtlNtStatusToDosError(status) : 0;
+        } finally {
+            if (namePointer != IntPtr.Zero) Marshal.FreeHGlobal(namePointer);
+            Marshal.FreeHGlobal(name.value);
+        }
+    }
+
+    public static int SessionDirectoryOpenStatus() {
+        IntPtr handle;
+        int status = OpenSessionDirectory(SessionNamedObjectAccess, out handle);
+        if (status == 0 && !CloseHandle(handle)) throw LastError();
+        return status;
+    }
+
     public sealed class DesktopAccess {
         const int ReadControl = 0x20000, WriteDac = 0x40000, DaclInformation = 4;
         const int StationEnumDesktops = 1, StationReadAttributes = 2, StationClipboard = 4, StationCreateDesktop = 8;
@@ -265,33 +297,17 @@ public static class F32Native {
         }
 
         public void OpenSessionObjects() {
-            int session;
-            using (var process = Process.GetCurrentProcess()) { session = process.SessionId; }
-            if (session <= 0 || tokens.Count != 2 || sessionObjects != IntPtr.Zero)
+            if (tokens.Count != 2 || sessionObjects != IntPtr.Zero)
                 throw new InvalidOperationException("Expected the two verified clients in the active session");
             ActiveDesktop();
-            string path = @"\Sessions\" + session + @"\BaseNamedObjects";
-            var name = new UnicodeString { length = (ushort)(path.Length * 2), capacity = (ushort)(path.Length * 2 + 2) };
-            name.value = Marshal.StringToHGlobalUni(path);
-            IntPtr namePointer = IntPtr.Zero;
-            try {
-                namePointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeString)));
-                Marshal.StructureToPtr(name, namePointer, false);
-                var attributes = new ObjectAttributes {
-                    size = Marshal.SizeOf(typeof(ObjectAttributes)), name = namePointer, attributes = 0x40
-                };
-                IntPtr handle;
-                int status = NtOpenDirectoryObject(out handle, ReadControl | WriteDac, ref attributes);
-                if (status < 0) {
-                    var error = new Win32Exception((int)RtlNtStatusToDosError(status));
-                    error.Data["F32Api"] = "NtOpenDirectoryObject";
-                    throw error;
-                }
-                sessionObjects = handle;
-            } finally {
-                if (namePointer != IntPtr.Zero) Marshal.FreeHGlobal(namePointer);
-                Marshal.FreeHGlobal(name.value);
+            IntPtr handle;
+            int status = OpenSessionDirectory(ReadControl | WriteDac, out handle);
+            if (status != 0) {
+                var error = new Win32Exception(status);
+                error.Data["F32Api"] = "NtOpenDirectoryObject";
+                throw error;
             }
+            sessionObjects = handle;
         }
 
         static byte[] ReadKernelSecurity(IntPtr handle, int information) {
@@ -307,20 +323,21 @@ public static class F32Native {
         public WindowObjectAccess PrepareSessionObjects(string expectedSid) {
             if (sessionObjects == IntPtr.Zero || sessionObjectsBeforeGrant != null)
                 throw new InvalidOperationException("Expected a session directory with no active test grant");
-            const int ownerGroupDacl = 7, traverse = 2, createObject = 4;
-            var mapping = new GenericMapping { read = ReadControl | 3, write = ReadControl | 12,
-                execute = ReadControl | traverse, all = 0x000f000f };
+            const int ownerGroupDacl = 7;
+            var mapping = new GenericMapping { read = ReadControl | DirectoryQuery | DirectoryTraverse,
+                write = ReadControl | DirectoryCreateObject | DirectoryCreateSubdirectory,
+                execute = ReadControl | DirectoryTraverse, all = 0x000f000f };
             var token = new IntPtr(ClientTokenHandle(expectedSid));
             IntPtr copy;
             if (!DuplicateToken(token, 2, out copy)) throw LaunchError("DuplicateToken");
             try {
                 var proof = new WindowObjectAccess { Before = EffectiveAccess(ReadKernelSecurity(sessionObjects, ownerGroupDacl), copy, mapping),
-                    Required = traverse | createObject };
+                    Required = SessionNamedObjectAccess };
                 proof.After = proof.Before;
                 proof.Added = proof.Required & ~proof.Before;
                 sessionObjectsBeforeGrant = ReadKernelSecurity(sessionObjects, DaclInformation);
                 if (proof.Added == 0) return proof;
-                // Chromium uses the session-local namespace. Grant only traverse/create on the directory itself.
+                // Allow Win32 to open its named-object directory. Do not grant any standard or inherited rights.
                 var expected = AddDaclEntry(sessionObjectsBeforeGrant, LogonSessionSid(token), (int)proof.Added);
                 SetSessionObjectsDacl(expected);
                 proof.After = EffectiveAccess(ReadKernelSecurity(sessionObjects, ownerGroupDacl), copy, mapping);

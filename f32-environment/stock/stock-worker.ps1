@@ -169,6 +169,7 @@ try {
     $proof.exeHash = Hash $exe
     $proof.checkpoint = 'stock-window'
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+    $proof.sessionDirectoryOpen = [F32Native]::SessionDirectoryOpenStatus()
     $proof.sessionMutexCreate = [F32Native]::SessionMutexCreationStatus()
     $proof.chromiumMutexBefore = [F32Native]::ChromiumStartupMutexStatus()
     $previous = @(Owned-Processes 'analiz-rabot-tauri' $cfg.sid $exe)
