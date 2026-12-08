@@ -95,7 +95,7 @@ function Matrix-Picker($App, [string]$Title, [string]$Path, [bool]$Folder) {
         $App.Id, $Title, $Path, $Folder)
 }
 function Matrix-Choice($Root, [string]$Name, [string]$Option) {
-    $selectors = @{'Тип отчётов'='importType'; 'Формат Excel'='importFormat'; 'Источник отчёта'='f32ImportSource'}
+    $selectors = @{'Период отчёта'='importType'; 'Источник отчёта'='f32ImportSource'}
     $label = '^' + [regex]::Escape($Name) + '(?=$|\s|:)'
     $combo = Wait-Observed {
         $all = @($Root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition))
@@ -225,11 +225,8 @@ function Matrix-Import($App, $Window, $Book, [string]$Books, [bool]$Personal = $
     }
     Matrix-Picker $App 'Выберите XLSX для нативного импорта' $bookPath $false
     $null = Uia-Text $Window ([regex]::Escape($Book.file))
-    Matrix-Choice $Window 'Тип отчётов' 'Дни'
-    $layout = @(Uia-Elements $Window 'Названия повторяются для каждого периода' |
-        Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.IsEnabled })
-    if ($layout.Count -eq 1) { Uia-Invoke $layout[0] }
-    else { Matrix-Choice $Window 'Формат Excel' 'Обычные отчётные периоды' }
+    Uia-Button $Window 'Названия повторяются для каждого периода'
+    Matrix-Choice $Window 'Период отчёта' 'День'
     Matrix-Date $Window $Book.date
     if ($Book.source) { Matrix-Choice $Window 'Источник отчёта' $Book.source }
     Uia-Button $Window 'Проверить Excel'
