@@ -141,39 +141,64 @@ function Matrix-Choice($Root, [string]$Name, [string]$Option) {
     } "$Name / $Option"
     $selection = Uia-Pattern $item ([Windows.Automation.SelectionItemPattern]::Pattern) 'Cannot select an exact choice'
     $selection.Select()
-    Require $selection.Current.IsSelected 'Choice selection did not persist'
     if ($expand -and $expand.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $expand.Collapse() }
+    $null = Wait-Observed {
+        $pattern = $null
+        if ($combo.TryGetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern, [ref]$pattern) -and
+            @($pattern.Current.GetSelection() | Where-Object { $_.Current.Name -ceq $Option }).Count -eq 1) { return $true }
+        $pattern = $null
+        if ($combo.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -and
+            $pattern.Current.Value -ceq $Option) { return $true }
+        if ($Name -ceq 'Период отчёта' -and $Option -ceq 'День' -and
+            @(Uia-Names $Root | Where-Object { $_ -match '^Дата первого дня · ' }).Count -gt 0) { return $true }
+        foreach ($fresh in @(Uia-Elements $combo $Option)) {
+            $pattern = $null
+            if ($fresh.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern) -and
+                $pattern.Current.IsSelected) { return $true }
+        }
+    } "selected option $Name / $Option" 12
 }
 function Matrix-Date($Root, [string]$Date) {
-    $field = Wait-Observed {
-        $items = @(Uia-Elements $Root 'Дата первого дня' | Where-Object {
-            $_.Current.IsEnabled -and $_.Current.ControlType.ProgrammaticName -in
-                @('ControlType.Edit','ControlType.Group','ControlType.Custom')
+    $culture = [Globalization.CultureInfo]::GetCultureInfo('ru-RU')
+    $target = [DateTime]::ParseExact($Date, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    $buttons = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+    $trigger = Wait-Observed {
+        $fields = @($Root.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons) | Where-Object {
+            $_.Current.IsEnabled -and $_.Current.Name -match '^Дата первого дня · (Выбрать дату|[0-9]{2}\.[0-9]{2}\.[0-9]{4})$'
         })
-        Require ($items.Count -le 1) 'Ambiguous day control'
-        if ($items.Count -eq 1) { $items[0] }
-    } 'Дата первого дня'
-    if ($field.Current.IsOffscreen) {
-        (Uia-Pattern $field ([Windows.Automation.ScrollItemPattern]::Pattern) 'Cannot show the day field').ScrollIntoView()
+        Require ($fields.Count -le 1) 'Ambiguous first-day calendar'
+        if ($fields.Count -eq 1) { $fields[0] }
+    } 'stock first-day calendar'
+    Uia-Invoke $trigger
+    $monthHeading = Uia-Text $Root '^[А-ЯЁ][а-яё]+ [0-9]{4}$'
+    Uia-Button $Root $monthHeading
+    Uia-Button $Root ($monthHeading.Substring($monthHeading.Length - 4))
+    $block = Uia-Text $Root '^[0-9]{4} – [0-9]{4}$'
+    $first = [int]$block.Substring(0, 4)
+    $last = [int]$block.Substring($block.Length - 4)
+    $step = if ($target.Year -lt $first) { -12 } else { 12 }
+    $button = if ($step -lt 0) { 'Назад по календарю' } else { 'Вперёд по календарю' }
+    for ($i=0; ($target.Year -lt $first -or $target.Year -gt $last) -and $i -lt 30; $i++) {
+        Uia-Button $Root $button
+        $first += $step
+        $last += $step
+        $null = Uia-Text $Root ('^{0:D4} – {1:D4}$' -f $first, $last)
     }
-    $pattern = $null
-    if ($field.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -and !$pattern.Current.IsReadOnly) {
-        $pattern.SetValue($Date)
-        Require ($pattern.Current.Value -ceq $Date) 'The accessible date did not retain the ISO date'
-        return
-    }
-    $segments = @([pscustomobject]@{names='^(день|day)$'; value=[int]$Date.Substring(8,2)},
-                  [pscustomobject]@{names='^(месяц|month)$'; value=[int]$Date.Substring(5,2)},
-                  [pscustomobject]@{names='^(год|year)$'; value=[int]$Date.Substring(0,4)})
-    foreach ($segment in $segments) {
-        $items = @($field.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
-            Where-Object { $_.Current.Name -match $segment.names -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
-        Require ($items.Count -eq 1) 'No unique accessible date segment'
-        $range = Uia-Pattern $items[0] ([Windows.Automation.RangeValuePattern]::Pattern) 'Date segment not settable through UIA'
-        Require (!$range.Current.IsReadOnly) 'Readonly date segment'
-        $range.SetValue([double]$segment.value)
-        Require ($range.Current.Value -eq $segment.value) 'Date segment did not retain its value'
-    }
+    Require ($target.Year -ge $first -and $target.Year -le $last) 'Calendar did not reach the synthetic report year'
+    Uia-Button $Root ([string]$target.Year)
+    Uia-Button $Root ($culture.TextInfo.ToTitleCase($target.ToString('MMMM', $culture)))
+    $dayLabel = '{0} {1} {2} г.' -f $target.Day, $culture.DateTimeFormat.MonthGenitiveNames[$target.Month - 1], $target.Year
+    $day = Wait-Observed {
+        $matching = @($Root.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons) | Where-Object {
+            $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and ($_.Current.Name -replace '\s+', ' ') -ceq $dayLabel
+        })
+        Require ($matching.Count -le 1) 'Ambiguous calendar day'
+        if ($matching.Count -eq 1) { $matching[0] }
+    } $dayLabel
+    Uia-Invoke $day
+    Uia-Button $Root 'Подтвердить'
+    $null = Uia-Named $Root ('Дата первого дня · ' + $target.ToString('dd.MM.yyyy')) 'Button'
 }
 function Matrix-Mark([string]$Checkpoint) {
     $proof.checkpoint = $Checkpoint
