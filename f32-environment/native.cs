@@ -132,6 +132,7 @@ public static class F32Native {
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll", SetLastError=true)] static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll", SetLastError=true)] static extern bool SetCursorPos(int x, int y);
@@ -159,6 +160,12 @@ public static class F32Native {
         return error;
     }
 
+    static Exception ObservationFailure(string reason) {
+        var error = new InvalidOperationException(reason);
+        error.Data["F32Requirement"] = reason;
+        return error;
+    }
+
     static string WindowClass(IntPtr window) {
         var buffer = new StringBuilder(128);
         GetClassNameW(window, buffer, buffer.Capacity);
@@ -182,7 +189,7 @@ public static class F32Native {
         GetWindowThreadProcessId(dialog, out pid);
         if (dialog == IntPtr.Zero || dialog == main || pid != (uint)appPid || GetAncestor(dialog, rootOwner) != GetAncestor(main, rootOwner) ||
             WindowClass(dialog) != "#32770" || !IsWindowVisible(dialog) || ControlText(dialog, 160) != title)
-            throw new InvalidOperationException("The native picker did not resolve to the owned dialog");
+            throw ObservationFailure("The native picker did not resolve to the owned dialog");
         var fields = new List<IntPtr>();
         var buttons = new List<IntPtr>();
         var controls = new List<string>();
@@ -202,19 +209,18 @@ public static class F32Native {
             return true;
         }, IntPtr.Zero);
         if (fields.Count != 1 || buttons.Count != 1) {
-            var failure = new InvalidOperationException("Expected one native filename editor and one native accept button");
-            failure.Data["F32Requirement"] = failure.Message;
+            var failure = ObservationFailure("Expected one native filename editor and one native accept button");
             failure.Data["F32PickerControls"] = String.Join(", ", controls.ToArray());
             throw failure;
         }
         string label = ControlText(buttons[0], 80).Replace("&", "");
         string[] labels = folder ? new[] { "Выбор папки", "Выбрать папку", "Select Folder" } : new[] { "Открыть", "Open" };
-        if (Array.IndexOf(labels, label) < 0) throw new InvalidOperationException("Unexpected native picker accept action");
+        if (Array.IndexOf(labels, label) < 0) throw ObservationFailure("Unexpected native picker accept action");
         UIntPtr result;
         if (SendText(fields[0], setText, UIntPtr.Zero, path, abortIfHung, 5000, out result) == IntPtr.Zero)
             throw LaunchError("WM_SETTEXT");
         if (result == UIntPtr.Zero || ControlText(fields[0], path.Length + 2) != path)
-            throw new InvalidOperationException("The native filename editor did not retain the exact test path");
+            throw ObservationFailure("The native filename editor did not retain the exact test path");
         if (SendControl(buttons[0], buttonClick, UIntPtr.Zero, IntPtr.Zero, abortIfHung, 5000, out result) == IntPtr.Zero)
             throw LaunchError("BM_CLICK");
     }
@@ -224,15 +230,17 @@ public static class F32Native {
         var target = new Point { x = x, y = y };
         uint pid;
         GetWindowThreadProcessId(main, out pid);
-        if (main == IntPtr.Zero || pid != (uint)processId || GetAncestor(GetForegroundWindow(), root) != main ||
-            GetAncestor(WindowFromPoint(target), root) != main)
-            throw new InvalidOperationException("The button is outside the foreground window of the stock app");
+        if (main == IntPtr.Zero || pid != (uint)processId || !IsWindowVisible(main))
+            throw ObservationFailure("The stock app window no longer belongs to the tested process");
+        if (GetAncestor(GetForegroundWindow(), root) != main) SetForegroundWindow(main);
+        if (GetAncestor(GetForegroundWindow(), root) != main || GetAncestor(WindowFromPoint(target), root) != main)
+            throw ObservationFailure("The button is outside the foreground window of the stock app");
         Point original;
         if (!GetCursorPos(out original)) throw LaunchError("GetCursorPos");
         if (!SetCursorPos(target.x, target.y)) throw LaunchError("SetCursorPos");
         try {
             if (GetAncestor(GetForegroundWindow(), root) != main || GetAncestor(WindowFromPoint(target), root) != main)
-                throw new InvalidOperationException("The stock app no longer owns the button point");
+                throw ObservationFailure("The stock app no longer owns the button point");
             var input = new[] { new MouseEvent { mouse = new MouseInput { flags = leftDown } },
                 new MouseEvent { mouse = new MouseInput { flags = leftUp } } };
             int size = Marshal.SizeOf(typeof(MouseEvent));
