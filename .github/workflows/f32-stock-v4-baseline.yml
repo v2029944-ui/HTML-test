@@ -1,9 +1,9 @@
-name: F-32 stock v4 upgrade baseline
+name: Signed Windows upgrade from 1.13.16
 
 on:
   pull_request:
     branches: [main]
-    types: [opened]
+    types: [synchronize]
     paths: ['.github/workflows/f32-stock-v4-baseline.yml']
 
 permissions:
@@ -18,17 +18,26 @@ jobs:
       github.event.repository.visibility == 'public' &&
       github.event.pull_request.head.repo.id == 1456834275 &&
       github.event.pull_request.head.ref == 'test/f32-stock-windows-baseline' &&
-      github.event.pull_request.base.sha == '21ca93d358e2bef05257b0cb21f8e957e145ceaf' &&
+      github.event.pull_request.number == 464 &&
+      github.event.pull_request.base.sha == 'f5894a3ca453379717d44a10d5d23de0b3b02964' &&
+      github.run_attempt == 1 &&
       github.event.pull_request.draft
     runs-on: windows-latest
     timeout-minutes: 18
     env:
       HARNESS_SHA: ${{ github.event.pull_request.head.sha }}
+      SIGNED_RUN_ID: '48083234756'
     steps:
       - name: Check out the reviewed same-repository PR head
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check out the release verifier on the pinned main commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: f5894a3ca453379717d44a10d5d23de0b3b02964
+          path: .f32-release-source
           persist-credentials: false
       - name: Verify public-key availability
         shell: powershell
@@ -38,17 +47,20 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:ANALIZ_UPDATER_PUBLIC_KEY)) {
             throw 'Existing updater public key is unavailable in this trusted PR context.'
           }
-      - name: Fetch only the pinned ordinary #461 and stable setup
+      - name: Fetch the signed candidate and published stable setup
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          .\.github\f32-stock-windows\fetch-inputs.ps1 -InputDir (Join-Path $env:RUNNER_TEMP 'f32-stock-v4-inputs')
-      - name: Verify signed 1.13.16 and test in-place upgrade on synthetic v4
+          .\.github\f32-stock-windows\fetch-inputs.ps1 -InputDir (Join-Path $env:RUNNER_TEMP 'f32-stock-v4-inputs') -SignedRunId $env:SIGNED_RUN_ID
+      - name: Verify both signed installers and test in-place upgrade on synthetic v4
         shell: powershell
         env:
           ANALIZ_UPDATER_PUBLIC_KEY: ${{ secrets.ANALIZ_UPDATER_PUBLIC_KEY }}
         run: |
           $inputs = Join-Path $env:RUNNER_TEMP 'f32-stock-v4-inputs'
           $sources = Get-Content -LiteralPath (Join-Path $inputs 'sources.json') -Encoding UTF8 -Raw | ConvertFrom-Json
-          .\.github\f32-stock-windows\windows-stock-upgrade.ps1 -Candidate (Join-Path $inputs 'setup.exe') -CandidateSha256 $sources.setupSha256 -CandidateSourceHead $sources.sourceHead -StableInstaller (Join-Path $inputs 'stable.exe') -StableSignature (Join-Path $inputs 'stable.exe.sig')
+          $candidate = Join-Path $inputs 'signed'
+          node -e "require('./.f32-release-source/tauri/publish.cjs').verifyBundle(process.argv[1], '1.13.17')" $candidate
+          if ($LASTEXITCODE -ne 0) { throw 'The signed release candidate could not be verified.' }
+          .\.github\f32-stock-windows\windows-stock-upgrade.ps1 -Candidate (Join-Path $candidate 'Analiz-rabot-Tauri-Windows-x64-setup.exe') -CandidateSha256 $sources.setupSha256 -CandidateSourceHead $sources.sourceHead -StableInstaller (Join-Path $inputs 'stable.exe') -StableSignature (Join-Path $inputs 'stable.exe.sig')

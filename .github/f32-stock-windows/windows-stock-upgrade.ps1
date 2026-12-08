@@ -186,6 +186,12 @@ public static class F32StockWindow {
     $upgraded = Install-Setup $next $CandidateSha256 -Upgrade
     $proof.candidateInstalledSha256 = Sha256 $upgraded
     if ($upgraded -ne $exe -or $proof.candidateInstalledSha256 -eq $oldAppHash) { throw 'Expected the same installed path with a replaced binary.' }
+    $upgradedVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($upgraded)
+    $proof.candidateInstalledProductVersion = $upgradedVersion.ProductVersion
+    if ($upgradedVersion.ProductVersion -notmatch '^1\.13\.17(?:\.0)?$' -and
+        $upgradedVersion.FileVersion -notmatch '^1\.13\.17(?:\.0)?$') {
+        throw 'Installed product version differs from signed 1.13.17.'
+    }
     $process = Open-Application $upgraded
     $proof.candidateWebView2Opened = $true
     $proof.stage = 'verify-stock-v4'
