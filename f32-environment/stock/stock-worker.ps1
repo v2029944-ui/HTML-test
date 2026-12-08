@@ -34,6 +34,67 @@ function Initialize-Native {
     if (!('F32Native' -as [type])) { Add-Type -Path (LocalPath (Join-Path $PSScriptRoot 'native.cs')) }
 }
 
+function Owned-Processes([string]$Name, [string]$Sid, [string]$Image = '') {
+    foreach ($process in @(Get-Process -Name $Name -ErrorAction SilentlyContinue)) {
+        try {
+            $actual = [F32Native]::Inspect($process.Id)
+            if ($actual[0].StartsWith($Sid + '|', [StringComparison]::Ordinal) -and
+                (!$Image -or $actual[1] -ieq $Image)) { $process; continue }
+        } catch {
+            $cause = $_.Exception.InnerException
+            if ($cause -isnot [ComponentModel.Win32Exception] -or $cause.NativeErrorCode -notin @(5, 87)) {
+                $process.Dispose()
+                throw
+            }
+        }
+        $process.Dispose()
+    }
+}
+
+function Read-BrowserDiagnostics([string]$Path) {
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    $rules = [ordered]@{
+        processSingleton='ProcessSingleton|process singleton|singleton lock';
+        accessDenied='access is denied|access denied|0x80070005';
+        win32k='win32k|failed to create desktop|failed to open window station';
+        sandbox='sandbox|AppContainer';
+        profileLock='profile.*lock|user data.*in use|user data.*already';
+        globalObjects='Global\\|CreateFileMapping|CreateMutex|named object';
+        fileMissing='not found|could not find';
+        runtimeCrash='fatal|crash';
+        invalidWindow='invalid window handle|SetParent failed'
+    }
+    $lines = @(Get-Content -LiteralPath (LocalPath $Path) -Tail 160)
+    foreach ($key in $rules.Keys) {
+        if ($lines -match $rules[$key]) { $key }
+    }
+}
+
+function Trace-WebViewStartup([string]$Exe, [string]$Install, [string]$Log, [string]$Sid) {
+    $trace = [ordered]@{ phase = 'browser-log'; emitted = $false }
+    $process = $null
+    try {
+        $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--enable-logging --v=1 --log-file="' + $Log + '"'
+        try { $process = Start-Process -FilePath $Exe -WorkingDirectory $Install -PassThru }
+        finally { Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS }
+        $trace.exited = $process.WaitForExit(17000)
+        if ($trace.exited) { $trace.exitCode = $process.ExitCode }
+        $trace.emitted = Test-Path -LiteralPath $Log -PathType Leaf
+        $trace.markers = @(Read-BrowserDiagnostics $Log)
+        $owned = @(Owned-Processes 'msedgewebview2' $Sid)
+        try { $trace.browserProcessCount = $owned.Count }
+        finally { foreach ($browser in $owned) { $browser.Dispose() } }
+    } finally {
+        if ($process) {
+            try {
+                if (!$process.HasExited) { $null = [F32Native]::StopIfOwned($process.Id, $Sid) }
+                $null = $process.WaitForExit(5000)
+            } finally { $process.Dispose() }
+        }
+    }
+    $trace
+}
+
 . (LocalPath (Join-Path $PSScriptRoot 'stock-matrix-uia.ps1'))
 $root = Split-Path -Parent $PSScriptRoot
 $configPath = LocalPath $ClientConfig
@@ -81,7 +142,11 @@ try {
     $proof.exeHash = Hash $exe
     $proof.checkpoint = 'stock-window'
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
-    $app = Start-Process -FilePath $exe -WorkingDirectory $install -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+    $previous = @(Owned-Processes 'analiz-rabot-tauri' $cfg.sid $exe)
+    $proof.launchAlreadyRunning = $previous.Count -eq 1
+    Require ($previous.Count -le 1) 'The installer started more than one owned application'
+    if ($proof.launchAlreadyRunning) { $app = $previous[0] }
+    else { $app = Start-Process -FilePath $exe -WorkingDirectory $install -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru }
     $actual = [F32Native]::Inspect($app.Id)
     Require ($actual[0] -ceq "$($cfg.sid)|S-1-16-8192" -and (LocalPath $actual[1]) -ieq $exe -and
         $app.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId) 'Running image or identity differs'
@@ -140,6 +205,10 @@ try {
                 }
             }
         }
+    }
+    if ($proof.checkpoint -ceq 'stock-window' -and '0x800700AA' -in $proof.startupCodes -and $app -and $app.HasExited) {
+        try { $proof.browserTrace = Trace-WebViewStartup $exe $install (Join-Path (Split-Path -Parent $receipt) 'webview-start.log') $cfg.sid }
+        catch { $proof.browserTrace = [ordered]@{ failed = $_.Exception.GetType().Name; line = $_.InvocationInfo.ScriptLineNumber } }
     }
 } finally {
     foreach ($process in @($app, $installer)) {
