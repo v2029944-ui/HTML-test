@@ -24,7 +24,8 @@ function Preflight-Failure([string]$Checkpoint, [Management.Automation.ErrorReco
         if ($cause -is [ComponentModel.Win32Exception]) { $failure.nativeCode = $cause.NativeErrorCode }
         $api = $cause.Data['F32Api']
         if ($api -in @('LogonUserW', 'CreateProcessWithTokenW', 'OpenWindowStationW', 'OpenInputDesktop',
-            'GetUserObjectSecurity', 'SetUserObjectSecurity', 'EnumDesktopWindows', 'PostMessageW')) { $failure.nativeApi = $api }
+            'GetUserObjectInformationW', 'GetUserObjectSecurity', 'SetUserObjectSecurity',
+            'EnumDesktopWindows', 'PostMessageW')) { $failure.nativeApi = $api }
         $check = $cause.Data['F32Check']
         if ($check -in @('logon-sid', 'logon-group', 'process-sid', 'process-integrity')) { $failure.tokenCheck = $check }
     }
@@ -151,8 +152,8 @@ public static class F32Native {
                 if (station == IntPtr.Zero) throw LaunchError("OpenWindowStationW");
                 desktop = OpenInputDesktop(0, false, ReadControl | WriteDac | ReadObjects | WriteObjects);
                 if (desktop == IntPtr.Zero) throw LaunchError("OpenInputDesktop");
-                if (!String.Equals(ObjectName(station) + "\\" + ObjectName(desktop), InteractiveDesktop,
-                        StringComparison.OrdinalIgnoreCase))
+                // ActiveDesktop verified the process station. The new station handle is opened by its exact name.
+                if (!String.Equals(ObjectName(desktop), "Default", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("The input desktop changed");
                 originalDesktop = ReadDacl(desktop);
                 originalStation = ReadDacl(station);
@@ -377,12 +378,13 @@ public static class F32Native {
         if (handle == IntPtr.Zero) throw LastError();
         var text = new StringBuilder(256);
         int size;
-        if (!GetUserObjectInformation(handle, 2, text, text.Capacity * 2, out size)) throw LastError();
+        if (!GetUserObjectInformation(handle, 2, text, text.Capacity * 2, out size))
+            throw LaunchError("GetUserObjectInformationW");
         return text.ToString();
     }
     public static string ActiveDesktop() {
         var desktop = OpenInputDesktop(0, false, 1); // DESKTOP_READOBJECTS
-        if (desktop == IntPtr.Zero) throw LastError();
+        if (desktop == IntPtr.Zero) throw LaunchError("OpenInputDesktop");
         try {
             var current = ObjectName(GetThreadDesktop(GetCurrentThreadId()));
             var station = ObjectName(GetProcessWindowStation());
