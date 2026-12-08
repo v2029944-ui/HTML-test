@@ -123,8 +123,10 @@ public static class F32Native {
     }
     public sealed class DesktopAccess {
         const int ReadControl = 0x20000, WriteDac = 0x40000, DaclInformation = 4;
-        const int StationEnumDesktops = 1, StationReadAttributes = 2, StationGlobalAtoms = 0x20;
-        const int StationGuiRights = StationEnumDesktops | StationReadAttributes | StationGlobalAtoms;
+        const int StationEnumDesktops = 1, StationReadAttributes = 2, StationClipboard = 4, StationCreateDesktop = 8;
+        const int StationWriteAttributes = 0x10, StationGlobalAtoms = 0x20, StationEnumerate = 0x100, StationReadScreen = 0x200;
+        const int StationGuiRights = ReadControl | StationEnumDesktops | StationReadAttributes | StationClipboard |
+            StationCreateDesktop | StationWriteAttributes | StationGlobalAtoms | StationEnumerate | StationReadScreen;
         const int ReadObjects = 1, CreateWindow = 2, CreateMenu = 4, Enumerate = 0x40, WriteObjects = 0x80;
         const int Switch = 0x100;
         const int WindowRights = ReadObjects | CreateWindow | CreateMenu | Enumerate | WriteObjects;
@@ -229,8 +231,8 @@ public static class F32Native {
             const int ownerGroupDacl = 7;
             const uint maximumAllowed = 0x02000000;
             var mapping = new GenericMapping {
-                read = ReadControl | StationEnumDesktops | StationReadAttributes | 0x100 | 0x200,
-                write = ReadControl | 4 | 8 | 0x10,
+                read = ReadControl | StationEnumDesktops | StationReadAttributes | StationEnumerate | StationReadScreen,
+                write = ReadControl | StationClipboard | StationCreateDesktop | StationWriteAttributes,
                 execute = ReadControl | StationGlobalAtoms | 0x40,
                 all = 0x000f037f
             };
@@ -278,7 +280,8 @@ public static class F32Native {
                 if (dacl == null) throw new InvalidOperationException("Missing window station DACL");
                 int index = 0;
                 while (index < dacl.Count && (dacl[index].AceFlags & AceFlags.Inherited) == 0) index++;
-                // Add only missing GUI access for this logon. No inheritance to other desktops.
+                // Add only missing operating rights for this logon, with no inheritance to desktops.
+                // This ACE cannot grant ownership changes, DACL writes, deletion or system shutdown.
                 dacl.InsertAce(index, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, (int)proof.Added, logonSid, false, null));
                 var expected = new byte[descriptor.BinaryLength];
                 descriptor.GetBinaryForm(expected, 0);
