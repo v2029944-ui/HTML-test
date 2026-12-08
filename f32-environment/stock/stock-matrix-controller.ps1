@@ -3,7 +3,6 @@
     $matrix = $summary.matrix
     $summary.stage = 'stock-matrix'
     $matrixBudget = [Diagnostics.Stopwatch]::StartNew()
-    $startupMutex = $null
     try {
         $active = Join-Path $shareDirectory "f32-$runKey\active"
         Require (!(Test-Path -LiteralPath $active)) 'Unexpected active synthetic folder'
@@ -52,6 +51,8 @@
                 Require (($phaseProof.station.After -band $phaseProof.station.Required) -eq $phaseProof.station.Required) 'Temporary logon lacks the station access'
                 $phaseProof.desktop = $desktopAccess.PrepareDesktop($Client.sid)
                 Require (($phaseProof.desktop.After -band $phaseProof.desktop.Required) -eq $phaseProof.desktop.Required) 'Temporary logon lacks the desktop access'
+                $phaseProof.sessionObjects = $desktopAccess.PrepareSessionObjects($Client.sid)
+                Require (($phaseProof.sessionObjects.After -band $phaseProof.sessionObjects.Required) -eq $phaseProof.sessionObjects.Required) 'Temporary logon lacks the session namespace access'
                 $phaseProof.exitCode = Invoke-SystemWindow $Client ($desktopAccess.ClientTokenHandle($Client.sid)) $session 'WinSta0\Default' $phaseProof $Phase
             } finally {
                 try {
@@ -59,8 +60,13 @@
                         $phaseProof.witness = [IO.File]::ReadAllText((LocalPath $result)) | ConvertFrom-Json
                     }
                 } finally {
-                    try { $desktopAccess.LeaveProbeDesktop() }
-                    finally { $desktopAccess.RestoreProbeStation() }
+                    try {
+                        $desktopAccess.RestoreSessionObjects()
+                        $phaseProof.sessionObjectsRestored = $true
+                    } finally {
+                        try { $desktopAccess.LeaveProbeDesktop() }
+                        finally { $desktopAccess.RestoreProbeStation() }
+                    }
                 }
             }
             Require ($phaseProof.Contains('witness')) 'No stock UI witness'
@@ -82,12 +88,10 @@
         $fixtures = Join-Path $inputDir 'observe_recovery.py'
         & $python -B $fixtures fixtures $bookDir 'СМУ16'
         Require ($LASTEXITCODE -eq 0 -and @(Get-ChildItem -LiteralPath $bookDir -File -Filter '*.xlsx').Count -eq 9) 'Fixture generation failed'
-        $matrix.checkpoint = 'webview2-startup-mutex'
+        $matrix.checkpoint = 'webview2-session-namespace'
         $matrix.controllerMutexCreate = [F32Native]::SessionMutexCreationStatus()
-        $matrix.controllerStartupMutexBefore = [F32Native]::ChromiumStartupMutexStatus()
         Require ($matrix.controllerMutexCreate -eq 0) 'Controller cannot create a session-local mutex'
-        $startupMutex = $desktopAccess.CreateChromiumStartupMutex()
-        $matrix.startupMutexCreated = $true
+        $desktopAccess.OpenSessionObjects()
         $a = Run-Client $created[0] $null 'Install' 0
         $b = Run-Client $created[1] $null 'Install' 0
         Require ($a.version -ceq $b.version -and $a.exeHash -ceq $b.exeHash -and $a.installerHash -ceq $b.installerHash) 'Temporary profiles installed different binaries'
@@ -142,9 +146,9 @@
         $matrix.failureLine = $_.InvocationInfo.ScriptLineNumber
         if ($_.Exception.InnerException -is [ComponentModel.Win32Exception]) {
             $matrix.failureNativeCode = $_.Exception.InnerException.NativeErrorCode
+            $matrix.failureNativeApi = [string]$_.Exception.InnerException.Data['F32Api']
         }
     } finally {
-        if ($startupMutex) { $startupMutex.Dispose(); $matrix.startupMutexReleased = $true }
         if (Test-Path Variable:priorTemp) { $env:TEMP = $priorTemp; $env:TMP = $priorTmp }
     }
 }

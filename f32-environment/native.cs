@@ -8,7 +8,6 @@ using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
-using System.Threading;
 
 public static class F32Native {
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
@@ -33,6 +32,15 @@ public static class F32Native {
     struct TokenPrivilege { public int count; public Luid id; public int attributes; }
     [StructLayout(LayoutKind.Sequential)]
     struct GenericMapping { public uint read, write, execute, all; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct UnicodeString { public ushort length, capacity; public IntPtr value; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ObjectAttributes {
+        public int size;
+        public IntPtr rootDirectory, name;
+        public uint attributes;
+        public IntPtr securityDescriptor, securityQualityOfService;
+    }
 
     [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     static extern bool LogonUserW(string name, string domain, IntPtr password, int logonType, int provider, out IntPtr token);
@@ -76,6 +84,13 @@ public static class F32Native {
     static extern IntPtr OpenMutexW(uint access, bool inherit, string name);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     static extern IntPtr CreateMutexW(IntPtr attributes, bool initialOwner, string name);
+    [DllImport("ntdll.dll", ExactSpelling=true)]
+    static extern int NtOpenDirectoryObject(out IntPtr handle, uint access, ref ObjectAttributes attributes);
+    [DllImport("ntdll.dll", ExactSpelling=true)] static extern uint RtlNtStatusToDosError(int status);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool GetKernelObjectSecurity(IntPtr handle, int information, [Out] byte[] security, int length, out int needed);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool SetKernelObjectSecurity(IntPtr handle, int information, byte[] security);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
     [DllImport("kernel32.dll", SetLastError=true)]
@@ -148,8 +163,8 @@ public static class F32Native {
         readonly SecurityIdentifier userA, userB;
         readonly byte[] originalDesktop, originalStation;
         readonly Dictionary<string, IntPtr> tokens = new Dictionary<string, IntPtr>(StringComparer.Ordinal);
-        IntPtr desktop, station;
-        byte[] stationBeforeGrant, desktopBeforeGrant;
+        IntPtr desktop, station, sessionObjects;
+        byte[] stationBeforeGrant, desktopBeforeGrant, sessionObjectsBeforeGrant;
         public int VerifiedDesktopGrants { get; private set; }
         public int RemovedDesktopGrants { get; private set; }
         public bool DesktopRestored { get; private set; }
@@ -231,23 +246,6 @@ public static class F32Native {
             return token.ToInt64();
         }
 
-        public Mutex CreateChromiumStartupMutex() {
-            // Pre-create only Chromium's startup mutex. The test logons never get directory-level access.
-            var security = new MutexSecurity();
-            security.SetAccessRuleProtection(true, false);
-            using (var controller = WindowsIdentity.GetCurrent()) {
-                security.AddAccessRule(new MutexAccessRule(controller.User, MutexRights.FullControl, AccessControlType.Allow));
-            }
-            foreach (var token in tokens.Values) {
-                security.AddAccessRule(new MutexAccessRule(LogonSessionSid(token), MutexRights.FullControl, AccessControlType.Allow));
-            }
-            bool created;
-            var mutex = new Mutex(false, ChromiumStartupMutex, out created, security);
-            if (created) return mutex;
-            mutex.Dispose();
-            throw new InvalidOperationException("Refusing to use a Chromium mutex created by another process");
-        }
-
         public sealed class WindowObjectAccess {
             public uint Before;
             public uint After;
@@ -255,16 +253,93 @@ public static class F32Native {
             public uint Required;
         }
 
-        static uint EffectiveAccess(IntPtr handle, IntPtr impersonationToken, GenericMapping mapping) {
-            const int ownerGroupDacl = 7;
+        static uint EffectiveAccess(byte[] security, IntPtr impersonationToken, GenericMapping mapping) {
             const uint maximumAllowed = 0x02000000;
             var privileges = new byte[1024];
             int length = privileges.Length;
             uint granted;
             bool allowed;
-            if (!AccessCheck(ReadSecurity(handle, ownerGroupDacl), impersonationToken, maximumAllowed, ref mapping,
+            if (!AccessCheck(security, impersonationToken, maximumAllowed, ref mapping,
                     privileges, ref length, out granted, out allowed)) throw LaunchError("AccessCheck");
             return allowed ? granted : 0;
+        }
+
+        public void OpenSessionObjects() {
+            int session;
+            using (var process = Process.GetCurrentProcess()) { session = process.SessionId; }
+            if (session <= 0 || tokens.Count != 2 || sessionObjects != IntPtr.Zero)
+                throw new InvalidOperationException("Expected the two verified clients in the active session");
+            ActiveDesktop();
+            string path = @"\Sessions\" + session + @"\BaseNamedObjects";
+            var name = new UnicodeString { length = (ushort)(path.Length * 2), capacity = (ushort)(path.Length * 2 + 2) };
+            name.value = Marshal.StringToHGlobalUni(path);
+            IntPtr namePointer = IntPtr.Zero;
+            try {
+                namePointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(UnicodeString)));
+                Marshal.StructureToPtr(name, namePointer, false);
+                var attributes = new ObjectAttributes {
+                    size = Marshal.SizeOf(typeof(ObjectAttributes)), name = namePointer, attributes = 0x40
+                };
+                IntPtr handle;
+                int status = NtOpenDirectoryObject(out handle, ReadControl | WriteDac, ref attributes);
+                if (status < 0) {
+                    var error = new Win32Exception((int)RtlNtStatusToDosError(status));
+                    error.Data["F32Api"] = "NtOpenDirectoryObject";
+                    throw error;
+                }
+                sessionObjects = handle;
+            } finally {
+                if (namePointer != IntPtr.Zero) Marshal.FreeHGlobal(namePointer);
+                Marshal.FreeHGlobal(name.value);
+            }
+        }
+
+        static byte[] ReadKernelSecurity(IntPtr handle, int information) {
+            int size;
+            GetKernelObjectSecurity(handle, information, null, 0, out size);
+            if (size <= 0) throw LaunchError("GetKernelObjectSecurity");
+            var buffer = new byte[size];
+            if (!GetKernelObjectSecurity(handle, information, buffer, buffer.Length, out size))
+                throw LaunchError("GetKernelObjectSecurity");
+            return buffer;
+        }
+
+        public WindowObjectAccess PrepareSessionObjects(string expectedSid) {
+            if (sessionObjects == IntPtr.Zero || sessionObjectsBeforeGrant != null)
+                throw new InvalidOperationException("Expected a session directory with no active test grant");
+            const int ownerGroupDacl = 7, traverse = 2, createObject = 4;
+            var mapping = new GenericMapping { read = ReadControl | 3, write = ReadControl | 12,
+                execute = ReadControl | traverse, all = 0x000f000f };
+            var token = new IntPtr(ClientTokenHandle(expectedSid));
+            IntPtr copy;
+            if (!DuplicateToken(token, 2, out copy)) throw LaunchError("DuplicateToken");
+            try {
+                var proof = new WindowObjectAccess { Before = EffectiveAccess(ReadKernelSecurity(sessionObjects, ownerGroupDacl), copy, mapping),
+                    Required = traverse | createObject };
+                proof.After = proof.Before;
+                proof.Added = proof.Required & ~proof.Before;
+                sessionObjectsBeforeGrant = ReadKernelSecurity(sessionObjects, DaclInformation);
+                if (proof.Added == 0) return proof;
+                // Chromium uses the session-local namespace. Grant only traverse/create on the directory itself.
+                var expected = AddDaclEntry(sessionObjectsBeforeGrant, LogonSessionSid(token), (int)proof.Added);
+                SetSessionObjectsDacl(expected);
+                proof.After = EffectiveAccess(ReadKernelSecurity(sessionObjects, ownerGroupDacl), copy, mapping);
+                return proof;
+            } finally { CloseHandle(copy); }
+        }
+
+        void SetSessionObjectsDacl(byte[] expected) {
+            if (!SetKernelObjectSecurity(sessionObjects, DaclInformation, expected))
+                throw LaunchError("SetKernelObjectSecurity");
+            if (!SameDacl(ReadKernelSecurity(sessionObjects, DaclInformation), expected))
+                throw new InvalidOperationException("The session-object DACL does not match the expected bytes");
+        }
+
+        public void RestoreSessionObjects() {
+            if (sessionObjectsBeforeGrant == null) return;
+            if (!SameDacl(ReadKernelSecurity(sessionObjects, DaclInformation), sessionObjectsBeforeGrant))
+                SetSessionObjectsDacl(sessionObjectsBeforeGrant);
+            sessionObjectsBeforeGrant = null;
         }
 
         static SecurityIdentifier LogonSessionSid(IntPtr token) {
@@ -288,7 +363,8 @@ public static class F32Native {
             IntPtr copy;
             if (!DuplicateToken(token, 2, out copy)) throw LaunchError("DuplicateToken");
             try {
-                var proof = new WindowObjectAccess { Before = EffectiveAccess(handle, copy, mapping), Required = mapping.all };
+                const int ownerGroupDacl = 7;
+                var proof = new WindowObjectAccess { Before = EffectiveAccess(ReadSecurity(handle, ownerGroupDacl), copy, mapping), Required = mapping.all };
                 proof.After = proof.Before;
                 proof.Added = proof.Required & ~proof.Before;
                 before = ReadDacl(handle);
@@ -299,8 +375,10 @@ public static class F32Native {
                 var logonSid = LogonSessionSid(token);
                 // CreateProcessAsUser requires full access to both objects. Scope the ACE to the
                 // verified ephemeral logon SID and prevent inheritance to any other object.
-                GrantUserObject(handle, before, logonSid, (int)proof.Added);
-                proof.After = EffectiveAccess(handle, copy, mapping);
+                var expected = AddDaclEntry(before, logonSid, (int)proof.Added);
+                SetDacl(handle, expected);
+                RequireDacl(handle, expected);
+                proof.After = EffectiveAccess(ReadSecurity(handle, ownerGroupDacl), copy, mapping);
                 return proof;
             } finally { CloseHandle(copy); }
         }
@@ -334,17 +412,16 @@ public static class F32Native {
             return proof;
         }
 
-        static void GrantUserObject(IntPtr handle, byte[] before, SecurityIdentifier logonSid, int rights) {
+        static byte[] AddDaclEntry(byte[] before, SecurityIdentifier logonSid, int rights) {
             var descriptor = new RawSecurityDescriptor(before, 0);
             var dacl = descriptor.DiscretionaryAcl;
-            if (dacl == null) throw new InvalidOperationException("Missing user object DACL");
+            if (dacl == null) throw new InvalidOperationException("Missing object DACL");
             int index = 0;
             while (index < dacl.Count && (dacl[index].AceFlags & AceFlags.Inherited) == 0) index++;
             dacl.InsertAce(index, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, rights, logonSid, false, null));
             var expected = new byte[descriptor.BinaryLength];
             descriptor.GetBinaryForm(expected, 0);
-            SetDacl(handle, expected);
-            RequireDacl(handle, expected);
+            return expected;
         }
 
         public void LeaveProbeDesktop() {
@@ -371,10 +448,13 @@ public static class F32Native {
 
         public void Restore() {
             try {
-                try { LeaveProbeDesktop(); }
+                try { RestoreSessionObjects(); }
                 finally {
-                    RestoreDacl(desktop, originalDesktop);
-                    DesktopRestored = true;
+                    try { LeaveProbeDesktop(); }
+                    finally {
+                        RestoreDacl(desktop, originalDesktop);
+                        DesktopRestored = true;
+                    }
                 }
             } finally {
                 try {
@@ -389,6 +469,7 @@ public static class F32Native {
         void CloseHandles() {
             foreach (var token in tokens.Values) CloseHandle(token);
             tokens.Clear();
+            if (sessionObjects != IntPtr.Zero) { CloseHandle(sessionObjects); sessionObjects = IntPtr.Zero; }
             if (desktop != IntPtr.Zero) { CloseDesktop(desktop); desktop = IntPtr.Zero; }
             if (station != IntPtr.Zero) { CloseWindowStation(station); station = IntPtr.Zero; }
         }
