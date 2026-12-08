@@ -38,16 +38,13 @@ def validated_share(active, unc):
     return captured
 
 
-def restore_same_unc(active, previous, unc):
-    """Offline only. Keep the original alongside its replacement on this synthetic server."""
+def copy_recovery_set(active, staging, previous, unc):
     names = set(previous["files"])
     required = {obs.REQUIRED, obs.CONTROL, obs.MARKER, ".analiz-retention-policy.json"}
     obs.require(required <= names, "Incomplete copy set")
     obs.require(all(obs.NAME.fullmatch(n) or n in required | {".analiz-retention-v1.bin"} for n in names),
                 "Unexpected file in recovery set")
-    parked = active.with_name("original-v6")
-    staging = active.with_name("staged-recovery")
-    obs.require(not parked.exists() and not staging.exists(), "Recovery sibling already exists")
+    obs.require(not staging.exists(), "Recovery sibling already exists")
     staging.mkdir()
     for name in sorted(names):
         source = active / name
@@ -58,6 +55,14 @@ def restore_same_unc(active, previous, unc):
             out.flush()
             os.fsync(out.fileno())
     obs.require(validated_share(staging, unc) == previous, "Recovery copy differed")
+
+
+def restore_same_unc(active, previous, unc):
+    """Offline only. Keep the original alongside its replacement on this synthetic server."""
+    parked = active.with_name("original-v6")
+    staging = active.with_name("staged-recovery")
+    obs.require(not parked.exists(), "Recovery original already exists")
+    copy_recovery_set(active, staging, previous, unc)
     os.rename(active, parked)
     try:
         os.rename(staging, active)
@@ -69,15 +74,27 @@ def restore_same_unc(active, previous, unc):
                 "Recovery verification failed")
 
 
+def without_control(active, previous):
+    expected = {name: proof for name, proof in previous["files"].items() if name != obs.CONTROL}
+    observed = {}
+    for path in active.iterdir():
+        if path.name != ".analiz-publication.lock":
+            data = obs.bounded_read(path)
+            observed[path.name] = {"sha256": obs.digest(data), "bytes": len(data)}
+    obs.require(observed == expected, "Refusal changed the remaining shared files")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("stage", choices=("before-activation", "activated", "b-offline", "b-held", "before-prune", "pruned",
-                                    "b-resumed", "restore", "cold-resumed"))
+                                    "b-resumed", "restore", "cold-resumed", "hide-control", "restore-control",
+                                    "after-control", "copy-wrong-unc", "check-wrong-unc", "returned-v4"))
     p.add_argument("root", type=Path)
     p.add_argument("nonce")
     p.add_argument("installed")
     p.add_argument("--backup", type=Path)
     p.add_argument("--backup-dir", type=Path)
+    p.add_argument("--v6-archive", type=Path)
     a = p.parse_args()
     obs.require(os.name == "nt" and re.fullmatch("[a-f0-9]{32}", a.nonce)
                 and re.fullmatch("[a-f0-9]{64}", a.installed), "Expected Windows and bound provenance")
@@ -92,6 +109,17 @@ def main():
         receipt = json.loads(obs.bounded_read(evidence / (stage + ".json")))
         obs.require(receipt["pins"] == {"run": a.nonce, "installed": a.installed}, "Observer receipt mismatch")
         return receipt
+
+    if a.stage == "restore-control":
+        previous = read("cold-resumed")["origin"]
+        parked_control = evidence / "parked-retention-control"
+        data = obs.bounded_read(parked_control)
+        obs.require(obs.digest(data) == previous["files"][obs.CONTROL]["sha256"], "Parked control differs")
+        try:
+            without_control(active, previous)
+        finally:
+            if not (active / obs.CONTROL).exists():
+                os.rename(parked_control, active / obs.CONTROL)
 
     current = inventory(active) if a.stage == "before-activation" else validated_share(active, unc)
     result = {"stage": a.stage, "pins": {"run": a.nonce, "installed": a.installed}, "origin": current}
@@ -144,6 +172,27 @@ def main():
     if a.stage == "cold-resumed":
         obs.require(read("restore")["copyRestoredAtSameUnc"] is True
                     and validated_share(active.with_name("original-v6"), unc) == current, "Original v6 not preserved")
+    if a.stage in {"hide-control", "restore-control", "after-control", "copy-wrong-unc", "check-wrong-unc", "returned-v4"}:
+        obs.require(current == read("cold-resumed")["origin"], "Original v6 changed during a recovery check")
+    if a.stage == "hide-control":
+        parked_control = evidence / "parked-retention-control"
+        obs.require(not parked_control.exists(), "Parked control already exists")
+        os.rename(active / obs.CONTROL, parked_control)
+        without_control(active, current)
+    if a.stage == "copy-wrong-unc":
+        copy_recovery_set(active, active.with_name("wrong-unc"), current, unc)
+    if a.stage == "check-wrong-unc":
+        obs.require(validated_share(active.with_name("wrong-unc"), unc) == current, "Refusal changed the wrong-UNC copy")
+    if a.stage == "returned-v4":
+        returned = inventory(plain(active.with_name("returned-v4")))
+        original = read("before-activation")["origin"]["contents"]
+        obs.require(returned["head"] == 1 and returned["activation"] is None and returned["contents"]["schema"] == 4
+                    and all(returned["contents"][key] == original[key] for key in ("reports", "settings")), "Returned v4 differs")
+        obs.require(a.v6_archive and a.v6_archive.name == "latest-v6.sqlite3", "Missing verified private v6 archive")
+        archive = obs.bounded_read(a.v6_archive)
+        obs.require(json.loads(json.dumps(obs.wire_contents(archive))) == current["contents"], "Archived v6 differs")
+        result["returned"] = {"head": returned["head"], "schema": 4, "digest": returned["generations"]["1"]["digest"],
+                              "v6ArchiveSha256": obs.digest(archive)}
     with (evidence / (a.stage + ".json")).open("x", encoding="utf-8") as out:
         json.dump(result, out, ensure_ascii=False, indent=2)
 

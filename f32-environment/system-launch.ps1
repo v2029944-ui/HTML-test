@@ -30,7 +30,7 @@ try {
     $role = ($brokerName -split '-')[1]
     if ($request.sid -cnotmatch '^S-1-5-21(-[0-9]+){4}$' -or $request.name -cnotmatch '^f32[0-9a-f]{16}$' -or
         $request.desktop -cne 'WinSta0\Default' -or [int]$request.session -le 0 -or
-        $request.phase -cnotmatch '^(Probe|Install|Seed|Activate|InitialAB|HoldB|AdvanceA|PruneA|ResumeB|ColdB|PersonalSeed|PersonalActivate|PersonalAB|PersonalRestore|PersonalVerify)$' -or
+        $request.phase -cnotmatch '^(Probe|Install|Seed|Activate|InitialAB|HoldB|AdvanceA|PruneA|ResumeB|ColdB|MissingControlB|AfterControlB|WrongUncB|ReturnV4|PersonalSeed|PersonalActivate|PersonalAB|PersonalRestore|PersonalVerify)$' -or
         $brokerName -cne "broker-$role-$($request.phase)" -or
         [int]$request.caller -le 0 -or [long]$request.token -le 0) { throw 'Unexpected window probe request' }
     $account = Get-LocalUser -SID ([Security.Principal.SecurityIdentifier]::new($request.sid))

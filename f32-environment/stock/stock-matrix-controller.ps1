@@ -44,7 +44,7 @@
         function Workbook([string]$Name, [int]$Day, [string]$Source = '', [bool]$Warning = $false, [bool]$Replace = $false) {
             [ordered]@{ file="$Name.xlsx"; date=('2024-01-{0:00}' -f $Day); source=$Source; warning=$Warning; replace=$Replace }
         }
-        function Run-Client($Client, $Verified, [string]$Phase, [long]$At, [object[]]$Books = @()) {
+        function Run-Client($Client, $Verified, [string]$Phase, [long]$At, [object[]]$Books = @(), [string]$ActivationBackup = '') {
             $matrix.checkpoint = "ui-$Phase"
             Require ($matrixBudget.Elapsed.TotalMinutes -lt 24) 'Matrix time budget exhausted before the next UI phase'
             Write-Host "Stock profile $($Client.label) / $Phase"
@@ -54,7 +54,7 @@
             $hash = if ($Verified) { $Verified.exeHash } else { '' }
             [ordered]@{ sid=$Client.sid; phase=$Phase; image=$image; installedHash=$hash
                 documents=$folders.documents; local=$folders.localAppData
-                shared=$shared; head=$At; bookDir=$bookDir; books=@($Books) } |
+                shared=$shared; head=$At; bookDir=$bookDir; books=@($Books); activationBackup=$ActivationBackup } |
                     ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $config -Encoding UTF8
             $result = Join-Path (Join-Path $root $Client.sid) "$Phase.json"
             $phaseProof = [ordered]@{ phase=$Phase; client=$Client.label; launch=[ordered]@{ mode='temporary-system-task' } }
@@ -148,8 +148,34 @@
         $recovered = Run-Observer 'cold-resumed'
         $matrix.recovery = [ordered]@{ head=$recovered.origin.head; totals=$recovered.ab; warning=$recovered.warningB
             originalSnapshotHashes=$recovered.origin.generations; exactSyntheticUnc=$shared }
+
+        try {
+            $null = Run-Observer 'hide-control'
+            $missing = Run-Client $created[1] $b 'MissingControlB' $pruned.origin.head
+        } finally {
+            if (Test-Path -LiteralPath (Join-Path $ev 'parked-retention-control') -PathType Leaf) {
+                $null = Run-Observer 'restore-control'
+            }
+        }
+        $accepted = Run-Client $created[1] $b 'AfterControlB' $pruned.origin.head
+        Require ($missing.cleanCheckout -and $accepted.cleanCheckout) 'Control record check did not start with empty client caches'
+        $null = Run-Observer 'after-control'
+
+        $null = Run-Observer 'copy-wrong-unc'
+        $wrong = Run-Client $created[1] $b 'WrongUncB' $pruned.origin.head
+        Require $wrong.cleanCheckout 'The other UNC was tried with a reused client cache'
+        $null = Run-Observer 'check-wrong-unc'
+        $matrix.recovery.controlRefusal = $missing.refusal
+        $matrix.recovery.otherUncRefusal = $wrong.refusal
+
+        $destination = Join-Path (Split-Path -Parent $active) 'returned-v4'
+        Require (!(Test-Path -LiteralPath $destination)) 'The v4 return folder already exists'
+        $null = [IO.Directory]::CreateDirectory($destination)
+        $return = Run-Client $created[0] $a 'ReturnV4' $pruned.origin.head -ActivationBackup $activation.backup
+        $returned = Run-Observer 'returned-v4' @('--v6-archive', $return.v6Archive)
+        $matrix.returned = $returned.returned
         $matrix.status = 'OBSERVED_STOCK_CORE'
-        $matrix.checkpoint = 'personal-and-shared-core-finished'
+        $matrix.checkpoint = 'personal-and-shared-recovery-finished'
     } catch {
         $matrix.failureType = $_.Exception.GetType().Name
         $matrix.failureLine = $_.InvocationInfo.ScriptLineNumber

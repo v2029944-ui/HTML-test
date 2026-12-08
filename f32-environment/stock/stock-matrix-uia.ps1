@@ -227,11 +227,15 @@ function Matrix-DatabasePage($Window) {
 function Matrix-Head($Window, [long]$Generation) {
     Uia-Text $Window "Общая база подключена\s*·\s*версия $Generation(?![0-9])" | Out-Null
 }
-function Matrix-Connect($App, $Window, [string]$SharePath, [long]$Generation) {
+function Matrix-Connect($App, $Window, [string]$SharePath, [long]$Generation, [switch]$ExpectRefusal) {
     Matrix-DatabasePage $Window
     Uia-Button $Window 'Подключить общую папку'
     Matrix-Picker $App 'Общая папка команды' $SharePath $true
-    Matrix-Head $Window $Generation
+    if ($ExpectRefusal) {
+        $proof.refusal = Uia-Text $Window 'Не удалось подтвердить контрольную запись общей F-32\.' -IncludeOffscreen
+        $null = Uia-Text $Window '^Локальная база SQLite\.'
+        $null = Uia-Named $Window 'Подключить общую папку' 'Button'
+    } else { Matrix-Head $Window $Generation }
 }
 function Matrix-Import($App, $Window, $Book, [string]$Books, [bool]$Personal = $false) {
     Matrix-Mark ("import-" + $Book.file)
@@ -298,7 +302,7 @@ function Matrix-Import($App, $Window, $Book, [string]$Books, [bool]$Personal = $
     $proof.imports += @(Uia-Text $Window $pattern 65)
     Matrix-Mark ("saved-" + $Book.file)
 }
-function Matrix-Report($Window) {
+function Matrix-Report($Window, [switch]$Personal) {
     if (!(Uia-Elements $Window 'Список отчётов' | Where-Object { $_.Current.IsEnabled -and !$_.Current.IsOffscreen })) {
         Uia-Button $Window 'Импорт Excel'
     }
@@ -322,6 +326,17 @@ function Matrix-Report($Window) {
         }
     } '6 января 2024 / неполная сумма / Открыть'
     Uia-Invoke $open
+    if ($Personal) {
+        # Personal details display the work rows; the SQLite observer matches those rows to A and B.
+        $proof.reportWitness = @(
+            Uia-Text $Window '^Работы выбранного отчёта$' -IncludeOffscreen
+            Uia-Text $Window '^130[,.]00$' -IncludeOffscreen
+            Uia-Text $Window '^60[,.]00$' -IncludeOffscreen
+            Uia-Text $Window '^Сумма отсутствует$' -IncludeOffscreen
+            Uia-Text $Window '^Количество отсутствует$' -IncludeOffscreen
+        )
+        return
+    }
     $heading = Uia-Text $Window '^Источники отчёта$' -IncludeOffscreen
     $listItems = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
@@ -356,7 +371,7 @@ function Invoke-MatrixClient {
     $cfg = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     Require ($id.Name -match '\\f32[0-9a-f]{16}$' -and $id.User.Value -ceq $cfg.sid -and
-        $cfg.phase -cmatch '^(Seed|Activate|InitialAB|HoldB|AdvanceA|PruneA|ResumeB|ColdB|PersonalSeed|PersonalActivate|PersonalAB|PersonalRestore|PersonalVerify)$' -and
+        $cfg.phase -cmatch '^(Seed|Activate|InitialAB|HoldB|AdvanceA|PruneA|ResumeB|ColdB|MissingControlB|AfterControlB|WrongUncB|ReturnV4|PersonalSeed|PersonalActivate|PersonalAB|PersonalRestore|PersonalVerify)$' -and
         (Split-Path $cfgPath -Leaf) -ceq "$($cfg.sid)-$($cfg.phase).json") 'Unexpected matrix worker identity'
     $root = Split-Path (Split-Path $cfgPath -Parent) -Parent
     Require ((Split-Path $root -Leaf) -match '^f32-preflight-[0-9a-f]{32}$' -and
@@ -380,13 +395,13 @@ function Invoke-MatrixClient {
         $exe = LocalPath $cfg.image
         Require ($local -ieq $cfg.local -and $docs -ieq $cfg.documents -and
             (IsBelow $exe $local) -and (Hash $exe) -ceq $cfg.installedHash) 'Pinned installation or profile changed'
-        if ($cfg.phase -eq 'ColdB') {
+        if ($cfg.phase -in @('ColdB','MissingControlB','AfterControlB','WrongUncB')) {
             Matrix-Mark 'isolate-B-checkout-before-launch'
             # Only this disposable user's exact cache root, never Documents or its SQLite.
             $parent = LocalPath (Join-Path $local 'local.analiz.rabot.tauri')
             Require (IsBelow $parent $local) 'B cache escaped the profile'
             $path = LocalPath (Join-Path $parent 'shared-runtime')
-            $park = Join-Path $parent 'shared-runtime-pre-cold'
+            $park = Join-Path $parent ('shared-runtime-pre-' + $cfg.phase)
             Require (!(Test-Path -LiteralPath $park)) 'B cold-cache sibling exists'
             Assert-QuietCache $path
             [IO.Directory]::Move($path, $park)
@@ -413,8 +428,11 @@ function Invoke-MatrixClient {
         Matrix-Mark 'workspace'
         if ($cfg.phase -clike 'Personal*') {
             Matrix-DatabasePage $window
-        } elseif ($cfg.phase -in @('Seed','HoldB','ColdB')) {
+        } elseif ($cfg.phase -in @('Seed','HoldB','ColdB','AfterControlB')) {
             Matrix-Connect $app $window $cfg.shared $cfg.head
+        } elseif ($cfg.phase -in @('MissingControlB','WrongUncB')) {
+            $source = if ($cfg.phase -ceq 'WrongUncB') { (Split-Path -Parent $cfg.shared) + '\wrong-unc' } else { $cfg.shared }
+            Matrix-Connect $app $window $source $cfg.head -ExpectRefusal
         } else {
             Matrix-DatabasePage $window
             Matrix-Head $window $cfg.head
@@ -437,7 +455,7 @@ function Invoke-MatrixClient {
             'PersonalAB' {
                 $null = Uia-Named $window 'Проверить копию и вернуться к v4…' 'Button'
                 foreach ($book in $cfg.books) { Matrix-Import $app $window $book $cfg.bookDir $true }
-                Matrix-Report $window
+                Matrix-Report $window -Personal
             }
             'PersonalRestore' {
                 Uia-Button $window 'Проверить копию и вернуться к v4…'
@@ -476,10 +494,31 @@ function Invoke-MatrixClient {
                 $proof.cleanupNotice = Uia-Text $window 'Автоочистка включена'
                 Matrix-Head $window $cfg.head
             }
-            { $_ -in @('HoldB','ResumeB','ColdB') } {
+            { $_ -in @('HoldB','ResumeB','ColdB','AfterControlB') } {
                 $proof.observedGeneration = $cfg.head
                 Matrix-Mark 'saved-report-details'
                 Matrix-Report $window
+            }
+            'ReturnV4' {
+                Matrix-Mark 'return-shared-v4'
+                $backup = LocalPath $cfg.activationBackup
+                $reserve = LocalPath (Join-Path $local 'local.analiz.rabot.tauri\shared-runtime\f32-activation-backups')
+                Require (IsBelow $backup $reserve) 'Return source is outside the verified v4 reserve folder'
+                $destination = (Split-Path -Parent $cfg.shared) + '\returned-v4'
+                Uia-Button $window 'Восстановить v4 в новой общей папке…'
+                Matrix-Picker $app 'Выбрать проверенный резерв v4 до включения A/B' $backup $false
+                Matrix-Picker $app 'Выбрать отдельную пустую общую папку для v4' $destination $true
+                Matrix-Confirm $app 'Восстановить v4 в отдельной общей папке?' $true
+                $notice = Uia-Text $window '^База v4 проверена и сохранена в отдельной папке:' -IncludeOffscreen
+                $match = [regex]::Match($notice, 'Резерв текущей v6:\s*(?<path>.+?\.sqlite3)\. Для работы с v4')
+                Require $match.Success 'Verified v6 reserve is absent from the return receipt'
+                $archivePath = $match.Groups['path'].Value
+                if ($archivePath -match '^\\\\\?\\[A-Za-z]:\\') { $archivePath = $archivePath.Substring(4) }
+                $archive = LocalPath $archivePath
+                $archiveRoot = LocalPath (Join-Path $local 'local.analiz.rabot.tauri\shared-runtime\f32-shared-returns')
+                Require (IsBelow $archive $archiveRoot) 'Returned v6 reserve is outside the private return folder'
+                $proof.v6Archive = $archive
+                Matrix-Head $window $cfg.head
             }
         }
         Matrix-Mark 'client-close'
