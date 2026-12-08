@@ -8,7 +8,6 @@ using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
-using System.Threading;
 
 public static class F32Native {
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
@@ -21,8 +20,6 @@ public static class F32Native {
     }
     [StructLayout(LayoutKind.Sequential)]
     internal struct Child { public IntPtr process, thread; public int pid, tid; }
-    [StructLayout(LayoutKind.Sequential)]
-    struct SecurityAttributes { public int size; public IntPtr descriptor; public int inherit; }
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
     struct ProfileInfo {
         public int size, flags;
@@ -92,9 +89,6 @@ public static class F32Native {
     [DllImport("user32.dll", SetLastError=true)] static extern IntPtr OpenInputDesktop(int flags, bool inherit, int access);
     [DllImport("user32.dll", SetLastError=true)] static extern bool CloseDesktop(IntPtr desktop);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
-    static extern IntPtr CreateDesktopW(string name, IntPtr device, IntPtr devmode, int flags, int access, ref SecurityAttributes security);
-    [DllImport("user32.dll", SetLastError=true)] static extern bool SwitchDesktop(IntPtr desktop);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     static extern IntPtr OpenWindowStationW(string name, bool inherit, int access);
     [DllImport("user32.dll")] static extern bool CloseWindowStation(IntPtr station);
     [DllImport("user32.dll", SetLastError=true)]
@@ -128,18 +122,14 @@ public static class F32Native {
         const int StationGuiRights = ReadControl | StationEnumDesktops | StationReadAttributes | StationClipboard |
             StationCreateDesktop | StationWriteAttributes | StationGlobalAtoms | StationEnumerate | StationReadScreen;
         const int ReadObjects = 1, CreateWindow = 2, CreateMenu = 4, Enumerate = 0x40, WriteObjects = 0x80;
-        const int Switch = 0x100;
-        const int WindowRights = ReadObjects | CreateWindow | CreateMenu | Enumerate | WriteObjects;
-        const int ControllerRights = WindowRights | Switch | ReadControl | WriteDac;
-        const int PrivateDesktopFullAccess = 0x000f01ff;
-        readonly SecurityIdentifier userA, userB, controller;
+        const int WindowRights = ReadControl | ReadObjects | CreateWindow | CreateMenu | Enumerate | WriteObjects;
+        readonly SecurityIdentifier userA, userB;
         readonly byte[] originalDesktop, originalStation;
         readonly Dictionary<string, IntPtr> tokens = new Dictionary<string, IntPtr>(StringComparer.Ordinal);
-        IntPtr desktop, station, probeDesktop;
-        byte[] stationBeforeGrant;
-        public int VerifiedDesktops { get; private set; }
-        public int ClosedDesktops { get; private set; }
-        public bool InputRestored { get; private set; }
+        IntPtr desktop, station;
+        byte[] stationBeforeGrant, desktopBeforeGrant;
+        public int VerifiedDesktopGrants { get; private set; }
+        public int RemovedDesktopGrants { get; private set; }
         public bool DesktopRestored { get; private set; }
         public bool StationRestored { get; private set; }
 
@@ -147,7 +137,6 @@ public static class F32Native {
             userA = new SecurityIdentifier(sidA);
             userB = new SecurityIdentifier(sidB);
             using (var caller = WindowsIdentity.GetCurrent()) {
-                controller = caller.User;
                 if (!userA.IsAccountSid() || !userB.IsAccountSid() || userA.Equals(userB) ||
                     userA.Equals(caller.User) || userB.Equals(caller.User))
                     throw new InvalidOperationException("Expected two distinct temporary account SIDs");
@@ -156,7 +145,7 @@ public static class F32Native {
             try {
                 station = OpenWindowStationW("WinSta0", false, ReadControl | WriteDac);
                 if (station == IntPtr.Zero) throw LaunchError("OpenWindowStationW");
-                desktop = OpenInputDesktop(0, false, ReadControl | WriteDac | ReadObjects | WriteObjects | Switch);
+                desktop = OpenInputDesktop(0, false, ReadControl | WriteDac | ReadObjects | WriteObjects);
                 if (desktop == IntPtr.Zero) throw LaunchError("OpenInputDesktop");
                 // ActiveDesktop verified the process station. The new station handle is opened by its exact name.
                 if (!String.Equals(ObjectName(desktop), "Default", StringComparison.OrdinalIgnoreCase))
@@ -275,18 +264,9 @@ public static class F32Native {
                 }
                 var logonSid = LogonSessionSid(token);
                 stationBeforeGrant = ReadDacl(station);
-                var descriptor = new RawSecurityDescriptor(stationBeforeGrant, 0);
-                var dacl = descriptor.DiscretionaryAcl;
-                if (dacl == null) throw new InvalidOperationException("Missing window station DACL");
-                int index = 0;
-                while (index < dacl.Count && (dacl[index].AceFlags & AceFlags.Inherited) == 0) index++;
                 // Add only missing operating rights for this logon, with no inheritance to desktops.
                 // This ACE cannot grant ownership changes, DACL writes, deletion or system shutdown.
-                dacl.InsertAce(index, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, (int)proof.Added, logonSid, false, null));
-                var expected = new byte[descriptor.BinaryLength];
-                descriptor.GetBinaryForm(expected, 0);
-                SetDacl(station, expected);
-                RequireDacl(station, expected);
+                GrantUserObject(station, stationBeforeGrant, logonSid, (int)proof.Added);
                 proof.After = StationRights(copy);
                 return proof;
             } finally { CloseHandle(copy); }
@@ -299,69 +279,33 @@ public static class F32Native {
         }
 
         public string EnterProbeDesktop(string expectedSid) {
-            if (!tokens.ContainsKey(expectedSid)) throw TokenError("logon-sid");
-            if (probeDesktop != IntPtr.Zero) throw new InvalidOperationException("The previous test desktop is still open");
+            if (desktopBeforeGrant != null) throw new InvalidOperationException("The previous desktop grant is still active");
             ActiveDesktop();
-            var sid = new SecurityIdentifier(expectedSid);
-            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-            var dacl = new RawAcl(2, 3);
-            dacl.InsertAce(0, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, ControllerRights, controller, false, null));
-            dacl.InsertAce(1, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, ControllerRights, system, false, null));
-            // This desktop is used solely by this temporary account's window.
-            dacl.InsertAce(2, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, PrivateDesktopFullAccess, sid, false, null));
-            var descriptor = new RawSecurityDescriptor(ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected,
-                controller, null, null, dacl);
-            var expected = new byte[descriptor.BinaryLength];
-            descriptor.GetBinaryForm(expected, 0);
-            var name = "F32-" + Guid.NewGuid().ToString("N");
-            // CreateDesktop binds its caller. Keep the controller thread assigned to Default.
-            Exception failure = null;
-            var create = new Thread(delegate() {
-                try {
-                    var pinned = GCHandle.Alloc(expected, GCHandleType.Pinned);
-                    try {
-                        var attributes = new SecurityAttributes {
-                            size = Marshal.SizeOf(typeof(SecurityAttributes)), descriptor = pinned.AddrOfPinnedObject()
-                        };
-                        probeDesktop = CreateDesktopW(name, IntPtr.Zero, IntPtr.Zero, 0, ControllerRights, ref attributes);
-                        if (probeDesktop == IntPtr.Zero) throw LaunchError("CreateDesktopW");
-                    } finally { pinned.Free(); }
-                    var actual = new RawSecurityDescriptor(ReadDacl(probeDesktop), 0);
-                    if (actual.DiscretionaryAcl == null || actual.DiscretionaryAcl.Count != dacl.Count)
-                        throw new InvalidOperationException("Unexpected private desktop ACL");
-                    for (int i = 0; i < dacl.Count; i++) {
-                        if (!actual.DiscretionaryAcl[i].Equals(dacl[i]))
-                            throw new InvalidOperationException("Unexpected private desktop permission");
-                    }
-                    VerifiedDesktops++;
-                    InputRestored = false;
-                    if (!SwitchDesktop(probeDesktop)) throw LaunchError("SwitchDesktop");
-                    RequireInputDesktop(name);
-                } catch (Exception error) { failure = error; }
-            });
-            create.Start();
-            create.Join();
-            if (failure != null) throw failure;
-            return @"WinSta0\" + name;
+            var logonSid = LogonSessionSid(new IntPtr(ClientTokenHandle(expectedSid)));
+            desktopBeforeGrant = ReadDacl(desktop);
+            GrantUserObject(desktop, desktopBeforeGrant, logonSid, WindowRights);
+            VerifiedDesktopGrants++;
+            return @"WinSta0\Default";
         }
 
-        static void RequireInputDesktop(string name) {
-            var input = OpenInputDesktop(0, false, ReadObjects);
-            if (input == IntPtr.Zero) throw LaunchError("OpenInputDesktop");
-            try {
-                if (!String.Equals(ObjectName(input), name, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Unexpected input desktop");
-            } finally { CloseDesktop(input); }
+        static void GrantUserObject(IntPtr handle, byte[] before, SecurityIdentifier logonSid, int rights) {
+            var descriptor = new RawSecurityDescriptor(before, 0);
+            var dacl = descriptor.DiscretionaryAcl;
+            if (dacl == null) throw new InvalidOperationException("Missing user object DACL");
+            int index = 0;
+            while (index < dacl.Count && (dacl[index].AceFlags & AceFlags.Inherited) == 0) index++;
+            dacl.InsertAce(index, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, rights, logonSid, false, null));
+            var expected = new byte[descriptor.BinaryLength];
+            descriptor.GetBinaryForm(expected, 0);
+            SetDacl(handle, expected);
+            RequireDacl(handle, expected);
         }
 
         public void LeaveProbeDesktop() {
-            if (probeDesktop == IntPtr.Zero) return;
-            if (!SwitchDesktop(desktop)) throw LaunchError("SwitchDesktop");
-            RequireInputDesktop("Default");
-            InputRestored = true;
-            if (!CloseDesktop(probeDesktop)) throw LaunchError("CloseDesktop");
-            probeDesktop = IntPtr.Zero;
-            ClosedDesktops++;
+            if (desktopBeforeGrant == null) return;
+            RestoreDacl(desktop, desktopBeforeGrant);
+            desktopBeforeGrant = null;
+            RemovedDesktopGrants++;
         }
 
         static bool SameDacl(byte[] left, byte[] right) {
@@ -405,7 +349,7 @@ public static class F32Native {
 
         internal IntPtr FindVisibleWindow(int pid) {
             IntPtr found = IntPtr.Zero;
-            RequireInputDesktop(ObjectName(probeDesktop));
+            ActiveDesktop();
             DesktopWindowCallback visit = delegate(IntPtr window, IntPtr context) {
                 uint owner;
                 if (found == IntPtr.Zero && IsWindowVisible(window) &&
@@ -415,7 +359,7 @@ public static class F32Native {
             };
             SetLastError(0);
             // An empty desktop may report false without a Win32 error while the process is starting.
-            if (!EnumDesktopWindows(probeDesktop, visit, IntPtr.Zero) && Marshal.GetLastWin32Error() != 0)
+            if (!EnumDesktopWindows(desktop, visit, IntPtr.Zero) && Marshal.GetLastWin32Error() != 0)
                 throw LaunchError("EnumDesktopWindows");
             return found;
         }

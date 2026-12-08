@@ -25,7 +25,7 @@ function Preflight-Failure([string]$Checkpoint, [Management.Automation.ErrorReco
         $api = $cause.Data['F32Api']
         if ($api -in @('LogonUserW', 'CreateProcessWithTokenW', 'CreateProcessAsUserW', 'OpenWindowStationW', 'OpenInputDesktop',
             'GetUserObjectInformationW', 'GetUserObjectSecurity', 'SetUserObjectSecurity',
-            'CreateDesktopW', 'SwitchDesktop', 'CloseDesktop', 'EnumDesktopWindows', 'LoadUserProfileW', 'UnloadUserProfile',
+            'EnumDesktopWindows', 'LoadUserProfileW', 'UnloadUserProfile',
             'CreateEnvironmentBlock', 'ProcessIdToSessionId', 'OpenProcessToken', 'LookupPrivilegeValueW', 'AdjustTokenPrivileges',
             'DuplicateHandle', 'DuplicateToken', 'AccessCheck', 'GetTokenInformation', 'ResumeThread', 'OpenProcess')) { $failure.nativeApi = $api }
         $check = $cause.Data['F32Check']
@@ -348,8 +348,8 @@ exit /b %errorlevel%
     $summary.stage = 'temporary-clients'
     $summary.checkpoint = 'desktop-acl-snapshot'
     $desktopAccess = [F32Native+DesktopAccess]::new($sids[0], $sids[1])
-    $summary.desktopAcl = [ordered]@{ snapshot = $true; verifiedDesktops = 0; closedDesktops = 0
-        inputRestored = $false; desktopRestored = $false; stationRestored = $false }
+    $summary.desktopAcl = [ordered]@{ snapshot = $true; verifiedDesktopGrants = 0; removedDesktopGrants = 0
+        desktopRestored = $false; stationRestored = $false }
     $summary.checkpoint = $null
     $controlPath = Join-Path $shareDirectory 'control.txt'
     Require (!(Test-Path -LiteralPath $controlPath)) 'Expected a new SMB control file'
@@ -426,7 +426,7 @@ exit /b %errorlevel%
         }
         $summary.probes += $result
     }
-    Require ($summary.probes.Count -eq 2 -and $desktopAccess.VerifiedDesktops -eq 2 -and $desktopAccess.ClosedDesktops -eq 2 -and
+    Require ($summary.probes.Count -eq 2 -and $desktopAccess.VerifiedDesktopGrants -eq 2 -and $desktopAccess.RemovedDesktopGrants -eq 2 -and
         $summary.probes[0].ready -and $summary.probes[1].ready) 'Both temporary clients must succeed'
     $summary.stage = 'cross-client-evidence'
     foreach ($folder in @('profile','documents','localAppData','roamingAppData')) {
@@ -449,9 +449,8 @@ exit /b %errorlevel%
             $cleanup.Add('desktop-acl')
             $summary.desktopAcl.restoreFailure = Preflight-Failure 'desktop-acl-restore' $_
         }
-        $summary.desktopAcl.verifiedDesktops = $desktopAccess.VerifiedDesktops
-        $summary.desktopAcl.closedDesktops = $desktopAccess.ClosedDesktops
-        $summary.desktopAcl.inputRestored = $desktopAccess.InputRestored
+        $summary.desktopAcl.verifiedDesktopGrants = $desktopAccess.VerifiedDesktopGrants
+        $summary.desktopAcl.removedDesktopGrants = $desktopAccess.RemovedDesktopGrants
         $summary.desktopAcl.desktopRestored = $desktopAccess.DesktopRestored
         $summary.desktopAcl.stationRestored = $desktopAccess.StationRestored
     }

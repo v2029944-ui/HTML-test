@@ -27,7 +27,7 @@ try {
     $proof.stage = 'request'
     $request = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'request.json')) | ConvertFrom-Json
     if ($request.sid -cnotmatch '^S-1-5-21(-[0-9]+){4}$' -or $request.name -cnotmatch '^f32[0-9a-f]{16}$' -or
-        $request.desktop -cnotmatch '^WinSta0\\F32-[0-9a-f]{32}$' -or [int]$request.session -le 0 -or
+        $request.desktop -cne 'WinSta0\Default' -or [int]$request.session -le 0 -or
         [int]$request.caller -le 0 -or [long]$request.token -le 0) { throw 'Unexpected window probe request' }
     $account = Get-LocalUser -SID ([Security.Principal.SecurityIdentifier]::new($request.sid))
     $expectedDescription = 'F32-' + $root.Substring($root.Length - 32) + '/' + $PSScriptRoot.Substring($PSScriptRoot.Length - 1)
