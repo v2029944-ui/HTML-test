@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"runtime"
+	"strconv"
 	"syscall"
 	"unsafe"
 )
@@ -34,6 +35,16 @@ func main() {
 			os.Exit(42)
 		}
 	}
+	markError := func(stage string, err error) {
+		if dllError, ok := err.(*syscall.DLLError); ok {
+			err = dllError.Err
+		}
+		if code, ok := err.(syscall.Errno); ok {
+			mark(stage + ":" + strconv.FormatUint(uint64(code), 10))
+		} else {
+			mark(stage)
+		}
+	}
 	runtime.LockOSThread()
 	mark("entered")
 
@@ -44,6 +55,11 @@ func main() {
 		os.Exit(43)
 	}
 	user := syscall.NewLazyDLL(syscall.UTF16ToString(directory[:length]) + `\user32.dll`)
+	if err := user.Load(); err != nil {
+		markError("load-user32", err)
+		os.Exit(48)
+	}
+	mark("user32-loaded")
 	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
 	name, _ := syscall.UTF16PtrFromString("F32DisposableProbe")
 	title, _ := syscall.UTF16PtrFromString("F32 window preflight")
@@ -67,15 +83,17 @@ func main() {
 			return result
 		}),
 	}
-	atom, _, _ := user.NewProc("RegisterClassW").Call(uintptr(unsafe.Pointer(&class)))
+	atom, _, err := user.NewProc("RegisterClassW").Call(uintptr(unsafe.Pointer(&class)))
 	if atom == 0 {
+		markError("register-class", err)
 		os.Exit(44)
 	}
 	mark("registered")
 	const visibleOverlapped = 0x10cf0000
-	window, _, _ := user.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(name)),
+	window, _, err := user.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(name)),
 		uintptr(unsafe.Pointer(title)), visibleOverlapped, 40, 40, 320, 160, 0, 0, instance, 0)
 	if window == 0 {
+		markError("create-window", err)
 		os.Exit(45)
 	}
 	mark("created")
