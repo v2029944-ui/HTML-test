@@ -32,7 +32,7 @@ jobs:
         shell: powershell
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .\f32-environment\probe.ps1 -StockScope Return
+        run: .\f32-environment\probe.ps1
       - name: Retain sanitized evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

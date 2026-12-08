@@ -41,8 +41,10 @@
         function Run-Observer([string]$Stage, [string[]]$Extra = @()) {
             Invoke-SnapshotObserver $adapter $Stage (@($a.exeHash) + $Extra)
         }
-        function Workbook([string]$Name, [int]$Day, [string]$Source = '', [bool]$Warning = $false, [bool]$Replace = $false) {
-            [ordered]@{ file="$Name.xlsx"; date=('2024-01-{0:00}' -f $Day); source=$Source; warning=$Warning; replace=$Replace }
+        function Workbook([string]$Name, [int]$Day, [string]$Source = '', [bool]$Warning = $false, [bool]$Replace = $false,
+            [Nullable[int]]$Combined = $null, [int]$Changed = 1) {
+            [ordered]@{ file="$Name.xlsx"; date=('2024-01-{0:00}' -f $Day); source=$Source; warning=$Warning; replace=$Replace
+                combined=$Combined; changed=$Changed }
         }
         function Run-Client($Client, $Verified, [string]$Phase, [long]$At, [object[]]$Books = @(), [string]$ActivationBackup = '') {
             $matrix.checkpoint = "ui-$Phase"
@@ -106,8 +108,10 @@
         Require ($a.version -ceq $b.version -and $a.exeHash -ceq $b.exeHash -and $a.installerHash -ceq $b.installerHash) 'Temporary profiles installed different binaries'
         $matrix.installed = [ordered]@{ version=$a.version; exeHash=$a.exeHash; installerHash=$a.installerHash }
 
-        $first = @((Workbook 'A-before-Jan06' 6 'Источник А' $true), (Workbook 'B-Jan06' 6 'Источник Б' $true),
-                   (Workbook 'A-Jan06' 6 'Источник А' $true $true))
+        $first = @((Workbook 'A-before-Jan06' 6 'Источник А' $true -Combined 100),
+                   (Workbook 'B-Jan06' 6 'Источник Б' $true -Combined 160),
+                   (Workbook 'A-Jan06' 6 'Источник А' $true $true -Combined 190),
+                   (Workbook 'A-Jan06' 6 'Источник А' $true -Combined 190 -Changed 0))
         if ($StockScope -ceq 'Full') {
             $null = Run-Client $created[0] $a 'PersonalSeed' 0 @((Workbook 'legacy-Jan05' 5))
             $legacyPersonal = Read-Personal 'personal-v4'

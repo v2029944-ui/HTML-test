@@ -298,7 +298,7 @@ function Matrix-Import($App, $Window, $Book, [string]$Books, [bool]$Personal = $
     $null = Uia-Text $Window 'Проверка завершена|Excel проверен' 45
     Matrix-Mark ('preview-' + $Book.file)
     $caption = if ($Book.source) { 'Вклад по дням' } else { 'Найденные периоды — ограниченная выборка' }
-    $null = Wait-Observed {
+    $previewTable = Wait-Observed {
         $tables = @($Window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
             Where-Object { $_.Current.ControlType.ProgrammaticName -in @('ControlType.Table','ControlType.DataGrid') -and
                 ($_.Current.Name -ceq $caption -or @(Uia-Elements $_ $caption).Count -gt 0) })
@@ -309,6 +309,11 @@ function Matrix-Import($App, $Window, $Book, [string]$Books, [bool]$Personal = $
     if ($Book.source) {
         $null = Uia-Text $Window ("^Источник:\s*" + [regex]::Escape($Book.source) + '$') -IncludeOffscreen
         if ($Book.warning) { $null = Uia-Text $Window 'Есть замечания к качеству Excel' -IncludeOffscreen }
+        if ($null -ne $Book.combined) {
+            $amount = [regex]::Escape([string]$Book.combined)
+            $previewAmount = Uia-Text $previewTable ("^(?:$amount|— \(известная сумма: $amount, данные неполные\))$") -IncludeOffscreen
+            $proof.previews += @([ordered]@{ date=$Book.date; source=$Book.source; amount=$previewAmount })
+        }
     }
     Matrix-Mark ('confirm-' + $Book.file)
     Uia-Button $Window 'Перейти к сохранению'
@@ -321,7 +326,7 @@ function Matrix-Import($App, $Window, $Book, [string]$Books, [bool]$Personal = $
     $save = if ($Personal) { 'Сохранить в личную базу' } else { 'Сохранить в общую базу' }
     Uia-Button $Window $save
     Matrix-Confirm $App 'Повторно проверить Excel и атомарно сохранить' $true
-    $pattern = if ($Book.source) { 'Источник «' + [regex]::Escape($Book.source) + '»\. Изменено дней:\s*1' }
+    $pattern = if ($Book.source) { 'Источник «' + [regex]::Escape($Book.source) + '»\. Изменено дней:\s*' + $Book.changed + '\.' }
         else { 'Сохранено отчётов:\s*1' }
     $proof.imports += @(Uia-Text $Window $pattern 65)
     Matrix-Mark ("saved-" + $Book.file)
@@ -403,7 +408,7 @@ function Invoke-MatrixClient {
         $cfg.shared -match '^\\\\localhost\\f32-[0-9a-f]{32}\$\\f32-[0-9a-f]{32}\\active$') 'Unexpected synthetic matrix location'
     $receipt = Join-Path (Join-Path $root $cfg.sid) "$($cfg.phase).json"
     Require (!(Test-Path -LiteralPath $receipt)) 'This matrix receipt already exists'
-    $proof = [ordered]@{ status = 'BLOCKED'; phase = $cfg.phase; sid = $cfg.sid; imports = @(); appClosed = $false }
+    $proof = [ordered]@{ status = 'BLOCKED'; phase = $cfg.phase; sid = $cfg.sid; previews = @(); imports = @(); appClosed = $false }
     $app = $null
     $window = $null
     try {
