@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([switch]$SharedIteration)
+param([ValidateSet('Full','Shared','Return')][string]$StockScope = 'Full')
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -234,8 +234,8 @@ function Measure-RunnerWindow {
 }
 
 $summary = [ordered]@{ status = 'BLOCKED'; stage = 'runner'; checkpoint = $null; probes = @() }
-$expectedStockResult = if ($SharedIteration) { 'OBSERVED_SHARED' } else { 'OBSERVED_STOCK_CORE' }
-$summary.stockScope = if ($SharedIteration) { 'shared-iteration' } else { 'personal-and-shared' }
+$expectedStockResult = @{ Full='OBSERVED_STOCK_CORE'; Shared='OBSERVED_SHARED'; Return='OBSERVED_SHARED_RETURN' }[$StockScope]
+$summary.stockScope = $StockScope
 $complete = $false
 $created = New-Object 'Collections.Generic.List[object]'
 $cleanup = New-Object 'Collections.Generic.List[string]'
@@ -509,7 +509,7 @@ exit /b %errorlevel%
     }
     . (LocalPath (Join-Path $inputDir 'stock-matrix-uia.ps1'))
     . (LocalPath (Join-Path $PSScriptRoot 'stock\stock-matrix-controller.ps1'))
-    Invoke-MatrixController -SharedIteration:$SharedIteration
+    Invoke-MatrixController $StockScope $expectedStockResult
     Require ($summary.matrix.status -ceq $expectedStockResult) 'Pinned stock installer matrix did not finish'
     $complete = $true
 } catch {

@@ -1,4 +1,4 @@
-﻿function Invoke-MatrixController([switch]$SharedIteration) {
+﻿function Invoke-MatrixController([string]$StockScope, [string]$ExpectedResult) {
     $summary.matrix = [ordered]@{ status='BLOCKED'; checkpoint='prepare'; phases=@() }
     $matrix = $summary.matrix
     $summary.stage = 'stock-matrix'
@@ -108,7 +108,7 @@
 
         $first = @((Workbook 'A-before-Jan06' 6 'Источник А' $true), (Workbook 'B-Jan06' 6 'Источник Б' $true),
                    (Workbook 'A-Jan06' 6 'Источник А' $true $true))
-        if (!$SharedIteration) {
+        if ($StockScope -ceq 'Full') {
             $null = Run-Client $created[0] $a 'PersonalSeed' 0 @((Workbook 'legacy-Jan05' 5))
             $legacyPersonal = Read-Personal 'personal-v4'
             $null = Run-Client $created[0] $a 'PersonalActivate' 0
@@ -133,54 +133,60 @@
         $null = Run-Client $created[0] $a 'InitialAB' $after.origin.head $initial
         $baseline = Run-Observer 'b-offline'
         Require ($baseline.origin.head -eq $after.origin.head + 5) 'Expected one publication per initial import or replacement'
-        $null = Run-Client $created[1] $b 'HoldB' $baseline.origin.head
-        $null = Run-Observer 'b-held'
-        $extra = @((Workbook 'B-Jan09' 9 'Источник Б'), (Workbook 'B-Jan10' 10 'Источник Б'), (Workbook 'B-Jan11' 11 'Источник Б'))
-        $null = Run-Client $created[0] $a 'AdvanceA' $baseline.origin.head $extra
-        $before = Run-Observer 'before-prune'
-        $null = Run-Client $created[0] $a 'PruneA' $before.origin.head
-        $pruned = Run-Observer 'pruned'
-        $matrix.prune = [ordered]@{ keptHead=$pruned.origin.head; removed=@($pruned.removed); bReference=$pruned.bReference }
-        $null = Run-Client $created[1] $b 'ResumeB' $pruned.origin.head
-        $null = Run-Observer 'b-resumed'
-        $matrix.checkpoint = 'no-local-pending-before-offline-restore'
-        foreach ($sid in $sids) {
-            Assert-QuietCache (Join-Path $verifiedFolders[$sid].localAppData 'local.analiz.rabot.tauri\shared-runtime')
-        }
-        $null = Run-Observer 'restore'
-        $cold = Run-Client $created[1] $b 'ColdB' $pruned.origin.head
-        Require $cold.cleanCheckout 'B cold checkout was not proven'
-        $recovered = Run-Observer 'cold-resumed'
-        $matrix.recovery = [ordered]@{ head=$recovered.origin.head; totals=$recovered.ab; warning=$recovered.warningB
-            originalSnapshotHashes=$recovered.origin.generations; exactSyntheticUnc=$shared }
-
-        try {
-            $null = Run-Observer 'hide-control'
-            $missing = Run-Client $created[1] $b 'MissingControlB' $pruned.origin.head
-        } finally {
-            if (Test-Path -LiteralPath (Join-Path $ev 'parked-retention-control') -PathType Leaf) {
-                $null = Run-Observer 'restore-control'
+        $returnHead = $baseline.origin.head
+        $returnReceipt = 'b-offline'
+        if ($StockScope -cne 'Return') {
+            $null = Run-Client $created[1] $b 'HoldB' $baseline.origin.head
+            $null = Run-Observer 'b-held'
+            $extra = @((Workbook 'B-Jan09' 9 'Источник Б'), (Workbook 'B-Jan10' 10 'Источник Б'), (Workbook 'B-Jan11' 11 'Источник Б'))
+            $null = Run-Client $created[0] $a 'AdvanceA' $baseline.origin.head $extra
+            $before = Run-Observer 'before-prune'
+            $null = Run-Client $created[0] $a 'PruneA' $before.origin.head
+            $pruned = Run-Observer 'pruned'
+            $matrix.prune = [ordered]@{ keptHead=$pruned.origin.head; removed=@($pruned.removed); bReference=$pruned.bReference }
+            $null = Run-Client $created[1] $b 'ResumeB' $pruned.origin.head
+            $null = Run-Observer 'b-resumed'
+            $matrix.checkpoint = 'no-local-pending-before-offline-restore'
+            foreach ($sid in $sids) {
+                Assert-QuietCache (Join-Path $verifiedFolders[$sid].localAppData 'local.analiz.rabot.tauri\shared-runtime')
             }
-        }
-        $accepted = Run-Client $created[1] $b 'AfterControlB' $pruned.origin.head
-        Require ($missing.cleanCheckout -and $accepted.cleanCheckout) 'Control record check did not start with empty client caches'
-        $null = Run-Observer 'after-control'
+            $null = Run-Observer 'restore'
+            $cold = Run-Client $created[1] $b 'ColdB' $pruned.origin.head
+            Require $cold.cleanCheckout 'B cold checkout was not proven'
+            $recovered = Run-Observer 'cold-resumed'
+            $matrix.recovery = [ordered]@{ head=$recovered.origin.head; totals=$recovered.ab; warning=$recovered.warningB
+                originalSnapshotHashes=$recovered.origin.generations; exactSyntheticUnc=$shared }
 
-        $null = Run-Observer 'copy-wrong-unc'
-        $wrong = Run-Client $created[1] $b 'WrongUncB' $pruned.origin.head
-        Require $wrong.cleanCheckout 'The other UNC was tried with a reused client cache'
-        $null = Run-Observer 'check-wrong-unc'
-        $matrix.recovery.controlRefusal = $missing.refusal
-        $matrix.recovery.otherUncRefusal = $wrong.refusal
+            try {
+                $null = Run-Observer 'hide-control'
+                $missing = Run-Client $created[1] $b 'MissingControlB' $pruned.origin.head
+            } finally {
+                if (Test-Path -LiteralPath (Join-Path $ev 'parked-retention-control') -PathType Leaf) {
+                    $null = Run-Observer 'restore-control'
+                }
+            }
+            $accepted = Run-Client $created[1] $b 'AfterControlB' $pruned.origin.head
+            Require ($missing.cleanCheckout -and $accepted.cleanCheckout) 'Control record check did not start with empty client caches'
+            $null = Run-Observer 'after-control'
+
+            $null = Run-Observer 'copy-wrong-unc'
+            $wrong = Run-Client $created[1] $b 'WrongUncB' $pruned.origin.head
+            Require $wrong.cleanCheckout 'The other UNC was tried with a reused client cache'
+            $null = Run-Observer 'check-wrong-unc'
+            $matrix.recovery.controlRefusal = $missing.refusal
+            $matrix.recovery.otherUncRefusal = $wrong.refusal
+            $returnHead = $pruned.origin.head
+            $returnReceipt = 'cold-resumed'
+        }
 
         $destination = Join-Path (Split-Path -Parent $active) 'returned-v4'
         Require (!(Test-Path -LiteralPath $destination)) 'The v4 return folder already exists'
         $null = [IO.Directory]::CreateDirectory($destination)
-        $return = Run-Client $created[0] $a 'ReturnLegacy' $pruned.origin.head -ActivationBackup $activation.backup
-        $returned = Run-Observer 'returned-v4' @('--v6-archive', $return.v6Archive)
+        $return = Run-Client $created[0] $a 'ReturnLegacy' $returnHead -ActivationBackup $activation.backup
+        $returned = Run-Observer 'returned-v4' @('--v6-archive', $return.v6Archive, '--return-source-receipt', $returnReceipt)
         $matrix.returned = $returned.returned
-        $matrix.status = if ($SharedIteration) { 'OBSERVED_SHARED' } else { 'OBSERVED_STOCK_CORE' }
-        $matrix.checkpoint = 'shared-recovery-finished'
+        $matrix.status = $ExpectedResult
+        $matrix.checkpoint = if ($StockScope -ceq 'Return') { 'shared-return-finished' } else { 'shared-recovery-finished' }
     } catch {
         $matrix.failureType = $_.Exception.GetType().Name
         $matrix.failureLine = $_.InvocationInfo.ScriptLineNumber

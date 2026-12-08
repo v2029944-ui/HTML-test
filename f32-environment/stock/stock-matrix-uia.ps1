@@ -530,19 +530,32 @@ function Invoke-MatrixClient {
                 $reserve = LocalPath (Join-Path $local 'local.analiz.rabot.tauri\shared-runtime\f32-activation-backups')
                 Require (IsBelow $backup $reserve) 'Return source is outside the verified v4 reserve folder'
                 $destination = (Split-Path -Parent $cfg.shared) + '\returned-v4'
+                $archivePath = Join-Path $local 'local.analiz.rabot.tauri\shared-runtime\f32-shared-returns'
+                Require (!(Test-Path -LiteralPath $archivePath)) 'Private return evidence already exists'
                 Uia-Button $window 'Восстановить v4 в новой общей папке…'
                 Matrix-Picker $app 'Выбрать проверенный резерв v4 до включения A/B' $backup $false
                 Matrix-Picker $app 'Выбрать отдельную пустую общую папку для v4' $destination $true
                 Matrix-Confirm $app 'Восстановить v4 в отдельной общей папке?' $true
-                $notice = Uia-Text $window '^База v4 проверена и сохранена в отдельной папке:' -IncludeOffscreen
-                $match = [regex]::Match($notice, 'Резерв текущей v6:\s*(?<path>.+?\.sqlite3)\. Для работы с v4')
-                Require $match.Success 'Verified v6 reserve is absent from the return receipt'
-                $archivePath = $match.Groups['path'].Value
-                if ($archivePath -match '^\\\\\?\\[A-Za-z]:\\') { $archivePath = $archivePath.Substring(4) }
-                $archive = LocalPath $archivePath
-                $archiveRoot = LocalPath (Join-Path $local 'local.analiz.rabot.tauri\shared-runtime\f32-shared-returns')
-                Require (IsBelow $archive $archiveRoot) 'Returned v6 reserve is outside the private return folder'
-                $proof.v6Archive = $archive
+                Matrix-Mark 'return-shared-v4-evidence'
+                $proof.returnMessages = @()
+                $proof.v6Archive = Wait-Observed {
+                    $messages = @(Uia-Names $window -IncludeOffscreen | Where-Object {
+                        $_ -match '^(База v4 проверена|Не удалось|Ошибка|Проверенный резерв v4 изменился|Общая база изменилась|Папка возврата уже обновилась|Выберите новую пустую общую папку|Путь подтверждённой папки или резерва изменился|Исходн.+ F-32|Access is denied|database)'
+                    })
+                    $proof.returnMessages = @($proof.returnMessages + $messages | Select-Object -Unique -First 10)
+                    if (!(Test-Path -LiteralPath $archivePath -PathType Container)) { return }
+                    $archiveRoot = LocalPath $archivePath
+                    $archives = @(Get-ChildItem -LiteralPath $archiveRoot -Directory | Where-Object Name -Match '^[0-9a-f]{64}$' | ForEach-Object {
+                        $candidate = Join-Path $_.FullName 'prepared\latest-v6.sqlite3'
+                        if (Test-Path -LiteralPath $candidate -PathType Leaf) { LocalPath $candidate }
+                    })
+                    Require ($archives.Count -le 1) 'Ambiguous private v6 return reserve'
+                    if ($archives.Count -eq 1 -and
+                        (Test-Path -LiteralPath ($destination + '\analiz-generation-00000000000000000001.snapshot') -PathType Leaf)) {
+                        Require (IsBelow $archives[0] $archiveRoot) 'Returned v6 reserve is outside the private return folder'
+                        $archives[0]
+                    }
+                } 'published v4 and its paired private v6 archive' 55
                 Matrix-Head $window $cfg.head
             }
         }

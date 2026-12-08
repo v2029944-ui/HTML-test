@@ -108,6 +108,7 @@ def main():
     p.add_argument("--reviewed-revision", type=int)
     p.add_argument("--reviewed-digest")
     p.add_argument("--v6-archive", type=Path)
+    p.add_argument("--return-source-receipt", choices=("cold-resumed", "b-offline"), default="cold-resumed")
     a = p.parse_args()
     obs.require(os.name == "nt" and re.fullmatch("[a-f0-9]{32}", a.nonce)
                 and re.fullmatch("[a-f0-9]{64}", a.installed), "Expected Windows and bound provenance")
@@ -189,7 +190,7 @@ def main():
     if a.stage == "cold-resumed":
         obs.require(read("restore")["copyRestoredAtSameUnc"] is True
                     and validated_share(active.with_name("original-v6"), unc) == current, "Original v6 not preserved")
-    if a.stage in {"hide-control", "restore-control", "after-control", "copy-wrong-unc", "check-wrong-unc", "returned-v4"}:
+    if a.stage in {"hide-control", "restore-control", "after-control", "copy-wrong-unc", "check-wrong-unc"}:
         obs.require(current == read("cold-resumed")["origin"], "Original v6 changed during a recovery check")
     if a.stage == "hide-control":
         parked_control = evidence / "parked-retention-control"
@@ -201,11 +202,17 @@ def main():
     if a.stage == "check-wrong-unc":
         obs.require(validated_share(active.with_name("wrong-unc"), unc) == current, "Refusal changed the wrong-UNC copy")
     if a.stage == "returned-v4":
+        obs.require(current == read(a.return_source_receipt)["origin"], "Return changed the original v6")
         returned = inventory(plain(active.with_name("returned-v4")))
         original = read("before-activation")["origin"]["contents"]
         obs.require(returned["head"] == 1 and returned["activation"] is None and returned["format"] == "ANALIZ02"
                     and all(returned["contents"][key] == original[key] for key in ("reports", "settings")), "Returned v4 differs")
         obs.require(a.v6_archive and a.v6_archive.name == "latest-v6.sqlite3", "Missing verified private v6 archive")
+        prepared = json.loads(obs.bounded_read(a.v6_archive.with_name("review.json")))["review"]
+        obs.require(PureWindowsPath(unprefix(prepared["source"])) == PureWindowsPath(unc)
+                    and PureWindowsPath(unprefix(prepared["destination"])) == PureWindowsPath(unc).with_name("returned-v4")
+                    and prepared["generation"] == current["head"]
+                    and prepared["digest"] == current["generations"][str(current["head"])]["digest"], "Return review does not bind both destinations")
         archived, signatures = obs.read_sqlite_file(a.v6_archive)
         archived = json.loads(json.dumps(archived))
         obs.require(archived.pop("schema") == 6
