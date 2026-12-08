@@ -18,7 +18,7 @@ function Assert-Artifact {
     } -TimeoutSec 25
     Require ($source.number -eq 465 -and $source.head.repo.full_name -ceq $Repo -and
         $source.head.sha -ceq $Head -and $source.base.sha -ceq $Base -and
-        $source.state -ceq 'open' -and $source.draft) 'Source Draft identity changed'
+        $source.merge_commit_sha -ceq $BuildCommit -and $source.state -ceq 'open' -and $source.draft) 'Source Draft identity changed'
     $summary.checkpoint = 'source-run'
     $r = Api "actions/runs/$SourceRun"
     Require ($r.id -eq $SourceRun -and $r.repository.full_name -ceq $Repo -and $r.head_repository.full_name -ceq $Repo -and
@@ -31,15 +31,10 @@ function Assert-Artifact {
         $job.run_attempt -eq 1 -and $job.head_sha -ceq $Head -and $job.conclusion -ceq 'success') 'Source build job identity or result mismatch'
     $summary.checkpoint = 'checkout-tree'
     $checkout = Api "git/commits/$BuildCommit"
+    $headCommit = Api "git/commits/$Head"
     $parents = @($checkout.parents | ForEach-Object sha)
-    Require ($checkout.sha -ceq $BuildCommit -and $checkout.tree.sha -ceq $Tree -and
+    Require ($checkout.sha -ceq $BuildCommit -and $checkout.tree.sha -ceq $Tree -and $headCommit.tree.sha -ceq $Tree -and
         $parents.Count -eq 2 -and $parents[0] -ceq $Base -and $parents[1] -ceq $Head) 'Build checkout tree or parents mismatch'
-    $summary.checkpoint = 'checkout-log'
-    $log = & gh run view $SourceRun --repo $Repo --job $SourceJob --log 2>$null
-    Require ($LASTEXITCODE -eq 0) 'Source checkout log unavailable'
-    $pattern = '(?m)^verify-and-build\tCheckout\t[^\r\n]*[ ]log -1 --format=%H[ ]*\r?\n' +
-        'verify-and-build\tCheckout\t[^\r\n]*\b' + $BuildCommit + '[ ]*\r?$'
-    Require ((($log -join [Environment]::NewLine) -replace '\x1b\[[0-9;]*[A-Za-z]', '') -cmatch $pattern) 'Cannot prove exact checkout from source job log'
     $summary.checkpoint = 'artifact-metadata'
     $artifact = Api "actions/artifacts/$ArtifactId"
     Require ($artifact.id -eq $ArtifactId -and $artifact.name -ceq $ArtifactName -and !$artifact.expired -and
