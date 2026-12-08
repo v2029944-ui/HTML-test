@@ -15,6 +15,9 @@ function Read-GitHub([string]$Endpoint) {
     if ($LASTEXITCODE -ne 0) { throw "GitHub metadata lookup failed: $Endpoint" }
     return ($raw -join [Environment]::NewLine) | ConvertFrom-Json
 }
+if ((Read-GitHub "repos/$repo/git/ref/heads/main").object.sha -cne $head) {
+    throw 'The current main commit differs from the signed candidate.'
+}
 $workflow = Read-GitHub "repos/$repo/actions/workflows/tauri-signed-release.yml"
 $runPath = "repos/$repo/actions/runs/$SignedRunId"
 $run = Read-GitHub $runPath

@@ -19,7 +19,7 @@ jobs:
       github.event.pull_request.head.repo.id == 1456834275 &&
       github.event.pull_request.head.ref == 'test/f32-stock-windows-baseline' &&
       github.event.pull_request.number == 464 &&
-      github.event.pull_request.base.sha == 'f5894a3ca453379717d44a10d5d23de0b3b02964' &&
+      github.event.pull_request.base.sha == '21ca93d358e2bef05257b0cb21f8e957e145ceaf' &&
       github.run_attempt == 1 &&
       github.event.pull_request.draft
     runs-on: windows-latest
