@@ -19,6 +19,8 @@ function Preflight-Failure([string]$Checkpoint, [Management.Automation.ErrorReco
         hresult = $exception.HResult; line = $Record.InvocationInfo.ScriptLineNumber }
     if ($exception.InnerException -is [ComponentModel.Win32Exception]) {
         $failure.nativeCode = $exception.InnerException.NativeErrorCode
+        $api = $exception.InnerException.Data['F32Api']
+        if ($api -in @('LogonUserW', 'CreateProcessWithTokenW')) { $failure.nativeApi = $api }
     }
     $failure
 }
@@ -59,8 +61,10 @@ public static class F32Native {
     [StructLayout(LayoutKind.Sequential)]
     struct Child { public IntPtr process, thread; public int pid, tid; }
 
-    [DllImport("advapi32.dll", EntryPoint="CreateProcessWithLogonW", CharSet=CharSet.Unicode, SetLastError=true)]
-    static extern bool Start(string name, string domain, IntPtr password, int logonFlags,
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    static extern bool LogonUserW(string name, string domain, IntPtr password, int logonType, int provider, out IntPtr token);
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    static extern bool CreateProcessWithTokenW(IntPtr token, int logonFlags,
         string exe, StringBuilder command, int flags, IntPtr env, string cwd, ref Startup info, out Child child);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
@@ -92,20 +96,35 @@ public static class F32Native {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
 
     static Exception LastError() { return new Win32Exception(Marshal.GetLastWin32Error()); }
-    static Child LaunchClient(string name, SecureString secret, string exe, string command, string cwd) {
+    static Exception LaunchError(string api) {
+        var error = LastError();
+        error.Data["F32Api"] = api;
+        return error;
+    }
+    static Child LaunchClient(string name, string expectedSid, SecureString secret, string exe, string command, string cwd) {
+        const int interactiveLogon = 2, defaultProvider = 0;
+        const int logonWithProfile = 1, createNoWindow = 0x08000000;
         var info = new Startup();
         info.size = Marshal.SizeOf(typeof(Startup));
-        info.desktop = @"WinSta0\Default";
+        IntPtr token;
         var pointer = Marshal.SecureStringToGlobalAllocUnicode(secret);
         try {
+            if (!LogonUserW(name, Environment.MachineName, pointer, interactiveLogon, defaultProvider, out token))
+                throw LaunchError("LogonUserW");
+        } finally { Marshal.ZeroFreeGlobalAllocUnicode(pointer); }
+        try {
+            using (var identity = new WindowsIdentity(token)) {
+                if (!String.Equals(identity.User.Value, expectedSid, StringComparison.Ordinal))
+                    throw new InvalidOperationException("Unexpected temporary logon token owner");
+            }
             Child child;
-            // LOGON_WITH_PROFILE, CREATE_NO_WINDOW. Null env uses the target profile,
-            // the explicit desktop must already be accessible to the target user.
-            if (!Start(name, Environment.MachineName, pointer, 1, exe, new StringBuilder(command),
-                    0x08000000, IntPtr.Zero, cwd, ref info, out child)) throw LastError();
+            // Null desktop lets Windows grant this verified temporary account access to the runner desktop.
+            if (!CreateProcessWithTokenW(token, logonWithProfile, exe, new StringBuilder(command),
+                    createNoWindow, IntPtr.Zero, cwd, ref info, out child))
+                throw LaunchError("CreateProcessWithTokenW");
             CloseHandle(child.thread);
             return child;
-        } finally { Marshal.ZeroFreeGlobalAllocUnicode(pointer); }
+        } finally { CloseHandle(token); }
     }
     public sealed class ProbeProcess {
         public int Pid;
@@ -113,7 +132,7 @@ public static class F32Native {
         public long ExitCode;
     }
     public static ProbeProcess RunProbe(string name, string expectedSid, SecureString secret, string exe, string command, string cwd) {
-        var child = LaunchClient(name, secret, exe, command, cwd);
+        var child = LaunchClient(name, expectedSid, secret, exe, command, cwd);
         try {
             var owner = OwnerAndLevel(child.process);
             if (!owner.StartsWith(expectedSid + "|", StringComparison.Ordinal))
@@ -383,6 +402,7 @@ try {
     Initialize-Native
     $summary.desktop = [F32Native]::ActiveDesktop()
     $summary.windowsBuild = [Environment]::OSVersion.Version.Build
+    $summary.launcher = 'CreateProcessWithTokenW'
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
     $profileRegistry = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
     $profilesRoot = LocalPath ([Environment]::ExpandEnvironmentVariables($profileRegistry.ProfilesDirectory))
