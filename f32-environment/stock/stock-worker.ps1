@@ -90,6 +90,7 @@ try {
     $null = Wait-Observed {
         $app.Refresh()
         if ($app.HasExited) {
+            $app.WaitForExit()
             $proof.appExitCode = $app.ExitCode
             throw 'Application exited before WebView2 readiness'
         }
@@ -105,6 +106,16 @@ try {
     $proof.failureType = $_.Exception.GetType().Name
     $proof.failureLine = $_.InvocationInfo.ScriptLineNumber
     $proof.startupMarkers = @()
+    $proof.startupCodes = @()
+    $proof.webviewErrors = @()
+    $proof.webviewRuntime = @()
+    foreach ($directory in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA)) {
+        if ($directory) {
+            $runtime = Join-Path $directory 'Microsoft\EdgeWebView\Application'
+            $proof.webviewRuntime += @(Get-ChildItem -LiteralPath $runtime -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } | ForEach-Object Name)
+        }
+    }
     $signatures = [ordered]@{ tauri='tauri application|setup hook'; document='document dir|failed to get.*path|Документы';
         database='sqlite|database|баз[аы] данн'; webview='webview2|msedgewebview'; denied='access is denied|отказано в доступе|0x80070005';
         missing='not found|не удается найти|0x80070002|0x80070003'; com='0x80040154|class not registered';
@@ -114,6 +125,19 @@ try {
             $output = @(Get-Content -LiteralPath (LocalPath $log) -Tail 40)
             foreach ($signature in $signatures.Keys) {
                 if ($output -match $signatures[$signature] -and $signature -notin $proof.startupMarkers) { $proof.startupMarkers += $signature }
+            }
+            foreach ($line in $output) {
+                foreach ($match in [regex]::Matches($line, '(?i)\b0x[0-9a-f]{8}\b')) {
+                    if ($match.Value -notin $proof.startupCodes -and $proof.startupCodes.Count -lt 12) { $proof.startupCodes += $match.Value }
+                }
+                if ($line -match '(?i)(?<context>WebView2Error|Failed to create (?:the )?WebView2(?: environment| controller)?|WebView2 runtime)' -and
+                    $proof.webviewErrors.Count -lt 4) {
+                    $context = $Matches.context
+                    $message = [regex]::Match($line, '(?i)message:\s*"(?<value>[^"\r\n]{1,140})"').Groups['value'].Value
+                    # Preserve ordinary Windows error text, without paths or user input.
+                    if ($message -cnotmatch '^[\p{L}\p{N} .,!()\-]+$') { $message = '' }
+                    $proof.webviewErrors += [ordered]@{ context=$context; message=$message }
+                }
             }
         }
     }
