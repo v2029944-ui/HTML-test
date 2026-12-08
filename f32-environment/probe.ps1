@@ -155,8 +155,10 @@ function Invoke-Window($Client, $Result, [string]$Receipt) {
     $child = $null
     try {
         $Result.station = $desktopAccess.PrepareStation($Client.sid)
-        Require (($Result.station.After -band $Result.station.Required) -eq $Result.station.Required) 'The verified logon lacks GUI window-station access'
-        $desktop = $desktopAccess.EnterProbeDesktop($Client.sid)
+        Require (($Result.station.After -band $Result.station.Required) -eq $Result.station.Required) 'The verified logon lacks full window-station access'
+        $Result.desktop = $desktopAccess.PrepareDesktop($Client.sid)
+        Require (($Result.desktop.After -band $Result.desktop.Required) -eq $Result.desktop.Required) 'The verified logon lacks full desktop access'
+        $desktop = 'WinSta0\Default'
         $tokenHandle = $desktopAccess.ClientTokenHandle($Client.sid)
         $command = '"{0}" "{1}"' -f $worker, $Receipt
         try {
@@ -186,6 +188,25 @@ function Read-WindowStage([string]$Receipt) {
     if (!(Test-Path -LiteralPath $Receipt -PathType Leaf)) { return }
     $phase = [IO.File]::ReadAllText((LocalPath $Receipt))
     if ($phase -cmatch '^(entered|user32-loaded|registered|created|closed|(load-user32|register-class|create-window)(:[0-9]{1,10})?)$') { $phase }
+}
+
+function Measure-RunnerWindow {
+    $receipt = Join-Path $root 'runner-window-stage.txt'
+    $process = Start-Process -FilePath $worker -ArgumentList ('"{0}"' -f $receipt) -WorkingDirectory $inputDir -PassThru
+    $visible = $false
+    try {
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        while (!$process.HasExited -and $wait.Elapsed.TotalSeconds -lt 10) {
+            if ($desktopAccess.HasVisibleWindow($process.Id)) { $visible = $true; break }
+            Start-Sleep -Milliseconds 100
+        }
+        $exitCode = if ($process.WaitForExit(6000)) { $process.ExitCode } else { -1 }
+        [ordered]@{ visible = $visible; exitCode = $exitCode; lastStage = Read-WindowStage $receipt }
+    } finally {
+        try {
+            if (!$process.HasExited) { $process.Kill(); $null = $process.WaitForExit(5000) }
+        } finally { $process.Dispose() }
+    }
 }
 
 $summary = [ordered]@{ status = 'BLOCKED'; stage = 'runner'; checkpoint = $null; probes = @() }
@@ -350,6 +371,10 @@ exit /b %errorlevel%
     $desktopAccess = [F32Native+DesktopAccess]::new($sids[0], $sids[1])
     $summary.desktopAcl = [ordered]@{ snapshot = $true; verifiedDesktopGrants = 0; removedDesktopGrants = 0
         desktopRestored = $false; stationRestored = $false }
+    $summary.checkpoint = 'runner-window-control'
+    $summary.runnerWindow = Measure-RunnerWindow
+    Require ($summary.runnerWindow.visible -and $summary.runnerWindow.exitCode -eq 0 -and
+        $summary.runnerWindow.lastStage -ceq 'closed') 'The window probe did not work under the runner account'
     $summary.checkpoint = $null
     $controlPath = Join-Path $shareDirectory 'control.txt'
     Require (!(Test-Path -LiteralPath $controlPath)) 'Expected a new SMB control file'

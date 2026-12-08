@@ -119,10 +119,9 @@ public static class F32Native {
         const int ReadControl = 0x20000, WriteDac = 0x40000, DaclInformation = 4;
         const int StationEnumDesktops = 1, StationReadAttributes = 2, StationClipboard = 4, StationCreateDesktop = 8;
         const int StationWriteAttributes = 0x10, StationGlobalAtoms = 0x20, StationEnumerate = 0x100, StationReadScreen = 0x200;
-        const int StationGuiRights = ReadControl | StationEnumDesktops | StationReadAttributes | StationClipboard |
-            StationCreateDesktop | StationWriteAttributes | StationGlobalAtoms | StationEnumerate | StationReadScreen;
-        const int ReadObjects = 1, CreateWindow = 2, CreateMenu = 4, Enumerate = 0x40, WriteObjects = 0x80;
-        const int WindowRights = ReadControl | ReadObjects | CreateWindow | CreateMenu | Enumerate | WriteObjects;
+        const int FullStationAccess = 0x000f037f, FullDesktopAccess = 0x000f01ff;
+        const int ReadObjects = 1, CreateWindow = 2, CreateMenu = 4, Hook = 8;
+        const int JournalRecord = 0x10, JournalPlayback = 0x20, Enumerate = 0x40, WriteObjects = 0x80, Switch = 0x100;
         readonly SecurityIdentifier userA, userB;
         readonly byte[] originalDesktop, originalStation;
         readonly Dictionary<string, IntPtr> tokens = new Dictionary<string, IntPtr>(StringComparer.Ordinal);
@@ -209,27 +208,21 @@ public static class F32Native {
             return token.ToInt64();
         }
 
-        public sealed class StationAccess {
+        public sealed class WindowObjectAccess {
             public uint Before;
             public uint After;
             public uint Added;
-            public uint Required { get { return StationGuiRights; } }
+            public uint Required;
         }
 
-        uint StationRights(IntPtr impersonationToken) {
+        static uint EffectiveAccess(IntPtr handle, IntPtr impersonationToken, GenericMapping mapping) {
             const int ownerGroupDacl = 7;
             const uint maximumAllowed = 0x02000000;
-            var mapping = new GenericMapping {
-                read = ReadControl | StationEnumDesktops | StationReadAttributes | StationEnumerate | StationReadScreen,
-                write = ReadControl | StationClipboard | StationCreateDesktop | StationWriteAttributes,
-                execute = ReadControl | StationGlobalAtoms | 0x40,
-                all = 0x000f037f
-            };
             var privileges = new byte[1024];
             int length = privileges.Length;
             uint granted;
             bool allowed;
-            if (!AccessCheck(ReadSecurity(station, ownerGroupDacl), impersonationToken, maximumAllowed, ref mapping,
+            if (!AccessCheck(ReadSecurity(handle, ownerGroupDacl), impersonationToken, maximumAllowed, ref mapping,
                     privileges, ref length, out granted, out allowed)) throw LaunchError("AccessCheck");
             return allowed ? granted : 0;
         }
@@ -249,27 +242,37 @@ public static class F32Native {
             } finally { Marshal.FreeHGlobal(data); }
         }
 
-        public StationAccess PrepareStation(string expectedSid) {
-            if (stationBeforeGrant != null) throw new InvalidOperationException("The previous station grant is still active");
+        WindowObjectAccess GrantProbeAccess(IntPtr handle, string expectedSid, GenericMapping mapping, ref byte[] before) {
+            if (before != null) throw new InvalidOperationException("The previous test access is still active");
             var token = new IntPtr(ClientTokenHandle(expectedSid));
             IntPtr copy;
             if (!DuplicateToken(token, 2, out copy)) throw LaunchError("DuplicateToken");
             try {
-                var proof = new StationAccess { Before = StationRights(copy) };
+                var proof = new WindowObjectAccess { Before = EffectiveAccess(handle, copy, mapping), Required = mapping.all };
                 proof.After = proof.Before;
-                proof.Added = StationGuiRights & ~proof.Before;
+                proof.Added = proof.Required & ~proof.Before;
+                before = ReadDacl(handle);
                 if (proof.Added == 0) return proof;
                 using (var identity = new WindowsIdentity(token)) {
                     if (identity.User.Value != expectedSid) throw TokenError("logon-sid");
                 }
                 var logonSid = LogonSessionSid(token);
-                stationBeforeGrant = ReadDacl(station);
-                // Add only missing operating rights for this logon, with no inheritance to desktops.
-                // This ACE cannot grant ownership changes, DACL writes, deletion or system shutdown.
-                GrantUserObject(station, stationBeforeGrant, logonSid, (int)proof.Added);
-                proof.After = StationRights(copy);
+                // CreateProcessAsUser requires full access to both objects. Scope the ACE to the
+                // verified ephemeral logon SID and prevent inheritance to any other object.
+                GrantUserObject(handle, before, logonSid, (int)proof.Added);
+                proof.After = EffectiveAccess(handle, copy, mapping);
                 return proof;
             } finally { CloseHandle(copy); }
+        }
+
+        public WindowObjectAccess PrepareStation(string expectedSid) {
+            var mapping = new GenericMapping {
+                read = ReadControl | StationEnumDesktops | StationReadAttributes | StationEnumerate | StationReadScreen,
+                write = ReadControl | StationClipboard | StationCreateDesktop | StationWriteAttributes,
+                execute = ReadControl | StationGlobalAtoms | 0x40,
+                all = FullStationAccess
+            };
+            return GrantProbeAccess(station, expectedSid, mapping, ref stationBeforeGrant);
         }
 
         public void RestoreProbeStation() {
@@ -278,14 +281,17 @@ public static class F32Native {
             stationBeforeGrant = null;
         }
 
-        public string EnterProbeDesktop(string expectedSid) {
-            if (desktopBeforeGrant != null) throw new InvalidOperationException("The previous desktop grant is still active");
+        public WindowObjectAccess PrepareDesktop(string expectedSid) {
             ActiveDesktop();
-            var logonSid = LogonSessionSid(new IntPtr(ClientTokenHandle(expectedSid)));
-            desktopBeforeGrant = ReadDacl(desktop);
-            GrantUserObject(desktop, desktopBeforeGrant, logonSid, WindowRights);
-            VerifiedDesktopGrants++;
-            return @"WinSta0\Default";
+            var mapping = new GenericMapping {
+                read = ReadControl | ReadObjects | Enumerate,
+                write = ReadControl | CreateWindow | CreateMenu | Hook | JournalRecord | JournalPlayback | WriteObjects,
+                execute = ReadControl | Switch,
+                all = FullDesktopAccess
+            };
+            var proof = GrantProbeAccess(desktop, expectedSid, mapping, ref desktopBeforeGrant);
+            if ((proof.After & proof.Required) == proof.Required) VerifiedDesktopGrants++;
+            return proof;
         }
 
         static void GrantUserObject(IntPtr handle, byte[] before, SecurityIdentifier logonSid, int rights) {
@@ -363,6 +369,8 @@ public static class F32Native {
                 throw LaunchError("EnumDesktopWindows");
             return found;
         }
+
+        public bool HasVisibleWindow(int pid) { return FindVisibleWindow(pid) != IntPtr.Zero; }
     }
 
     public sealed class ProbeProcess {
