@@ -41,14 +41,25 @@ def copy_recovery_set(active, staging, previous, unc):
     names = set(previous["files"])
     required = {obs.REQUIRED, obs.CONTROL, obs.MARKER, ".analiz-retention-policy.json"}
     obs.require(required <= names, "Incomplete copy set")
-    obs.require(all(obs.NAME.fullmatch(n) or n in required | {".analiz-retention-v1.bin"} for n in names),
-                "Unexpected file in recovery set")
+    blocks = re.compile(r"analiz-generation-([0-9]{20})\.blocks")
+    extra = sorted(n for n in names if not obs.NAME.fullmatch(n) and not blocks.fullmatch(n)
+                   and n not in required | {".analiz-retention-v1.bin"})
+    obs.require(not extra, "Unexpected recovery files " + ", ".join(extra[:4]))
     obs.require(not staging.exists(), "Recovery sibling already exists")
     staging.mkdir()
     for name in sorted(names):
         source = active / name
         data = obs.bounded_read(source)
         obs.require(obs.digest(data) == previous["files"][name]["sha256"], "Original changed before copy")
+        if match := blocks.fullmatch(name):
+            generation = int(match[1])
+            obs.require(str(generation) in previous["generations"], "Block index has no retained snapshot")
+            content = obs.bounded_read(active / f"analiz-generation-{generation:020d}.snapshot")
+            magic, claim, payload = obs.snapshot(content, generation)
+            block_size = 64 * 1024
+            hashes = b"".join(bytes.fromhex(obs.digest(payload[i:i + block_size])) for i in range(0, len(payload), block_size))
+            expected = b"ANBLK001" + bytes.fromhex(claim) + len(payload).to_bytes(8, "little") + hashes
+            obs.require(magic == "ANALIZ02" and data == expected, "Block index differs from its legacy snapshot")
         with (staging / name).open("xb") as out:
             out.write(data)
             out.flush()
