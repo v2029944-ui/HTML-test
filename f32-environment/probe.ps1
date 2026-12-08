@@ -224,10 +224,11 @@ public static class F32Native {
     $sourcePath = Join-Path (Split-Path $AssemblyPath -Parent) 'client-probe-source.cs'
     [IO.File]::WriteAllText($sourcePath, $nativeSource + [Environment]::NewLine + $client, [Text.Encoding]::UTF8)
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Web.Extensions
-    $references = @([System.Windows.Forms.Form], [System.Drawing.Size], [System.Web.Script.Serialization.JavaScriptSerializer]) |
+    $references = @([System.Diagnostics.Process], [System.Windows.Forms.Form], [System.Drawing.Size],
+        [System.Web.Script.Serialization.JavaScriptSerializer]) |
         ForEach-Object { '/reference:' + $_.Assembly.Location }
     $compiler = LocalPath (Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe')
-    & $compiler /nologo /target:winexe /platform:x64 @references "/out:$AssemblyPath" $sourcePath
+    & $compiler /noconfig /nologo /target:winexe /platform:x64 @references "/out:$AssemblyPath" $sourcePath
     Require ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $AssemblyPath -PathType Leaf)) 'Native client probe did not compile'
     # Load from bytes so the protected scratch directory remains removable after the test.
     $null = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($AssemblyPath))
