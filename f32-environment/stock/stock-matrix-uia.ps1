@@ -12,7 +12,10 @@ function Uia-Elements($Root, [string]$Name) {
 function Uia-Named($Root, [string]$Name, [string]$Role) {
     Wait-Observed {
         $items = @(Uia-Elements $Root $Name | Where-Object {
-            $_.Current.ControlType.ProgrammaticName -eq "ControlType.$Role" -and $_.Current.IsEnabled
+            if ($null -eq $_) { return $false }
+            $current = $_.Current
+            $controlType = $current.ControlType
+            $null -ne $controlType -and $controlType.ProgrammaticName -eq "ControlType.$Role" -and $current.IsEnabled
         })
         Require ($items.Count -le 1) "Ambiguous UIA control: $Name"
         if ($items.Count -eq 1) { $items[0] }
