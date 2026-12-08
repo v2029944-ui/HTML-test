@@ -453,6 +453,15 @@ try {
     Private-Directory $inputDir -Readers $sids
     $worker = Join-Path $inputDir 'worker.ps1'
     [IO.File]::WriteAllBytes($worker, [IO.File]::ReadAllBytes($PSCommandPath))
+    $bootstrap = Join-Path $inputDir 'bootstrap.cmd'
+    $bootstrapScript = @'
+@echo off
+> "%~2" echo cmd-entered
+if errorlevel 1 exit /b 44
+"%~3" -NoLogo -NoProfile -NonInteractive -STA -File "%~dp0worker.ps1" -Mode Probe -ClientConfig "%~1"
+exit /b %errorlevel%
+'@
+    [IO.File]::WriteAllText($bootstrap, ($bootstrapScript -replace '\r?\n', "`r`n") + "`r`n", [Text.Encoding]::ASCII)
     $summary.stage = 'smb-acl'
     $summary.checkpoint = $null
     $shareName = "f32-$runKey" + '$'
@@ -481,6 +490,7 @@ try {
 
     $summary.stage = 'temporary-clients'
     $powershell = Join-Path $PSHOME 'powershell.exe'
+    $cmd = LocalPath (Join-Path ([Environment]::SystemDirectory) 'cmd.exe')
     $verifiedFolders = @{}
     foreach ($client in $created) {
         $result = [ordered]@{ client = $client.label; ready = $false }
@@ -489,18 +499,24 @@ try {
             $output = Join-Path $root $client.sid
             Private-Directory $output -Writers @($client.sid)
             $configPath = Join-Path $inputDir "$($client.sid).json"
+            $bootstrapReceipt = Join-Path $output 'bootstrap.txt'
             [ordered]@{ sid = $client.sid; role = $client.label; profilesRoot = $profilesRoot
                 desktop = $summary.desktop; session = $session; runKey = $runKey; share = $unc; writerSid = $sids[0] } |
                 ConvertTo-Json -Compress | Set-Content -LiteralPath $configPath -Encoding UTF8
-            $arguments = '"' + $powershell + '" -NoLogo -NoProfile -NonInteractive -STA -File "' +
-                $worker + '" -Mode Probe -ClientConfig "' + $configPath + '"'
+            foreach ($path in @($cmd, $bootstrap, $configPath, $bootstrapReceipt, $powershell)) {
+                Require ($path -match '^[A-Za-z0-9 ._:\\-]+$') 'Unexpected character in bootstrap path'
+            }
+            $arguments = '"' + $cmd + '" /d /s /c ""' + $bootstrap + '" "' + $configPath +
+                '" "' + $bootstrapReceipt + '" "' + $powershell + '""'
             $checkpoint = 'worker-launch'
             Require ($arguments.Length -lt 1024) 'Worker command exceeds the Win32 limit'
-            $run = [F32Native]::RunProbe($client.name, $client.sid, $client.password, $powershell, $arguments, $inputDir)
+            $run = [F32Native]::RunProbe($client.name, $client.sid, $client.password, $cmd, $arguments, $inputDir)
             $result.pid = $run.Pid
             $result.owner = $run.Owner
             $result.exitCode = $run.ExitCode
             $checkpoint = 'worker-exit'
+            $result.bootstrapStarted = (Test-Path -LiteralPath $bootstrapReceipt -PathType Leaf) -and
+                ([IO.File]::ReadAllText((LocalPath $bootstrapReceipt)).Trim() -ceq 'cmd-entered')
             $progressFile = Join-Path $output 'stage.txt'
             if (Test-Path -LiteralPath $progressFile -PathType Leaf) {
                 $phase = [IO.File]::ReadAllText((LocalPath $progressFile))
@@ -528,7 +544,7 @@ try {
                 $result.profileVerified = $true
             }
             $checkpoint = 'worker-outcome'
-            Require ($result.exitCode -eq 0 -and $probe.ready -and $probe.stage -ceq 'probe-complete' -and
+            Require ($result.exitCode -eq 0 -and $result.bootstrapStarted -and $probe.ready -and $probe.stage -ceq 'probe-complete' -and
                 $probe.session -eq $session -and $probe.desktop -ceq $summary.desktop -and
                 $probe.mediumIntegrity -and $probe.ownWindowClosed -and $probe.smbRole -ceq $client.label) 'Temporary client did not complete its probe'
             $result.ready = $true
