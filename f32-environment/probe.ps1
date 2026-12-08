@@ -458,7 +458,7 @@ try {
 @echo off
 > "%~2" echo cmd-entered
 if errorlevel 1 exit /b 44
-"%~3" -NoLogo -NoProfile -NonInteractive -STA -File "%~dp0worker.ps1" -Mode Probe -ClientConfig "%~1"
+"%~3" -NoLogo -NoProfile -NonInteractive -STA -Command "[IO.File]::WriteAllText('%~4','pwsh-entered'); & '%~dp0worker.ps1' -Mode Probe -ClientConfig '%~1'"
 exit /b %errorlevel%
 '@
     [IO.File]::WriteAllText($bootstrap, ($bootstrapScript -replace '\r?\n', "`r`n") + "`r`n", [Text.Encoding]::ASCII)
@@ -489,7 +489,10 @@ exit /b %errorlevel%
 
 
     $summary.stage = 'temporary-clients'
-    $powershell = Join-Path $PSHOME 'powershell.exe'
+    $programFiles = LocalPath ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles))
+    $powershell = LocalPath ((Get-Command pwsh.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source)
+    Require (IsBelow $powershell (Join-Path $programFiles 'PowerShell\7')) 'PowerShell 7 is outside the installed runner tool directory'
+    $summary.workerShellVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($powershell).ProductVersion
     $cmd = LocalPath (Join-Path ([Environment]::SystemDirectory) 'cmd.exe')
     $verifiedFolders = @{}
     foreach ($client in $created) {
@@ -500,14 +503,15 @@ exit /b %errorlevel%
             Private-Directory $output -Writers @($client.sid)
             $configPath = Join-Path $inputDir "$($client.sid).json"
             $bootstrapReceipt = Join-Path $output 'bootstrap.txt'
+            $shellReceipt = Join-Path $output 'shell.txt'
             [ordered]@{ sid = $client.sid; role = $client.label; profilesRoot = $profilesRoot
                 desktop = $summary.desktop; session = $session; runKey = $runKey; share = $unc; writerSid = $sids[0] } |
                 ConvertTo-Json -Compress | Set-Content -LiteralPath $configPath -Encoding UTF8
-            foreach ($path in @($cmd, $bootstrap, $configPath, $bootstrapReceipt, $powershell)) {
+            foreach ($path in @($cmd, $bootstrap, $configPath, $bootstrapReceipt, $powershell, $shellReceipt)) {
                 Require ($path -match '^[A-Za-z0-9 ._:\\-]+$') 'Unexpected character in bootstrap path'
             }
             $arguments = '"' + $cmd + '" /d /s /c ""' + $bootstrap + '" "' + $configPath +
-                '" "' + $bootstrapReceipt + '" "' + $powershell + '""'
+                '" "' + $bootstrapReceipt + '" "' + $powershell + '" "' + $shellReceipt + '""'
             $checkpoint = 'worker-launch'
             Require ($arguments.Length -lt 1024) 'Worker command exceeds the Win32 limit'
             $run = [F32Native]::RunProbe($client.name, $client.sid, $client.password, $cmd, $arguments, $inputDir)
@@ -517,6 +521,8 @@ exit /b %errorlevel%
             $checkpoint = 'worker-exit'
             $result.bootstrapStarted = (Test-Path -LiteralPath $bootstrapReceipt -PathType Leaf) -and
                 ([IO.File]::ReadAllText((LocalPath $bootstrapReceipt)).Trim() -ceq 'cmd-entered')
+            $result.shellStarted = (Test-Path -LiteralPath $shellReceipt -PathType Leaf) -and
+                ([IO.File]::ReadAllText((LocalPath $shellReceipt)) -ceq 'pwsh-entered')
             $progressFile = Join-Path $output 'stage.txt'
             if (Test-Path -LiteralPath $progressFile -PathType Leaf) {
                 $phase = [IO.File]::ReadAllText((LocalPath $progressFile))
@@ -544,7 +550,8 @@ exit /b %errorlevel%
                 $result.profileVerified = $true
             }
             $checkpoint = 'worker-outcome'
-            Require ($result.exitCode -eq 0 -and $result.bootstrapStarted -and $probe.ready -and $probe.stage -ceq 'probe-complete' -and
+            Require ($result.exitCode -eq 0 -and $result.bootstrapStarted -and $result.shellStarted -and
+                $probe.ready -and $probe.stage -ceq 'probe-complete' -and
                 $probe.session -eq $session -and $probe.desktop -ceq $summary.desktop -and
                 $probe.mediumIntegrity -and $probe.ownWindowClosed -and $probe.smbRole -ceq $client.label) 'Temporary client did not complete its probe'
             $result.ready = $true
