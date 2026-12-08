@@ -288,7 +288,7 @@ function Matrix-Import($App, $Window, $Book, [string]$Books, [bool]$Personal = $
         $checkbox = Uia-Named $Window 'Заменить прежний вклад выбранного источника' 'CheckBox'
         $toggle = Uia-Pattern $checkbox ([Windows.Automation.TogglePattern]::Pattern) 'Missing source replacement confirmation'
         if ($toggle.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { $toggle.Toggle() }
-        Require ($toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On) 'Replacement confirmation was not set'
+        $null = Wait-Observed { $toggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On } 'enabled replacement confirmation' 8
     }
     $save = if ($Personal) { 'Сохранить в личную базу' } else { 'Сохранить в общую базу' }
     Uia-Button $Window $save
@@ -313,7 +313,7 @@ function Matrix-Report($Window) {
                     $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.IsEnabled
                 })
                 if ($buttons.Count -gt 1) { break }
-                if ($buttons.Count -eq 1 -and @((Uia-Names $parent 60) | Where-Object { $_ -match '^190[,.]00$' }).Count) {
+                if ($buttons.Count -eq 1 -and @((Uia-Names $parent 60 -IncludeOffscreen) | Where-Object { $_ -match '^190[,.]00$' }).Count) {
                     return $buttons[0]
                 }
                 $parent = $walker.GetParent($parent)
@@ -321,12 +321,22 @@ function Matrix-Report($Window) {
         }
     } '6 января 2024 / 190 / Открыть'
     Uia-Invoke $open
-    $proof.reportWitness = @(
-        Uia-Text $Window 'Источники отчёта'
-        Uia-Text $Window 'Источник А.{0,65}сумма:\s*130[,.]00'
-        Uia-Text $Window 'Источник Б.{0,65}сумма:\s*60[,.]00'
-        Uia-Text $Window '^Количество отсутствует$'
-    )
+    $heading = Uia-Text $Window '^Источники отчёта$' -IncludeOffscreen
+    $listItems = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
+    $proof.reportWitness = @($heading)
+    foreach ($source in @(@{ name='Источник А'; amount=130 }, @{ name='Источник Б'; amount=60 })) {
+        $pattern = [regex]::Escape($source.name) + '.{0,80}сумма:\s*' + $source.amount + '[,.]00'
+        $proof.reportWitness += Wait-Observed {
+            $matching = @(foreach ($item in $Window.FindAll([Windows.Automation.TreeScope]::Descendants, $listItems)) {
+                $text = ($item.Current.Name + ' ' + ((Uia-Names $item 24 -IncludeOffscreen) -join ' ')).Trim()
+                if ($text -match $pattern) { $text }
+            })
+            Require ($matching.Count -le 1) 'Ambiguous source report breakdown'
+            if ($matching.Count -eq 1) { $matching[0] }
+        } "report source $($source.name) with known sum $($source.amount)"
+    }
+    $proof.reportWitness += Uia-Text $Window '^Количество отсутствует$' -IncludeOffscreen
 }
 
 function Assert-QuietCache([string]$Runtime) {
