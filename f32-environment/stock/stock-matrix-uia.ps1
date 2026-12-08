@@ -95,21 +95,54 @@ function Matrix-Picker($App, [string]$Title, [string]$Path, [bool]$Folder) {
         $App.Id, $Title, $Path, $Folder)
 }
 function Matrix-Choice($Root, [string]$Name, [string]$Option) {
-    $combo = Uia-Named $Root $Name 'ComboBox'
+    $selectors = @{'Тип отчётов'='importType'; 'Формат Excel'='importFormat'; 'Источник отчёта'='f32ImportSource'}
+    $label = '^' + [regex]::Escape($Name) + '(?=$|\s|:)'
+    $combo = Wait-Observed {
+        $all = @($Root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition))
+        $candidates = @($all | Where-Object {
+            $current = $_.Current
+            $current.IsEnabled -and $current.ControlType.ProgrammaticName -in @('ControlType.ComboBox','ControlType.Button','ControlType.List','ControlType.Custom') -and
+                ($current.Name -match $label -or $current.AutomationId -ceq $selectors[$Name] -or
+                ($current.LabeledBy -and $current.LabeledBy.Current.Name -ceq $Name))
+        })
+        Require ($candidates.Count -le 1) "Ambiguous form selector: $Name"
+        if ($candidates.Count -eq 1) { return $candidates[0] }
+        $byOptions = @($all | Where-Object {
+            $_.Current.IsEnabled -and $_.Current.ControlType.ProgrammaticName -in @('ControlType.ComboBox','ControlType.List') -and
+                @(Uia-Elements $_ $Option).Count -eq 1
+        })
+        Require ($byOptions.Count -le 1) "Ambiguous form selector option: $Option"
+        if ($byOptions.Count -eq 1) { return $byOptions[0] }
+        $proof.choiceControls = @($all | Where-Object {
+            $_.Current.Name -match $label -or $_.Current.ControlType.ProgrammaticName -eq 'ControlType.ComboBox'
+        } | Select-Object -First 16 | ForEach-Object {
+            [ordered]@{ name=$_.Current.Name; role=$_.Current.ControlType.ProgrammaticName; id=$_.Current.AutomationId
+                enabled=$_.Current.IsEnabled; visible=!$_.Current.IsOffscreen }
+        })
+    } "enabled form selector $Name"
     if ($combo.Current.IsOffscreen) {
-        (Uia-Pattern $combo ([Windows.Automation.ScrollItemPattern]::Pattern) 'Cannot show choice').ScrollIntoView()
+        $scroll = $null
+        if ($combo.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) { $scroll.ScrollIntoView() }
+        else { $combo.SetFocus() }
     }
-    $expand = Uia-Pattern $combo ([Windows.Automation.ExpandCollapsePattern]::Pattern) 'No accessible combo box expansion'
-    $expand.Expand()
+    $expand = $null
+    if ($combo.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) { $expand.Expand() }
+    else { Uia-Invoke $combo }
     $item = Wait-Observed {
         $items = @(Uia-Elements $combo $Option | Where-Object { $_.Current.IsEnabled })
+        if (!$items.Count) {
+            $items = @(Uia-Elements $Root $Option | Where-Object {
+                $_.Current.IsEnabled -and !$_.Current.IsOffscreen -and
+                    $_.Current.ControlType.ProgrammaticName -in @('ControlType.ListItem','ControlType.MenuItem')
+            })
+        }
         Require ($items.Count -le 1) 'Ambiguous choice item'
         if ($items.Count -eq 1) { $items[0] }
     } "$Name / $Option"
     $selection = Uia-Pattern $item ([Windows.Automation.SelectionItemPattern]::Pattern) 'Cannot select an exact choice'
     $selection.Select()
     Require $selection.Current.IsSelected 'Choice selection did not persist'
-    if ($expand.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $expand.Collapse() }
+    if ($expand -and $expand.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) { $expand.Collapse() }
 }
 function Matrix-Date($Root, [string]$Date) {
     $field = Wait-Observed {
@@ -422,7 +455,7 @@ function Invoke-MatrixClient {
             ForEach-Object { $_.Groups[1].Value + ' ' + $_.Groups[2].Value + ':' + $_.Groups[3].Value })
         # Only own window / owned dialogs. No keystroke fallback or desktop-wide capture.
         try {
-            if ($window) { $proof.visible = @(Uia-Names $window 120 | Select-Object -Unique -First 36) }
+            if ($window) { $proof.visible = @(Uia-Names $window 300 | Select-Object -Unique -First 65) }
             if ($app -and !$app.HasExited) {
                 $proof.dialogs = @(Owned-Dialogs $app | ForEach-Object {
                     [ordered]@{ title=$_.Current.Name; visible=@(Uia-Names $_ 60 | Select-Object -Unique -First 24) }
