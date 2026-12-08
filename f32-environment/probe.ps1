@@ -39,7 +39,7 @@ function LocalPath([string]$Path) {
 function IsBelow([string]$Path, [string]$RootPath) {
     $Path.StartsWith($RootPath.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
 }
-function Initialize-Native([string]$AssemblyPath) {
+function Initialize-Native {
     $nativeSource = @'
 using System;
 using System.ComponentModel;
@@ -76,8 +76,6 @@ public static class F32Native {
     static extern bool GetExitCodeProcess(IntPtr handle, out uint exitCode);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool TerminateProcess(IntPtr handle, uint exitCode);
-    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
-    static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder path, ref int size);
     [DllImport("advapi32.dll", SetLastError=true)]
     static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
     [DllImport("advapi32.dll", SetLastError=true)]
@@ -101,7 +99,7 @@ public static class F32Native {
         error.Data["F32Api"] = api;
         return error;
     }
-    static Child LaunchClient(string name, string expectedSid, SecureString secret, string exe, string command, string cwd) {
+    static Child LaunchClient(string name, string expectedSid, SecureString secret, string exe, string command, string cwd, bool gui) {
         const int interactiveLogon = 2, defaultProvider = 0;
         const int logonWithProfile = 1, createNoWindow = 0x08000000;
         var info = new Startup();
@@ -120,7 +118,7 @@ public static class F32Native {
             Child child;
             // Null desktop lets Windows grant this verified temporary account access to the runner desktop.
             if (!CreateProcessWithTokenW(token, logonWithProfile, exe, new StringBuilder(command),
-                    createNoWindow, IntPtr.Zero, cwd, ref info, out child))
+                    gui ? 0 : createNoWindow, IntPtr.Zero, cwd, ref info, out child))
                 throw LaunchError("CreateProcessWithTokenW");
             CloseHandle(child.thread);
             return child;
@@ -130,36 +128,86 @@ public static class F32Native {
         public int Pid;
         public string Owner;
         public long ExitCode;
+        public bool WindowVisible, WindowClosed, SameSession;
+        public string[] KnownFolders;
+        public int FolderError;
     }
-    public static ProbeProcess RunProbe(string name, string expectedSid, SecureString secret, string exe, string command, string cwd) {
-        var child = LaunchClient(name, expectedSid, secret, exe, command, cwd);
+    public static ProbeProcess RunProbe(string name, string expectedSid, SecureString secret, string exe, string command, string cwd, bool gui) {
+        var child = LaunchClient(name, expectedSid, secret, exe, command, cwd, gui);
+        bool verified = false;
         try {
             var owner = OwnerAndLevel(child.process);
-            if (!owner.StartsWith(expectedSid + "|", StringComparison.Ordinal))
-                throw new InvalidOperationException("Unexpected worker process owner");
+            verified = owner.StartsWith(expectedSid + "|", StringComparison.Ordinal);
+            if (!verified || !String.Equals(owner, expectedSid + "|S-1-16-8192", StringComparison.Ordinal) ||
+                !IsStandardUser(child.process))
+                throw new InvalidOperationException("Unexpected worker process SID or integrity level");
             var result = new ProbeProcess { Pid = child.pid, Owner = owner };
+            if (gui) ObserveWindow(child, result);
             uint wait = WaitForSingleObject(child.process, 30000); // Preserve early exits even if the PID is gone.
             if (wait == 258) {
                 result.ExitCode = -1;
-                if (!TerminateProcess(child.process, 43) && WaitForSingleObject(child.process, 0) != 0)
-                    throw LastError();
                 return result;
             }
             uint code;
             if (wait != 0 || !GetExitCodeProcess(child.process, out code)) throw LastError();
             result.ExitCode = code;
             return result;
-        } finally { CloseHandle(child.process); }
+        } finally {
+            try {
+                if (verified && WaitForSingleObject(child.process, 0) == 258) {
+                    if (!TerminateProcess(child.process, 43) && WaitForSingleObject(child.process, 0) != 0)
+                        throw LastError();
+                    if (WaitForSingleObject(child.process, 5000) != 0)
+                        throw new InvalidOperationException("Worker did not terminate");
+                }
+            } finally { CloseHandle(child.process); }
+        }
     }
-    public static bool IsOwnVisibleWindow(IntPtr window) {
-        uint pid;
-        return IsWindowVisible(window) && GetWindowThreadProcessId(window, out pid) != 0
-            && pid == (uint)Process.GetCurrentProcess().Id;
+    static void ObserveWindow(Child child, ProbeProcess result) {
+        if (WaitForSingleObject(child.process, 0) != 258) return;
+        Process process;
+        try { process = Process.GetProcessById(child.pid); }
+        catch (ArgumentException) { return; }
+        using (process) {
+            using (var controller = Process.GetCurrentProcess())
+                result.SameSession = process.SessionId == controller.SessionId;
+            var elapsed = Stopwatch.StartNew();
+            IntPtr window = IntPtr.Zero;
+            while (WaitForSingleObject(child.process, 200) == 258 && elapsed.ElapsedMilliseconds < 10000) {
+                try { process.Refresh(); window = process.MainWindowHandle; }
+                catch (InvalidOperationException) {
+                    if (WaitForSingleObject(child.process, 0) == 0) return;
+                    throw;
+                }
+                uint pid;
+                if (IsWindowVisible(window) && GetWindowThreadProcessId(window, out pid) != 0 && pid == (uint)child.pid) {
+                    result.WindowVisible = true;
+                    try { result.KnownFolders = KnownFolders(child.process); }
+                    catch (Exception error) { result.FolderError = error.HResult; }
+                    if (process.CloseMainWindow() && WaitForSingleObject(child.process, 5000) == 0)
+                        result.WindowClosed = !IsWindow(window);
+                    return;
+                }
+            }
+        }
     }
-    public static string Folder(string id, uint flags) {
+    static string[] KnownFolders(IntPtr process) {
+        IntPtr token;
+        // SHGetKnownFolderPath needs query and impersonate, plus duplicate for some folders.
+        if (!OpenProcessToken(process, 0xe, out token)) throw LastError();
+        try {
+            return new [] {
+                Folder("5E6C858F-0E22-4760-9AFE-EA3317B67173", token), // Profile
+                Folder("FDD39AD0-238F-46AF-ADB4-6C85480369C7", token), // Documents
+                Folder("F1B32785-6FBA-4FCF-9D55-7B8E7F157091", token), // LocalAppData
+                Folder("3EB685DB-65F9-4CF6-A03A-E3EF65729F3D", token)  // RoamingAppData
+            };
+        } finally { CloseHandle(token); }
+    }
+    static string Folder(string id, IntPtr token) {
         var folder = new Guid(id);
         IntPtr path;
-        int result = SHGetKnownFolderPath(ref folder, flags, IntPtr.Zero, out path);
+        int result = SHGetKnownFolderPath(ref folder, 0x4000, token, out path); // KF_FLAG_DONT_VERIFY
         try { if (result < 0) Marshal.ThrowExceptionForHR(result); return Marshal.PtrToStringUni(path); }
         finally { Marshal.FreeCoTaskMem(path); }
     }
@@ -200,15 +248,15 @@ public static class F32Native {
             } finally { Marshal.FreeHGlobal(data); }
         } finally { CloseHandle(token); }
     }
-    public static string[] Inspect(int pid) {
-        var handle = OpenProcess(0x1000, false, pid);
-        if (handle == IntPtr.Zero) throw LastError();
+    static bool IsStandardUser(IntPtr process) {
+        IntPtr token;
+        if (!OpenProcessToken(process, 8, out token)) throw LastError();
         try {
-            var path = new StringBuilder(32768);
-            int size = path.Capacity;
-            if (!QueryFullProcessImageName(handle, 0, path, ref size)) throw LastError();
-            return new [] { OwnerAndLevel(handle), path.ToString() };
-        } finally { CloseHandle(handle); }
+            using (var identity = new WindowsIdentity(token)) {
+                var principal = new WindowsPrincipal(identity);
+                return principal.IsInRole(WindowsBuiltInRole.User) && !principal.IsInRole(WindowsBuiltInRole.Administrator);
+            }
+        } finally { CloseHandle(token); }
     }
     public static bool StopIfOwned(int pid, string sid) {
         var handle = OpenProcess(0x1001, false, pid);
@@ -220,18 +268,7 @@ public static class F32Native {
     }
 }
 '@
-    $client = [IO.File]::ReadAllText((LocalPath (Join-Path $PSScriptRoot 'client-probe.cs')))
-    $sourcePath = Join-Path (Split-Path $AssemblyPath -Parent) 'client-probe-source.cs'
-    [IO.File]::WriteAllText($sourcePath, $nativeSource + [Environment]::NewLine + $client, [Text.Encoding]::UTF8)
-    Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Web.Extensions
-    $references = @([System.Diagnostics.Process], [System.Windows.Forms.Form], [System.Drawing.Size],
-        [System.Web.Script.Serialization.JavaScriptSerializer]) |
-        ForEach-Object { '/reference:' + $_.Assembly.Location }
-    $compiler = LocalPath (Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe')
-    & $compiler /noconfig /nologo /target:winexe /platform:x64 @references "/out:$AssemblyPath" $sourcePath
-    Require ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $AssemblyPath -PathType Leaf)) 'Native client probe did not compile'
-    # Load from bytes so the protected scratch directory remains removable after the test.
-    $null = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($AssemblyPath))
+    Add-Type -TypeDefinition $nativeSource
 }
 
 function Private-Directory([string]$Path, [string[]]$Readers = @(), [string[]]$Writers = @()) {
@@ -306,13 +343,14 @@ try {
     $principal = [Security.Principal.WindowsPrincipal]::new($current)
     Require ($current.User.Value -cne 'S-1-5-18' -and
         $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'Runner has no supported elevated controller'
-    $builtWorker = Join-Path $root 'client-probe.exe'
-    Initialize-Native $builtWorker
+    Initialize-Native
     $summary.desktop = [F32Native]::ActiveDesktop()
     $summary.windowsBuild = [Environment]::OSVersion.Version.Build
     $summary.launcher = 'CreateProcessWithTokenW'
-    $summary.worker = 'WinForms'
-    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $summary.worker = 'cmd.exe and notepad.exe'
+    $system = LocalPath ([Environment]::SystemDirectory)
+    $cmd = LocalPath (Join-Path $system 'cmd.exe')
+    $notepad = LocalPath (Join-Path $system 'notepad.exe')
     $profileRegistry = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
     $profilesRoot = LocalPath ([Environment]::ExpandEnvironmentVariables($profileRegistry.ProfilesDirectory))
 
@@ -360,8 +398,34 @@ try {
     Set-Acl -LiteralPath $root -AclObject $rootAcl
     $inputDir = Join-Path $root 'input'
     Private-Directory $inputDir -Readers $sids
-    $worker = Join-Path $inputDir 'worker.exe'
-    [IO.File]::WriteAllBytes($worker, [IO.File]::ReadAllBytes($builtWorker))
+    $script = Join-Path $inputDir 'identity-and-share.cmd'
+    $batch = @'
+@echo off
+setlocal DisableDelayedExpansion
+set "output=%~1"
+set "role=%~2"
+set "sid=%~3"
+set "control=%~4\control.txt"
+set "value=%~5"
+set "key=Software\F32DisposablePreflight"
+>"%output%\stage.txt" echo identity
+>"%output%\profile.txt" echo(%USERPROFILE%
+>>"%output%\profile.txt" echo(%LOCALAPPDATA%
+>>"%output%\profile.txt" echo(%APPDATA%
+>"%output%\stage.txt" echo hive
+"%SystemRoot%\System32\reg.exe" add "HKCU\%key%" /v Probe /t REG_SZ /d "%value%" /f >nul 2>&1 || exit /b 41
+"%SystemRoot%\System32\reg.exe" query "HKU\%sid%\%key%" /v Probe /f "%value%" /d /e >nul 2>&1 || exit /b 42
+>"%output%\stage.txt" echo smb
+if "%role%"=="B" goto read
+if not "%role%"=="A" exit /b 43
+if exist "%control%" exit /b 44
+>"%control%" echo(%value%
+exit /b %errorlevel%
+:read
+type "%control%" >"%output%\control-copy.txt"
+exit /b %errorlevel%
+'@
+    [IO.File]::WriteAllText($script, ($batch -replace '\r?\n', "`r`n") + "`r`n", [Text.Encoding]::ASCII)
     $summary.stage = 'smb-acl'
     $summary.checkpoint = $null
     $shareName = "f32-$runKey" + '$'
@@ -389,57 +453,69 @@ try {
 
 
     $summary.stage = 'temporary-clients'
+    $controlPath = Join-Path $shareDirectory 'control.txt'
+    Require (!(Test-Path -LiteralPath $controlPath)) 'Expected a new SMB control file'
+    $marker = "f32:${runKey}:$($sids[0])"
     $verifiedFolders = @{}
     foreach ($client in $created) {
         $result = [ordered]@{ client = $client.label; ready = $false }
-        $checkpoint = 'worker-files'
+        $output = Join-Path $root $client.sid
+        Private-Directory $output -Writers @($client.sid)
+        Require (@(@($cmd, $script, $output) | Where-Object { $_ -cnotmatch '^[A-Za-z]:\\[A-Za-z0-9 ._\\-]+$' }).Count -eq 0 -and
+            $client.sid -cmatch '^S-1-5-21(-[0-9]+){4}$' -and $unc -cmatch '^\\\\localhost\\f32-[0-9a-f]{32}\$$') 'Unexpected probe argument'
+        $command = '"{0}" /d /s /c ""{1}" "{2}" {3} {4} "{5}" {6}"' -f
+            $cmd, $script, $output, $client.label, $client.sid, $unc, $marker
+        $checkpoint = 'command-launch'
         try {
-            $output = Join-Path $root $client.sid
-            Private-Directory $output -Writers @($client.sid)
-            $configPath = Join-Path $inputDir "$($client.sid).json"
-            [ordered]@{ sid = $client.sid; role = $client.label; profilesRoot = $profilesRoot
-                desktop = $summary.desktop; session = $session; runKey = $runKey; share = $unc; writerSid = $sids[0] } |
-                ConvertTo-Json -Compress | Set-Content -LiteralPath $configPath -Encoding UTF8
-            $arguments = '"' + $worker + '" "' + $configPath + '"'
-            $checkpoint = 'worker-launch'
-            Require ($arguments.Length -lt 1024) 'Worker command exceeds the Win32 limit'
-            $run = [F32Native]::RunProbe($client.name, $client.sid, $client.password, $worker, $arguments, $inputDir)
-            $result.pid = $run.Pid
-            $result.owner = $run.Owner
-            $result.exitCode = $run.ExitCode
-            $checkpoint = 'worker-exit'
+            Require ($command.Length -lt 1024) 'Worker command exceeds the Win32 limit'
+            $run = [F32Native]::RunProbe($client.name, $client.sid, $client.password, $cmd, $command, $inputDir, $false)
+            $result.command = [ordered]@{ pid = $run.Pid; owner = $run.Owner; exitCode = $run.ExitCode }
+            $checkpoint = 'command-results'
             $progressFile = Join-Path $output 'stage.txt'
             if (Test-Path -LiteralPath $progressFile -PathType Leaf) {
-                $phase = [IO.File]::ReadAllText((LocalPath $progressFile))
-                if ($phase -cmatch '^(native-entered|identity|active-desktop|known-folders|own-window-(create|visible|close)|smb-(write|read)|probe-complete)$') {
-                    $result.lastStage = $phase
-                }
+                $phase = [IO.File]::ReadAllText((LocalPath $progressFile)).Trim()
+                if ($phase -cin @('identity', 'hive', 'smb')) { $result.command.lastStage = $phase }
             }
-            Require ($result.exitCode -ne -1) 'Temporary client timed out'
-            $checkpoint = 'worker-receipt'
-            $receipt = LocalPath (Join-Path $output 'probe.json')
-            $probe = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
-            $result.stage = $probe.stage
-            foreach ($field in @('mediumIntegrity','ownWindowClosed','smbRole','failure')) {
-                if ($probe.PSObject.Properties[$field]) { $result[$field] = $probe.$field }
+            Require ($run.ExitCode -eq 0 -and $result.command['lastStage'] -ceq 'smb') 'Temporary client did not complete its SMB probe'
+            if ($client.label -ceq 'B') {
+                $copy = LocalPath (Join-Path $output 'control-copy.txt')
+                $copyOwner = (Get-Acl -LiteralPath $copy).GetOwner([Security.Principal.SecurityIdentifier]).Value
+                Require ($copyOwner -ceq $client.sid -and [IO.File]::ReadAllText($copy) -ceq ($marker + "`r`n")) 'SMB reader did not return A contents'
             }
-            $checkpoint = 'worker-identity'
-            Require ($probe.sid -ceq $client.sid) 'Unexpected proof SID'
-            $result.sid = $probe.sid
-            if ($probe.PSObject.Properties['knownFolders']) {
-                $checkpoint = 'worker-profile'
-                $registered = Get-CimInstance Win32_UserProfile -Filter "SID='$($client.sid)'"
-                Require ($registered -and !$registered.Special -and $registered.SID -ceq $client.sid -and
-                    (LocalPath $registered.LocalPath) -ieq $probe.knownFolders.profile) 'Probe profile does not match the registered SID'
-                $verifiedFolders[$client.sid] = $probe.knownFolders
-                $result.profileVerified = $true
+            $result.smbRole = $client.label
+        } catch { $result.commandFailure = Preflight-Failure $checkpoint $_ }
+        $checkpoint = 'window-launch'
+        try {
+            $gui = [F32Native]::RunProbe($client.name, $client.sid, $client.password, $notepad, ('"' + $notepad + '"'), $inputDir, $true)
+            $result.window = [ordered]@{ pid = $gui.Pid; owner = $gui.Owner; exitCode = $gui.ExitCode; visible = $gui.WindowVisible
+                closed = $gui.WindowClosed; sameSession = $gui.SameSession; folderError = $gui.FolderError }
+            $checkpoint = 'window-outcome'
+            Require ($gui.ExitCode -eq 0 -and $gui.SameSession -and $gui.WindowVisible -and $gui.WindowClosed) 'Temporary client did not open and close its own window'
+            $checkpoint = 'profile-folders'
+            Require ($null -ne $gui.KnownFolders -and $gui.KnownFolders.Length -eq 4) 'Known Folder lookup failed for the temporary SID'
+            $profile = LocalPath $gui.KnownFolders[0]
+            $registered = Get-CimInstance Win32_UserProfile -Filter "SID='$($client.sid)'"
+            Require ($registered -and !$registered.Special -and $registered.SID -ceq $client.sid -and
+                (IsBelow $profile $profilesRoot) -and (LocalPath $registered.LocalPath) -ieq $profile) 'Known Folder profile does not match the registered SID'
+            $folders = [ordered]@{ profile = $profile }
+            $index = 1
+            foreach ($field in @('documents', 'localAppData', 'roamingAppData')) {
+                $path = [IO.Path]::GetFullPath($gui.KnownFolders[$index])
+                Require (IsBelow $path $profile) 'Known Folder outside temporary Profile'
+                $ancestor = $path
+                while (!(Test-Path -LiteralPath $ancestor)) { $ancestor = [IO.Path]::GetDirectoryName($ancestor) }
+                $null = LocalPath $ancestor
+                $folders[$field] = $path
+                $index++
             }
-            $checkpoint = 'worker-outcome'
-            Require ($result.exitCode -eq 0 -and $probe.ready -and $probe.stage -ceq 'probe-complete' -and
-                $probe.session -eq $session -and $probe.desktop -ceq $summary.desktop -and
-                $probe.mediumIntegrity -and $probe.ownWindowClosed -and $probe.smbRole -ceq $client.label) 'Temporary client did not complete its probe'
-            $result.ready = $true
-        } catch { $result.controllerFailure = Preflight-Failure $checkpoint $_ }
+            $checkpoint = 'profile-environment'
+            $environment = [IO.File]::ReadAllLines((LocalPath (Join-Path $output 'profile.txt')))
+            Require ($environment.Length -eq 3 -and $environment[0] -ieq $folders.profile -and
+                $environment[1] -ieq $folders.localAppData -and $environment[2] -ieq $folders.roamingAppData) 'The processes disagree on the SID profile folders'
+            $verifiedFolders[$client.sid] = $folders
+            $result.profileVerified = $true
+            $result.ready = !$result.Contains('commandFailure')
+        } catch { $result.windowFailure = Preflight-Failure $checkpoint $_ }
         $summary.probes += $result
     }
     Require ($summary.probes.Count -eq 2 -and $summary.probes[0].ready -and $summary.probes[1].ready) 'Both temporary clients must succeed'
@@ -447,9 +523,9 @@ try {
     foreach ($folder in @('profile','documents','localAppData','roamingAppData')) {
         Require ($verifiedFolders[$sids[0]].$folder -ine $verifiedFolders[$sids[1]].$folder) 'Known Folder overlaps between clients'
     }
-    $control = LocalPath (Join-Path $shareDirectory 'control.txt')
+    $control = LocalPath $controlPath
     $owner = (Get-Acl -LiteralPath $control).GetOwner([Security.Principal.SecurityIdentifier]).Value
-    Require ($owner -ceq $sids[0] -and [IO.File]::ReadAllText($control) -ceq ('f32:' + $runKey + ':' + $sids[0])) 'Control owner or contents differ'
+    Require ($owner -ceq $sids[0] -and [IO.File]::ReadAllText($control) -ceq ($marker + "`r`n")) 'Control owner or contents differ'
     $summary.smb.writerOwnerVerified = $true
     $summary.smb.readerVerified = $true
     $summary.smb.controlSha256 = (Get-FileHash -LiteralPath $control -Algorithm SHA256).Hash.ToLowerInvariant()
