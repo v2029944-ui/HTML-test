@@ -10,6 +10,7 @@ using System.Security.Principal;
 using System.Text;
 
 public static class F32Native {
+    public const int StockPhaseTimeoutSeconds = 360;
     [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
     struct Startup {
         public int size;
@@ -704,7 +705,7 @@ public static class F32Native {
             resumed = true;
         }
         public long Wait() { return WaitExit(child.process, 44000); }
-        public long WaitStock() { return WaitExit(child.process, 220000); }
+        public long WaitStock() { return WaitExit(child.process, StockPhaseTimeoutSeconds * 1000); }
         public ProbeProcess Observe(DesktopAccess access) {
             var result = new ProbeProcess { Pid = child.pid, Owner = owner };
             ObserveWindow(child, result, access);

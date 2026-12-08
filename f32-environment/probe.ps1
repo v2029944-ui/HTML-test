@@ -95,7 +95,7 @@ function Invoke-SystemWindow($Client, [long]$TokenHandle, [int]$Session, [string
     $headless = LocalPath (Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe')
     $arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}"' -f (Join-Path $broker 'system-launch.ps1')
     $action = New-ScheduledTaskAction -Execute $headless -Argument $arguments -WorkingDirectory $broker
-    $seconds = if ($Phase -ceq 'Probe') { 90 } else { 270 }
+    $seconds = if ($Phase -ceq 'Probe') { 90 } else { [F32Native]::StockPhaseTimeoutSeconds + 50 }
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds $seconds)
     $taskName = "F32-$runKey-$($Client.label)-$Phase"
     $taskPath = '\'
