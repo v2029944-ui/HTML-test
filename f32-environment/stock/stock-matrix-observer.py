@@ -10,6 +10,9 @@ import observe_recovery as obs
 from observe_recovery import plain
 
 
+PUBLICATION_LOCK = ".analiz-publication.lock"
+
+
 def unprefix(value):
     return "\\\\" + value[8:] if value.lower().startswith("\\\\?\\unc\\") else value
 
@@ -88,7 +91,7 @@ def without_control(active, previous):
     expected = {name: proof for name, proof in previous["files"].items() if name != obs.CONTROL}
     observed = {}
     for path in active.iterdir():
-        if path.name != ".analiz-publication.lock":
+        if path.name != PUBLICATION_LOCK:
             data = obs.bounded_read(path)
             observed[path.name] = {"sha256": obs.digest(data), "bytes": len(data)}
     obs.require(observed == expected, "Refusal changed the remaining shared files")
@@ -98,7 +101,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("stage", choices=("before-activation", "activated", "b-offline", "b-held", "before-prune", "pruned",
                                     "b-resumed", "restore", "cold-resumed", "hide-control", "restore-control",
-                                    "after-control", "copy-wrong-unc", "check-wrong-unc", "returned-v4"))
+                                    "after-control", "copy-wrong-unc", "check-wrong-unc", "recovery-write", "returned-v4"))
     p.add_argument("root", type=Path)
     p.add_argument("nonce")
     p.add_argument("installed")
@@ -108,7 +111,7 @@ def main():
     p.add_argument("--reviewed-revision", type=int)
     p.add_argument("--reviewed-digest")
     p.add_argument("--v6-archive", type=Path)
-    p.add_argument("--return-source-receipt", choices=("cold-resumed", "b-offline"), default="cold-resumed")
+    p.add_argument("--return-source-receipt", choices=("recovery-write", "b-offline"), default="recovery-write")
     a = p.parse_args()
     obs.require(os.name == "nt" and re.fullmatch("[a-f0-9]{32}", a.nonce)
                 and re.fullmatch("[a-f0-9]{64}", a.installed), "Expected Windows and bound provenance")
@@ -201,6 +204,16 @@ def main():
         copy_recovery_set(active, active.with_name("wrong-unc"), current, unc)
     if a.stage == "check-wrong-unc":
         obs.require(validated_share(active.with_name("wrong-unc"), unc) == current, "Refusal changed the wrong-UNC copy")
+        obs.require(not (active / PUBLICATION_LOCK).exists(), "The restored share gained a lock before its first write")
+    if a.stage == "recovery-write":
+        before_write = read("cold-resumed")["origin"]
+        obs.require((active / PUBLICATION_LOCK).is_file() and current["head"] == before_write["head"] + 1,
+                    "First publication did not recreate the source lock and advance the restored share")
+        obs.require(validated_share(active.with_name("original-v6"), unc) == before_write
+                    and current["files"][obs.MARKER] == before_write["files"][obs.MARKER], "Write changed the parked copy or activation")
+        day = [(slot, quantity, amount) for stamp, slot, _, quantity, amount in current["contents"]["rows"] if stamp == "2024-01-12"]
+        obs.require(day == [(1, 0, 0)], "The first publication after recovery has unexpected contents")
+        result["publicationLock"] = True
     if a.stage == "returned-v4":
         obs.require(current == read(a.return_source_receipt)["origin"], "Return changed the original v6")
         returned = inventory(plain(active.with_name("returned-v4")))

@@ -98,7 +98,7 @@
 
         $fixtures = Join-Path $inputDir 'observe_recovery.py'
         & $python -B $fixtures fixtures $bookDir 'СМУ16'
-        Require ($LASTEXITCODE -eq 0 -and @(Get-ChildItem -LiteralPath $bookDir -File -Filter '*.xlsx').Count -eq 9) 'Fixture generation failed'
+        Require ($LASTEXITCODE -eq 0 -and @(Get-ChildItem -LiteralPath $bookDir -File -Filter '*.xlsx').Count -eq 10) 'Fixture generation failed'
         $matrix.checkpoint = 'webview2-session-namespace'
         $matrix.controllerMutexCreate = [F32Native]::SessionMutexCreationStatus()
         Require ($matrix.controllerMutexCreate -eq 0) 'Controller cannot create a session-local mutex'
@@ -179,8 +179,13 @@
             $null = Run-Observer 'check-wrong-unc'
             $matrix.recovery.controlRefusal = $missing.refusal
             $matrix.recovery.otherUncRefusal = $wrong.refusal
-            $returnHead = $pruned.origin.head
-            $returnReceipt = 'cold-resumed'
+
+            # Read-only recovery deliberately omits the lock. The app creates it on a normal publication.
+            $null = Run-Client $created[0] $a 'WriteRecoveredA' $pruned.origin.head @((Workbook 'A-Jan12' 12 'Источник А'))
+            $resumed = Run-Observer 'recovery-write'
+            $matrix.recovery.firstWrite = [ordered]@{ head=$resumed.origin.head; publicationLock=$resumed.publicationLock }
+            $returnHead = $resumed.origin.head
+            $returnReceipt = 'recovery-write'
         }
 
         $destination = Join-Path (Split-Path -Parent $active) 'returned-v4'

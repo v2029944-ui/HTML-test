@@ -400,7 +400,7 @@ function Invoke-MatrixClient {
     $cfg = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     Require ($id.Name -match '\\f32[0-9a-f]{16}$' -and $id.User.Value -ceq $cfg.sid -and
-        $cfg.phase -cmatch '^(Seed|Activate|InitialAB|HoldB|AdvanceA|PruneA|ResumeB|ColdB|MissingControlB|AfterControlB|WrongUncB|ReturnLegacy|PersonalSeed|PersonalActivate|PersonalAB|PersonalRestore|PersonalVerify)$' -and
+        $cfg.phase -cmatch '^(Seed|Activate|InitialAB|HoldB|AdvanceA|PruneA|ResumeB|ColdB|MissingControlB|AfterControlB|WrongUncB|WriteRecoveredA|ReturnLegacy|PersonalSeed|PersonalActivate|PersonalAB|PersonalRestore|PersonalVerify)$' -and
         (Split-Path $cfgPath -Leaf) -ceq "$($cfg.sid)-$($cfg.phase).json") 'Unexpected matrix worker identity'
     $root = Split-Path (Split-Path $cfgPath -Parent) -Parent
     Require ((Split-Path $root -Leaf) -match '^f32-preflight-[0-9a-f]{32}$' -and
@@ -514,7 +514,7 @@ function Invoke-MatrixClient {
                 Require (IsBelow $backup $backupRoot) 'Activation reserve escaped the expected private folder'
                 $proof.backup = $backup; $proof.backupRoot = $backupRoot
             }
-            { $_ -in @('InitialAB','AdvanceA') } {
+            { $_ -in @('InitialAB','AdvanceA','WriteRecoveredA') } {
                 foreach ($book in $cfg.books) { Matrix-Import $app $window $book $cfg.bookDir }
             }
             'PruneA' {
@@ -545,7 +545,7 @@ function Invoke-MatrixClient {
                 $proof.returnMessages = @()
                 $proof.v6Archive = Wait-Observed {
                     $messages = @(Uia-Names $window -IncludeOffscreen | Where-Object {
-                        $_ -match '^(База v4 проверена|Не удалось|Ошибка|Проверенный резерв v4 изменился|Общая база изменилась|Папка возврата уже обновилась|Выберите новую пустую общую папку|Путь подтверждённой папки или резерва изменился|Исходн.+ F-32|Access is denied|database)'
+                        $_ -match '^(База v4 проверена|Не удалось|Ошибка|Проверенный резерв v4 изменился|Общая база изменилась|Папка возврата уже обновилась|Выберите новую пустую общую папку|Путь подтверждённой папки или резерва изменился|Исходн.+ F-32|Access is denied|database)|\(os error \d+\)$'
                     })
                     $proof.returnMessages = @($proof.returnMessages + $messages | Select-Object -Unique -First 10)
                     if (!(Test-Path -LiteralPath $archivePath -PathType Container)) { return }

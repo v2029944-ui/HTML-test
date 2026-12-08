@@ -192,6 +192,7 @@ def fixture(directory, organization):
         "B-Jan06": [(organization, 0, 60), ("Монтаж", None, 60)],
         "B-Jan07": [(organization, 0, 60), ("Монтаж", None, 60)],
         "A-Jan08": [(organization, 0, 0), ("Монтаж", 0, 0)],
+        "A-Jan12": [(organization, 0, 0), ("Контроль восстановления", 0, 0)],
     }
     for day, amount in [(9, 25), (10, 26), (11, 27)]:
         books[f"B-Jan{day:02d}"] = [(organization, 2, amount), ("Монтаж", 2, amount)]
