@@ -81,13 +81,29 @@ function Owned-Dialogs($App) {
     }
 }
 function Matrix-Confirm($App, [string]$Prompt, [bool]$Accept, [switch]$CaptureActivation) {
-    $dialog = Wait-Observed {
+    $find = {
         $items = @(Owned-Dialogs $App | Where-Object {
-            (($_.Current.Name + ' ' + ((Uia-Names $_) -join ' ')) -like "*$Prompt*")
+            ($_.Current.Name + ' ' + ((Uia-Names $_ -IncludeOffscreen) -join ' ')).Contains($Prompt)
         })
         Require ($items.Count -le 1) 'Ambiguous owned confirmation'
         if ($items.Count -eq 1) { $items[0] }
-    } $Prompt
+    }
+    $dialog = $null
+    if ($CaptureActivation) {
+        Uia-Button $window 'Включить источники отчётов'
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        while (!$dialog -and $wait.Elapsed.TotalSeconds -lt 7) {
+            $dialog = & $find
+            if (!$dialog) { Start-Sleep -Milliseconds 175 }
+        }
+        if (!$dialog) {
+            Require (@(Owned-Dialogs $App).Count -eq 0) 'Unexpected dialog during activation'
+            Matrix-Head $window $cfg.head
+            $proof.activationRetry = $true
+            Uia-Button $window 'Включить источники отчётов'
+        }
+    }
+    if (!$dialog) { $dialog = Wait-Observed $find $Prompt }
     $want = if ($Accept) { '^(OK|ОК|Да|Yes)$' } else { '^(Cancel|Отмена|Нет|No)$' }
     $button = if ($Accept) { 'CommandButton_1' } else { 'CommandButton_2' }
     $buttons = @($dialog.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
@@ -476,11 +492,9 @@ function Invoke-MatrixClient {
             'Seed' { Matrix-Import $app $window $cfg.books[0] $cfg.bookDir }
             'Activate' {
                 Matrix-Mark 'cancel-activation'
-                Uia-Button $window 'Включить источники отчётов'
                 $cancelled = Matrix-Confirm $app 'Включить источники отчётов для общей базы?' $false -CaptureActivation
                 Matrix-Head $window $cfg.head
                 Matrix-Mark 'confirm-activation'
-                Uia-Button $window 'Включить источники отчётов'
                 $reviewed = Matrix-Confirm $app 'Включить источники отчётов для общей базы?' $true -CaptureActivation
                 Require ($reviewed.generation -eq $cfg.head -and $reviewed.generation -eq $cancelled.generation -and
                     $reviewed.revision -eq $cancelled.revision -and $reviewed.digest -ceq $cancelled.digest) 'Cancellation changed the reviewed share'

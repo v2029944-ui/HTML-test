@@ -1,4 +1,4 @@
-﻿function Invoke-MatrixController {
+﻿function Invoke-MatrixController([switch]$SharedIteration) {
     $summary.matrix = [ordered]@{ status='BLOCKED'; checkpoint='prepare'; phases=@() }
     $matrix = $summary.matrix
     $summary.stage = 'stock-matrix'
@@ -108,16 +108,18 @@
 
         $first = @((Workbook 'A-before-Jan06' 6 'Источник А' $true), (Workbook 'B-Jan06' 6 'Источник Б' $true),
                    (Workbook 'A-Jan06' 6 'Источник А' $true $true))
-        $null = Run-Client $created[0] $a 'PersonalSeed' 0 @((Workbook 'legacy-Jan05' 5))
-        $legacyPersonal = Read-Personal 'personal-v4'
-        $null = Run-Client $created[0] $a 'PersonalActivate' 0
-        $null = Run-Client $created[0] $a 'PersonalAB' 0 $first
-        $personal = Read-Personal 'personal-v6'
-        $null = Run-Client $created[0] $a 'PersonalRestore' 0
-        $null = Run-Client $created[0] $a 'PersonalVerify' 0
-        $returned = Read-Personal 'personal-return'
-        $matrix.personal = [ordered]@{ initial=$legacyPersonal.live.schema; active=$personal.live.schema
-            returned=$returned.live.schema; total=$personal.total; retained=$returned.retained }
+        if (!$SharedIteration) {
+            $null = Run-Client $created[0] $a 'PersonalSeed' 0 @((Workbook 'legacy-Jan05' 5))
+            $legacyPersonal = Read-Personal 'personal-v4'
+            $null = Run-Client $created[0] $a 'PersonalActivate' 0
+            $null = Run-Client $created[0] $a 'PersonalAB' 0 $first
+            $personal = Read-Personal 'personal-v6'
+            $null = Run-Client $created[0] $a 'PersonalRestore' 0
+            $null = Run-Client $created[0] $a 'PersonalVerify' 0
+            $returned = Read-Personal 'personal-return'
+            $matrix.personal = [ordered]@{ initial=$legacyPersonal.live.schema; active=$personal.live.schema
+                returned=$returned.live.schema; total=$personal.total; retained=$returned.retained }
+        }
 
         $null = Run-Client $created[0] $a 'Seed' 0 @((Workbook 'legacy-Jan05' 5))
         $legacy = Run-Observer 'before-activation'
@@ -177,8 +179,8 @@
         $return = Run-Client $created[0] $a 'ReturnV4' $pruned.origin.head -ActivationBackup $activation.backup
         $returned = Run-Observer 'returned-v4' @('--v6-archive', $return.v6Archive)
         $matrix.returned = $returned.returned
-        $matrix.status = 'OBSERVED_STOCK_CORE'
-        $matrix.checkpoint = 'personal-and-shared-recovery-finished'
+        $matrix.status = if ($SharedIteration) { 'OBSERVED_SHARED' } else { 'OBSERVED_STOCK_CORE' }
+        $matrix.checkpoint = 'shared-recovery-finished'
     } catch {
         $matrix.failureType = $_.Exception.GetType().Name
         $matrix.failureLine = $_.InvocationInfo.ScriptLineNumber

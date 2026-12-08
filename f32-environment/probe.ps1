@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param()
+param([switch]$SharedIteration)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -234,6 +234,8 @@ function Measure-RunnerWindow {
 }
 
 $summary = [ordered]@{ status = 'BLOCKED'; stage = 'runner'; checkpoint = $null; probes = @() }
+$expectedStockResult = if ($SharedIteration) { 'OBSERVED_SHARED' } else { 'OBSERVED_STOCK_CORE' }
+$summary.stockScope = if ($SharedIteration) { 'shared-iteration' } else { 'personal-and-shared' }
 $complete = $false
 $created = New-Object 'Collections.Generic.List[object]'
 $cleanup = New-Object 'Collections.Generic.List[string]'
@@ -507,8 +509,8 @@ exit /b %errorlevel%
     }
     . (LocalPath (Join-Path $inputDir 'stock-matrix-uia.ps1'))
     . (LocalPath (Join-Path $PSScriptRoot 'stock\stock-matrix-controller.ps1'))
-    Invoke-MatrixController
-    Require ($summary.matrix.status -ceq 'OBSERVED_STOCK_CORE') 'Pinned stock installer matrix did not finish'
+    Invoke-MatrixController -SharedIteration:$SharedIteration
+    Require ($summary.matrix.status -ceq $expectedStockResult) 'Pinned stock installer matrix did not finish'
     $complete = $true
 } catch {
     $checkpoint = if ($summary.checkpoint) { $summary.checkpoint } else { $summary.stage }
@@ -589,7 +591,7 @@ exit /b %errorlevel%
     }
     $summary.cleanup = @($cleanup.ToArray())
     if ($cleanup.Count) { $summary.stage = 'cleanup-incomplete' }
-    if ($complete -and $cleanup.Count -eq 0) { $summary.status = 'OBSERVED_STOCK_CORE' }
+    if ($complete -and $cleanup.Count -eq 0) { $summary.status = $expectedStockResult }
     if ($proofPath) {
         try {
             Require (!(Test-Path -LiteralPath $proofPath)) 'Proof path already exists'
@@ -602,5 +604,5 @@ exit /b %errorlevel%
     }
     $summary | ConvertTo-Json -Depth 10 -Compress | Write-Output
 }
-if ($summary.status -ceq 'OBSERVED_STOCK_CORE') { exit 0 }
+if ($summary.status -ceq $expectedStockResult) { exit 0 }
 exit 42
