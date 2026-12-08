@@ -89,11 +89,12 @@ function Matrix-Confirm($App, [string]$Prompt, [bool]$Accept) {
         if ($items.Count -eq 1) { $items[0] }
     } $Prompt
     $want = if ($Accept) { '^(OK|ОК|Да|Yes)$' } else { '^(Cancel|Отмена|Нет|No)$' }
+    $button = if ($Accept) { 'CommandButton_1' } else { 'CommandButton_2' }
     $buttons = @($dialog.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
-        Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and
-            $_.Current.Name -match $want -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen })
+        Where-Object { $_.Current.ProcessId -eq $App.Id -and $_.Current.AutomationId -ceq $button -and
+            $_.Current.Name -match $want -and $_.Current.IsEnabled })
     Require ($buttons.Count -eq 1) 'Native confirmation action is absent or ambiguous'
-    Uia-Invoke $buttons[0]
+    [F32Native]::AnswerTaskDialog([IntPtr]$dialog.Current.NativeWindowHandle, $App.MainWindowHandle, $App.Id, $Accept)
 }
 function Matrix-Picker($App, [string]$Title, [string]$Path, [bool]$Folder) {
     $dialog = Wait-Observed {

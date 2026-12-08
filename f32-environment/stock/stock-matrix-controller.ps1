@@ -19,15 +19,25 @@
         $env:TEMP = $scratchTemp
         $env:TMP = $scratchTemp
 
-        function Run-Observer([string]$Stage, [string[]]$Extra = @()) {
+        function Invoke-SnapshotObserver([string]$Script, [string]$Stage, [string[]]$Arguments) {
             $matrix.checkpoint = "observer-$Stage"
-            $obsLog = Join-Path $ev "$Stage.log"
-            & $python -B $adapter $Stage $root $runKey $a.exeHash @Extra 2> $obsLog
+            $log = Join-Path $ev "$Stage.log"
+            $ErrorActionPreference = 'Continue'
+            & $python -B $Script $Stage $root $runKey @Arguments 2> $log
             if ($LASTEXITCODE -ne 0) {
                 $matrix.observerFailed = $Stage
+                $matrix.observerExitCode = $LASTEXITCODE
+                if (Test-Path -LiteralPath $log -PathType Leaf) {
+                    $matrix.observerError = @(Get-Content -LiteralPath $log -Tail 16 | Where-Object {
+                        $_ -cmatch '^\s*(RuntimeError|AssertionError|sqlite3\.[A-Za-z]+): [A-Za-z0-9 ,._()+-]{1,140}\s*$'
+                    } | Select-Object -Last 1)
+                }
                 throw 'Snapshot observer rejected the evidence'
             }
-            Get-Content -LiteralPath (Join-Path $ev "$Stage.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+            [IO.File]::ReadAllText((LocalPath (Join-Path $ev "$Stage.json"))) | ConvertFrom-Json
+        }
+        function Run-Observer([string]$Stage, [string[]]$Extra = @()) {
+            Invoke-SnapshotObserver $adapter $Stage (@($a.exeHash) + $Extra)
         }
         function Workbook([string]$Name, [int]$Day, [string]$Source = '', [bool]$Warning = $false, [bool]$Replace = $false) {
             [ordered]@{ file="$Name.xlsx"; date=('2024-01-{0:00}' -f $Day); source=$Source; warning=$Warning; replace=$Replace }
@@ -35,6 +45,7 @@
         function Run-Client($Client, $Verified, [string]$Phase, [long]$At, [object[]]$Books = @()) {
             $matrix.checkpoint = "ui-$Phase"
             Require ($matrixBudget.Elapsed.TotalMinutes -lt 24) 'Matrix time budget exhausted before the next UI phase'
+            Write-Host "Stock profile $($Client.label) / $Phase"
             $config = Join-Path $inputDir "$($Client.sid)-$Phase.json"
             $folders = $verifiedFolders[$Client.sid]
             $image = if ($Verified) { $Verified.image } else { '' }
@@ -78,11 +89,7 @@
         }
 
         function Read-Personal([string]$Stage) {
-            $matrix.checkpoint = "observer-$Stage"
-            $log = Join-Path $ev "$Stage.log"
-            & $python -B (Join-Path $inputDir 'stock-personal-observer.py') $Stage $root $runKey $verifiedFolders[$sids[0]].documents 2> $log
-            Require ($LASTEXITCODE -eq 0) 'The personal snapshot observer rejected the evidence'
-            [IO.File]::ReadAllText((LocalPath (Join-Path $ev "$Stage.json"))) | ConvertFrom-Json
+            Invoke-SnapshotObserver (Join-Path $inputDir 'stock-personal-observer.py') $Stage @($verifiedFolders[$sids[0]].documents)
         }
 
         $fixtures = Join-Path $inputDir 'observe_recovery.py'

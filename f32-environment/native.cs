@@ -122,6 +122,7 @@ public static class F32Native {
     static extern bool EnumDesktopWindows(IntPtr desktop, DesktopWindowCallback callback, IntPtr context);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, DesktopWindowCallback callback, IntPtr context);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint relation);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
@@ -211,6 +212,27 @@ public static class F32Native {
             throw ObservationFailure("The native filename editor did not retain the exact test path");
         if (SendControl(buttons[0], buttonClick, UIntPtr.Zero, IntPtr.Zero, abortIfHung, 5000, out result) == IntPtr.Zero)
             throw LaunchError("BM_CLICK");
+    }
+
+    public static void AnswerTaskDialog(IntPtr accessibleWindow, IntPtr main, int appPid, bool accept) {
+        const uint root = 2, rootOwner = 3, ownerRelation = 4, clickButton = 0x0400 + 102, abortIfHung = 2;
+        var dialog = GetAncestor(accessibleWindow, root);
+        var owner = GetWindow(dialog, ownerRelation);
+        uint dialogPid, ownerPid;
+        GetWindowThreadProcessId(dialog, out dialogPid);
+        GetWindowThreadProcessId(owner, out ownerPid);
+        if (dialog == IntPtr.Zero || dialog == main || owner == IntPtr.Zero || dialogPid != (uint)appPid || ownerPid != (uint)appPid ||
+            GetAncestor(owner, rootOwner) != GetAncestor(main, rootOwner) || WindowClass(dialog) != "#32770" ||
+            !IsWindowVisible(dialog) || !IsWindowEnabled(dialog) || IsWindowEnabled(owner))
+            throw ObservationFailure("The native confirmation no longer belongs to the blocked stock app window");
+        UIntPtr result;
+        if (SendControl(dialog, clickButton, (UIntPtr)(accept ? 1u : 2u), IntPtr.Zero, abortIfHung, 5000, out result) == IntPtr.Zero)
+            throw LaunchError("TDM_CLICK_BUTTON");
+        var timer = Stopwatch.StartNew();
+        while (IsWindowVisible(dialog) || !IsWindowEnabled(owner)) {
+            if (timer.ElapsedMilliseconds >= 10000) throw ObservationFailure("The native confirmation did not close");
+            System.Threading.Thread.Sleep(50);
+        }
     }
 
     const string ChromiumStartupMutex = @"Local\ChromeProcessSingletonStartup!";
