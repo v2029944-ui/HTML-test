@@ -40,7 +40,7 @@ try {
     Add-Type -Path (Join-Path $PSScriptRoot 'native.cs')
     $proof.stage = 'create-process'
     $child = [F32Native]::StartAsUser($request.caller, $request.token, $request.sid, $request.name,
-        $request.session, $request.desktop, $worker, ('"{0}" "{1}"' -f $worker, $receipt), $input)
+        $request.session, $request.desktop, $worker, ('"{0}" "{1}" --profile-folders' -f $worker, $receipt), $input)
     Write-Proof 'ready.json' ([ordered]@{ pid = $child.Pid; system = $true })
 
     $proof.stage = 'attach'

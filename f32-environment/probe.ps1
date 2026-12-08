@@ -160,7 +160,7 @@ function Invoke-Window($Client, $Result, [string]$Receipt) {
         Require (($Result.desktop.After -band $Result.desktop.Required) -eq $Result.desktop.Required) 'The verified logon lacks full desktop access'
         $desktop = 'WinSta0\Default'
         $tokenHandle = $desktopAccess.ClientTokenHandle($Client.sid)
-        $command = '"{0}" "{1}"' -f $worker, $Receipt
+        $command = '"{0}" "{1}" --profile-folders' -f $worker, $Receipt
         try {
             $child = [F32Native]::StartAsUser($PID, $tokenHandle, $Client.sid, $Client.name, $session, $desktop, $worker, $command, $inputDir)
         } catch {
@@ -187,7 +187,7 @@ function Invoke-Window($Client, $Result, [string]$Receipt) {
 function Read-WindowStage([string]$Receipt) {
     if (!(Test-Path -LiteralPath $Receipt -PathType Leaf)) { return }
     $phase = [IO.File]::ReadAllText((LocalPath $Receipt))
-    if ($phase -cmatch '^(entered|user32-loaded|registered|created|closed|(load-user32|register-class|create-window)(:[0-9]{1,10})?)$') { $phase }
+    if ($phase -cmatch '^(entered|user32-loaded|registered|created|closed|write-folders|(load-user32|load-folder-api|folder-(profile|documents|local|roaming)|register-class|create-window)(:[0-9]{1,10})?)$') { $phase }
 }
 
 function Measure-RunnerWindow {
@@ -413,27 +413,29 @@ exit /b %errorlevel%
             Require ($result.smbRole -ceq $client.label) 'Verified console logon required before the window probe'
             $gui = Invoke-Window $client $result $receipt
             $result.window = [ordered]@{ pid = $gui.Pid; owner = $gui.Owner; exitCode = $gui.ExitCode; visible = $gui.WindowVisible
-                closed = $gui.WindowClosed; sameSession = $gui.SameSession; folderError = $gui.FolderError }
+                closed = $gui.WindowClosed; sameSession = $gui.SameSession }
             $checkpoint = 'window-outcome'
             $result.window.lastStage = Read-WindowStage $receipt
             Require ($gui.ExitCode -eq 0 -and $gui.SameSession -and $gui.WindowVisible -and $gui.WindowClosed -and
                 $result.window['lastStage'] -ceq 'closed') 'Temporary client did not open and close its own window'
             $checkpoint = 'profile-folders'
-            Require ($null -ne $gui.KnownFolders -and $gui.KnownFolders.Length -eq 4) 'Known Folder lookup failed for the temporary SID'
-            $profile = LocalPath $gui.KnownFolders[0]
+            $folderReceipt = LocalPath ($receipt + '.folders.json')
+            Require ((Get-Acl -LiteralPath $folderReceipt).GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $client.sid) 'Known Folder receipt owner differs'
+            $knownFolders = [IO.File]::ReadAllText($folderReceipt) | ConvertFrom-Json
+            $profile = LocalPath $knownFolders.profile
             $registered = Get-CimInstance Win32_UserProfile -Filter "SID='$($client.sid)'"
             Require ($registered -and !$registered.Special -and $registered.SID -ceq $client.sid -and
                 (IsBelow $profile $profilesRoot) -and (LocalPath $registered.LocalPath) -ieq $profile) 'Known Folder profile does not match the registered SID'
             $folders = [ordered]@{ profile = $profile }
-            $index = 1
-            foreach ($field in @('documents', 'localAppData', 'roamingAppData')) {
-                $path = [IO.Path]::GetFullPath($gui.KnownFolders[$index])
+            $folderNames = [ordered]@{ documents = 'documents'; localAppData = 'local'; roamingAppData = 'roaming' }
+            foreach ($field in $folderNames.Keys) {
+                $name = $folderNames[$field]
+                $path = [IO.Path]::GetFullPath($knownFolders.$name)
                 Require (IsBelow $path $profile) 'Known Folder outside temporary Profile'
                 $ancestor = $path
                 while (!(Test-Path -LiteralPath $ancestor)) { $ancestor = [IO.Path]::GetDirectoryName($ancestor) }
                 $null = LocalPath $ancestor
                 $folders[$field] = $path
-                $index++
             }
             $checkpoint = 'profile-environment'
             $environment = [IO.File]::ReadAllLines((LocalPath (Join-Path $output 'profile.txt')))

@@ -81,8 +81,6 @@ public static class F32Native {
     static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
     [DllImport("advapi32.dll", SetLastError=true)]
     static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr data, int capacity, out int size);
-    [DllImport("shell32.dll")]
-    static extern int SHGetKnownFolderPath(ref Guid folder, uint flags, IntPtr token, out IntPtr path);
     [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint thread);
@@ -378,8 +376,6 @@ public static class F32Native {
         public string Owner;
         public long ExitCode;
         public bool WindowVisible, WindowClosed, SameSession;
-        public string[] KnownFolders;
-        public int FolderError;
     }
     public static ProbeProcess RunConsole(string name, string expectedSid, SecureString secret, string exe, string command, string cwd, DesktopAccess access) {
         const int logonWithProfile = 1, createNoWindow = 0x08000000;
@@ -580,34 +576,12 @@ public static class F32Native {
                 uint pid;
                 if (window != IntPtr.Zero && GetWindowThreadProcessId(window, out pid) != 0 && pid == (uint)child.pid) {
                     result.WindowVisible = true;
-                    try { result.KnownFolders = KnownFolders(child.process); }
-                    catch (Exception error) { result.FolderError = error.HResult; }
                     if (WaitForSingleObject(child.process, 6000) == 0)
                         result.WindowClosed = !IsWindow(window);
                     return;
                 }
             }
         }
-    }
-    static string[] KnownFolders(IntPtr process) {
-        IntPtr token;
-        // SHGetKnownFolderPath needs query and impersonate, plus duplicate for some folders.
-        if (!OpenProcessToken(process, 0xe, out token)) throw LastError();
-        try {
-            return new [] {
-                Folder("5E6C858F-0E22-4760-9AFE-EA3317B67173", token), // Profile
-                Folder("FDD39AD0-238F-46AF-ADB4-6C85480369C7", token), // Documents
-                Folder("F1B32785-6FBA-4FCF-9D55-7B8E7F157091", token), // LocalAppData
-                Folder("3EB685DB-65F9-4CF6-A03A-E3EF65729F3D", token)  // RoamingAppData
-            };
-        } finally { CloseHandle(token); }
-    }
-    static string Folder(string id, IntPtr token) {
-        var folder = new Guid(id);
-        IntPtr path;
-        int result = SHGetKnownFolderPath(ref folder, 0x4000, token, out path); // KF_FLAG_DONT_VERIFY
-        try { if (result < 0) Marshal.ThrowExceptionForHR(result); return Marshal.PtrToStringUni(path); }
-        finally { Marshal.FreeCoTaskMem(path); }
     }
     static string ObjectName(IntPtr handle) {
         if (handle == IntPtr.Zero) throw LastError();
