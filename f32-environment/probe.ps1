@@ -17,10 +17,15 @@ function Preflight-Failure([string]$Checkpoint, [Management.Automation.ErrorReco
     $exception = $Record.Exception
     $failure = [ordered]@{ checkpoint = $Checkpoint; type = $exception.GetType().Name
         hresult = $exception.HResult; line = $Record.InvocationInfo.ScriptLineNumber }
-    if ($exception.InnerException -is [ComponentModel.Win32Exception]) {
-        $failure.nativeCode = $exception.InnerException.NativeErrorCode
-        $api = $exception.InnerException.Data['F32Api']
+    $cause = $exception.InnerException
+    if ($cause) {
+        $failure.cause = $cause.GetType().Name
+        $failure.causeHresult = $cause.HResult
+        if ($cause -is [ComponentModel.Win32Exception]) { $failure.nativeCode = $cause.NativeErrorCode }
+        $api = $cause.Data['F32Api']
         if ($api -in @('LogonUserW', 'CreateProcessWithTokenW')) { $failure.nativeApi = $api }
+        $check = $cause.Data['F32Check']
+        if ($check -in @('logon-sid', 'logon-group', 'process-sid', 'process-integrity')) { $failure.tokenCheck = $check }
     }
     $failure
 }
@@ -99,6 +104,11 @@ public static class F32Native {
         error.Data["F32Api"] = api;
         return error;
     }
+    static Exception TokenError(string check) {
+        var error = new InvalidOperationException("Temporary account token verification failed");
+        error.Data["F32Check"] = check;
+        return error;
+    }
     static Child LaunchClient(string name, string expectedSid, SecureString secret, string exe, string command, string cwd, bool gui) {
         const int interactiveLogon = 2, defaultProvider = 0;
         const int logonWithProfile = 1, createNoWindow = 0x08000000;
@@ -113,7 +123,10 @@ public static class F32Native {
         try {
             using (var identity = new WindowsIdentity(token)) {
                 if (!String.Equals(identity.User.Value, expectedSid, StringComparison.Ordinal))
-                    throw new InvalidOperationException("Unexpected temporary logon token owner");
+                    throw TokenError("logon-sid");
+                if (!identity.Groups.Contains(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null)) ||
+                    identity.Groups.Contains(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null)))
+                    throw TokenError("logon-group");
             }
             Child child;
             // Null desktop lets Windows grant this verified temporary account access to the runner desktop.
@@ -138,9 +151,9 @@ public static class F32Native {
         try {
             var owner = OwnerAndLevel(child.process);
             verified = owner.StartsWith(expectedSid + "|", StringComparison.Ordinal);
-            if (!verified || !String.Equals(owner, expectedSid + "|S-1-16-8192", StringComparison.Ordinal) ||
-                !IsStandardUser(child.process))
-                throw new InvalidOperationException("Unexpected worker process SID or integrity level");
+            if (!verified) throw TokenError("process-sid");
+            if (!String.Equals(owner, expectedSid + "|S-1-16-8192", StringComparison.Ordinal))
+                throw TokenError("process-integrity");
             var result = new ProbeProcess { Pid = child.pid, Owner = owner };
             if (gui) ObserveWindow(child, result);
             uint wait = WaitForSingleObject(child.process, 30000); // Preserve early exits even if the PID is gone.
@@ -246,16 +259,6 @@ public static class F32Native {
                 using (var identity = new WindowsIdentity(token))
                     return identity.User.Value + "|" + label;
             } finally { Marshal.FreeHGlobal(data); }
-        } finally { CloseHandle(token); }
-    }
-    static bool IsStandardUser(IntPtr process) {
-        IntPtr token;
-        if (!OpenProcessToken(process, 8, out token)) throw LastError();
-        try {
-            using (var identity = new WindowsIdentity(token)) {
-                var principal = new WindowsPrincipal(identity);
-                return principal.IsInRole(WindowsBuiltInRole.User) && !principal.IsInRole(WindowsBuiltInRole.Administrator);
-            }
         } finally { CloseHandle(token); }
     }
     public static bool StopIfOwned(int pid, string sid) {
@@ -379,8 +382,7 @@ try {
         $created.Add($client)
         $summary.checkpoint = 'users-membership'
         $members = @(Get-LocalGroupMember -SID $usersGroup | ForEach-Object { $_.SID.Value })
-        # The probe uses an interactive logon. The token still verifies effective Users membership.
-        if ($account.SID.Value -notin $members -and 'S-1-5-11' -notin $members -and 'S-1-5-4' -notin $members) {
+        if ($account.SID.Value -notin $members) {
             $summary.checkpoint = 'users-add-local-principal'
             Add-LocalGroupMember -SID $usersGroup -Member $account
             Require ($account.SID.Value -in @(Get-LocalGroupMember -SID $usersGroup | ForEach-Object { $_.SID.Value })) 'Users membership was not established'
