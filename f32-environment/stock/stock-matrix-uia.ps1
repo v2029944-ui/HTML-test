@@ -313,13 +313,14 @@ function Matrix-Report($Window) {
                     $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.IsEnabled
                 })
                 if ($buttons.Count -gt 1) { break }
-                if ($buttons.Count -eq 1 -and @((Uia-Names $parent 60 -IncludeOffscreen) | Where-Object { $_ -match '^190[,.]00$' }).Count) {
+                # The mixed report's full amount is unknown; the source breakdown exposes its known amounts.
+                if ($buttons.Count -eq 1 -and @((Uia-Names $parent 60 -IncludeOffscreen) | Where-Object { $_ -ceq '—' }).Count) {
                     return $buttons[0]
                 }
                 $parent = $walker.GetParent($parent)
             }
         }
-    } '6 января 2024 / 190 / Открыть'
+    } '6 января 2024 / неполная сумма / Открыть'
     Uia-Invoke $open
     $heading = Uia-Text $Window '^Источники отчёта$' -IncludeOffscreen
     $listItems = [Windows.Automation.PropertyCondition]::new(
