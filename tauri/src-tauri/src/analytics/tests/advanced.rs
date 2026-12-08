@@ -41,13 +41,13 @@ fn daily_week_changes_use_available_reports_and_ignore_imported_totals() {
         (&"2024-01-01".into(), &"2024-01-08".into())
     );
     assert_eq!(
-        (item.count.base, item.count.current, item.amount.as_ref().unwrap().current),
+        (item.count.as_ref().unwrap().base, item.count.as_ref().unwrap().current, item.amount.as_ref().unwrap().current),
         (0., -7., 77.)
     );
-    assert_eq!(item.count.percent, None);
+    assert_eq!(item.count.as_ref().unwrap().percent, None);
     let partial = &page.rows[1];
     assert_eq!(partial.current_start, "2024-01-15");
-    assert_eq!((partial.count.base, partial.count.current), (-7., -6.));
+    assert_eq!((partial.count.as_ref().unwrap().base, partial.count.as_ref().unwrap().current), (-7., -6.));
     assert_eq!(partial.amount.as_ref().unwrap().current, 109.);
 
     let file = dir.path().join("changes.csv");

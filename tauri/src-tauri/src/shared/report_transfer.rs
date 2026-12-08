@@ -45,6 +45,14 @@ pub struct TransferPeriod {
     pub to: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TransferSelection {
+    pub source_revision: i64,
+    pub target_revision: i64,
+    pub selected_ids: Vec<String>,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferRow {
@@ -87,6 +95,48 @@ fn overlap(conn: &rusqlite::Connection, id: &str, kind: &str, start: &str, end: 
     ).map_err(err)
 }
 
+fn composed_day(
+    store: &Storage, conn: &rusqlite::Connection, id: &str, period: Option<(&str, &str)>,
+) -> Result<Option<String>, String> {
+    if !store.parts_checkout && !store.personal_parts_read_only {
+        return Ok(None);
+    }
+    let (start, end) = period.unzip();
+    conn.query_row(
+        "SELECT day FROM composed_report_days
+         WHERE report_id=?1 OR day BETWEEN ?2 AND ?3 ORDER BY day LIMIT 1",
+        params![id, start, end], |row| row.get(0),
+    ).optional().map_err(err)
+}
+
+fn diagnostic_anchors(conn: &rusqlite::Connection, id: &str) -> Result<Vec<String>, String> {
+    let mut stmt = conn.prepare(
+        "SELECT anchor_id FROM report_source_diagnostic_links WHERE report_id=?1"
+    ).map_err(err)?;
+    let anchors = stmt.query_map([id], |row| row.get(0)).map_err(err)?;
+    anchors.collect::<Result<_, _>>().map_err(err)
+}
+
+fn composed_transfer_conflict(
+    destination: &Storage, target: &rusqlite::Connection, origin: &Storage, source: &rusqlite::Connection,
+    id: &str, kind: &str, start: &str, end: &str,
+) -> Result<Option<(&'static str, String)>, String> {
+    if let Some(day) = composed_day(origin, source, id, (kind == "day").then_some((start, end)))? {
+        return Ok(Some(("composed_source", day)));
+    }
+    if origin.parts_checkout || origin.personal_parts_read_only {
+        for anchor in diagnostic_anchors(source, id)? {
+            if let Some(day) = composed_day(origin, source, &anchor, None)? {
+                return Ok(Some(("composed_dependency", day)));
+            }
+        }
+    }
+    if let Some(day) = composed_day(destination, target, id, Some((start, end)))? {
+        return Ok(Some(("composed_target", day)));
+    }
+    Ok(None)
+}
+
 fn clean_source_name(raw: Option<String>) -> Option<String> {
     let raw = raw?;
     let name = raw.rsplit(['/', '\\']).next()?.trim();
@@ -101,6 +151,7 @@ struct Candidate {
     end: String,
     source_name: Option<String>,
     json: Value,
+    anchors: Vec<String>,
 }
 
 fn organization_settings(conn: &rusqlite::Connection) -> Result<(Vec<String>, bool), String> {
@@ -156,8 +207,9 @@ fn same_report(source: &rusqlite::Connection, target: &rusqlite::Connection, id:
 impl Storage {
     /// Page through reports in the source with destination conflict markers.
     /// No private Excel path or report body is sent to the webview.
-    pub fn report_transfer_preview(
+    pub(super) fn report_transfer_preview(
         &self, source_store: &Storage, page: usize, direction: TransferDirection, period: Option<&TransferPeriod>,
+        selection: Option<&TransferSelection>,
     ) -> Result<TransferPreview, String> {
         if self.db_path() == source_store.db_path() {
             return Err("Подключите общую базу перед переносом.".into());
@@ -175,6 +227,9 @@ impl Storage {
         let dest = self.connect()?;
         let source_revision = read_model::revision(&source)?;
         let target_revision = read_model::revision(&dest)?;
+        if let Some(selection) = selection {
+            self.prepare_transfer_batch(&source, &dest, source_store, selection, direction)?;
+        }
         let (source_orgs, _) = organization_settings(&source)?;
         let (target_orgs, target_settings_exist) = organization_settings(&dest)?;
         let target_empty: bool = dest.query_row(
@@ -207,7 +262,11 @@ impl Storage {
         let mut rows = Vec::new();
         for row in iter {
             let mut row = row.map_err(err)?;
-            row.status = if overlap(&dest,&row.id,&row.report_type,&row.start,&row.end)? {
+            row.status = if let Some((status, _)) = composed_transfer_conflict(
+                self, &dest, source_store, &source, &row.id, &row.report_type, &row.start, &row.end,
+            )? {
+                status
+            } else if overlap(&dest,&row.id,&row.report_type,&row.start,&row.end)? {
                 if same_report(&source,&dest,&row.id)? { "duplicate" } else { "conflict" }
             } else {
                 // Check indexed rows without sending sensitive JSON to the UI.
@@ -238,16 +297,11 @@ impl Storage {
         })
     }
 
-    /// Revalidate both revisions and every selected report, then add only new reports.
-    /// A verified private backup is written BEFORE the destination transaction.
-    /// The old published network generation is also left intact by the caller.
-    pub fn import_selected_reports(
-        &self, source_store: &Storage, source_revision: i64, target_revision: i64,
-        selected_ids: &[String], backup_dir: &Path, direction: TransferDirection,
-    ) -> Result<TransferReceipt, String> {
-        if self.db_path() == source_store.db_path() {
-            return Err("Базы источника и назначения должны различаться.".into());
-        }
+    fn prepare_transfer_batch(
+        &self, source: &rusqlite::Connection, dest: &rusqlite::Connection, source_store: &Storage,
+        selection: &TransferSelection, direction: TransferDirection,
+    ) -> Result<(Vec<Candidate>, Option<Vec<String>>), String> {
+        let TransferSelection { source_revision, target_revision, selected_ids } = selection;
         if selected_ids.is_empty() || selected_ids.len() > TRANSFER_BATCH_LIMIT {
             return Err("Выберите от 1 до 25 отчётов за один перенос.".into());
         }
@@ -255,12 +309,10 @@ impl Storage {
         if ids.len() != selected_ids.len() || selected_ids.iter().any(|id| id.is_empty() || id.len() > 65536) {
             return Err("Недопустимые или повторяющиеся идентификаторы отчётов.".into());
         }
-        let source = source_store.connect()?;
-        let dest = self.connect()?;
-        read_model::check_revision(&source, source_revision)?;
-        read_model::check_revision(&dest, target_revision)?;
-        let (source_orgs, _) = organization_settings(&source)?;
-        let (target_orgs, target_settings_exist) = organization_settings(&dest)?;
+        read_model::check_revision(source, *source_revision)?;
+        read_model::check_revision(dest, *target_revision)?;
+        let (source_orgs, _) = organization_settings(source)?;
+        let (target_orgs, target_settings_exist) = organization_settings(dest)?;
         let target_empty: bool = dest.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM reports)", [], |r| r.get(0)
         ).map_err(err)?;
@@ -273,6 +325,7 @@ impl Storage {
         };
 
         // Validate all selected records before taking the target backup or writing.
+        let mut blocked = Vec::new();
         let mut batch = Vec::with_capacity(selected_ids.len());
         let mut batch_bytes = 0usize;
         for id in selected_ids {
@@ -291,8 +344,22 @@ impl Storage {
             if batch_bytes > MAX_BATCH_BYTES {
                 return Err("Выбранные отчёты превышают 64 МиБ. Выберите меньше отчётов и повторите перенос.".into());
             }
-            if overlap(&dest,id,&kind,&start,&end)? {
-                return Err(format!("Период отчёта {id} уже представлен в {} базе. Ничего не изменено.", direction.target()));
+            let label: String = id.chars().take(160).collect();
+            let report = if start == end { format!("{label} ({start})") } else { format!("{label} ({start} — {end})") };
+            if let Some((status, day)) = composed_transfer_conflict(
+                self, dest, source_store, source, id, &kind, &start, &end,
+            )? {
+                let reason = match status {
+                    "composed_source" => "составной день в исходной базе",
+                    "composed_dependency" => "зависит от составного дня в исходной базе",
+                    _ => "пересекается с составным днём в базе назначения",
+                };
+                blocked.push(format!("{report}: {reason} {day}"));
+                continue;
+            }
+            if overlap(dest,id,&kind,&start,&end)? {
+                blocked.push(format!("Период отчёта {report} уже представлен в {} базе.", direction.target()));
+                continue;
             }
             let mut json: Value = serde_json::from_slice(&bytes).map_err(err)?;
             if json["id"].as_str() != Some(id.as_str())
@@ -303,8 +370,12 @@ impl Storage {
             {
                 return Err(format!("Некорректная структура отчёта {id}."));
             }
-            validate_report_organizations(&json, &source_allowed)?;
-            validate_report_organizations(&json, &target_allowed)?;
+            if let Err(reason) = validate_report_organizations(&json, &source_allowed)
+                .and_then(|()| validate_report_organizations(&json, &target_allowed))
+            {
+                blocked.push(format!("{report}: {reason}"));
+                continue;
+            }
             // Never publish an origin machine's local Excel folder grant.
             if let Some(object) = json.as_object_mut() {
                 object.remove("desktopFolder");
@@ -322,36 +393,50 @@ impl Storage {
                     object.remove("desktopSource");
                 }
             }
-            let mut links = source.prepare(
-                "SELECT anchor_id FROM report_source_diagnostic_links WHERE report_id=?1"
-            ).map_err(err)?;
-            let anchors = links.query_map([id], |r| r.get::<_,String>(0)).map_err(err)?;
-            for anchor in anchors {
-                let anchor = anchor.map_err(err)?;
+            let anchors = diagnostic_anchors(source, id)?;
+            for anchor in &anchors {
                 // Large daily/quarterly books may contain far more than 25
                 // linked reports. The anchor can be moved in an earlier verified
                 // batch and reused only if the source report content matches it.
-                if !ids.contains(anchor.as_str()) && !same_report(&source,&dest,&anchor)? {
-                    return Err("Сначала перенесите исходный диагностический отчёт или выберите его вместе с зависимыми записями.".into());
+                if !ids.contains(anchor.as_str()) && !same_report(source,dest,anchor)? {
+                    let anchor: String = anchor.chars().take(160).collect();
+                    blocked.push(format!("{report}: сначала перенесите исходный диагностический отчёт {anchor} или выберите его вместе с зависимыми записями."));
                 }
             }
-            batch.push(Candidate { id:id.clone(), kind, start, end, source_name, json });
+            batch.push(Candidate { id:id.clone(), kind, start, end, source_name, json, anchors });
         }
+        if !blocked.is_empty() {
+            return Err(format!("Ничего не изменено. Отчёты для проверки:\n{}", blocked.join("\n")));
+        }
+        Ok((batch, seed_organizations.then_some(source_orgs)))
+    }
+
+    /// Add only reviewed ordinary reports after verifying a destination backup.
+    pub(super) fn import_selected_reports(
+        &self, source_store: &Storage, selection: &TransferSelection, backup_dir: &Path,
+        direction: TransferDirection, open_writer: impl FnOnce() -> Result<rusqlite::Connection, String>,
+    ) -> Result<TransferReceipt, String> {
+        if self.db_path() == source_store.db_path() {
+            return Err("Базы источника и назначения должны различаться.".into());
+        }
+        let source = source_store.connect()?;
+        let dest = self.connect()?;
+        let (batch, seed_organizations) = self.prepare_transfer_batch(&source, &dest, source_store, selection, direction)?;
         drop(dest);
         // Keep the backup on the originating computer, outside the network share.
         fs::create_dir_all(backup_dir).map_err(err)?;
         let unique = SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_nanos();
         let backup = backup_dir.join(format!("{}-{}-{unique}.sqlite3",direction.backup_prefix(),std::process::id()));
         let backed_revision = self.backup_sqlite_verified(&backup)?;
-        if backed_revision != target_revision {
+        if backed_revision != selection.target_revision {
             return Err("База назначения изменилась во время создания резервной копии.".into());
         }
 
-        let mut dest = self.connect()?;
+        let mut dest = open_writer()?;
         let tx = dest.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
-        read_model::check_revision(&tx,target_revision)?;
-        read_model::check_revision(&source,source_revision)?;
-        if seed_organizations {
+        read_model::check_revision(&tx,selection.target_revision)?;
+        read_model::check_revision(&source,selection.source_revision)?;
+        if let Some(source_orgs) = seed_organizations {
             // No team settings or reports exist: carry only the organization names
             // necessary to make the imported report rows visible. Other settings stay private.
             let names = serde_json::json!({
@@ -365,7 +450,8 @@ impl Storage {
         // Recheck every conflict BEFORE inserting any selected report. Multiple
         // source reports from the SAME period are allowed in one verified batch.
         for item in &batch {
-            if overlap(&tx,&item.id,&item.kind,&item.start,&item.end)? {
+            if composed_day(self, &tx, &item.id, Some((&item.start, &item.end)))?.is_some()
+                || overlap(&tx,&item.id,&item.kind,&item.start,&item.end)? {
                 return Err("База назначения изменилась или содержит конфликт. Повторите предпросмотр.".into());
             }
         }
@@ -392,14 +478,10 @@ impl Storage {
             }
         }
         for item in &batch {
-            let mut stmt = source.prepare(
-                "SELECT anchor_id FROM report_source_diagnostic_links WHERE report_id=?1"
-            ).map_err(err)?;
-            let anchors = stmt.query_map([&item.id], |r| r.get::<_,String>(0)).map_err(err)?;
-            for anchor in anchors {
+            for anchor in &item.anchors {
                 tx.execute(
                     "INSERT INTO report_source_diagnostic_links(report_id,anchor_id) VALUES(?1,?2)",
-                    params![item.id,anchor.map_err(err)?],
+                    params![item.id,anchor],
                 ).map_err(err)?;
             }
         }

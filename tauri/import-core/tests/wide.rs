@@ -83,11 +83,11 @@ fn daily_pairs_keep_count_when_amount_is_blank() {
     let result = stage.convert_wide(&WideOptions::default(), cancel, |_| {}).unwrap();
     assert_eq!((result.reports, result.rows), (2, 2));
     let reports = stage.report_page(0, 2).unwrap();
-    assert_eq!((reports[0].count, reports[0].amount), (1.0, None));
+    assert_eq!((reports[0].count, reports[0].amount), (Some(1.0), None));
     assert!(!reports[0].has_mismatch);
     let row = stage.report_rows(&reports[0].id, 0, 1).unwrap().remove(0);
-    assert_eq!((row.count, row.amount), (1.0, None));
-    assert_eq!((reports[1].count, reports[1].amount), (2.0, Some(20.0)));
+    assert_eq!((row.count, row.amount), (Some(1.0), None));
+    assert_eq!((reports[1].count, reports[1].amount), (Some(2.0), Some(20.0)));
     assert!(stage.source_issues("Data", 0, 100).unwrap().is_empty());
 }
 
@@ -682,7 +682,7 @@ fn each_column_pair_is_one_week_or_month_in_manual_and_folder_import() {
                 assert_eq!((report.kind.as_str(), report.start.as_str(), report.end.as_str()), (kind, starts[i], ends[i]));
                 let row = stage.report_rows(&report.id, 0, 10).unwrap().remove(0);
                 assert_eq!(row.work, "Work");
-                assert_eq!((row.count, row.amount), [(1.0, Some(10.0)), (2.0, Some(20.0))][i]);
+                assert_eq!((row.count, row.amount), [(Some(1.0), Some(10.0)), (Some(2.0), Some(20.0))][i]);
                 assert_eq!(row.count_cell, ["B4", "D4"][i]);
             }
             let prepared = stage.prepare_with_mode(mode, &cancel, |_| {}).unwrap();
@@ -827,7 +827,7 @@ fn month_totals_remain_controls_and_blank_pairs_are_not_zeroes() {
     assert_eq!(converted.reports, 1);
     let report = stage.report_page(0, 10).unwrap().remove(0);
     assert_eq!((report.start.as_str(), report.end.as_str()), ("2024-02-01", "2024-02-29"));
-    assert_eq!((report.count, report.amount), (0.0, Some(0.0)));
+    assert_eq!((report.count, report.amount), (Some(0.0), Some(0.0)));
     let issues = stage.source_issues("Data", 0, 100).unwrap();
     assert!(issues.iter().any(|i| i.kind == "missing-period" && i.date.as_deref() == Some("2024-03-01")));
     assert!(issues.iter().any(|i| i.kind == "mismatch" && i.count_cell.as_deref() == Some("F4")));
@@ -929,4 +929,42 @@ fn classic_auto_rule_requires_daily_evidence_and_accepts_late_headers() {
         assert_eq!(stage.worksheet_layout(component).unwrap(), Some("daily-wide"));
         assert_eq!(stage.classic_daily_workbook(&stage.sheet_names().unwrap(), &organizations, &cancel).unwrap(), classic);
     }
+}
+
+#[test]
+fn wide_source_checks_distinguish_bad_amount_missing_amount_and_zero() {
+    let root = tempfile::tempdir().unwrap();
+    let area = StageArea::open(root.path().join("stage")).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut observed = Vec::new();
+    for (name, amount) in [("text", "не число"), ("blank", ""), ("zero", "0")] {
+        let mut cells = rows();
+        cells[3] = vec!["Work", "1", amount, "2", "0", "4", "0"];
+        let path = root.path().join(format!("{name}.xlsx"));
+        book(&path, &cells, MERGES, "xl/worksheets/sheet1.xml");
+        let mut stage = area.ingest(&path, Limits::default(), &cancel, |_| {}).unwrap();
+        stage.convert_wide(&WideOptions::default(), cancel.clone(), |_| {}).unwrap();
+
+        let report = stage.report_page(0, 2).unwrap().remove(0);
+        let details = stage.report_rows(&report.id, 0, 10).unwrap();
+        let issues = stage.report_issues(&report.id, 0, 50).unwrap();
+        assert_eq!(details.len(), usize::from(name != "text"));
+        if name == "text" {
+            assert!(issues.iter().any(|issue| {
+                issue.kind == "invalid"
+                    && issue.skipped == Some(true)
+                    && issue.amount_cell.as_deref() == Some("C4")
+            }));
+        } else {
+            assert_eq!(details[0].amount, (name == "zero").then_some(0.));
+        }
+
+        let controls = stage.source_issues("Data", 0, 50).unwrap();
+        let mismatch = controls.iter()
+            .find(|issue| issue.kind == "mismatch" && issue.source_row == Some(4))
+            .unwrap();
+        assert_eq!(mismatch.actual_count, Some(3.));
+        observed.push(mismatch.actual_amount);
+    }
+    assert_eq!(observed,[None,None,Some(0.)]);
 }

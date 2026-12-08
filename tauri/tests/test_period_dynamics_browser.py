@@ -473,3 +473,13 @@ class PeriodDynamics(unittest.TestCase):
         expect(self.dynamic).to_contain_text('15.02.2024 — 16.02.2024')
         self.assertTrue(self.page.evaluate("""fixture.calls.some(call=>call.from==='2024-02-15'&&
             call.command==='native_analysis_work_timelines'&&call.workspace==='fixture-2')"""))
+
+    def test_analytics_text_fits_its_controls(self):
+        from reference_analytics_text import check_analytics_text
+
+        self.panel.locator('#refComparisonDates [data-edit-base]').click()
+        choose_calendar_date(self.page, self.panel.locator('[data-compare-date="1"]'), '2024-01-02')
+        self.view.click()
+        self.panel.get_by_role('group', name='Показатель динамики').get_by_role(
+            'button', name='Сумма / количество', exact=True).click()
+        check_analytics_text(self.page, self.output)

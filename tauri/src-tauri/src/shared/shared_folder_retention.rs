@@ -38,6 +38,10 @@ fn policy(folder: &Path) -> Result<Policy, String> {
     serde_json::from_slice(&bytes).map_err(err)
 }
 
+pub(in crate::storage) fn managed_parts(folder: &Path) -> Result<bool, String> {
+    checkpoint::read(folder).map(|value| value.is_some())
+}
+
 pub(in crate::storage) fn enabled(folder: &Path) -> Result<bool, String> {
     Ok(policy(folder)?.enabled)
 }
@@ -70,7 +74,7 @@ pub(super) fn archived_digest(folder: &Path, generation: u64) -> Result<Option<[
     Ok(read_history(folder)?.and_then(|history| history.archived.get(&generation).copied()))
 }
 
-fn sync_directory(folder: &Path) -> Result<(), String> {
+pub(super) fn sync_directory(folder: &Path) -> Result<(), String> {
     #[cfg(unix)]
     File::open(folder).and_then(|file| file.sync_all()).map_err(err)?;
     #[cfg(not(unix))]
@@ -78,7 +82,7 @@ fn sync_directory(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn publish_file(temporary: NamedTempFile, target: &Path) -> Result<(), String> {
+pub(super) fn publish_file(temporary: NamedTempFile, target: &Path) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         temporary.persist(target).map_err(err)?;
@@ -155,7 +159,9 @@ fn insert(history: &mut History, generation: u64, digest: [u8; 32]) -> Result<()
 // The caller owns the share's publication lock throughout the checkpoint and deletion.
 fn prune(folder: &Path, generation: u64, expected: Option<&str>, mut policy: Policy) -> Result<(), String> {
     let mut generations = Vec::new();
-    visit_generations(folder, |number| generations.push(number))?;
+    if scan_generations(folder, true, |number| generations.push(number))? {
+        return Err(PARTS_READ_ONLY.into());
+    }
     generations.sort_unstable();
     if generations.last().copied().unwrap_or(0) != generation {
         return Err("Общая база обновилась. Очистка отложена до следующей публикации.".into());
@@ -204,24 +210,40 @@ pub(in crate::storage) fn maintain(folder: &Path, generation: u64, expected: Opt
     if enabled(folder)? {
         let _lock = lock_publication(folder)?;
         let policy = policy(folder)?;
-        if policy.enabled { prune(folder, generation, expected, policy)?; }
+        if policy.enabled {
+            if is_parts_head(folder, head(folder)?)? {
+                if managed_parts(folder)? {
+                    checkpoint::prune(folder, generation, expected)?;
+                }
+            } else {
+                prune(folder, generation, expected, policy)?;
+            }
+        }
     }
     Ok(())
 }
 
 pub(in crate::storage) fn configure(folder: &Path, enable: bool, generation: u64, expected: Option<&str>) -> Result<(), String> {
     let _lock = lock_publication(folder)?;
+    let latest = head(folder)?;
+    let parts = is_parts_head(folder, latest)?;
+    if parts && !managed_parts(folder)? {
+        return Err("Для этой тестовой активации F-32 очистка недоступна.".into());
+    }
     let mut policy = policy(folder)?;
     if !enable {
         if policy.enabled { policy.enabled = false; write_policy(folder, &policy)?; }
         return Ok(());
     }
-    if head(folder)? != generation || advertised(folder, generation)?.map(hex_digest).as_deref() != expected {
+    if latest != generation || generation_digest(folder, generation)?.as_deref() != expected {
         return Err("Общая база изменилась. Проверьте подключение и повторите действие.".into());
+    }
+    if parts {
+        checkpoint::prune(folder, generation, expected)?;
     }
     if !policy.enabled {
         policy.enabled = true;
         write_policy(folder, &policy)?;
     }
-    prune(folder, generation, expected, policy)
+    if parts { Ok(()) } else { prune(folder, generation, expected, policy) }
 }

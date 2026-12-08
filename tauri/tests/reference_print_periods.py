@@ -8,9 +8,10 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
-from reference_data_smoke import choose_calendar_date
+from reference_analytics_text import check_analytics_text
+from reference_data_smoke import apply_filter_edits, choose_calendar_date
 from reference_print_probe import probe_reference_print
-from shared_period_controls import common_period
+from shared_period_controls import common_filters, common_period
 
 
 def period_print_workbooks(organizations):
@@ -251,5 +252,73 @@ def check_period_comparison_print(page, temporary, output, pid, api, make_workbo
     assert zero[0] == 'День 2' and _number(zero[5]) == _number(zero[10]) == 0, zero
     _check_unequal_periods(page, comparison, output, pid, organizations[:3],
                            next(entry for entry in selection if entry['kind'] == 'group'))
+    check_analytics_text(page, output)
     final = api(page, 'nativeSettingsBootstrap')
     assert final['revision'] == snapshot['revision'] and final['reports'] == 4, final
+
+
+def check_same_name_comparison(page, temporary, output, api, make_workbook):
+    # Add the identity controls after the print checks so January 5 remains a gap.
+    organizations = api(page, 'nativeSettingsBootstrap')['org_names']
+    organization = organizations[0]
+    name, member, stamp = 'Одноимённая позиция', 'Работа внутри группы', '2024-01-06'
+    source = temporary / 'same-name.xlsx'
+    source.write_bytes(make_workbook([['Работа', 'Количество', 'Сумма'],
+                                     [organization, 8, 80], [member, 1, 10], [name, 7, 70]]))
+    options = {'sheet': 'xl/worksheets/sheet1.xml', 'kind': 'day', 'start': stamp,
+               'organizations': organizations}
+    preview = api(page, 'nativeLegacyImportPreview', str(source), options)
+    assert preview['reportCount'] == preview['conflicts']['new_reports'] == 1, preview
+    saved = api(page, 'nativeLegacyImportApply', str(source), options, preview['reviewToken'],
+                {'replaceExact': False, 'acceptCrossType': False, 'acceptQuality': True})
+    assert saved['reports'] == 1, saved
+
+    revision = api(page, 'nativeSettingsBootstrap')['revision']
+    created = api(page, 'unifiedGroupTreeEdit', revision,
+                  {'kind': 'create', 'id': 'same-name-group', 'name': name, 'parent': None})
+    groups = api(page, 'unifiedManagementPage', created['revision'], 'groups', name, None, 0, 50)['rows']
+    group, = [row for row in groups if row['name'] == name]
+    api(page, 'unifiedWorksAssign', created['revision'], [member], group['handle'])
+    snapshot = page.evaluate('window.unifiedUI.refresh()')
+    assert snapshot['reports'] == 5 and snapshot['work_group_hierarchy'], snapshot
+    catalog = api(page, 'unifiedNameOptionsAtPage', snapshot['revision'], '', 0, 50, True)['rows']
+    labels = {('group', f'{name} (группа)'), ('work', f'{name} (работа)')}
+    identities = [row for row in catalog if (row['kind'], row['name']) in labels]
+    assert len(identities) == 2 and {(row['kind'], row['name']) for row in identities} == labels, catalog
+    keys = [row['key'] for row in identities]
+    assert len(set(keys)) == 2, identities
+    series = api(page, 'nativeWorkTimelines', snapshot['revision'], 'day', stamp, stamp,
+                 [organization], keys, 'day', [])
+    assert [(row['key'], row['kind']) for row in series] == [
+        (row['key'], row['kind']) for row in identities], series
+    values = {row['kind']: [(p['start'], p['missing'], p['total']['count'], p['total']['amount'])
+                            for p in row['points']] for row in series}
+    assert values == {'group': [(stamp, 0, 1, 10)], 'work': [(stamp, 0, 7, 70)]}, series
+
+    page.evaluate('organization => referenceFilters.setOrganizations([organization])', organization)
+    common_period(page, 'День', stamp, base='2024-01-01')
+    common_filters(page).locator('[data-pick="works"]').click()
+    picker = page.get_by_role('dialog', name='Работы и группы')
+    picker.get_by_role('button', name='Снять выбор', exact=True).click()
+    picker.get_by_role('searchbox', name='Найти работу').fill(name)
+    group_option = picker.get_by_role('checkbox', name=f'{name} (группа)', exact=True)
+    expect(group_option).to_be_visible()
+    expect(picker.get_by_role('checkbox', name=name, exact=True)).to_have_count(0)
+    group_option.check()
+    picker.get_by_role('button', name='Готово', exact=True).click()
+    apply_filter_edits(page)
+
+    comparison = page.locator('#comparison')
+    comparison.get_by_role('group', name='Линии', exact=True).get_by_role(
+        'button', name='Работы и группы', exact=True).click()
+    comparison.get_by_role('group', name='Показатель динамики').get_by_role(
+        'button', name='Сумма', exact=True).click()
+    totals = comparison.locator('.period-dynamics-totals tbody tr')
+    expect(totals.locator('td:first-child')).to_have_text(
+        ['Итого по выбранным работам', f'{name} (группа)'], timeout=90_000)
+    amount = page.evaluate('unifiedUI.fmt(10, "amount")')
+    expect(totals.locator('td:nth-child(4)')).to_have_text([amount, amount], timeout=90_000)
+    (output / 'same-name-comparison.json').write_text(json.dumps({
+        'date': stamp, 'organization': organization, 'identities': identities, 'series': series,
+        'visible_totals': totals.evaluate_all('rows => rows.map(row => [...row.cells].map(cell => cell.textContent))'),
+    }, ensure_ascii=False, indent=2), encoding='utf-8')

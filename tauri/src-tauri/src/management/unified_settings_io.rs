@@ -607,6 +607,25 @@ fn read_groups(source: &Path) -> Result<(GroupsDocument, String), String> {
     read_groups_file(source, false)
 }
 
+// A prepared reserve cannot prune earlier reserves before its publication succeeds.
+pub(in crate::storage) fn complete_group_recovery(directory: &Path, receipt: &mut ManagementReceipt) {
+    let result = fs::OpenOptions::new().write(true).create_new(true)
+        .open(directory.join(GROUP_RECOVERY_READY)).map_err(err)
+        .and_then(|_| rotate_group_recoveries(directory.parent().ok_or("Не найдена папка копий групп.")?, directory));
+    if let Err(error) = result {
+        let warning = format!("Не удалось обновить список автоматических копий групп: {error}");
+        let cleanup = receipt.cleanup_error.get_or_insert_with(String::new);
+        if !cleanup.is_empty() {
+            cleanup.push(' ');
+        }
+        cleanup.push_str(&warning);
+    }
+}
+
+pub(in crate::storage) fn verify_group_recovery(source: &Path) -> Result<String, String> {
+    read_groups_file(source, true).map(|(_, digest)| digest)
+}
+
 fn read_groups_file(source: &Path, exact_recovery: bool) -> Result<(GroupsDocument, String), String> {
     let file = fs::File::open(source).map_err(err)?;
     if !file.metadata().map_err(err)?.is_file() {
@@ -701,16 +720,33 @@ impl Storage {
         action: GroupTreeEdit,
         backup: Option<&Path>,
     ) -> Result<ManagementReceipt, String> {
+        self.edit_group_tree_using(revision, action, backup, |editor, _| self.management_commit_settings(editor))
+    }
+
+    pub(in crate::storage) fn edit_group_tree_using(
+        &self, revision: i64, action: GroupTreeEdit, backup: Option<&Path>,
+        commit: impl FnOnce(SettingsEditor, Option<(&Path, String)>) -> Result<ManagementReceipt, String>,
+    ) -> Result<ManagementReceipt, String> {
+        let (editor, cleared) = self.stage_group_tree(revision, action)?;
+        let verified = if let Some(backup) = backup.filter(|_| cleared) {
+            if self.backup_sqlite_verified(backup)? != revision {
+                return Err("База изменилась при создании копии. Повторите действие.".into());
+            }
+            Some((backup, self.restore_preview(backup)?.verification))
+        } else {
+            None
+        };
+        commit(editor, verified)
+    }
+
+    pub(in crate::storage) fn stage_group_tree(
+        &self, revision: i64, action: GroupTreeEdit,
+    ) -> Result<(SettingsEditor, bool), String> {
         let mut editor = self.management_begin_settings(
             revision, 256 * 1024 * 1024, Arc::new(ManagementJob::new()),
         )?;
         let cleared = editor.edit_group_tree(action)?;
-        if let Some(backup) = backup.filter(|_| cleared) {
-            if self.backup_sqlite_verified(backup)? != revision {
-                return Err("База изменилась при создании копии. Повторите действие.".into());
-            }
-        }
-        self.management_commit_settings(editor)
+        Ok((editor, cleared))
     }
 
     pub fn unified_groups_preview(
@@ -753,7 +789,7 @@ impl Storage {
                 return Err("База изменилась. Повторите проверку файла групп.".into());
             }
             Ok(())
-        })
+        }, |editor| self.management_commit_settings(editor))
     }
 
     pub fn unified_groups_import_without_recovery(
@@ -763,7 +799,8 @@ impl Storage {
         hash: &str,
         confirmed: bool,
     ) -> Result<ManagementReceipt, String> {
-        self.replace_groups_checked(revision, source, hash, confirmed, || Ok(()))
+        self.replace_groups_checked(revision, source, hash, confirmed, || Ok(()),
+            |editor| self.management_commit_settings(editor))
     }
 
     pub fn unified_groups_import_with_recovery(
@@ -774,6 +811,20 @@ impl Storage {
         confirmed: bool,
         recovery_root: &Path,
     ) -> Result<(ManagementReceipt, Option<PathBuf>), String> {
+        self.import_groups_using(revision, source, hash, confirmed, Some(recovery_root),
+            |editor| self.management_commit_settings(editor))
+            .map(|(receipt, backup)| (receipt, backup.map(|(path, _)| path)))
+    }
+
+    pub(in crate::storage) fn import_groups_using(
+        &self, revision: i64, source: &Path, hash: &str, confirmed: bool,
+        recovery_root: Option<&Path>,
+        commit: impl FnOnce(SettingsEditor) -> Result<ManagementReceipt, String>,
+    ) -> Result<(ManagementReceipt, Option<(PathBuf, String)>), String> {
+        let Some(recovery_root) = recovery_root else {
+            return self.replace_groups_checked(revision, source, hash, confirmed, || Ok(()), commit)
+                .map(|receipt| (receipt, None));
+        };
         let mut recovery = None;
         let mut receipt = self.replace_groups_checked(revision, source, hash, confirmed, || {
             fs::create_dir_all(recovery_root).map_err(err)?;
@@ -784,37 +835,31 @@ impl Storage {
                 .tempdir_in(recovery_root).map_err(err)?;
             let json = directory.path().join("groups.json");
             self.unified_groups_export(revision, &json)?;
-            let filename = if read_groups_file(&json, true).is_ok() {
-                "groups.json"
-            } else {
-                // Legacy groups can contain names or memberships rejected by the
-                // current importer. Preserve them in a restorable SQLite backup.
-                let sqlite = directory.path().join("before-group-import.sqlite3");
-                if self.backup_sqlite_verified(&sqlite)? != revision {
-                    return Err("База изменилась. Повторите проверку файла групп.".into());
+            let (filename, verification) = match verify_group_recovery(&json) {
+                Ok(verification) => ("groups.json", verification),
+                Err(_) if self.personal_parts_read_only || self.parts_checkout => {
+                    return Err("Эти группы нельзя точно восстановить из JSON. Замена отменена.".into());
                 }
-                fs::remove_file(json).map_err(err)?;
-                "before-group-import.sqlite3"
+                Err(_) => {
+                    // Legacy groups can contain names or memberships rejected by the
+                    // current importer. Preserve them in a restorable SQLite backup.
+                    let sqlite = directory.path().join("before-group-import.sqlite3");
+                    if self.backup_sqlite_verified(&sqlite)? != revision {
+                        return Err("База изменилась. Повторите проверку файла групп.".into());
+                    }
+                    fs::remove_file(json).map_err(err)?;
+                    ("before-group-import.sqlite3", self.restore_preview(&sqlite)?.verification)
+                }
             };
-            recovery = Some((directory, filename));
+            recovery = Some((directory, filename, verification));
             Ok(())
-        })?;
-        let backup = recovery.map(|(directory, filename)| {
+        }, commit)?;
+        let backup = recovery.map(|(directory, filename, verification)| {
             let directory = directory.keep();
-            // Only completed copies created by this version take part in
-            // rotation. A cleanup failure never invalidates the import.
-            if let Err(error) = fs::OpenOptions::new().write(true).create_new(true)
-                .open(directory.join(GROUP_RECOVERY_READY)).map_err(err)
-                .and_then(|_| rotate_group_recoveries(recovery_root, &directory))
-            {
-                let warning = format!("Не удалось обновить список автоматических копий групп: {error}");
-                let cleanup = receipt.cleanup_error.get_or_insert_with(String::new);
-                if !cleanup.is_empty() {
-                    cleanup.push(' ');
-                }
-                cleanup.push_str(&warning);
+            if !self.parts_checkout {
+                complete_group_recovery(&directory, &mut receipt);
             }
-            directory.join(filename)
+            (directory.join(filename), verification)
         });
         Ok((receipt, backup))
     }
@@ -826,6 +871,7 @@ impl Storage {
         hash: &str,
         confirmed: bool,
         save_recovery: impl FnOnce() -> Result<(), String>,
+        commit: impl FnOnce(SettingsEditor) -> Result<ManagementReceipt, String>,
     ) -> Result<ManagementReceipt, String> {
         if !confirmed {
             return Err("Подтвердите замену групп.".into());
@@ -842,7 +888,7 @@ impl Storage {
         if editor.replace_groups(doc, &actual)? {
             save_recovery()?;
         }
-        self.management_commit_settings(editor)
+        commit(editor)
     }
     pub fn unified_groups_export(&self, revision: i64, destination: &Path) -> Result<(), String> {
         let mut c = self.management_connect()?;

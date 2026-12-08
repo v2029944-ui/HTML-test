@@ -34,12 +34,29 @@ function fixture(initial=personal) {
       assert.equal(args.workspaceToken,scenario.server.workspace_token);
       return scenario.server={...team,generation:4,workspace_token:'reset-4'};
     }
+    if(name==='shared_workspace_parts_activation_preview'){
+      assert.equal(args.workspaceToken,scenario.server.workspace_token);
+      return scenario.reviewActivation?.() ?? scenario.activationPreview ??
+        {folder:scenario.server.folder,generation:scenario.server.generation,revision:17,digest:'9'.repeat(64)};
+    }
+    if(name==='shared_workspace_parts_activation_apply'){
+      assert.equal(args.workspaceToken,scenario.server.workspace_token);
+      if(scenario.activationError)throw Error(scenario.activationError);
+      scenario.server={...scenario.server,generation:4,report_parts:true,workspace_token:'parts-4'};
+      return {status:scenario.server,backupPath:'C:/fixture/f32-activation-backups/first/legacy.sqlite3'};
+    }
+    if(name==='shared_workspace_return_to_v4'){
+      assert.equal(args.workspaceToken,scenario.server.workspace_token);
+      if(scenario.returnFailure)throw Error(scenario.returnFailure);
+      return scenario.returnReceipt ?? null;
+    }
     if(name==='shared_workspace_set_snapshot_retention'){
       assert.equal(args.workspaceToken,scenario.server.workspace_token);
       return scenario.server={...scenario.server,retention_enabled:args.enabled};
     }
     if(name==='shared_workspace_transfer_preview'){
       assert.equal(args.workspaceToken,scenario.server.workspace_token);
+      if(args.selection&&scenario.checkTransfer)scenario.checkTransfer(args.selection);
       if(typeof scenario.transferPreview==='function')return scenario.transferPreview(args.page);
       return scenario.transferPreview||{sourceRevision:7,targetRevision:3,totalReports:2,pageIndex:args.page,pageSize:50,hasNext:false,rows:[
         {id:'local-new',reportType:'day',start:'2024-02-28',end:'2024-02-28',status:'ready',sourceName:'import.xlsx'},
@@ -52,24 +69,39 @@ function fixture(initial=personal) {
       scenario.server={...scenario.server,generation:1};
       return {imported:args.selectedIds.length,revision:4,backupPath:'C:/local/transfer-backups/snapshot.sqlite3'};
     }
+    if(name==='native_parts_import_sources')return scenario.sources;
+    if(['shared_workspace_rename_parts_source','smoke_personal_rename_source','native_personal_rename_parts_source'].includes(name))return scenario.rename(args);
+    if(name==='updater_configured')return true;
     if(name==='native_read_revision'){if(scenario.readError)throw scenario.readError;return scenario.read||7;}
     throw Error('Unexpected IPC '+name);
   }},dialog:{open:async options=>{scenario.chooseCalls.push(options);return scenario.selected;}}},
     confirm:async message=>{scenario.confirmation=message;return scenario.accept;},unifiedUI:{snapshot:{revision:7},refreshWorkspace:async()=>refreshes.push(window.sharedWorkspace.state),notice:(message,error)=>notices.push({message,error})},
     addEventListener:(name,fn)=>handlers.set(name,fn),
     sqlRowScroll:{attach:(root,options)=>{root.pager=options;},reset:root=>{root.pager=null;}},
-    nativeFolderAutoImport:{stopForWorkspaceChange:async()=>{scenario.stops++;},forgetWorkspaceSession:()=>{scenario.revocations++;}}};
-  const context={window,document:{getElementById:node,createElement:tag=>({
+    nativeFolderAutoImport:{
+      stopForWorkspaceChange:async()=>{scenario.stops++;},
+      forgetWorkspaceSession:preserve=>{scenario.revocations++;scenario.preserveLastImport=preserve;},
+      setPartsMode:enabled=>{scenario.partsMode=enabled;}
+    }};
+  const document={getElementById:node,querySelector:()=>node('refRoot'),body:{},createElement:tag=>({
       tagName:tag.toUpperCase(),children:[],listeners:{},dataset:{},
+      set id(value){nodes.set(value,this);},
+      setAttribute(name,value){this[name]=value;},
+      getAttribute(name){return this[name];},
+      focus(){document.activeElement=this;},
+      getClientRects(){return [{}];},
+      isConnected:true,
       addEventListener(name,fn){this.listeners[name]=fn;},
       append(...children){this.children.push(...children);},
+      prepend(...children){this.children.unshift(...children);},
       replaceChildren(...children){this.children=children;},
-    })},setTimeout:fn=>{const id=++timerIds.value;timers.set(id,fn);return id;},
+    })};
+  const context={window,document,setTimeout:fn=>{const id=++timerIds.value;timers.set(id,fn);return id;},
     clearTimeout:id=>timers.delete(id)};
   vm.runInNewContext(script('shared-workspace'),context);vm.runInNewContext(script('bridge'),context);
   const click=id=>handlers.get(id+'-click')();
   async function tick(){const next=timers.entries().next().value;assert.ok(next,'poll scheduled');timers.delete(next[0]);await next[1]();}
-  return {window,calls,refreshes,notices,scenario,node,click,tick,timers,handlers};
+  return {window,context,calls,refreshes,notices,scenario,node,click,tick,timers,handlers};
 }
 
 test('startup and normal SQL share one workspace identity; cancelled selection keeps personal data',async()=>{
@@ -86,6 +118,118 @@ test('startup and normal SQL share one workspace identity; cancelled selection k
   assert.equal(f.node('sharedDatabasePath').textContent,team.folder);
   await f.window.desktopAPI.nativeRevision();assert.equal(f.calls.at(-1).args.workspaceToken,'team-0');
   assert.ok(!f.calls.some(c=>['save_data','load_data','set_folder'].includes(c.name)));
+});
+
+test('ordinary shared activation requires the exact native preview and explicit confirmation',async()=>{
+  const f=fixture({...team,generation:3,workspace_token:'legacy-3',shared_parts_activation_available:true});
+  const button='sharedWorkspaceActivateParts';
+  await f.window.sharedWorkspace.init();
+  assert.equal(f.node(button).disabled,false);
+  await f.click(button);
+  assert.match(f.scenario.confirmation,/fixture\/team[\s\S]*Поколение 3, ревизия SQLite 17/);
+  assert.ok(f.scenario.confirmation.includes('SHA-256: '+'9'.repeat(64)));
+  assert.match(f.scenario.confirmation,/проверили обновление всех компьютеров/);
+  assert.match(f.scenario.confirmation,/Перенос составных дней между базами отложен/);
+  assert.match(f.scenario.confirmation,/до одной версии.*закрыли старые сеансы/);
+  assert.match(f.scenario.confirmation,/Автоимпорт из папки Excel будет недоступен\. Сохранённые правила и данные останутся/);
+  assert.ok(!f.calls.some(c=>c.name==='shared_workspace_parts_activation_apply'));
+  assert.equal(f.scenario.revocations,0);
+
+  f.scenario.accept=true;
+  f.scenario.activationPreview={folder:team.folder,generation:2,revision:17,digest:'9'.repeat(64)};
+  await f.click(button);
+  assert.ok(!f.calls.some(c=>c.name==='shared_workspace_parts_activation_apply'));
+  f.scenario.activationPreview=null;
+  f.scenario.activationError='Общая база изменилась. Повторите подтверждение активации F-32.';
+  await f.click(button);
+  assert.match(f.node('sharedWorkspaceMessage').textContent,/Повторите подтверждение/);
+  assert.equal(f.window.sharedWorkspace.state.generation,3);
+  assert.equal(f.scenario.revocations,0);
+
+  f.scenario.activationError=null;
+  await f.click(button);
+  const {args}=f.calls.filter(c=>c.name==='shared_workspace_parts_activation_apply').at(-1);
+  assert.equal(args.workspaceToken,'legacy-3');
+  assert.equal(args.clientsConfirmed,true);
+  assert.deepEqual({...args.preview},{folder:team.folder,generation:3,revision:17,digest:'9'.repeat(64)});
+  assert.equal(f.node(button).hidden,true);
+  assert.equal(f.scenario.partsMode,true);
+  assert.equal(f.scenario.preserveLastImport,true);
+  assert.equal(f.refreshes.at(-1).generation,4);
+  await f.tick();
+  assert.match(f.node('sharedPartsActivationBackup').textContent,/legacy\.sqlite3/);
+});
+
+test('activation refuses a new revision or digest observed after operator confirmation',async()=>{
+  for(const change of [{revision:18},{digest:'a'.repeat(64)}]){
+    const f=fixture({...team,generation:3,workspace_token:'legacy-3',shared_parts_activation_smoke:true});
+    let reviews=0;
+    f.scenario.accept=true;
+    f.scenario.reviewActivation=()=>({
+      folder:team.folder,generation:3,revision:17,digest:'9'.repeat(64),...(++reviews===2?change:{})
+    });
+    await f.window.sharedWorkspace.init();
+    await f.click('sharedWorkspaceActivateParts');
+    assert.equal(reviews,2);
+    assert.equal(f.calls.some(call=>call.name==='shared_workspace_parts_activation_apply'),false);
+    assert.match(f.node('sharedWorkspaceMessage').textContent,/Повторите подтверждение для текущей ревизии/);
+    assert.equal(f.window.sharedWorkspace.state.generation,3);
+  }
+});
+
+test('activated shared workspace shows that reset is separate from returning to v4',async()=>{
+  const f=fixture({...team,report_parts:true,generation:4,workspace_token:'parts-4'});
+  await f.window.sharedWorkspace.init();
+  assert.equal(f.node('sharedPartsReturnUnavailable').hidden,false);
+  assert.ok(!f.calls.some(call=>call.name.startsWith('shared_workspace_reset_')));
+  const local=fixture();
+  await local.window.sharedWorkspace.init();
+  assert.equal(local.node('sharedPartsReturnUnavailable').hidden,true);
+});
+
+test('parts activation is unavailable for personal, empty, offline and pending workspaces',async()=>{
+  for(const workspace of [personal,
+    {...team,shared_parts_activation_smoke:true},
+    {...team,generation:2,shared_parts_activation_smoke:true,available:false},
+    {...team,generation:2,shared_parts_activation_smoke:true,pending:true}]){
+    const f=fixture(workspace);
+    await f.window.sharedWorkspace.init();
+    assert.equal(f.node('sharedWorkspaceActivateParts').disabled,true);
+    await f.click('sharedWorkspaceActivateParts');
+    assert.ok(!f.calls.some(c=>c.name.startsWith('shared_workspace_parts_activation_')));
+  }
+});
+
+test('a build without the native shared capability never calls the activation commands',async()=>{
+  const f=fixture({...team,generation:3,workspace_token:'ordinary-shared'});
+  await f.window.sharedWorkspace.init();
+  assert.equal(f.node('sharedWorkspaceActivateParts').hidden,true);
+  assert.equal(f.node('sharedWorkspaceActivateParts').disabled,true);
+  assert.equal(f.node('sharedPartsActivationUnavailable').hidden,false);
+  await f.click('sharedWorkspaceActivateParts');
+  assert.ok(!f.calls.some(c=>c.name.startsWith('shared_workspace_parts_activation_')));
+  assert.equal(f.window.sharedWorkspace.state.generation,3);
+});
+test('ordinary managed shared return stays separate from activation, reset and connection',async()=>{
+  const f=fixture({...team,generation:4,workspace_token:'parts-4',report_parts:true,shared_parts_return_available:true});
+  f.window.unifiedUI.revision=7;
+  await f.window.sharedWorkspace.init();
+  assert.equal(f.node('sharedWorkspaceActivateParts').hidden,true);
+  assert.equal(f.node('sharedWorkspaceReturnToV4').hidden,false);
+  await f.click('sharedWorkspaceReturnToV4');
+  assert.equal(f.node('sharedWorkspaceMessage').textContent,'');
+  assert.deepEqual({...f.calls.find(call=>call.name==='shared_workspace_return_to_v4').args},
+    {workspaceToken:'parts-4',revision:7});
+  f.scenario.returnFailure='Выберите новую пустую общую папку.';
+  await f.click('sharedWorkspaceReturnToV4');
+  assert.match(f.node('sharedWorkspaceMessage').textContent,/пустую общую папку/);
+  f.scenario.returnFailure=null;
+  f.scenario.returnReceipt={folder:'fixture/returned',v6Backup:'C:/fixture/latest-v6.sqlite3'};
+  await f.click('sharedWorkspaceReturnToV4');
+  assert.ok(f.node('sharedWorkspaceMessage').textContent.includes('fixture/returned'));
+  assert.ok(f.node('sharedWorkspaceMessage').textContent.includes('latest-v6.sqlite3'));
+  assert.equal(f.window.sharedWorkspace.state.folder,team.folder);
+  assert.ok(!f.calls.some(call=>call.name.startsWith('shared_workspace_reset_')||call.name==='shared_workspace_connect'));
 });
 
 test('database paths open the indicated native folder and an unavailable folder can be retried',async()=>{
@@ -242,6 +386,40 @@ test('transfer selection and unchanged sync preserve focusable report checkboxes
  assert.equal(checkbox.checked,true);
  assert.equal(list.children[1].children[0].disabled,true);
 });
+test('an A/B conflict or missing diagnostic anchor is shown before transfer confirmation',async()=>{
+ const f=fixture({...team,report_parts:true});await f.window.sharedWorkspace.init();
+ f.scenario.transferPreview={sourceRevision:7,targetRevision:3,totalReports:3,pageIndex:0,pageSize:50,hasNext:false,rows:[
+   {id:'normal',reportType:'day',start:'2024-02-28',end:'2024-02-28',status:'ready'},
+   {id:'dependent',reportType:'day',start:'2024-02-29',end:'2024-02-29',status:'ready'},
+   {id:'composed',reportType:'day',start:'2024-03-01',end:'2024-03-01',status:'composed_target'}
+ ]};
+ f.scenario.checkTransfer=selection=>{
+   assert.equal(selection.sourceRevision,7);
+   assert.equal(selection.targetRevision,3);
+   if(selection.selectedIds.includes('dependent'))throw Error('dependent (2024-02-29): требуется исходный диагностический отчёт');
+ };
+ await f.click('personalTransferPreview');
+ const list=f.node('personalTransferList');
+ assert.equal(list.children[2].children[0].disabled,true);
+ assert.match(list.children[2].children[1].textContent,/2024-03-01.*составным днём A\/B/);
+ await f.click('personalTransferSelectAll');
+ f.scenario.accept=true;
+ await f.click('personalTransferApply');
+ assert.equal(f.scenario.confirmation,null);
+ assert.equal(f.scenario.transferApplied,null);
+ assert.match(f.node('personalTransferResult').textContent,/dependent \(2024-02-29\).*Измените выбор/);
+ const dependent=list.children[1].children[0];
+ assert.equal(dependent.checked,true);
+ dependent.checked=false;dependent.listeners.change();
+ await f.click('personalTransferApply');
+ assert.deepEqual(Array.from(f.scenario.transferApplied.selectedIds),['normal']);
+});
+
+test('confirmed personal v6 keeps folder autoimport unavailable when visiting the personal base',async()=>{
+ const f=fixture({...personal,auto_import_blocked:true});
+ await f.window.sharedWorkspace.init();
+ assert.equal(f.scenario.partsMode,true);
+});
 test('confirmed transfer stays successful if refreshing the shared dashboard fails',async()=>{
  const f=fixture(team);
  await f.window.sharedWorkspace.init();
@@ -380,6 +558,30 @@ test('a personal-base switch clicked during automatic sync survives an unchanged
  assert.ok(!states.includes(true),'an unchanged background read must preserve control focus');
 });
 
+test('a folder selection clicked during automatic sync opens once after the same share updates',async()=>{
+ const f=fixture(team);await f.window.sharedWorkspace.init();
+ f.scenario.selected='fixture/returned-v4';
+ let finish;f.scenario.syncResult=new Promise(resolve=>{finish=resolve;});
+ const poll=f.tick(),button='sharedWorkspaceConnect';
+ assert.equal(f.node(button).disabled,false);
+ const first=f.click(button),second=f.click(button);
+ assert.ok(!f.calls.some(c=>c.name==='shared_workspace_choose_folder'));
+ finish({...team,generation:1,workspace_token:'team-1'});
+ await Promise.all([poll,first,second]);
+ assert.equal(f.calls.filter(c=>c.name==='shared_workspace_choose_folder').length,1);
+ assert.deepEqual(f.calls.filter(c=>c.name==='shared_workspace_connect').map(c=>c.args.folder),['fixture/returned-v4']);
+});
+
+test('an automatic sync that changes the selected folder cancels a waiting folder selection',async()=>{
+ const f=fixture(team);await f.window.sharedWorkspace.init();
+ f.scenario.selected='fixture/returned-v4';
+ let finish;f.scenario.syncResult=new Promise(resolve=>{finish=resolve;});
+ const poll=f.tick(),selection=f.click('sharedWorkspaceConnect');
+ finish({...team,folder:'fixture/another-team',workspace_token:'another-team'});
+ await Promise.all([poll,selection]);
+ assert.ok(!f.calls.some(c=>c.name==='shared_workspace_choose_folder'));
+});
+
 test('an automatic sync that changes the workspace invalidates a waiting disconnect',async()=>{
  const f=fixture(team);await f.window.sharedWorkspace.init();f.scenario.accept=true;
  let finish;f.scenario.syncResult=new Promise(done=>{finish=done;});
@@ -442,4 +644,137 @@ for(const syncFails of [false,true]){
   assert.equal(await f.window.desktopAPI.nativeRevision(),7);
   assert.equal(f.calls.at(-1).args.workspaceToken,'team-2');
  });
+}
+
+
+function deferred(){
+  let resolve,reject;
+  const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});
+  return {promise,resolve,reject};
+}
+
+async function renameAndUpdater(){
+  const f=fixture({...team,generation:2,workspace_token:'parts-2',report_parts:true});
+  f.scenario.sources=[{id:'source-a',name:'База A'},{id:'source-b',name:'База B'}];
+  const pendingInstall=deferred();
+  let installs=0;
+  Object.assign(f.context,{
+    state:{},confirm:async()=>true,localStorage:{getItem:()=>null},
+    elem:(tag,text)=>Object.assign(f.context.document.createElement(tag),{textContent:text})
+  });
+  f.context.elem('main').id='refRoot';
+  f.context.elem('button').id='refSettings';
+  f.window.appReady=Promise.resolve();
+  f.window.__TAURI__.updater={check:async()=>({
+    version:'0.2.0',downloadAndInstall:async()=>{installs++;await pendingInstall.promise;}
+  })};
+  await f.window.sharedWorkspace.init();
+  await vm.runInNewContext(script('updates'),f.context);
+  const form=()=>f.node('reportPartsNames').children.map(row=>({
+    input:row.children[0].children[0],save:row.children[1]
+  }));
+  const edit=(index,name)=>{
+    const {input,save}=form()[index];
+    input.value=name;input.listeners.input();save.focus();
+    return {input,save};
+  };
+  return {...f,form,edit,pendingInstall,installs:()=>installs,
+    install:()=>f.node('installAppUpdate').listeners.click()};
+}
+
+test('an in-flight source rename blocks installation through publication and refresh',async()=>{
+  const f=await renameAndUpdater(),write=deferred(),refresh=deferred();
+  f.scenario.rename=args=>{
+    assert.deepEqual(JSON.parse(JSON.stringify(args)),{
+      workspaceToken:'parts-2',generation:2,sourceId:'source-a',name:'Новое название'
+    });
+    return write.promise;
+  };
+  f.window.unifiedUI.refreshWorkspace=()=>refresh.promise;
+  const rename=f.edit(0,'Новое название').save.listeners.click();
+  // The fake installer can finish immediately if the guard is missing.
+  f.pendingInstall.resolve();
+  await f.install();
+  assert.equal(f.installs(),0,'updater entered during source publication');
+  assert.equal(f.window.tauriOperations.saves,1);
+  f.scenario.sources[0].name='Новое название';
+  write.resolve({...f.scenario.server,generation:3,workspace_token:'parts-3'});
+  await new Promise(resolve=>setImmediate(resolve));
+  await f.install();
+  assert.equal(f.installs(),0,'updater entered while the new workspace was being applied');
+  refresh.resolve();await rename;
+  assert.equal(f.window.tauriOperations.saves,0);
+  assert.equal(f.window.sharedWorkspace.busy,false);
+  assert.equal(f.window.sharedWorkspace.state.workspace_token,'parts-3');
+  assert.deepEqual(f.form().map(row=>row.input.value),['Новое название','База B']);
+  assert.equal(f.calls.filter(c=>c.name==='shared_workspace_rename_parts_source').length,1);
+  await f.install();
+  assert.equal(f.installs(),1);
+});
+
+test('installation blocks a new rename and a rejected rename keeps the old workspace usable',async()=>{
+  const f=await renameAndUpdater(),write=deferred();
+  f.context.confirm=async()=>false;
+  await f.install();
+  assert.equal(f.installs(),0);
+  assert.equal(f.window.tauriOperations.updating,false);
+  f.context.confirm=async()=>true;
+  const install=f.install();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.window.tauriOperations.updating,true);
+  const {input,save}=f.edit(1,'Переименование B');
+  await save.listeners.click();
+  assert.equal(f.calls.filter(c=>c.name==='shared_workspace_rename_parts_source').length,0);
+  f.pendingInstall.resolve();await install;
+  f.scenario.rename=()=>write.promise;
+  const rename=save.listeners.click();
+  assert.equal(f.window.tauriOperations.saves,1);
+  f.context.document.activeElement=f.context.document.body;
+  write.reject(Error('Запись отклонена'));await rename;
+  assert.equal(f.window.tauriOperations.saves,0);
+  assert.equal(f.window.sharedWorkspace.busy,false);
+  assert.equal(f.window.sharedWorkspace.state.workspace_token,'parts-2');
+  assert.equal(f.refreshes.length,0);
+  assert.deepEqual(f.scenario.sources,[{id:'source-a',name:'База A'},{id:'source-b',name:'База B'}]);
+  assert.match(f.node('reportPartsSettingsStatus').textContent,/Запись отклонена/);
+  assert.equal(f.context.document.activeElement,input);
+  assert.equal(save.disabled,false);
+  assert.equal(f.timers.size,1);
+  assert.equal(f.installs(),1,'failure did not trigger another installation');
+});
+
+for(const capability of ['personal_excel','diagnostic_personal_excel']){
+ test(capability+' source settings use a local revision and hide on database switch',async()=>{
+  const f=fixture({...personal,[capability]:true,daily_source_filters:true});
+  f.window.unifiedUI.revision=7;
+  f.scenario.sources=[{id:'a',name:'Первый'},{id:'b',name:'Второй'}];
+  f.window.unifiedUI.refreshWorkspace=async()=>{
+    f.refreshes.push(f.window.sharedWorkspace.state);
+    f.window.unifiedUI.revision=8;
+    return {revision:8};
+  };
+  f.scenario.rename=async args=>{
+    assert.deepEqual({...args},{workspaceToken:'private',revision:7,sourceId:'a',name:'Новый'});
+    f.scenario.sources=[{id:'a',name:'Новый'},{id:'b',name:'Второй'}];
+    return {revision:8,sources:f.scenario.sources};
+  };
+  await f.window.sharedWorkspace.init();
+  await new Promise(resolve=>setImmediate(resolve));
+  const fields=f.node('reportPartsNames');
+  let [label,save]=fields.children[0].children;
+  const input=label.children[0];
+  assert.equal(input.value,'Первый');
+  input.value='Новый';
+  input.listeners.input();
+  await save.listeners.click();
+  assert.deepEqual(fields.children.map(row=>row.children[0].children[0].value),['Новый','Второй']);
+  assert.equal(f.node('reportPartsSettingsStatus').textContent,'Название источника сохранено.');
+  assert.equal(f.calls.filter(c=>c.name==='native_personal_rename_parts_source').length,Number(capability==='personal_excel'));
+  assert.equal(f.calls.filter(c=>c.name==='smoke_personal_rename_source').length,Number(capability==='diagnostic_personal_excel'));
+  assert.equal(f.calls.filter(c=>c.name==='shared_workspace_rename_parts_source').length,0);
+  f.scenario.selected=team.folder;
+  await f.click('sharedWorkspaceConnect');
+  assert.equal(f.node('reportPartsSettings').hidden,true);
+  assert.equal(fields.children.length,0);
+});
 }

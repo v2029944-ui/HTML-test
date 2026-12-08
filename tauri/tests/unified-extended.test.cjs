@@ -275,6 +275,40 @@ test('composition loads on selection without disclosure and keeps SQL requests b
  assert.equal(queries.at(-1).request.query.to,'2024-01-03');
 });
 
+test('composition keeps a named source and both ranges while discarding a late result',async()=>{
+ const late=deferred(),requests=[],legacy=[];
+ const page=total=>({total,currentComplete:true,baseComplete:false,sharesValid:true,
+  rows:[{key:'work:Work',name:'Work',kind:'work',current:total,share:100,cumulative:100}]});
+ const f=fixture({
+  nativeCompositionPage:async(...args)=>{legacy.push(args);return page(190);},
+  nativeDailyStructure:({request,selectedNames,metric,structureLimit},signal)=>{
+   requests.push({request,selectedNames,metric,structureLimit,signal});
+   return request.data.source_id==='a'?late.promise:Promise.resolve(page(60));
+  }
+ });
+ const panel=()=>f.nodes.get('structureResults').textContent;
+ f.publish({baseFrom:'2023-12-30',baseTo:'2023-12-31'});
+ f.nodes.get('workViewMode').value='composition';f.nodes.get('workViewMode').dispatch('change');await settle();
+ assert.match(panel(),/190/);
+ f.window.referenceDetail={active:'structurePanel'};f.nodes.get('advancedAnalytics').open=true;
+ f.publish({data:{source_id:'a'},dataLabel:'Источник A'});await settle();
+ assert.doesNotMatch(panel(),/190/);
+ f.publish({data:{source_id:'b'},dataLabel:'Новое имя B'});await settle();
+ assert.equal(requests.length,2);assert.equal(legacy.length,1);
+ assert.equal(requests[0].signal.aborted,true);
+ assert.deepEqual({...requests[1].request.base},{from:'2023-12-30',to:'2023-12-31'});
+ assert.deepEqual({...requests[1].request.current},{from:'2024-01-01',to:'2024-01-02'});
+ assert.equal(requests[1].request.revision,1);assert.equal(requests[1].request.data.source_id,'b');
+ assert.equal(requests[1].structureLimit,10);assert.equal(requests[1].metric,'amount');
+ assert.deepEqual(Array.from(requests[1].selectedNames),['Work']);
+ assert.equal(f.tables.at(-1).options.csvContext.unavailable,true);
+ assert.match(panel(),/60/);assert.match(panel(),/CSV/);
+ late.resolve(page(130));await settle();
+ assert.match(panel(),/60/);assert.doesNotMatch(panel(),/130/);
+ f.publish({data:{source_id:null},dataLabel:'Общий итог'});await settle();
+ assert.match(panel(),/190/);assert.equal(legacy.length,2);
+});
+
 test('department comparison dynamics include selected organizations beyond eight',async()=>{
  const organizations=Array.from({length:10},(_,i)=>'Org '+i),plots=[],queries=[];
  const f=fixture({
@@ -396,6 +430,41 @@ test('reference regularity retains incomplete organizations and matches the chos
  assert.deepEqual({...calls[0][3].baseline},{from:'2023-02-01',to:'2023-02-28'});
  assert.match(f.nodes.get('regularityCoverage').textContent,/Периодов с отчётами: 1 из 1/);
  assert.match(f.nodes.get('regularityCoverage').textContent,/Анализируемый интервал неполон/);
+});
+
+test('frequency applies both exact ranges to the named source and discards a late result',async()=>{
+ const pending=deferred(),reads=[];
+ const result=(name,used,frequency)=>({total_rows:1,used,expected:2,previous_used:1,current_complete:false,
+  baseline_from:'2023-12-28',baseline_to:'2024-01-03',rows:[{key:'group:g',name,kind:'group',
+   hits:frequency?1:0,frequency,previousHits:1,previousFrequency:100,statuses:[]}]});
+ const f=fixture({unifiedPatternPageAtPage:async()=>result('Объединённые работы',2,50),
+  unifiedDailyFrequencyPage:async(args,signal)=>{
+   reads.push({args,signal});
+   return args.dailyData.source_id==='a'?pending.promise:result('Группа B',1,0);
+  }});
+ f.window.referenceDetail={active:'regularityPanel'};
+ f.nodes.get('advancedAnalytics').open=true;
+ f.publish({from:'2024-01-08',to:'2024-01-21',displayType:'week',baseFrom:'2023-12-28',baseTo:'2024-01-03',
+  selectedNames:['Группа'],selectedKeys:['group:g']});await settle();
+ const rows=f.nodes.get('regularityResults'),coverage=f.nodes.get('regularityCoverage');
+ assert.match(rows.textContent,/Объединённые работы/);
+ f.publish({data:{source_id:'a'}});await settle();
+ assert.equal(rows.textContent,'');
+ assert.equal(coverage.textContent,'');
+ f.publish({data:{source_id:'b'}});await settle();
+ assert.equal(reads[0].signal.aborted,true);
+ const {args}=reads[1];
+ assert.equal(args.dailyData.source_id,'b');
+ assert.equal(args.request.displayType,'week');
+ assert.deepEqual([args.request.query.from,args.request.query.to],['2024-01-08','2024-01-21']);
+ assert.deepEqual({...args.options.baseline},{from:'2023-12-28',to:'2024-01-03'});
+ assert.deepEqual(Array.from(args.request.selectedNames),['Группа']);
+ assert.match(rows.textContent,/Группа B \(группа\)\|0\|0,0%/);
+ assert.match(coverage.textContent,/Периодов с отчётами: 1 из 2/);
+ pending.resolve(result('Опоздавшая группа A',2,100));await settle();
+ assert.doesNotMatch(rows.textContent,/Опоздавшая|Объединённые/);
+ assert.match(coverage.textContent,/Периодов с отчётами: 1 из 2/);
+ assert.equal(f.tables.at(-1).options.csvContext.unavailable,true);
 });
 
 test('reference comparison and its CSV keep four organizations and calculate differences on available totals',async()=>{
@@ -868,6 +937,38 @@ test('deviations explain missing reports and insufficient historical windows',as
  assert.match(message,/Исторических окон с отчётами: 1 из 4/);
  assert.match(message,/Пропуски могут влиять на отклонение/);
  assert.match(message,/минимум два исторических окна с отчётами/i);
+});
+
+test('deviations replace the previous source table and coverage together',async()=>{
+ const delayed=deferred(),reads=[];
+ const result=(amount,used)=>({total_rows:1,used,expected:4,current_complete:used===4,
+  baseline_from:'2023-12-24',baseline_to:'2023-12-31',rows:[{
+   key:null,name:'Итого',count:{current:2,status:'normal'},amount:{current:amount,status:'normal'},average:{current:amount/2,status:'normal'}
+  }]});
+ const f=fixture({unifiedPatternPageAtPage:async()=>result(190,4),
+  unifiedDailyDeviationsPage:async(args,signal)=>{
+   reads.push({args,signal});
+   return args.dailyData.source_id==='a'?delayed.promise:result(60,2);
+  }});
+ f.window.referenceDetail={active:'usualPanel'};
+ f.nodes.get('advancedAnalytics').open=true;
+ f.publish({baseFrom:'2023-01-01',baseTo:'2023-01-02'});await settle();
+ const rows=f.nodes.get('usualResults'),coverage=f.nodes.get('usualCoverage');
+ assert.match(rows.textContent,/190/);
+ f.publish({data:{source_id:'a'}});await settle();
+ assert.equal(rows.textContent,'');
+ assert.equal(coverage.textContent,'');
+ f.publish({data:{source_id:'b'}});await settle();
+ assert.equal(reads[0].signal.aborted,true);
+ assert.deepEqual(reads.map(({args})=>[args.dailyData.source_id,args.request.query.from,args.request.query.to,args.windowSize,args.options.range_window]),[
+  ['a','2024-01-01','2024-01-02',4,true],['b','2024-01-01','2024-01-02',4,true]
+ ]);
+ assert.match(rows.textContent,/60/);
+ assert.match(coverage.textContent,/2 из 4/);
+ delayed.resolve(result(130,4));await settle();
+ assert.doesNotMatch(rows.textContent,/130|190/);
+ assert.match(coverage.textContent,/2 из 4/);
+ assert.equal(f.tables.at(-1).options.csvContext.unavailable,true);
 });
 
 test('one metric and one work can be compared across three selected departments',async()=>{

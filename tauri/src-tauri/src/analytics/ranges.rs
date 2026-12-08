@@ -16,6 +16,7 @@ pub struct RangeSummary {
     /// Observed-only totals, never an estimate for missing reports; null if no reports.
     pub available_total: AnalysisTotals,
     pub amount_missing_rows: bool,
+    pub quantity_missing_rows: bool,
     pub report_rows: i64,
     pub priced_rows: i64,
     pub invalid_reports: i64,
@@ -52,6 +53,7 @@ pub struct OrganizationSummary {
     pub complete: bool,
     pub missing: i64,
     pub amount_missing_rows: bool,
+    pub quantity_missing_rows: bool,
     pub total: AnalysisTotals,
     pub available_total: AnalysisTotals,
 }
@@ -103,12 +105,13 @@ pub(super) fn range_summary(c: &Connection, s: &AnalysisScope, slot: i64) -> Res
             |r| r.get(0),
         )
         .map_err(err)?;
-    let (values,count,amount,known_amount,paired_count,report_rows,priced_rows) = c.query_row(
-        "SELECT COUNT(*),COALESCE(SUM(count),0),
+    let (values,count,amount,known_amount,paired_count,report_rows,priced_rows,quantified_rows,paired_amount):
+        (i64, Option<f64>, Option<f64>, Option<f64>, Option<f64>, i64, i64, i64, Option<f64>) = c.query_row(
+        "SELECT COUNT(*),CASE WHEN COUNT(*)=0 THEN 0.0 ELSE SUM(count) END,
                 CASE WHEN COUNT(*)=0 THEN 0 WHEN COUNT(amount)=COUNT(*) THEN SUM(amount) END,
-                SUM(known_amount),SUM(paired_count),COALESCE(SUM(report_rows),0),COALESCE(SUM(priced_rows),0)
+                SUM(known_amount),SUM(paired_count),COALESCE(SUM(report_rows),0),COALESCE(SUM(priced_rows),0),COALESCE(SUM(quantified_rows),0),SUM(paired_amount)
          FROM temp.an_combined WHERE slot=?1",
-        [slot], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)),
+        [slot], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?)),
     ).map_err(err)?;
     let complete = periods > 0 && organizations > 0 && missing == 0;
     let available_reports: i64 = c.query_row(
@@ -141,9 +144,10 @@ pub(super) fn range_summary(c: &Connection, s: &AnalysisScope, slot: i64) -> Res
         organizations,
         missing,
         values,
-        total: totals(count, amount, complete)?,
+        total: totals(if quantified_rows==report_rows {count} else {None}, amount, complete)?,
         available_reports,
-        available_total: paired_observed_totals(count, amount, known_amount, paired_count, available_reports > 0)?,
+        available_total: paired_quantity_totals(count, amount, known_amount, (paired_count, paired_amount), quantified_rows<report_rows, available_reports > 0)?,
+        quantity_missing_rows: quantified_rows<report_rows,
         amount_missing_rows: amount.is_none(),
         report_rows,
         priced_rows,
@@ -165,6 +169,45 @@ pub(super) fn range_summary(c: &Connection, s: &AnalysisScope, slot: i64) -> Res
         )?,
     })
 }
+pub(super) fn organization_rows(
+    tx: &Connection,
+    scope: &AnalysisScope,
+    slot: i64,
+    after: Option<&str>,
+    limit: i64,
+) -> Result<Vec<OrganizationSummary>, AnalysisReadError> {
+    let mut statement = tx.prepare(
+        "SELECT f.item,(SELECT COUNT(*) FROM temp.an_missing m WHERE slot=?4 AND m.org=f.item),
+                CASE WHEN COUNT(v.key)=0 THEN 0.0 ELSE SUM(v.count) END,CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,
+                SUM(v.known_amount),SUM(v.paired_count),
+                CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work)
+                     THEN MIN(v.source_work) END,
+                SUM(v.paired_amount),COALESCE(SUM(v.quantified_rows)<SUM(v.report_rows),0)
+         FROM analysis_filter_items f LEFT JOIN temp.an_values v ON v.slot=?4 AND v.org=f.item
+         WHERE f.id=?1 AND (?2 IS NULL OR f.item>?2) GROUP BY f.item ORDER BY f.item LIMIT ?3",
+    )?;
+    let periods: i64 = tx.query_row("SELECT COUNT(*) FROM temp.an_periods WHERE slot=?1", [slot], |row| row.get(0))?;
+    let mut rows = statement.query(params![scope.organizations, after, limit, slot])?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        let missing: i64 = row.get(1)?;
+        let amount: Option<f64> = row.get(3)?;
+        let quantity_missing_rows: bool = row.get(8)?;
+        result.push(OrganizationSummary {
+            org: row.get(0)?,
+            average_source_work: row.get(6)?,
+            complete: missing == 0,
+            missing,
+            amount_missing_rows: amount.is_none(),
+            quantity_missing_rows,
+            total: totals(if quantity_missing_rows {None} else {row.get(2)?}, amount, missing == 0)?,
+            available_total: paired_quantity_totals(row.get(2)?, amount, row.get(4)?,
+                (row.get(5)?, row.get(7)?), quantity_missing_rows, missing < periods)?,
+        });
+    }
+    Ok(result)
+}
+
 pub(super) fn org_check(c: &Connection, s: &AnalysisScope, org: Option<&str>) -> Result<(), String> {
     if let Some(o) = org {
         bounded(o)?;
@@ -250,8 +293,8 @@ impl Analytics<'_> {
             let value = "CASE ?2
                 WHEN 'count' THEN count
                 WHEN 'average' THEN CASE
-                    WHEN amount IS NOT NULL AND count>0 THEN amount/count
-                    WHEN amount IS NULL AND source_work IS NOT NULL AND paired_count>0 THEN known_amount/paired_count
+                    WHEN amount IS NOT NULL AND quantified_rows=report_rows AND count>0 THEN amount/count
+                    WHEN source_work IS NOT NULL AND paired_count>0 THEN paired_amount/paired_count
                 END
                 ELSE coalesce(amount,known_amount) END";
             let (rank, limit, nonzero) = if category == "chart" {
@@ -261,7 +304,7 @@ impl Analytics<'_> {
             };
             let sql = format!(
                 "SELECT key,name,kind,count,amount,active,known_amount,
-                        CASE WHEN source_work IS NOT NULL THEN paired_count END
+                        CASE WHEN source_work IS NOT NULL THEN paired_count END,paired_amount,quantified_rows<report_rows
                  FROM {table}
                  WHERE slot=1 AND {division} AND (?1 IN ('all','selectable','chart') OR kind=?1) {names_filter}
                    AND (?2='count' OR coalesce(amount,known_amount) IS NOT NULL) {nonzero}
@@ -271,8 +314,8 @@ impl Analytics<'_> {
             let mut cursor = stmt.query(params![category, metric, org]).map_err(err)?;
             let mut rows = Vec::new();
             while let Some(r) = cursor.next().map_err(err)? {
-                let t = paired_observed_totals(r.get(3).map_err(err)?, r.get(4).map_err(err)?,
-                    r.get(6).map_err(err)?, r.get(7).map_err(err)?, true)?;
+                let t = paired_quantity_totals(r.get(3).map_err(err)?, r.get(4).map_err(err)?,
+                    r.get(6).map_err(err)?, (r.get(7).map_err(err)?, r.get(8).map_err(err)?), r.get(9).map_err(err)?, true)?;
                 rows.push(RangeValue {
                     key: r.get(0).map_err(err)?,
                     name: r.get(1).map_err(err)?,
@@ -348,29 +391,7 @@ impl Analytics<'_> {
         if let Some(a) = after {
             bounded(a)?;
         }
-        self.with_range_snapshot(expected, s, q, |tx| {
-            let mut stmt=tx.prepare("SELECT f.item,(SELECT COUNT(*) FROM temp.an_missing m WHERE slot=1 AND m.org=f.item),COALESCE(SUM(v.count),0),CASE WHEN COUNT(v.key)=0 THEN 0 WHEN COUNT(v.amount)=COUNT(v.key) THEN SUM(v.amount) END,SUM(v.known_amount),SUM(v.paired_count),CASE WHEN COUNT(v.source_work)=COUNT(v.paired_count) AND MIN(v.source_work)=MAX(v.source_work) THEN MIN(v.source_work) END FROM analysis_filter_items f LEFT JOIN temp.an_values v ON v.slot=1 AND v.org=f.item WHERE f.id=?1 AND (?2 IS NULL OR f.item>?2) GROUP BY f.item ORDER BY f.item LIMIT ?3")?;
-            let mut rows = stmt
-                .query(params![s.organizations, after, n])
-                ?;
-            let periods = count_sql(&tx, "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1")?;
-            let mut out = Vec::new();
-            while let Some(r) = rows.next()? {
-                let missing: i64 = r.get(1)?;
-                let amount: Option<f64> = r.get(3)?;
-                out.push(OrganizationSummary {
-                    org: r.get(0)?,
-                    average_source_work: r.get(6)?,
-                    complete: missing == 0,
-                    missing,
-                    amount_missing_rows: amount.is_none(),
-                    total: totals(r.get(2)?, amount, missing == 0)?,
-                    available_total: paired_observed_totals(r.get(2)?, amount,
-                        r.get(4)?, r.get(5)?, missing < periods)?,
-                })
-            }
-            Ok(out)
-        })
+        self.with_range_snapshot(expected, s, q, |tx| organization_rows(tx, s, 1, after, n))
     }
     pub(super) fn analysis_issue_page(
         &self,

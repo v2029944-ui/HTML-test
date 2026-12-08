@@ -127,7 +127,7 @@ impl Scalar {
 struct ParsedRow {
     org: Option<String>,
     work: Option<String>,
-    count: Option<f64>,
+    count: Option<Option<f64>>,
     amount: Option<Option<f64>>,
 }
 impl<'de> Deserialize<'de> for ParsedRow {
@@ -154,7 +154,7 @@ impl<'de> Deserialize<'de> for ParsedRow {
                         match i {
                             0 => r.org = v.text(),
                             1 => r.work = v.text(),
-                            2 => r.count = v.number(),
+                            2 => r.count = match v { Scalar::Null => Some(None), _ => v.number().map(Some) },
                             _ => r.amount = match v { Scalar::Null => Some(None), _ => v.number().map(Some) },
                         }
                     } else {
@@ -212,7 +212,7 @@ impl<'de> Visitor<'de> for Rows<'_> {
             .map_err(A::Error::custom)?;
         while let Some(r) = a.next_element::<ParsedRow>()? {
             match (r.work, r.count, r.amount) {
-                (Some(w), Some(c), Some(m)) if c.is_finite() && m.is_none_or(f64::is_finite) => {
+                (Some(w), Some(c), Some(m)) if c.is_none_or(f64::is_finite) && m.is_none_or(f64::is_finite) && (c.is_some() || m.is_some()) => {
                     if let Some(o) = r.org {
                         bounded(&w)
                             .and_then(|_| bounded(&o))
@@ -656,6 +656,38 @@ pub(in crate::storage) fn index_analysis_report_in(
     Ok(raw_eligible)
 }
 
+pub(in crate::storage) fn rebuild_settings_index(tx: &Connection) -> Result<(), String> {
+    tx.execute_batch(
+        "CREATE TEMP TABLE an_members(n INTEGER,work TEXT,PRIMARY KEY(n,work)) WITHOUT ROWID;
+         CREATE TEMP TABLE an_descriptors(n INTEGER PRIMARY KEY,id TEXT,name TEXT);",
+    ).map_err(err)?;
+    let rowid: Option<i64> = tx
+        .query_row("SELECT rowid FROM kv WHERE name='settings'", [], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(err)?;
+    let parents = if let Some(rowid) = rowid {
+        parse(
+            tx.blob_open("main", "kv", "json", rowid, true)
+                .map_err(err)?,
+            Settings(tx),
+        )?
+    } else {
+        None
+    };
+    publish_group_hierarchy(tx, parents)?;
+    let ambiguous:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM temp.an_descriptors GROUP BY id HAVING COUNT(DISTINCT name)>1)",[],|r|r.get(0)).map_err(err)?;
+    if ambiguous {
+        return Err(
+            "Unsupported settings: duplicate group id with different display names".into(),
+        );
+    }
+    tx.execute("DELETE FROM analysis_groups", []).map_err(err)?;
+    tx.execute_batch("DELETE FROM analysis_group_names;INSERT OR IGNORE INTO analysis_group_names SELECT name,'group:'||id FROM temp.an_descriptors ORDER BY n;INSERT OR IGNORE INTO analysis_groups SELECT m.work,'group:'||d.id,d.name FROM temp.an_members m JOIN temp.an_descriptors d ON d.n=m.n ORDER BY m.n;INSERT OR REPLACE INTO analysis_settings VALUES(1);").map_err(err)?;
+    Ok(())
+}
+
 impl Storage {
     /// One report per call. Parsing stages in FILE temp tables, publishing by revision CAS.
     pub fn analysis_index_report(&self, id: &str, expected: i64) -> Result<(), String> {
@@ -688,34 +720,14 @@ impl Storage {
         Ok(eligible)
     }
     pub fn analysis_index_settings(&self, expected: i64) -> Result<(), String> {
+        if self.personal_parts_read_only {
+            return personal_projection::index_analysis_settings(self, expected);
+        }
         let mut c = self.connect()?;
-        c.execute_batch("PRAGMA temp_store=FILE;PRAGMA temp.cache_size=-2048;CREATE TEMP TABLE an_members(n INTEGER,work TEXT,PRIMARY KEY(n,work)) WITHOUT ROWID;CREATE TEMP TABLE an_descriptors(n INTEGER PRIMARY KEY,id TEXT,name TEXT);").map_err(err)?;
+        c.execute_batch("PRAGMA temp_store=FILE;PRAGMA temp.cache_size=-2048;").map_err(err)?;
         let tx = c.transaction().map_err(err)?;
         check_revision(&tx, expected)?;
-        let rowid: Option<i64> = tx
-            .query_row("SELECT rowid FROM kv WHERE name='settings'", [], |r| {
-                r.get(0)
-            })
-            .optional()
-            .map_err(err)?;
-        let parents = if let Some(rowid) = rowid {
-            parse(
-                tx.blob_open("main", "kv", "json", rowid, true)
-                    .map_err(err)?,
-                Settings(&tx),
-            )?
-        } else {
-            None
-        };
-        publish_group_hierarchy(&tx, parents)?;
-        let ambiguous:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM temp.an_descriptors GROUP BY id HAVING COUNT(DISTINCT name)>1)",[],|r|r.get(0)).map_err(err)?;
-        if ambiguous {
-            return Err(
-                "Unsupported settings: duplicate group id with different display names".into(),
-            );
-        }
-        tx.execute("DELETE FROM analysis_groups", []).map_err(err)?;
-        tx.execute_batch("DELETE FROM analysis_group_names;INSERT OR IGNORE INTO analysis_group_names SELECT name,'group:'||id FROM temp.an_descriptors ORDER BY n;INSERT OR IGNORE INTO analysis_groups SELECT m.work,'group:'||d.id,d.name FROM temp.an_members m JOIN temp.an_descriptors d ON d.n=m.n ORDER BY m.n;INSERT OR REPLACE INTO analysis_settings VALUES(1);").map_err(err)?;
+        rebuild_settings_index(&tx)?;
         tx.commit().map_err(err)
     }
     /// Discover bounded exact display names. Colliding labels are hidden

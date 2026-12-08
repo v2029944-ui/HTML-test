@@ -82,7 +82,12 @@ impl Storage {
         if invalid{return Err("Invalid calendar report headers".into());}
         // The analytics index already recognizes legacy hasMismatch values and
         // distinguishes those warnings from invalid report data.
-        let mut statement = tx.prepare("SELECT r.period_start,
+        let quality_unknown = if self.parts_checkout {
+            "EXISTS(SELECT 1 FROM composed_report_days d JOIN daily_report_parts p ON p.day=d.day
+              LEFT JOIN daily_report_part_quality q ON q.day=p.day AND q.source_id=p.source_id
+              WHERE d.day=r.period_start AND q.day IS NULL)"
+        } else { "0" };
+        let mut statement = tx.prepare(&format!("SELECT r.period_start,
                 SUM(r.report_type='day'), SUM(r.report_type='week'), SUM(r.report_type='month'),
                 COALESCE(SUM(m.warnings),0),
                 (SELECT COUNT(DISTINCT o.org) FROM management_report_orgs o
@@ -90,18 +95,20 @@ impl Storage {
                 MAX(COALESCE(a.warned,0)<>0 OR COALESCE(m.warnings,0)>0),
                 MAX(r.report_type='day' AND (COALESCE(a.warned,0)<>0 OR COALESCE(m.warnings,0)>0)),
                 COUNT(*) FILTER (WHERE a.valid=0),
-                COUNT(*) FILTER (WHERE r.report_type='day' AND a.valid=0)
+                COUNT(*) FILTER (WHERE r.report_type='day' AND a.valid=0),
+                {quality_unknown}
             FROM reports r
             LEFT JOIN management_report_meta m ON m.report_id=r.id
             LEFT JOIN analysis_reports a ON a.report_id=r.id
             WHERE r.period_start BETWEEN ?1 AND ?2
-            GROUP BY r.period_start ORDER BY r.period_start LIMIT 366").map_err(err)?;
+            GROUP BY r.period_start ORDER BY r.period_start LIMIT 366")).map_err(err)?;
         let days = statement.query_map(params![format!("{year:04}-01-01"),format!("{year:04}-12-31")], |row| Ok(json!({
             "date":row.get::<_,String>(0)?, "day_reports":row.get::<_,i64>(1)?,
             "week_reports":row.get::<_,i64>(2)?, "month_reports":row.get::<_,i64>(3)?,
             "warnings":row.get::<_,i64>(4)?, "organizations":row.get::<_,i64>(5)?,
             "warned":row.get::<_,bool>(6)?, "day_warned":row.get::<_,bool>(7)?,
-            "invalid_reports":row.get::<_,i64>(8)?, "day_invalid_reports":row.get::<_,i64>(9)?, "complete":null
+            "invalid_reports":row.get::<_,i64>(8)?, "day_invalid_reports":row.get::<_,i64>(9)?,
+            "day_quality_unknown":row.get::<_,bool>(10)?, "complete":null
         }))).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
         Ok(UnifiedCalendar{revision,year,days})
     }
@@ -143,11 +150,29 @@ impl Storage {
                     let source_first=if page_offset==0 {if let Some(anchor)=source_anchor {
                         filter.report_id.is_some() || !c.query_row("SELECT EXISTS(SELECT 1 FROM reports r WHERE (r.id=?1 OR EXISTS(SELECT 1 FROM report_source_diagnostic_links l WHERE l.report_id=r.id AND l.anchor_id=?1)) AND (?2 IS NULL OR r.period_start>=?2) AND (?3 IS NULL OR r.period_start<=?3) AND (?4 IS NULL OR r.report_type=?4) AND (?5 IS NULL OR instr(lower(COALESCE(r.source_name,'')),lower(?5))>0) AND (r.period_start>?6 OR (r.period_start=?6 AND r.id<?7)))",params![anchor,filter.from,filter.to,filter.report_type,filter.source,start,id],|r|r.get::<_,bool>(0)).map_err(err)?
                     }else{false}}else{false};
-                    if source_first {
-                        let mut source_offset=0;
-                        loop {let source_page=serde_json::to_value(self.report_quality_page(revision,id,QualityScope::Source,source_offset,50)?).map_err(err)?;
-                            for issue in source_page["issues"].as_array().ok_or("Invalid source diagnostic page")? {let mut issue=issue.clone();issue["diagnostic_scope"]=json!("source");accept(issue,id,start,end,source,json!(source_anchor))?;}
-                            match source_page["next_offset"].as_u64(){Some(n)=>source_offset=u32::try_from(n).map_err(err)?,None=>break}
+                    if let Some(anchor) = source_anchor.filter(|_| source_first) {
+                        let source_exists: bool = c.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM reports WHERE id=?1)", [anchor], |r| r.get(0),
+                        ).map_err(err)?;
+                        if source_exists {
+                            let mut source_offset = 0;
+                            loop {
+                                let page = self.report_quality_page(revision, id, QualityScope::Source, source_offset, 50)?;
+                                let page = serde_json::to_value(page).map_err(err)?;
+                                for issue in page["issues"].as_array().ok_or("Invalid source diagnostic page")? {
+                                    let mut issue = issue.clone();
+                                    issue["diagnostic_scope"] = json!("source");
+                                    accept(issue, id, start, end, source, json!(anchor))?;
+                                }
+                                let Some(next) = page["next_offset"].as_u64() else { break; };
+                                source_offset = u32::try_from(next).map_err(err)?;
+                            }
+                        } else {
+                            accept(json!({
+                                "kind": "warning",
+                                "diagnostic_scope": "source",
+                                "reason": "Исходный документ замечаний отсутствует. Полнота замечаний не подтверждена."
+                            }),id,start,end,source,json!(anchor))?;
                         }
                     }
                     match page["next_offset"].as_u64() {Some(n)=>page_offset=u32::try_from(n).map_err(err)?,None=>break}
@@ -168,9 +193,60 @@ impl Storage {
         if filter.report_id.is_some() {return read_model::check_revision(&c,revision);}
         // Infer gaps only inside one identifiable source/organization/type span.
         // Weekly and monthly totals are never expanded into daily observations.
-        let mut gaps=c.prepare("WITH RECURSIVE spans(org,kind,source,first,last) AS (SELECT o.org,r.report_type,r.source_name,MIN(r.period_start),MAX(r.period_start) FROM reports r JOIN analysis_orgs o ON o.report_id=r.id JOIN analysis_reports a ON a.report_id=r.id AND a.valid=1 WHERE r.source_name IS NOT NULL AND r.source_name<>'' AND (?1 IS NULL OR r.report_type=?1) AND (?2 IS NULL OR instr(lower(r.source_name),lower(?2))>0) GROUP BY o.org,r.report_type,r.source_name), expected(org,kind,source,d,last) AS (SELECT org,kind,source,first,last FROM spans UNION ALL SELECT org,kind,source,date(d,CASE kind WHEN 'day' THEN '+1 day' WHEN 'week' THEN '+7 days' ELSE '+1 month' END),last FROM expected WHERE d<last) SELECT org,kind,source,d FROM expected e WHERE (?3 IS NULL OR d>=?3) AND (?4 IS NULL OR d<=?4) AND NOT EXISTS(SELECT 1 FROM reports r JOIN analysis_orgs o ON o.report_id=r.id WHERE o.org=e.org AND r.report_type=e.kind AND r.period_start=e.d AND r.source_name=e.source) ORDER BY d DESC,org,kind,source").map_err(err)?;
-        let mut rows=gaps.query(params![filter.report_type,filter.source,filter.from,filter.to]).map_err(err)?;
-        while let Some(row)=rows.next().map_err(err)? {let date:String=row.get(3).map_err(err)?;let source:Option<String>=row.get(2).map_err(err)?;accept(json!({"kind":"missing","organization":row.get::<_,String>(0).map_err(err)?,"report_type":row.get::<_,String>(1).map_err(err)?,"date":date,"reason":"Пропущен период внутри сохранённого источника. Это не нулевой показатель."}),"",&date,&date,&source,Value::Null)?;}
+        let mut gaps = c.prepare(
+            "WITH RECURSIVE spans AS (
+                SELECT o.org, r.report_type AS kind, r.source_name AS source, owner.folder,
+                       MIN(r.period_start) AS first, MAX(r.period_start) AS last,
+                       CASE r.report_type WHEN 'day' THEN '+1 day'
+                            WHEN 'week' THEN '+7 days' ELSE '+1 month' END AS step
+                FROM reports r
+                JOIN analysis_orgs o ON o.report_id=r.id
+                JOIN analysis_reports a ON a.report_id=r.id AND a.valid=1
+                JOIN report_source_ownership owner
+                    ON owner.report_id=r.id AND owner.source_name=r.source_name AND owner.folder<>''
+                WHERE r.source_name<>'' AND (?1 IS NULL OR r.report_type=?1)
+                  AND (?2 IS NULL OR instr(lower(r.source_name),lower(?2))>0)
+                GROUP BY o.org, r.report_type, r.source_name, owner.folder
+            ), expected(org,kind,source,folder,d,last,step) AS (
+                SELECT org,kind,source,folder,first,last,step FROM spans
+                UNION ALL
+                SELECT org,kind,source,folder,date(d,step),last,step FROM expected
+                WHERE date(d,step)<=last
+            )
+            SELECT org,kind,source,d,
+                   ROW_NUMBER() OVER (same_name ORDER BY folder),
+                   COUNT(*) OVER same_name
+            FROM expected e
+            WHERE (?3 IS NULL OR d>=?3) AND (?4 IS NULL OR d<=?4)
+              AND NOT EXISTS(
+                  SELECT 1 FROM reports r
+                  JOIN analysis_orgs o ON o.report_id=r.id
+                  JOIN report_source_ownership owner
+                      ON owner.report_id=r.id AND owner.source_name=r.source_name
+                  WHERE o.org=e.org AND r.report_type=e.kind AND r.period_start=e.d
+                    AND r.source_name=e.source AND owner.folder=e.folder
+              )
+            WINDOW same_name AS (PARTITION BY org,kind,source,d)
+            ORDER BY d DESC,org,kind,source,folder",
+        ).map_err(err)?;
+        let mut rows = gaps.query(params![filter.report_type,filter.source,filter.from,filter.to]).map_err(err)?;
+        while let Some(row) = rows.next().map_err(err)? {
+            let date: String = row.get(3).map_err(err)?;
+            let source: Option<String> = row.get(2).map_err(err)?;
+            let position: i64 = row.get(4).map_err(err)?;
+            let sources: i64 = row.get(5).map_err(err)?;
+            let mut reason = "Пропущен период внутри сохранённого источника. Это не нулевой показатель.".to_owned();
+            if sources > 1 {
+                reason.push_str(&format!(" Одноимённый источник {position} из {sources}."));
+            }
+            accept(json!({
+                "kind": "missing",
+                "organization": row.get::<_,String>(0).map_err(err)?,
+                "report_type": row.get::<_,String>(1).map_err(err)?,
+                "date": date,
+                "reason": reason
+            }), "", &date, &date, &source, Value::Null)?;
+        }
         drop(accept);
         // The revision recheck also rejects writes between independently opened
         // streaming report snapshots rather than presenting mixed results.
@@ -212,6 +288,67 @@ mod tests {
      assert_eq!(weekly["day_warned"], false);
  }
  #[test]
+ fn saved_quality_retains_copies_when_a_source_document_is_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Storage::new(root.path().join("db")).unwrap();
+    let conn = store.connect().unwrap();
+    for (id, source, document) in [
+        ("lost-a", "lost.xlsx", json!({"issues":[
+            {"kind":"invalid","reason":"Saved copy A","source_issue_sequence":1}
+        ]})),
+        ("lost-b", "lost.xlsx", json!({"issues":[
+            {"kind":"invalid","reason":"Saved copy B","source_issue_sequence":2}
+        ]})),
+        ("linked", "available.xlsx", json!({"issues":[
+            {"kind":"warning","reason":"Source issue","source_issue_sequence":1}
+        ]})),
+        ("live", "available.xlsx", json!({"sourceIssues":[
+            {"kind":"warning","reason":"Source issue"}
+        ]})),
+    ] {
+        conn.execute(
+            "INSERT INTO reports VALUES(?1,'day','2024-01-01','2024-01-01',?2,?3)",
+            params![id,source,serde_json::to_vec(&document).unwrap()],
+        ).unwrap();
+    }
+    conn.execute("INSERT INTO report_source_diagnostic_links VALUES
+        ('lost-a','gone'),('lost-b','gone'),('linked','live'),('live','live')", []).unwrap();
+
+    let revision = store.revision().unwrap();
+    let all = UnifiedQualityFilter::default();
+    let page = store.unified_quality_page(revision, &all, 0, 50).unwrap();
+    let reasons: Vec<_> = page.issues.iter().map(|issue| issue["reason"].as_str().unwrap()).collect();
+    assert_eq!(page.total, 4);
+    assert_eq!(reasons.iter().filter(|reason| **reason == "Source issue").count(), 1);
+    assert!(reasons.contains(&"Saved copy A"));
+    assert!(reasons.contains(&"Saved copy B"));
+    let missing = page.issues.iter().find(|issue|
+        issue["source_anchor"] == "gone" && issue["diagnostic_scope"] == "source"
+    ).unwrap();
+    let notice = "Исходный документ замечаний отсутствует. Полнота замечаний не подтверждена.";
+    assert_eq!(missing["reason"], notice);
+    assert_eq!(missing["kind"], "warning");
+
+    let selected = UnifiedQualityFilter { report_id: Some("lost-b".into()), ..Default::default() };
+    let page = store.unified_quality_page(revision, &selected, 0, 50).unwrap();
+    assert_eq!(page.total, 2);
+    assert!(page.issues.iter().any(|issue| issue["reason"] == "Saved copy B"));
+    assert!(page.issues.iter().any(|issue| issue["reason"] == notice));
+
+    let export = root.path().join("saved-quality.csv");
+    store.unified_quality_csv(revision, &all, &export).unwrap();
+    let csv = std::fs::read_to_string(&export).unwrap();
+    assert_eq!(csv.matches(notice).count(), 1);
+    assert_eq!(csv.matches("Source issue").count(), 1);
+    assert!(csv.contains("Saved copy A") && csv.contains("Saved copy B"));
+    assert_eq!(store.revision().unwrap(), revision);
+
+    conn.execute("INSERT INTO reports VALUES('bad','day','2024-01-01','2024-01-01','bad.xlsx',x'FF')", []).unwrap();
+    conn.execute("UPDATE report_source_diagnostic_links SET anchor_id='bad' WHERE report_id='linked'", []).unwrap();
+    let selected = UnifiedQualityFilter { report_id: Some("linked".into()), ..Default::default() };
+    assert!(store.unified_quality_page(store.revision().unwrap(), &selected, 0, 50).is_err());
+ }
+ #[test]
  fn saved_quality_csv_streams_all_matching_rows_and_refuses_stale_or_existing_files() {
     let root=tempfile::tempdir().unwrap();
     let store=Storage::new(root.path().join("db")).unwrap();
@@ -241,6 +378,7 @@ mod tests {
   let d=tempfile::tempdir().unwrap();let s=Storage::new(d.path().into()).unwrap();let c=s.connect().unwrap();
   for (id,date) in [("a","2024-01-01"),("b","2024-01-03"),("c","2024-01-03")] {
    c.execute("INSERT INTO reports VALUES(?1,'day',?2,?2,'daily.xlsx',?3)",params![id,date,b"{}".as_slice()]).unwrap();
+   c.execute("INSERT INTO report_source_ownership VALUES(?1,'daily.xlsx','folder','manual')",[id]).unwrap();
    c.execute("INSERT INTO analysis_reports VALUES(?1,1,NULL,0)",[id]).unwrap();c.execute("INSERT INTO analysis_orgs VALUES(?1,'A')",[id]).unwrap();
   }
   let rev=s.revision().unwrap();let all=s.unified_quality_page(rev,&UnifiedQualityFilter::default(),0,1).unwrap();assert_eq!(all.total,2);assert_eq!(all.next_offset,Some(1));assert_eq!(all.counts["missing"],1);assert_eq!(all.counts["duplicate"],1);
@@ -249,6 +387,71 @@ mod tests {
  }
 
 
+
+ #[test]
+ fn quality_gaps_require_a_confirmed_source_and_do_not_extend_past_its_last_date() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Storage::new(root.path().into()).unwrap();
+    let conn = store.connect().unwrap();
+    for (id, kind, date, end, name, folder) in [
+        ("a", "day", "2024-01-01", "2024-01-01", "same.xlsx", Some("first")),
+        ("b", "day", "2024-01-03", "2024-01-03", "same.xlsx", Some("second")),
+        ("c", "day", "2024-01-10", "2024-01-10", "real.xlsx", Some("first")),
+        ("d", "day", "2024-01-12", "2024-01-12", "real.xlsx", Some("first")),
+        ("e", "day", "2024-01-11", "2024-01-11", "real.xlsx", Some("second")),
+        ("undated-a", "day", "2024-01-14", "2024-01-14", "old.xlsx", None),
+        ("undated-b", "day", "2024-01-16", "2024-01-16", "old.xlsx", None),
+        ("w1", "week", "2024-02-01", "2024-02-07", "short.xlsx", Some("first")),
+        ("w2", "week", "2024-02-03", "2024-02-09", "short.xlsx", Some("first")),
+        ("w3", "week", "2024-03-04", "2024-03-10", "weekly.xlsx", Some("first")),
+        ("w4", "week", "2024-03-18", "2024-03-24", "weekly.xlsx", Some("first")),
+        ("z1", "day", "2024-04-01", "2024-04-01", "zero.xlsx", Some("first")),
+        ("z2", "day", "2024-04-02", "2024-04-02", "zero.xlsx", Some("first")),
+        ("z3", "day", "2024-04-03", "2024-04-03", "zero.xlsx", Some("first")),
+        ("u1", "day", "2024-05-01", "2024-05-01", "unknown.xlsx", Some("first")),
+        ("u2", "day", "2024-05-02", "2024-05-02", "unknown.xlsx", Some("first")),
+        ("u3", "day", "2024-05-03", "2024-05-03", "unknown.xlsx", Some("first")),
+        ("collision-a1", "day", "2024-06-01", "2024-06-01", "similar.xlsx", Some("first")),
+        ("collision-a2", "day", "2024-06-03", "2024-06-03", "similar.xlsx", Some("first")),
+        ("collision-b1", "day", "2024-05-31", "2024-05-31", "similar.xlsx", Some("second")),
+        ("collision-b2", "day", "2024-06-04", "2024-06-04", "similar.xlsx", Some("second")),
+    ] {
+        let (count, amount) = match id {
+            "z2" => (0, Some(0)),
+            "u2" => (1, None),
+            _ => (1, Some(7)),
+        };
+        let doc = json!({"id":id,"type":kind,"start":date,"end":end,"organizations":["A"],
+            "rows":[{"organization":"A","work":"Работа","count":count,"amount":amount}]});
+        conn.execute(
+            "INSERT INTO reports VALUES(?1,?2,?3,?4,?5,?6)",
+            params![id, kind, date, end, name, serde_json::to_vec(&doc).unwrap()],
+        ).unwrap();
+        store.analysis_index_report(id, store.revision().unwrap()).unwrap();
+        if let Some(folder) = folder {
+            conn.execute(
+                "INSERT INTO report_source_ownership VALUES(?1,?2,?3,'manual')",
+                params![id, name, folder],
+            ).unwrap();
+        }
+    }
+    let revision = store.revision().unwrap();
+    let filter = UnifiedQualityFilter { kind: Some("missing".into()), ..Default::default() };
+    let page = store.unified_quality_page(revision, &filter, 0, 50).unwrap();
+    let gaps: Vec<_> = page.issues.iter().map(|issue|
+        (issue["source_name"].as_str().unwrap(), issue["date"].as_str().unwrap())
+    ).collect();
+    assert_eq!(gaps, [
+        ("similar.xlsx","2024-06-03"),
+        ("similar.xlsx","2024-06-02"),("similar.xlsx","2024-06-02"),
+        ("similar.xlsx","2024-06-01"),
+        ("weekly.xlsx","2024-03-11"),("real.xlsx","2024-01-11"),
+    ]);
+    for (row, suffix) in [(1, "Одноимённый источник 1 из 2."), (2, "Одноимённый источник 2 из 2.")] {
+        assert!(page.issues[row]["reason"].as_str().unwrap().ends_with(suffix));
+    }
+    assert!(!page.issues[0]["reason"].as_str().unwrap().contains("Одноимённый источник"));
+ }
  #[test] fn conflict_pairs_survive_either_member_date_and_source_filters(){
   let d=tempfile::tempdir().unwrap();let s=Storage::new(d.path().into()).unwrap();let c=s.connect().unwrap();
   for (id,kind,start,end,source) in [("a","week","2024-11-01","2024-11-07","alpha.xlsx"),("b","week","2024-11-02","2024-11-08","beta.xlsx"),("c","month","2024-11-01","2024-11-30","gamma.xlsx"),("d","month","2024-11-01","2024-11-30","delta.xlsx")] {
@@ -319,7 +522,7 @@ mod folder_rule_tests {
   let rule:super::super::Rule=serde_json::from_value(json!({"format":"daily-wide","type":"day","start":"","sheet":"","year":2024,"sheets":["Отчёт"],"mappings":{"Отчёт":{"workCol":0,"headerRow":1,"firstDayCol":1}}})).unwrap();
   let options=rule.native_wide_options(["A".into(),"B".into(),"C".into(),"D".into()]).unwrap();let area=analiz_import_core::StageArea::open(d.path().join("stage")).unwrap();let cancel=Arc::new(AtomicBool::new(false));let mut stage=area.ingest(&source,analiz_import_core::Limits::default(),&cancel,|_|{}).unwrap();
   assert_eq!(rule.native_legacy_sheet(&stage.sheet_names().unwrap()).unwrap(),"xl/worksheets/custom.xml");
-  let detected=stage.detect_wide(&options,cancel.clone()).unwrap();assert_eq!(detected[0].name,"Отчёт");stage.convert_wide(&options,cancel,|_|{}).unwrap();let reports=stage.report_page(0,50).unwrap();assert_eq!(reports.len(),1);assert_eq!(reports[0].start,"2024-01-01");assert_eq!(reports[0].count,2.);assert_eq!(reports[0].amount,Some(20.));
+  let detected=stage.detect_wide(&options,cancel.clone()).unwrap();assert_eq!(detected[0].name,"Отчёт");stage.convert_wide(&options,cancel,|_|{}).unwrap();let reports=stage.report_page(0,50).unwrap();assert_eq!(reports.len(),1);assert_eq!(reports[0].start,"2024-01-01");assert_eq!(reports[0].count,Some(2.));assert_eq!(reports[0].amount,Some(20.));
  }
 
 }

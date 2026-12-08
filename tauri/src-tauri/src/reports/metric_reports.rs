@@ -225,12 +225,17 @@ fn derived(kind: &MetricKind, sums: &BTreeMap<String, f64>) -> Result<BTreeMap<S
     }
     Ok(values)
 }
-fn review_token(bytes: &[u8], revision: i64, kind: &MetricKind) -> Result<String,String> {
+fn review_token(conn: &Connection, bytes: &[u8], kind: &MetricKind, workspace: Option<&str>) -> Result<String,String> {
     let mut hash = Sha256::new();
     hash.update(b"metric-report-review-v1\0");
     hash.update(bytes);
-    hash.update(revision.to_le_bytes());
+    hash.update(metric_revision(conn)?.to_le_bytes());
     hash.update(serde_json::to_vec(kind).map_err(err)?);
+    if let Some(workspace) = workspace {
+        hash.update(b"\0shared-parts\0");
+        hash.update(super::read_model::revision(conn)?.to_le_bytes());
+        hash.update(workspace.as_bytes());
+    }
     Ok(format!("{:x}",hash.finalize()))
 }
 fn preview_values(document: &MetricDocument, kind: &MetricKind)
@@ -246,14 +251,39 @@ fn preview_values(document: &MetricDocument, kind: &MetricKind)
     derived(kind,&sums)
 }
 
-impl Storage {
-    pub fn metric_preview(&self, source: &str) -> Result<MetricReview,String> {
-        let (bytes, document, _)=read_source(source)?;
-        self.metric_preview_decoded(document,&bytes)
+#[derive(Clone, Copy)]
+pub enum MetricImport<'a> {
+    Json { source: &'a str },
+    Xlsx { source: &'a str, profile: &'a str, start: &'a str, end: &'a str },
+}
+
+impl MetricImport<'_> {
+    fn read(self, store: &Storage) -> Result<(MetricDocument, Vec<u8>), String> {
+        match self {
+            Self::Json { source } => {
+                let (bytes, document, _) = read_source(source)?;
+                Ok((document, bytes))
+            }
+            Self::Xlsx { source, profile, start, end } => {
+                super::metric_xlsx::from_excel(store.root.join("metric-xlsx-staging"), source, profile, start, end)
+            }
+        }
     }
-    pub(super) fn metric_preview_decoded(
-        &self, document: MetricDocument, source_digest: &[u8],
-    ) -> Result<MetricReview,String> {
+}
+
+impl Storage {
+    #[cfg(test)]
+    pub fn metric_preview(&self, source: &str) -> Result<MetricReview, String> {
+        self.preview_metric_import(MetricImport::Json { source }, None)
+    }
+
+    #[cfg(test)]
+    pub fn metric_apply(&self, source: &str, review_token: &str) -> Result<MetricReceipt, String> {
+        self.apply_metric_import(MetricImport::Json { source }, review_token, None)
+    }
+
+    pub(super) fn preview_metric_import(&self, input: MetricImport<'_>, workspace: Option<&str>) -> Result<MetricReview,String> {
+        let (document, source_digest) = input.read(self)?;
         let kind=kind_by_id(&document.kind)?;
         validate_document(&document,&kind)?;
         let _guard=self.gate.lock().map_err(err)?;
@@ -265,31 +295,34 @@ impl Storage {
         if duplicate_source_period(&conn,&document)? {
             return Err("Overlapping period from the same source; no replacement allowed".into());
         }
-        let revision=metric_revision(&conn)?;
         Ok(MetricReview {
             kind:kind.id.clone(),name:kind.name.clone(),report_id:document.id.clone(),
             start:document.start.clone(),end:document.end.clone(),
             row_count:document.rows.len(),values:preview_values(&document,&kind)?,
-            review_token:review_token(source_digest,revision,&kind)?,
+            review_token:review_token(&conn,&source_digest,&kind,workspace)?,
         })
     }
-    pub fn metric_apply(&self, source: &str, expected_token: &str) -> Result<MetricReceipt,String> {
-        let (bytes,document,_)=read_source(source)?;
-        self.metric_apply_decoded(document,&bytes,expected_token)
-    }
-    pub(super) fn metric_apply_decoded(
-        &self, document: MetricDocument, source_digest: &[u8], expected_token: &str,
+    pub(super) fn apply_metric_import(
+        &self, input: MetricImport<'_>, expected_token: &str, workspace: Option<&str>,
     ) -> Result<MetricReceipt,String> {
+        self.apply_metric_import_using(input, expected_token, workspace, || self.connect(), || Ok(()))
+    }
+
+    pub(in crate::storage) fn apply_metric_import_using(
+        &self, input: MetricImport<'_>, expected_token: &str, workspace: Option<&str>,
+        connect: impl FnOnce() -> Result<Connection, String>,
+        verify: impl FnOnce() -> Result<(), String>,
+    ) -> Result<MetricReceipt, String> {
+        let (document, source_digest) = input.read(self)?;
         if expected_token.len()!=64 || !expected_token.bytes().all(|c|c.is_ascii_hexdigit()){
             return Err("Invalid review token".into());
         }
         let kind=kind_by_id(&document.kind)?;
         validate_document(&document,&kind)?;
         let _guard=self.gate.lock().map_err(err)?;
-        let mut conn=self.connect()?;
+        let mut conn=connect()?;
         let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(err)?;
-        let revision=metric_revision(&tx)?;
-        if review_token(source_digest,revision,&kind)? != expected_token {
+        if review_token(&tx,&source_digest,&kind,workspace)? != expected_token {
             return Err("Source or metric data changed: preview again".into());
         }
         if duplicate_source_period(&tx,&document)? {
@@ -315,6 +348,7 @@ impl Storage {
         }
         tx.execute("UPDATE metric_catalog_revision SET revision=revision+1 WHERE singleton=1",[])
             .map_err(err)?;
+        verify()?;
         tx.commit().map_err(err)?;
         Ok(MetricReceipt{report_id:document.id,row_count:document.rows.len()})
     }

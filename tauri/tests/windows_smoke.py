@@ -26,8 +26,9 @@ from reference_analytics_geometry import (
 )
 from reference_print_probe import probe_reference_print
 from reference_print_changes import check_print_all_changes
-from reference_print_periods import check_period_comparison_print
+from reference_print_periods import check_period_comparison_print, check_same_name_comparison
 from reference_file_dialogs import OwnedFileDialogs, check_reference_file_dialogs, check_reference_data_file_dialogs
+from reference_personal_switch_smoke import check_personal_v2_installed
 
 def diagnostics(error):
     output=ROOT/'tauri/test-artifacts';output.mkdir(exist_ok=True)
@@ -468,9 +469,11 @@ def check_runtime(page):
     expect(analytics).to_be_focused()
     navigate(page,'dashboard')
     fold=common_filters(page)
-    select=fold.locator('#referenceSource')
-    select.focus();select.press('Enter');select.press('Escape')
-    assert select.evaluate('el => document.activeElement===el')
+    expect(fold.locator('#referenceData')).to_have_text('Общий итог')
+    expect(fold.locator('#referenceData')).to_be_disabled()
+    period=fold.locator('[data-period-selection]')
+    period.focus();period.press('Enter');period.press('Escape')
+    expect(period).to_be_focused()
     fold.locator(':scope > summary').click()
     dropdown=page.locator('#categoryFilter > summary')
     dropdown.focus();dropdown.press('Enter')
@@ -1561,15 +1564,16 @@ def check_extended(page):
     common_period(page,'Месяц','2024-02-01',base='prevMonth')
     wait_for_app_state(page,'window.unifiedUI.scope?.baseFrom==="2024-01-01"','January shared baseline')
     wait_for_text(page,'#comparisonCoverage','Первый интервал: Полные данные',90_000)
-    # Imported months are queried by their first day while visible end dates are inclusive.
-    common_period(page,'Месяц','2024-02-01',base='prevMonth',source='imported')
+    # Calendar grouping is monthly, while the query keeps inclusive daily bounds.
     expect(page.locator('#comparison .detail-date-scope')).to_contain_text('29.02.2024')
+    assert page.evaluate('''() => {const s=unifiedUI.scope;
+      return s.source==='daily' && s.type==='day' && s.displayType==='month';}''')
     editor.click()
     choose_calendar_date(page,date(1),'2024-02-01')
-    expect(date(1)).to_have_text('29.02.2024')
-    expect(page.locator('#refComparisonDates [data-lengths]')).to_contain_text('Дней в базе: 60 · в анализируемом периоде: 29')
+    expect(date(1)).to_have_text('01.02.2024')
+    expect(page.locator('#refComparisonDates [data-lengths]')).to_contain_text('Дней в базе: 32 · в анализируемом периоде: 29')
     assert page.evaluate('window.referenceDetail.currentComparison()') == {
-        'before':{'from':'2024-01-01','to':'2024-02-01'},'after':{'from':'2024-02-01','to':'2024-02-01'}}
+        'before':{'from':'2024-01-01','to':'2024-02-01'},'after':{'from':'2024-02-01','to':'2024-02-29'}}
     reset.click()
     common_period(page,'День','2024-02-29',base='year')
     expect(page.locator('#comparison .detail-date-scope')).to_contain_text('28.02.2023')
@@ -2242,6 +2246,7 @@ def run():
         # not from an environment flag ignored by elevated modern WebView2.
         env=dict(os.environ,WEBVIEW2_USER_DATA_FOLDER=str(tmp/'webview'))
         env.pop('WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS',None)
+        env.pop('ANALIZ_SMOKE_PERSONAL_V2', None)
         env['NO_PROXY']=env.get('NO_PROXY','')+',127.0.0.1,localhost'
         subprocess.run([str(gui_installer),'/S','/D='+str(destination)],check=True,timeout=240,env=env)
         executables=list(destination.rglob('analiz-rabot-tauri.exe'))
@@ -2256,10 +2261,13 @@ def run():
         print('INSTALLER_AUTOSTART_INSTANCES='+str(len(owned)),flush=True)
         for pid in owned:subprocess.run(['taskkill','/PID',str(pid),'/T','/F'],check=True,capture_output=True)
         direct=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        def start(data_root):
+        def start(data_root, personal_v2_token):
             run_env = env if data_root is None else dict(
                 env, ANALIZ_SMOKE_DATA_ROOT=str(data_root), ANALIZ_SMOKE_CDP_PORT='9227',
                 WEBVIEW2_USER_DATA_FOLDER=str(data_root / 'webview'))
+            if personal_v2_token is not None:
+                assert data_root is not None and (data_root / '.analiz-ci-personal-v2').is_file()
+                run_env['ANALIZ_SMOKE_PERSONAL_V2'] = personal_v2_token
             process=subprocess.Popen([str(executables[0])],env=run_env)
             try:
                 deadline=time.monotonic()+90
@@ -2305,8 +2313,8 @@ def run():
                 raise RuntimeError(f'Application exited with status {exit_code} after the normal close request')
         with sync_playwright() as pw:
             @contextmanager
-            def installed_page(*, print_probe_phase=False, data_root=None):
-                process,engine=start(data_root);browser=page=None
+            def installed_page(*, print_probe_phase=False, data_root=None, personal_v2_token=None):
+                process,engine=start(data_root, personal_v2_token);browser=page=None
                 try:
                     browser=pw.chromium.connect_over_cdp('http://127.0.0.1:9227')
                     page=wait_for_webview_page(browser)
@@ -2402,7 +2410,7 @@ def run():
                 assert page.evaluate('window.unifiedUI.refresh()')['reports']==0
                 report['checks'].append('Changing the connected folder replaces metadata without importing; ordinary XLSX preview streams through Rust')
                 check_reference_import_flow(page,tmp,confirmations,output)
-                report['checks'].append('101st folder file, saved second-sheet parity, cancellation and exact weekly post-import scope')
+                report['checks'].append('101st folder file, saved second-sheet parity, cancellation and exact weekly report list after import')
                 check_dated_quarters_preview(page,tmp)
                 import_year(page,workbook,confirmations)
                 assert workbook.read_bytes()==original_xlsx
@@ -2569,10 +2577,28 @@ def run():
                 check_print_all_changes(page,tmp,output,pid,api,quality_evidence_xlsx,open_daily_overview)
                 report['checks'].append('Both native print previews contained all 13 filtered SQLite rows in order')
             period_fixture = tmp / 'period-print-fixture'
-            with independent('Print period comparison from both buttons'), installed_page(data_root=period_fixture) as (page,_,pid):
-                ready(page,0)
-                check_period_comparison_print(page, period_fixture, output, pid, api, quality_evidence_xlsx, navigate)
-                report['checks'].append('Both period comparison buttons opened native print preview with matching table and CSV values and closed via Cancel')
+            restart_report_count = None
+            with independent('Period comparison and normal WebView2 close'):
+                with installed_page(data_root=period_fixture) as (page,_,pid):
+                    ready(page,0)
+                    check_period_comparison_print(page, period_fixture, output, pid, api, quality_evidence_xlsx, navigate)
+                    report['checks'].append('Both period comparison buttons opened native print preview with matching table and CSV values and closed via Cancel')
+                    with independent('Same-name group and independent work in period comparison'):
+                        check_same_name_comparison(page, period_fixture, output, api, quality_evidence_xlsx)
+                        report['checks'].append('Installed SQL/IPC kept the same-name group (10) and work (70) separate, and selecting the group showed only 10')
+                    report_count = api(page, 'nativeSettingsBootstrap')['reports']
+                    navigate(page, 'storage')
+                    expect(page.locator('#refRoot')).to_have_attribute('data-filter-placement', 'top')
+                    page.locator('#appearanceFilterPlacement').check()
+                    expect(page.locator('#refRoot')).to_have_attribute('data-filter-placement', 'side')
+                restart_report_count = report_count
+            if restart_report_count is not None:
+                with independent('Restore filter placement after a normal installed restart'), installed_page(data_root=period_fixture) as (page,_,_):
+                    ready(page, restart_report_count)
+                    expect(page.locator('#refRoot')).to_have_attribute('data-filter-placement', 'side')
+                    navigate(page, 'storage')
+                    expect(page.locator('#appearanceFilterPlacement')).to_be_checked()
+                    report['checks'].append('Normal installed restart retained the sidebar filter placement in the same isolated WebView2 profile')
             fault_fixture=tmp/'folder-auto-write-failure'
             fault_folder=fault_fixture/'excel'
             fault_folder.mkdir(parents=True)
@@ -2581,6 +2607,11 @@ def run():
                 ready(page,0)
                 check_folder_autoimport_write_failure(page,pid,fault_data,fault_folder,output)
                 report['checks'].append('Folder autoimport attempted a native save, reported a refused file and preserved the previous reports, rows, revision, receipts and successful import time')
+            with independent('Personal v2 confirmation, restart and rollback'):
+                with windows_test_workspace(Path(os.environ['RUNNER_TEMP'])) as personal_workspace:
+                    report['personalV2'] = check_personal_v2_installed(
+                        personal_workspace, installed_page, ready, navigate, api, NativeConfirmations)
+                report['checks'].append('Installed private v2 confirms and cancels before restart, imports A/B through the diagnostic Excel route, and retains B and its warning on return to v4')
             with installed_page() as (page,_,pid):
                 wait_for_app_state(page,'Boolean(window.unifiedUI?.snapshot)','Department name test')
                 confirmations=NativeConfirmations(pid,Path(api(page,'info')['dataFile']))

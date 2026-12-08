@@ -1,6 +1,69 @@
 use super::*;
 
 #[test]
+fn quality_matrix_distinguishes_unknown_quantities_from_zero() {
+    use crate::storage::report_parts::{self, DayPart, PartRow};
+
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    store
+        .save(json!({
+            "reports": [],
+            "settings": {"orgNames": ["A", "B", "C", "D"], "catalog": [], "groups": []}
+        }))
+        .unwrap();
+    let mut conn = store.connect().unwrap();
+    report_parts::migrate_v4(&mut conn).unwrap();
+    let source: String = conn
+        .query_row("SELECT id FROM report_data_sources WHERE slot=1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let rows = [
+        PartRow {
+            organization: "A",
+            work: "one",
+            count: None,
+            amount: Some(0.),
+        },
+        PartRow {
+            organization: "A",
+            work: "zero",
+            count: Some(0.),
+            amount: Some(0.),
+        },
+    ];
+    for (day, rows, file) in [("2024-02-28", &rows[..1], 1), ("2024-02-29", &rows[..], 2)] {
+        let revision = crate::storage::read_model::revision(&conn).unwrap();
+        let part = DayPart {
+            day,
+            source_id: &source,
+            file_sha256: [file; 32],
+            organizations: &["A"],
+            rows,
+        };
+        assert_eq!(
+            report_parts::apply_day_part(&mut conn, revision, &part, false).unwrap(),
+            report_parts::PartChange::Published
+        );
+    }
+    drop(conn);
+    let store = Storage::new_personal(dir.path().into()).unwrap();
+    let rev = store.revision().unwrap();
+
+    let matrix = store
+        .quality_matrix_page(rev, "day", "2024-02-28", "2024-02-29", &["A".into()])
+        .unwrap();
+    assert_eq!(matrix.rows[0].cells.len(), 2);
+    for (cell, known_count) in matrix.rows[0].cells.iter().zip([None, Some(0.)]) {
+        assert!(cell.available);
+        assert_eq!((cell.count, cell.amount), (known_count, Some(0.)));
+        assert!(cell.has_activity);
+        assert!(!cell.numeric_zero);
+    }
+}
+
+#[test]
 fn missing_money_preserves_quantity_in_ranges_comparisons_and_exports() {
     let dir = tempdir().unwrap();
     let store = Storage::new(dir.path().into()).unwrap();
@@ -289,8 +352,8 @@ fn changes_complete_scalars_and_gap_pages_include_later_pairs() {
             .map(|r| r[metric][field].as_f64().unwrap())
             .sum::<f64>()
     };
-    assert_eq!(sum.count.base, total("count", "base"));
-    assert_eq!(sum.count.current, total("count", "current"));
+    assert_eq!(sum.count.as_ref().unwrap().base, total("count", "base"));
+    assert_eq!(sum.count.as_ref().unwrap().current, total("count", "current"));
     assert_eq!(sum.amount.unwrap().delta, total("amount", "delta"));
     let pairs = store
         .analysis_change_pair_page(rev, &s, &q, true, None, 1)

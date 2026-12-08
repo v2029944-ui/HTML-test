@@ -210,10 +210,12 @@ function init(showConfirmation){
    check.disabled=busy||revision===null;
   }
  }
+ const sharedGenerationArgs=workspace=>workspace?.report_parts?[workspace.generation]:[];
  async function removeGroups(expected,handles){
   if(handles&&!handles.length)return;
   const workspace=window.sharedWorkspace?.state;
-  const current=()=>valid(expected)&&workspace?.workspace_token===window.sharedWorkspace?.state?.workspace_token;
+  const current=()=>valid(expected)&&workspace?.workspace_token===window.sharedWorkspace?.state?.workspace_token&&
+   (!workspace?.report_parts||workspace.generation===window.sharedWorkspace?.state?.generation);
   if(!workspace?.available||workspace.pending||!workspace.workspace_token)throw Error('Активная база недоступна.');
   const page=await api.unifiedManagementPage(expected,'groups','',null,0,1);
   const total=U.snapshot?.groups;
@@ -231,7 +233,7 @@ function init(showConfirmation){
    primary:'Удалить группы',danger:true
   }))return;
   if(!current())throw Error('Активная база изменилась. Повторите действие.');
-  await mutate(expected,()=>api.unifiedGroupsDelete(expected,handles,count,null),
+  await mutate(expected,()=>api.unifiedGroupsDelete(expected,handles,count,null,...sharedGenerationArgs(workspace)),
    all?'Список групп очищен.':'Группы удалены: '+count+'.');
   if(!handles&&$('groupExchange')&&workspace.workspace_token===window.sharedWorkspace?.state?.workspace_token){
    await groupMessage({title:'Группы удалены',description:'Удалено групп: '+count+'.',primary:'Готово',result:true});
@@ -548,20 +550,21 @@ function init(showConfirmation){
   }));
   const remove=button('Удалить',guard(async ()=>{
    if(!valid(expected))return;
-   const current=activeScope();
+   const current=activeScope(),workspace=window.sharedWorkspace?.state;
    let deleteDescendants=false;
    if(group.children){
     deleteDescendants=await confirmGroupTreeDeletion(remove,group);
     if(deleteDescendants===null)return;
    }else if(!await confirmAction(expected,'Удалить группу «'+group.name+'»? Исходные работы останутся.'))return;
-   if(!current())throw Error('База изменилась. Повторите действие.');
+   if(!current()||(workspace?.report_parts&&workspace.generation!==window.sharedWorkspace?.state?.generation))
+    throw Error('База изменилась. Повторите действие.');
    if(!hierarchy){
-    await mutate(expected,()=>api.nativeSettingsEdit(expected,{kind:'delete_group',handle:group.handle}),'Группа удалена.');
+    await mutate(expected,()=>api.nativeSettingsEdit(expected,{kind:'delete_group',handle:group.handle},...sharedGenerationArgs(workspace)),'Группа удалена.');
     return;
    }
    await mutate(expected,()=>api.unifiedGroupTreeEdit(expected,{
     kind:'delete',group:group.handle,delete_descendants:deleteDescendants,confirmed:true
-   }),'Группа удалена.');
+   },...sharedGenerationArgs(workspace)),'Группа удалена.');
   }));
   remove.className='button danger-button';
   actions.append(edit,create,rename,move,remove,editStatus);
@@ -790,9 +793,13 @@ function init(showConfirmation){
  });
  function file(id,run){const n=$(id);if(!n)return;controls.add(n);n.addEventListener('click',event=>{event.preventDefault();return guard(run)();});}
  file('importGroups',async expected=>{
+  const workspace=window.sharedWorkspace?.state,generation=U.generation;
+  const current=()=>valid(expected)&&generation===U.generation&&workspace?.workspace_token===window.sharedWorkspace?.state?.workspace_token&&
+   (!workspace?.report_parts||workspace.generation===window.sharedWorkspace?.state?.generation);
   const source=await api.chooseGroupsImport();if(!source)return;
+  if(!current())throw Error('База изменилась. Повторите импорт.');
   const review=await api.unifiedGroupsPreview(expected,source);
-  if(!valid(expected))throw Error('База изменилась. Повторите импорт.');
+  if(!current())throw Error('База изменилась. Повторите импорт.');
   const recovery={enabled:true};
   const question='Заменить текущие группы? Групп: '+review.groups+', работ: '+review.works+'.'
    +(review.requires_backup?' Приложение автоматически сохранит данные для восстановления.':'');
@@ -801,7 +808,10 @@ function init(showConfirmation){
    description:'В файле групп '+review.groups+', работ '+review.works+'. Текущий список групп будет заменён.',
    primary:'Заменить группы',danger:true,recovery:review.requires_backup?recovery:null
   }))return;
-  const options=recovery.enabled?[]:[false];
+  if(!current())throw Error('База изменилась. Повторите импорт.');
+  const options=workspace?.report_parts
+   ? [recovery.enabled?undefined:false,workspace.generation]
+   : (recovery.enabled?[]:[false]);
   await mutate(expected,()=>api.unifiedGroupsImport(expected,source,review.hash,true,...options),
    result=>'Группы импортированы.'+(result?.recovery_path?' Файл для восстановления — '+result.recovery_path:''));
  });
@@ -830,9 +840,13 @@ function init(showConfirmation){
   if(names.every((name,i)=>name===U.state.settings.orgNames[i]))return;
   const normalize=s=>s.toLowerCase().replace(/[.,;:]+$/,'').replace(/\s+/g,' ');
   if(names.length!==4||names.some(n=>!n)||new Set(names.map(normalize)).size!==4)throw Error('Нужны четыре непустых разных названия подразделений.');
+  const token=window.sharedWorkspace?.state?.workspace_token,generation=U.generation;
+  const current=()=>valid(expected)&&U.generation===generation&&window.sharedWorkspace?.state?.workspace_token===token;
   if(!await confirmAction(expected,'Изменить названия подразделений во всех отчётах и справочнике? Сначала будет создана резервная копия SQLite.'))return;
+  if(!current())throw Error('База изменилась. Повторите переименование.');
   const destination=await api.chooseSqliteBackupPath('analiz-before-rename.sqlite3');
   if(!destination)return;
+  if(!current())throw Error('База изменилась. Повторите переименование.');
   await mutate(expected,()=>api.unifiedRenameOrganizations(expected,names,destination),'Названия сохранены. Резервная копия создана.');
   $('organizationSaveStatus').textContent='Названия сохранены';
  }));
@@ -844,7 +858,9 @@ function init(showConfirmation){
   close.type='button';close.setAttribute('aria-label','Закрыть');header.append(heading,close);
   const shared=workspace.mode==='shared';
   const location=el('p',shared?'Общая база · '+workspace.folder:'Личная база на этом компьютере.');
-  const details=el('p','Отчётов к удалению: '+reports+'. '+(shared?'Они будут удалены для всех пользователей общей базы. ':'')+'Группы останутся.');
+  const details=el('p','Отчётов к удалению: '+reports+'. '+(shared?'Они будут удалены для всех пользователей общей базы. ':'')+
+   ((workspace.personal_excel||workspace.report_parts)?'У составных дней будут удалены все части. Отчёты метрик и исходные файлы Excel сохранятся. ':'')+
+   'Группы останутся.');
   location.id='clearReportsLocation';details.id='clearReportsDetails';dialog.setAttribute('aria-describedby',location.id+' '+details.id);
   const actions=el('div',null,'actions'),cancel=el('button','Отмена','button secondary'),remove=el('button','Удалить отчёты','button danger-button');
   cancel.type='button';remove.type='button';cancel.autofocus=true;
@@ -860,9 +876,10 @@ function init(showConfirmation){
       !Number.isSafeInteger(snapshot.reports)||snapshot.reports<0)throw Error('Не удалось проверить активную базу и число отчётов. Обновите данные.');
    if(snapshot.reports===0){U.notice('В этой базе нет импортированных отчётов.');return;}
    if(!await confirmClearReports(workspace,snapshot.reports))return;
-   if(!valid(expected)||U.snapshot!==snapshot||window.sharedWorkspace.state?.workspace_token!==workspace.workspace_token)
+   if(!valid(expected)||U.snapshot!==snapshot||window.sharedWorkspace.state?.workspace_token!==workspace.workspace_token||
+      (workspace.report_parts&&workspace.generation!==window.sharedWorkspace.state?.generation))
     throw Error('База изменилась. Повторите действие.');
-   await mutate(expected,()=>api.unifiedClearReports(expected),'Отчёты удалены.');
+   await mutate(expected,()=>api.unifiedClearReports(expected,...sharedGenerationArgs(workspace)),'Отчёты удалены.');
   })();
   if(!clearReports.disabled&&(!document.activeElement||document.activeElement===document.body))clearReports.focus({preventScroll:true});
  });

@@ -35,7 +35,7 @@ fn pages_aggregate_and_backup() {
             total.amount,
             total.weighted_average
         ),
-        (3, 10.0, Some(100.0), Some(10.0))
+        (3, Some(10.0), Some(100.0), Some(10.0))
     );
     let only_a = ReadFilter {
         organizations: vec!["A".into()],

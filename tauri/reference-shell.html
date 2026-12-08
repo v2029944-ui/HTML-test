@@ -42,7 +42,7 @@
 <label class="lbl">Подразделения<button aria-haspopup="dialog" class="filter-picker" data-pick="orgs" type="button">Все подразделения</button></label>
 </div>
 <div class="filter-options">
-<label class="lbl">Источник отчётов<select id="referenceSource" class="sel" aria-describedby="referencePeriodStatus"><option value="daily">Дневные отчёты</option><option value="imported">Импортированные отчёты</option></select></label><small id="referencePeriodStatus" data-period-status role="status" hidden></small>
+<label class="lbl" id="referenceDataLabel">Данные<button id="referenceData" class="filter-picker" type="button" aria-haspopup="dialog" aria-describedby="referencePeriodStatus">Общий итог</button></label><small id="referencePeriodStatus" data-period-status role="status" hidden></small>
 <label class="lbl" title="Применяется к сводке и анализу изменений. Подробные графики имеют собственный выбор показателей.">Показатель<select class="sel" data-measure="" aria-description="Подробные графики имеют собственный выбор показателей"><option value="amount">Сумма</option><option value="count">Количество</option></select></label>
 <label class="lbl">Работы<button aria-haspopup="dialog" class="filter-picker" data-pick="works" type="button">Все работы</button></label>
 </div>
@@ -110,6 +110,7 @@
 <span style="flex:1;font-size:14px"></span>
 <button class="btn" style="min-height:36px">Проверить отчёты</button>
 </div>
+<p class="muted small" id="summaryWeeklyReports" hidden></p>
 
 <section class="card" id="selectedWorkSummary" aria-labelledby="selectedWorkSummaryTitle" hidden>
 <h2 id="selectedWorkSummaryTitle">По выбранным работам и группам</h2>

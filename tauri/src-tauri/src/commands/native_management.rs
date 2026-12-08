@@ -2,7 +2,8 @@
 use crate::storage::{ManagementJob, ManagementReceipt, SettingsEdit, Storage};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tauri::AppHandle;
+use crate::storage::shared_runtime::{ReportIndependentEdit, Runtime};
+use tauri::{AppHandle, Manager};
 
 const PAGE_LIMIT: usize = 50;
 const STAGE_QUOTA: u64 = 256 * 1024 * 1024;
@@ -71,6 +72,24 @@ pub(super) fn page_limit(limit: usize) -> Result<(), String> {
         return Err("Размер страницы должен быть от 1 до 50 записей.".into());
     }
     Ok(())
+}
+
+pub(crate) fn save_staged_settings(
+    app: &AppHandle, workspace: Option<&str>, revision: i64, edit: ReportIndependentEdit,
+) -> Result<ManagementReceipt, String> {
+    #[cfg(feature = "ci-webview2")]
+    if let Some(profile) = crate::personal_switch_smoke::excel_profile(app)? {
+        return profile.edit_settings(app, workspace, revision, edit);
+    }
+    let runtime = app.state::<Runtime>();
+    if runtime.status()?.personal_excel {
+        return runtime.edit_personal_ab_settings(
+            &app.state::<crate::storage::AppRestoreLock>(),
+            workspace.ok_or("Выбранная база изменилась. Обновите данные и повторите действие.")?,
+            revision, edit, |_| Ok(()),
+        );
+    }
+    runtime.edit_report_independent_settings(workspace, revision, edit)
 }
 
 fn require_name(name: &str) -> Result<(), String> {
@@ -156,14 +175,39 @@ pub async fn native_settings_edit(
     revision: i64,
     action: SettingsAction,
     workspace_token: Option<String>,
+    expected_generation: Option<u64>,
 ) -> Result<NativeSettingsReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |routed_storage| publish(&routed_storage, revision, action),
-        )
+        let edit = match action {
+            SettingsAction::CreateCatalog { work, organization } =>
+                ReportIndependentEdit::AddCatalogEntry { work, organization },
+            SettingsAction::UpdateCatalog { handle: id, work, organization } => {
+                require_name(&work)?;
+                ReportIndependentEdit::UpdateCatalogEntry { handle: handle(&id)?, work, organization }
+            }
+            SettingsAction::DeleteGroup { handle: id } => {
+                let receipt = app.state::<crate::storage::shared_runtime::Runtime>()
+                    .delete_workspace_flat_group(
+                        &app.state::<crate::storage::AppRestoreLock>(), workspace_token.as_deref(),
+                        revision, expected_generation, handle(&id)?,
+                    )?;
+                return Ok(NativeSettingsReceipt {
+                    revision: receipt.revision,
+                    cleanup_warning: receipt.cleanup_error.is_some(),
+                });
+            }
+            other => return crate::native_shared_runtime::execute(
+                &app,
+                workspace_token.as_deref(),
+                crate::storage::shared_runtime::Access::Write,
+                |routed_storage| publish(routed_storage, revision, other),
+            ),
+        };
+        let receipt = save_staged_settings(&app, workspace_token.as_deref(), revision, edit)?;
+        Ok(NativeSettingsReceipt {
+            revision: receipt.revision,
+            cleanup_warning: receipt.cleanup_error.is_some(),
+        })
     })
     .await
     .map_err(|error| error.to_string())?
@@ -219,19 +263,15 @@ pub async fn native_delete_report(
     revision: i64,
     id: String,
     workspace_token: Option<String>,
+    expected_generation: Option<u64>,
 ) -> Result<ManagementReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |routed_storage| {
-                let store = routed_storage;
-                if id.len() > 65_536 || id.is_empty() {
-                    return Err("Недопустимый идентификатор отчёта.".into());
-                }
-                store.management_delete_report(revision, &id, &ManagementJob::new())
-            },
+        if id.len() > 65_536 || id.is_empty() {
+            return Err("Недопустимый идентификатор отчёта.".into());
+        }
+        app.state::<crate::storage::shared_runtime::Runtime>().delete_workspace_report_reviewed(
+            &app.state::<crate::storage::AppRestoreLock>(), workspace_token.as_deref(), revision, expected_generation,
+            id, &ManagementJob::new(),
         )
     })
     .await

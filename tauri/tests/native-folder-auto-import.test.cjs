@@ -80,6 +80,35 @@ test('a rejected import never sets a successful sync time',async()=>{
  assert.equal(x.auto.lastSuccessfulImport(x.snapshot.folder),null);
 });
 
+test('switching the same workspace to parts discards queued imports and keeps the last success',async()=>{
+ const nextPreview=deferred(), previewStarted=deferred();
+ const x=mount({preview:(request,review)=>{
+  if(request.name==='next.xlsx'){previewStarted.resolve();return nextPreview.result;}
+  return review;
+ }});
+ await x.toggle(true);
+ const stamp=x.auto.lastSuccessfulImport(x.snapshot.folder);
+ assert.ok(Number.isFinite(stamp));
+ const next=structuredClone(x.snapshot);
+ next.revision=2;x.add('next.xlsx',next);
+ const refresh=x.auto.updateSnapshot(next);
+ await previewStarted.result;
+ x.auto.setPartsMode(true);
+ nextPreview.resolve(x.preview);
+ await refresh;
+ assert.deepEqual(x.requests('apply').map(request=>request.name),['one.xlsx']);
+ assert.equal(x.e.sourceAutoImport.checked,false);
+ assert.equal(x.e.sourceAutoImport.disabled,true);
+ assert.equal(x.auto.isEnabled(),false);
+ assert.equal(x.auto.lastSuccessfulImport(next.folder),stamp);
+ assert.match(x.e.sourceAutoStatus.textContent,/недоступен.*вручную/);
+ await x.toggle(true);
+ assert.deepEqual(x.requests('session'),[true]);
+ x.auto.setPartsMode(false);
+ assert.equal(x.e.sourceAutoImport.disabled,false);
+ assert.equal(x.auto.isEnabled(),false);
+});
+
 test('a failed start reports when revoking the native session also fails',async()=>{
  const x=mount({
   list:()=>{throw Error('listing failed');},

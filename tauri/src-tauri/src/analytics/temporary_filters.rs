@@ -160,6 +160,7 @@ impl Storage {
         let analysis = Analytics {
             database: &selection,
             control: None,
+            daily_data: None,
         };
         let scope = AnalysisScope {
             report_type: report_type.into(),

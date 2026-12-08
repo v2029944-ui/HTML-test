@@ -8,8 +8,10 @@ const batchSize=25;
 const busyRetryDelay=3000;
 const busyRetries=2;
 const busyFileMessage='Файл Excel занят другой программой.';
+const partsUnavailable='Автоимпорт недоступен для базы с источниками. Загрузите Excel вручную.';
 let session=null,latest=null,fingerprint=null,running=null,transition=Promise.resolve(),toggleVersion=0;
 let activeFolder=null,lastImport=null,workspaceVersion=0,busyTimer=null;
+let partsMode=false;
 const handled=new Map();
 const notifyStatus=()=>window.dispatchEvent?.(new Event('native-folder-import-status'));
 const zero=x=>Number.isSafeInteger(x)&&x===0;
@@ -132,7 +134,7 @@ async function drain(){
     (busy?' Ожидают освобождения: '+busy+'.':'')+
     ' Замены, пересечения и файлы с замечаниями требуют ручной проверки.'+
     (refreshFailed?' Нажмите «Обновить данные», чтобы увидеть сохранённые отчёты.':''));
-  }else if(refreshFailed){
+  }else if(refreshFailed&&!partsMode){
    status('Автоматический импорт выключен. Нажмите «Обновить данные», чтобы увидеть сохранённые отчёты.');
   }
   notifyStatus();
@@ -173,6 +175,11 @@ async function stopAndReport(message){
 }
 control.checked=false;
 control.addEventListener('change',async()=>{
+ if(partsMode){
+  control.checked=false;
+  status(partsUnavailable);
+  return;
+ }
  if(!control.checked){
   await stopAndReport('Автоматический импорт выключен.');
   return;
@@ -195,10 +202,11 @@ control.addEventListener('change',async()=>{
   if(version!==toggleVersion)return;
   if(known===latest)await updateSnapshot(snapshot);
   else await pump();
- }catch{
+ }catch(error){
   if(version!==toggleVersion)return;
   control.checked=false;
-  await stopAndReport('Не удалось запустить автоимпорт. Автоимпорт выключен.');
+  const message=String(error?.message??error);
+  await stopAndReport(message.startsWith('Автоимпорт недоступен')?partsUnavailable:'Не удалось запустить автоимпорт. Автоимпорт выключен.');
  }
 });
 window.addEventListener?.('pagehide',()=>{
@@ -214,18 +222,27 @@ async function stopForWorkspaceChange(){
  }
  clearWorkspaceStatus();
 }
-function clearWorkspaceStatus(){
+function clearWorkspaceStatus(preserveLastImport=false){
  clearBusyTimer();
  workspaceVersion++;
- latest=null;fingerprint=null;activeFolder=null;lastImport=null;handled.clear();
+ latest=null;fingerprint=null;handled.clear();
+ if(!preserveLastImport){activeFolder=null;lastImport=null;}
  notifyStatus();
 }
-function forgetWorkspaceSession(){
+function forgetWorkspaceSession(preserveLastImport=false){
  const optedIn=control.checked||session!==null;
  ++toggleVersion;control.checked=false;session=null;
- clearWorkspaceStatus();
- if(optedIn)status('Общая база обновилась. Автоматический импорт выключен.');
+ clearWorkspaceStatus(preserveLastImport);
+ if(optedIn&&!partsMode)status('Общая база обновилась. Автоматический импорт выключен.');
 }
-window.nativeFolderAutoImport=Object.freeze({updateSnapshot,stopForWorkspaceChange,forgetWorkspaceSession,fileStatus,
+function setPartsMode(enabled){
+ if(partsMode===enabled)return;
+ partsMode=enabled;
+ control.disabled=enabled;
+ if(enabled)forgetWorkspaceSession(true);
+ status(enabled?partsUnavailable:'Автоматический импорт выключен.');
+}
+setPartsMode(Boolean(window.sharedWorkspace?.state?.auto_import_blocked || window.sharedWorkspace?.state?.report_parts));
+window.nativeFolderAutoImport=Object.freeze({updateSnapshot,stopForWorkspaceChange,forgetWorkspaceSession,setPartsMode,fileStatus,
  lastSuccessfulImport:folder=>folder&&folder===activeFolder?lastImport:null,isEnabled:()=>session!==null});
 })();

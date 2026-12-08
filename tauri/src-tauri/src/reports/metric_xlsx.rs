@@ -2,7 +2,7 @@
 //! No arbitrary formulas, scripts or user-supplied SQL; profiles are reviewed at build time.
 use super::*;
 use super::metric_reports::{
-    self, MetricDocument, MetricKind, MetricReceipt, MetricReview, MetricRow,
+    self, MetricDocument, MetricKind, MetricRow,
 };
 use analiz_import_core::{Limits, Stage, StageArea};
 use serde::{Deserialize, Serialize};
@@ -205,7 +205,7 @@ fn decode_stage(
     if all.is_empty(){return Err("XLSX has no mapped metric data rows".into());}
     Ok(all)
 }
-fn from_excel(
+pub(super) fn from_excel(
     staging_root:PathBuf,source:&str,profile_id:&str,start:&str,end:&str
 ) -> Result<(MetricDocument,Vec<u8>),String> {
     let profile=profile_by_id(profile_id)?;
@@ -254,29 +254,28 @@ fn from_excel(
         source_name,rows,
     },digest))
 }
+#[cfg(test)]
 impl Storage {
     pub fn metric_xlsx_preview(
         &self,source:&str,profile:&str,start:&str,end:&str,
     ) -> Result<MetricReview,String> {
-        let (document,digest)=from_excel(self.root.join("metric-xlsx-staging"),source,profile,start,end)?;
-        self.metric_preview_decoded(document,&digest)
+        self.preview_metric_import(super::MetricImport::Xlsx { source, profile, start, end }, None)
     }
     pub fn metric_xlsx_apply(
         &self,source:&str,profile:&str,start:&str,end:&str,token:&str,
     ) -> Result<MetricReceipt,String> {
-        let (document,digest)=from_excel(self.root.join("metric-xlsx-staging"),source,profile,start,end)?;
-        self.metric_apply_decoded(document,&digest,token)
+        self.apply_metric_import(super::MetricImport::Xlsx { source, profile, start, end }, token, None)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::storage) mod tests {
     use super::*;
     use tempfile::tempdir;
     use std::io::Write;
     use zip::{ZipWriter,write::SimpleFileOptions};
 
-    fn book(path:&Path, header:&str, hours:&str, formula:bool) {
+    pub(in crate::storage) fn book(path:&Path, header:&str, hours:&str, formula:bool) {
         let rows=[
             [("A1","Подразделение"),("B1","Работа"),("C1",header),("D1","Объём")],
             [("A2","СМУ16"),("B2","Монтаж"),("C2",hours),("D2","16")],

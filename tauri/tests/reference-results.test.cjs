@@ -176,7 +176,7 @@ test('summary keeps quantities and reports unavailable amounts in complete perio
  f.api.nativeAnalysisOrganizations=async()=>[{org:'A',complete:true,missing:0,total}];
  f.window.referenceResults.init();
  await f.window.referenceResults.refresh({...f.scope,metric:'count'});
- assert.deepEqual(f.s1.querySelectorAll('.metric-value').map(n=>n.textContent),['—','17','Нет сопоставимых строк']);
+ assert.deepEqual(f.s1.querySelectorAll('.metric-value').map(n=>n.textContent),['—','17','—']);
  assert.match(f.s1.querySelector('.quality-counters').textContent,/Есть строки без суммы/);
  const details=f.s1.querySelector('.quality-details');
  assert.match(details.textContent,/За отчётный период количество учтено, а сумма недоступна/);
@@ -218,6 +218,36 @@ test('summary CSV uses native save and rejects a stale scope while its chooser i
  const f=fixture();f.window.referenceResults.init();await f.window.referenceResults.refresh(f.scope);await f.s1.querySelector('.data-card button').click();assert.equal(f.downloads.length,0);assert.equal(f.exports.length,1);assert.deepEqual(Array.from(f.exports[0][0].organizations),['A']);assert.equal(f.exports[0][1],'/tmp/changes.csv');
  const wait=deferred();f.api.chooseCsvPath=()=>wait.promise;const pending=f.s1.querySelector('.data-card button').click();await f.window.referenceResults.refresh(null);wait.resolve('/tmp/stale.csv');await pending;assert.equal(f.exports.length,1);
 });
+test('a named source change cancels pending CSV and the next save uses the new displayed order',async()=>{
+ const f=fixture();
+ const request={...f.scope,organizations:['A','B'],data:{source_id:'a'},dataLabel:'Первый'};
+ const results=f.window.referenceResults;
+ f.api.nativeDailyAnalysisCompare=async ({request:scope})=>({
+  summary:{before:f.full,after:f.full},divisions:[],top_amount:[],top_count:[],
+  organization_ranges:{after:scope.organizations.map(org=>({...f.full,org,total:{...f.total,amount:org==='B'?130:60}})),before:[]}
+ });
+ f.api.nativeDailySummaryCsv=async (...args)=>f.exports.push(args);
+ results.init();
+ await results.refresh(request);
+ await f.s1.querySelector('.division-sort').click();
+ await f.s1.querySelector('.division-sort').click();
+ const csv=f.s1.querySelector('.data-card button'),chooser=deferred();
+ f.api.chooseCsvPath=()=>chooser.promise;
+ const pending=csv.click();
+ await results.refresh({...request,data:{source_id:'b'},dataLabel:'Второй'});
+ chooser.resolve('/tmp/stale.csv');
+ await pending;
+ assert.equal(f.exports.length,0);
+ f.api.chooseCsvPath=async()=>'/tmp/current.csv';
+ await csv.click();
+ assert.equal(f.exports.length,1);
+ const [{scope},path]=f.exports[0];
+ assert.equal(scope.data.source_id,'b');
+ assert.equal(scope.revision,request.revision);
+ assert.deepEqual(Array.from(scope.organizations),['B','A']);
+ assert.equal(path,'/tmp/current.csv');
+});
+
 test('null and empty selections are informative instead of loading forever and print styles are cleared',async()=>{
  const f=fixture();f.window.referenceResults.init();await f.window.referenceResults.refresh(null);assert.doesNotMatch(f.s1.textContent,/Загрузка/);await f.window.referenceResults.refresh({...f.scope,organizations:[]});assert.doesNotMatch(f.s1.textContent,/Загрузка/);assert.match(f.s1.textContent,/Выберите периоды/);assert.doesNotMatch(f.s2.textContent,/Загрузка/);assert.match(f.s2.querySelector('.table-empty').textContent,/Выберите периоды/);assert.equal(f.s2.querySelector('[data-export-changes]').disabled,true);
  await f.window.referenceResults.refresh(f.scope);const print=f.s1.querySelectorAll('button').find(n=>n.textContent.includes('Печать'));await print.click();assert.equal(f.document.body.dataset.referencePrint,undefined);
@@ -234,7 +264,7 @@ test('summary orders observed amounts with null last and warns for either missin
  await sortButtons()[1].click();await sortButtons()[1].click();
  assert.deepEqual(f.s1.querySelectorAll('tbody tr').map(row=>row.children[0].textContent),['D','A','B','C Нет данных']);
  assert.equal(sortButtons()[1].parentElement.getAttribute('aria-sort'),'ascending');
- assert.equal(f.s1.querySelector('tfoot tr').children[4].textContent,'10,00');
+ assert.match(f.s1.querySelector('tfoot tr').children[4].textContent,/^10,00 По доступным данным$/);
  const warnings=f.s1.querySelectorAll('.org-warning');assert.equal(warnings.length,1);assert.match(warnings[0].getAttribute('aria-label'),/^B/);await warnings[0].click();assert.match(f.document.getElementById('sheet').textContent,/неполный базовый интервал/);assert.match(f.document.getElementById('sheet').textContent,/Сравнить только подразделения с полными отчётами/);await f.document.getElementById('sheet').close();assert.equal(warnings[0].focused,true);await warnings[0].click();await f.window.referenceResults.refresh(null);assert.equal(f.document.getElementById('sheet').open,false,'stale sample modal must close on refresh');
 });
 test('KPI direction follows the displayed precision and preserves measurable differences',async()=>{
@@ -245,10 +275,10 @@ test('KPI direction follows the displayed precision and preserves measurable dif
  f.window.referenceResults.init();
  Object.assign(summary,{amount:{delta:0,percent:0},count:{delta:0.00049,percent:1},average:{delta:-0.004,percent:-0.0002}});
  await f.window.referenceResults.refresh(f.scope);
- assert.deepEqual(marks(),[['Без изменений (0,0%)','neutral'],['≈ без изменений (+1,0%)','neutral'],['≈ без изменений (< 0,1%)','neutral']]);
+ assert.deepEqual(marks(),[['Без изменений (0,0%)','neutral'],['≈ без изменений (+1,0%)','neutral'],['По сопоставимым строкам · ≈ без изменений (< 0,1%)','neutral']]);
  Object.assign(summary,{amount:{delta:-0.005,percent:-0.01},count:{delta:0.0005,percent:0.05},average:{delta:-1e-10,percent:-1e-9}});
  await f.window.referenceResults.refresh(f.scope);
- assert.deepEqual(marks(),[['▼ −0,01 (< 0,1%)','down'],['▲ +0,001 (+0,1%)','up'],['Без изменений (< 0,1%)','neutral']]);
+ assert.deepEqual(marks(),[['▼ −0,01 (< 0,1%)','down'],['▲ +0,001 (+0,1%)','up'],['По сопоставимым строкам · Без изменений (< 0,1%)','neutral']]);
 });
 test('changes table and leader display subprecision values without a signed zero',async()=>{
  const row={name:'Work',org:'A',before:100,after:99.996,delta:-0.004,percent:-0.004};
@@ -541,10 +571,11 @@ test('missing baseline explains an unavailable comparison while preserving an ob
  assert.deepEqual(totals,['Сумма','—','0,00','—','—']);
 });
 
-test('summary displays shares of known amounts and average for covered values',async()=>{
- const f=fixture(),known={amount:60,count:4,average:15},partial={amount:40,count:5,average:null};
- const current={...f.full,amount_missing_rows:true,available_total:{amount:100,count:9,average:null}};
- f.api.nativeAnalysisCompare=async()=>({summary:{before:f.full,after:current},divisions:[],top_amount:[],top_count:[]});
+test('summary uses all known amounts and counts only in the overall average',async()=>{
+ const f=fixture(),known={amount:100,count:10,average:10},partial={amount:60,count:5,average:null};
+ const current={...f.full,quantity_missing_rows:true,amount_missing_rows:true,available_total:{amount:160,count:15,average:10,partial_average_quantity:10}};
+ const baseline={...f.full,available_total:{amount:64,count:8,average:8}};
+ f.api.nativeAnalysisCompare=async()=>({summary:{before:baseline,after:current,average:{delta:2,percent:25}},divisions:[],top_amount:[],top_count:[]});
  f.api.nativeAnalysisOrganizations=async()=>[
   {org:'A',complete:false,missing:1,available_total:known},
   {org:'B',complete:false,missing:1,available_total:partial}
@@ -553,11 +584,38 @@ test('summary displays shares of known amounts and average for covered values',a
  f.window.referenceResults.init();
  await f.window.referenceResults.refresh(f.scope);
  const rows=f.s1.querySelectorAll('tbody tr');
- assert.deepEqual(rows.map(row=>row.children.slice(3).map(cell=>cell.textContent)),[['60,0%','15,00','—'],['40,0%','Нет сопоставимых строк','—']]);
+ assert.deepEqual(rows.map(row=>row.children.slice(3).map(cell=>cell.textContent)),[['62,5%','10,00','—'],['37,5%','Нет сопоставимых строк','—']]);
  assert.match(f.s1.querySelector('.quality-notice').textContent,/Доли рассчитаны по заполненным суммам/);
- assert.equal(rows[0].querySelector('.bar i').style.width,'60%');
- assert.equal(f.s1.querySelector('tfoot tr').children[4].textContent,'Нет сопоставимых строк');
- current.available_total={amount:0,count:9,average:0};await f.window.referenceResults.refresh(f.scope);
+ assert.equal(rows[0].querySelector('.bar i').style.width,'62.5%');
+ const card=f.s1.querySelectorAll('.metric-card')[2];
+ assert.deepEqual(f.s1.querySelectorAll('.metric-value').map(node=>node.textContent),['160,00','15','10,67']);
+ const comparison=card.querySelector('.metric-delta');
+ assert.match(comparison.textContent,/По доступным данным/);
+ assert.equal(comparison.children.find(node=>node.dataset.metricVariant==='full').textContent,
+  'По сопоставимым строкам · ▲ +2,00 (+25,0%)');
+ assert.equal(comparison.children.find(node=>node.dataset.metricVariant==='compact').textContent,
+  'По сопоставимым строкам · ▲ +25,0%');
+ assert.equal(comparison.querySelector('.metric-base').textContent,'Было по сопоставимым строкам 8,00');
+ assert.equal(f.s1.querySelector('tfoot tr').children[4].textContent,'10,67 По доступным данным');
+ let printed;
+ f.window.print=()=>{const root=f.document.getElementById('referencePrintDocument');printed={
+  observed:root.querySelector('.print-observed').textContent, context:root.textContent
+ };};
+ const print=f.s1.querySelectorAll('button').find(button=>button.textContent==='Печать / PDF');
+ await print.click();
+ assert.match(printed.observed,/10,67 По доступным данным/);
+ assert.match(printed.context,/строкам с указанными суммой и количеством/);
+ current.available_total={amount:60,count:null,average:null};
+ await f.window.referenceResults.refresh(f.scope);
+ await print.click();
+ assert.match(printed.observed,/60,00/);
+ assert.doesNotMatch(printed.observed,/Количество0|По доступным данным/);
+ for(const [amount,count,text] of [[0,9,'0,00'],[7,0,'—'],[7,-2,'—'],[null,5,'—'],[60,null,'—'],[null,null,'—']]){
+  current.available_total={amount,count,average:null};
+  await f.window.referenceResults.refresh(f.scope);
+  assert.equal(card.querySelector('.metric-value').textContent,text);
+  if(text==='—')assert.equal(f.s1.querySelector('tfoot tr').children[4].textContent,'—');
+ }
  assert.equal(f.s1.querySelector('tbody tr').children[3].textContent,'—');
  assert.equal(f.s1.querySelector('.bar'),null);
 });

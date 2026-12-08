@@ -2,6 +2,7 @@
 use crate::storage::{
     AnalysisReadError, GroupTreeEdit, ManagementReceipt, UnifiedCatalogReceipt, UnifiedManagementPage, UnifiedSettingsReview,
 };
+use crate::storage::shared_runtime::{ReportIndependentEdit, Runtime};
 use tauri::{AppHandle, Manager};
 
 pub(crate) fn group_handle(value: Option<String>) -> Result<Option<i64>, String> {
@@ -77,20 +78,12 @@ pub async fn unified_group_save(
     workspace_token: Option<String>,
 ) -> Result<ManagementReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |routed_storage| {
-                routed_storage.unified_save_group(
-                    revision,
-                    group_handle(handle)?,
-                    &id,
-                    &name,
-                    &works,
-                )
-            },
-        )
+        let edit = match group_handle(handle)? {
+            Some(handle) => ReportIndependentEdit::SaveGroupMembers { handle, id, name, works },
+            None if works.is_empty() => ReportIndependentEdit::CreateEmptyGroup { id, name },
+            None => ReportIndependentEdit::CreateGroupWithMembers { id, name, works },
+        };
+        crate::native_management::save_staged_settings(&app, workspace_token.as_deref(), revision, edit)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -110,27 +103,37 @@ pub async fn unified_group_tree_edit(
     revision: i64,
     action: GroupTreeAction,
     workspace_token: Option<String>,
+    expected_generation: Option<u64>,
 ) -> Result<ManagementReceipt, String> {
     fn required(value: String) -> Result<i64, String> {
         group_handle(Some(value))?.ok_or_else(|| "Выберите группу.".into())
     }
     let (edit, backup) = match action {
-        GroupTreeAction::Create { id, name, parent } => (GroupTreeEdit::Create {
-            id, name, parent: group_handle(parent)?,
-        }, None),
-        GroupTreeAction::Move { group, parent } => (GroupTreeEdit::Move {
-            group: required(group)?, parent: group_handle(parent)?,
-        }, None),
+        GroupTreeAction::Create { id, name, parent } => {
+            let parent = group_handle(parent)?;
+            return tauri::async_runtime::spawn_blocking(move || {
+                crate::native_management::save_staged_settings(
+                    &app, workspace_token.as_deref(), revision, ReportIndependentEdit::CreateGroupUnder { id, name, parent },
+                )
+            }).await.map_err(|error| error.to_string())?;
+        }
+        GroupTreeAction::Move { group, parent } => {
+            let group = required(group)?;
+            let parent = group_handle(parent)?;
+            return tauri::async_runtime::spawn_blocking(move || {
+                crate::native_management::save_staged_settings(
+                    &app, workspace_token.as_deref(), revision, ReportIndependentEdit::MoveGroup { group, parent },
+                )
+            }).await.map_err(|error| error.to_string())?;
+        }
         GroupTreeAction::Delete { group, delete_descendants, confirmed, backup } => (GroupTreeEdit::Delete {
             group: required(group)?, delete_descendants, confirmed,
         }, backup),
     };
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app, workspace_token.as_deref(), crate::storage::shared_runtime::Access::Write,
-            |store| store.unified_group_tree_edit_with_backup(
-                revision, edit, backup.as_deref().map(std::path::Path::new),
-            ),
+        app.state::<Runtime>().delete_workspace_group_tree_reviewed(
+            &app.state::<crate::storage::AppRestoreLock>(), workspace_token.as_deref(), revision, expected_generation,
+            edit, backup.as_deref().map(std::path::Path::new),
         )
     })
     .await
@@ -146,6 +149,7 @@ pub async fn unified_groups_delete(
     backup: Option<String>,
     confirmed: bool,
     workspace_token: Option<String>,
+    expected_generation: Option<u64>,
 ) -> Result<ManagementReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let handles = handles.map(|values| {
@@ -156,14 +160,9 @@ pub async fn unified_groups_delete(
                 group_handle(Some(value))?.ok_or_else(|| "Укажите группу.".to_string())
             }).collect::<Result<Vec<_>, String>>()
         }).transpose()?;
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |store| store.unified_delete_groups(
-                revision, handles.as_deref(), confirmed_count,
-                backup.as_deref().map(std::path::Path::new), confirmed,
-            ),
+        app.state::<Runtime>().delete_workspace_groups_reviewed(
+            &app.state::<crate::storage::AppRestoreLock>(), workspace_token.as_deref(), revision, expected_generation,
+            handles.as_deref(), confirmed_count, backup.as_deref().map(std::path::Path::new), confirmed,
         )
     })
     .await
@@ -178,18 +177,7 @@ pub async fn unified_work_assign(
     group: Option<String>,
     workspace_token: Option<String>,
 ) -> Result<ManagementReceipt, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |routed_storage| {
-                routed_storage.unified_assign_work(revision, &work, group_handle(group)?)
-            },
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    unified_works_assign(app, revision, vec![work], group, workspace_token).await
 }
 
 #[tauri::command]
@@ -201,14 +189,8 @@ pub async fn unified_works_assign(
     workspace_token: Option<String>,
 ) -> Result<ManagementReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |routed_storage| {
-                routed_storage.unified_assign_works(revision, &works, group_handle(group)?)
-            },
-        )
+        let edit = ReportIndependentEdit::AssignWorks { works, group: group_handle(group)? };
+        crate::native_management::save_staged_settings(&app, workspace_token.as_deref(), revision, edit)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -243,32 +225,27 @@ pub async fn unified_groups_import(
     confirmed: bool,
     create_recovery: Option<bool>,
     workspace_token: Option<String>,
+    expected_generation: Option<u64>,
 ) -> Result<GroupsImportReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |routed_storage| {
-                let source = std::path::Path::new(&source);
-                if create_recovery == Some(false) {
-                    let receipt = routed_storage.unified_groups_import_without_recovery(
-                        revision, source, &hash, confirmed,
-                    )?;
-                    return Ok(GroupsImportReceipt { receipt, recovery_path: None });
-                }
-                let recovery_root = app.path().app_local_data_dir().map_err(|error| error.to_string())?
-                    .join("group-import-backups");
-                let (receipt, recovery_path) = routed_storage.unified_groups_import_with_recovery(
-                    revision,
-                    source,
-                    &hash,
-                    confirmed,
-                    &recovery_root,
-                )?;
-                Ok(GroupsImportReceipt { receipt, recovery_path })
-            },
-        )
+        let runtime = app.state::<Runtime>();
+        let recovery_root = if create_recovery == Some(false) {
+            None
+        } else {
+            let root = app.path().app_local_data_dir().map_err(|error| error.to_string())?;
+            #[cfg(feature = "ci-webview2")]
+            let root = if crate::smoke_configuration()?.is_some() {
+                runtime.database_folder(false, workspace_token.as_deref())?
+            } else {
+                root
+            };
+            Some(root.join("group-import-backups"))
+        };
+        let (receipt, recovery_path) = runtime.import_workspace_groups_reviewed(
+            &app.state::<crate::storage::AppRestoreLock>(), workspace_token.as_deref(), revision, expected_generation,
+            std::path::Path::new(&source), &hash, confirmed, recovery_root.as_deref(),
+        )?;
+        Ok(GroupsImportReceipt { receipt, recovery_path })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -330,18 +307,8 @@ pub async fn unified_catalog_apply(
     workspace_token: Option<String>,
 ) -> Result<UnifiedCatalogReceipt, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Write,
-            |routed_storage| {
-                routed_storage.unified_catalog_apply(
-                    revision,
-                    std::path::Path::new(&source),
-                    &hash,
-                    confirmed,
-                )
-            },
+        app.state::<Runtime>().add_catalog_from_workbook(
+            workspace_token.as_deref(), revision, std::path::Path::new(&source), &hash, confirmed,
         )
     })
     .await
