@@ -24,7 +24,10 @@ function Uia-Button($Root, [string]$Name) {
 }
 function Uia-Invoke($Item) {
     if ($Item.Current.IsOffscreen) {
-        (Uia-Pattern $Item ([Windows.Automation.ScrollItemPattern]::Pattern) 'Control is offscreen and cannot scroll').ScrollIntoView()
+        $scroll = $null
+        if ($Item.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scroll)) { $scroll.ScrollIntoView() }
+        else { $Item.SetFocus() }
+        $null = Wait-Observed { !$Item.Current.IsOffscreen } 'control scrolled into the WebView2 viewport' 8
     }
     Require (!$Item.Current.IsOffscreen -and $Item.Current.IsEnabled) 'UIA control is not actionable'
     $action = $null
@@ -265,7 +268,6 @@ function Matrix-Import($App, $Window, $Book, [string]$Books, [bool]$Personal = $
     Uia-Button $Window 'Проверить Excel'
     $null = Uia-Text $Window 'Проверка завершена|Excel проверен' 45
     Matrix-Mark ('preview-' + $Book.file)
-    Uia-Button $Window 'К результатам проверки'
     $caption = if ($Book.source) { 'Вклад по дням' } else { 'Найденные периоды — ограниченная выборка' }
     $null = Wait-Observed {
         $tables = @($Window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
