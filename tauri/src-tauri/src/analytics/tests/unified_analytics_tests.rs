@@ -855,6 +855,72 @@ fn reference_frequency_includes_observed_months_inside_exact_baseline() {
     }
 }
 
+#[test]
+fn reference_frequency_keeps_unknown_quantity_activity_in_a_clipped_month() {
+    use crate::storage::report_parts::{self, DayPart, PartRow};
+
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    store.save(json!({
+        "reports": [], "settings": {"orgNames": ["A", "B", "C", "D"], "catalog": [], "groups": []}
+    })).unwrap();
+    store.analysis_index_settings(store.revision().unwrap()).unwrap();
+    let mut conn = store.connect().unwrap();
+    report_parts::migrate_v4(&mut conn).unwrap();
+    let source: String = conn.query_row(
+        "SELECT id FROM report_data_sources WHERE slot=1", [], |row| row.get(0),
+    ).unwrap();
+    let zero = PartRow { organization: "A", work: "Нулевая", count: Some(0.), amount: Some(0.) };
+    let rows = [
+        PartRow { work: "Частичная", count: None, ..zero },
+        zero,
+    ];
+    let outside = [PartRow { count: Some(1.), ..zero }];
+    for (day, rows, file) in [
+        ("2024-01-19", &outside[..], 1),
+        ("2024-01-20", &rows[..], 2),
+        ("2024-02-03", &rows[..], 3),
+    ] {
+        let revision = crate::storage::read_model::revision(&conn).unwrap();
+        let part = DayPart { day, source_id: &source, file_sha256: [file; 32], organizations: &["A"], rows };
+        assert_eq!(report_parts::apply_day_part(&mut conn, revision, &part, false).unwrap(),
+                   report_parts::PartChange::Published);
+    }
+    drop(conn);
+    let store = Storage::new_personal(dir.path().into()).unwrap();
+    let revision = store.revision().unwrap();
+    let q = ChangeQuery { from: "2024-02-01".into(), to: "2024-02-29".into(), ..query() };
+    let options = UnifiedPatternOptions {
+        search: String::new(), status: "all".into(), range_window: false,
+        baseline: Some(RangeQuery { from: "2024-01-20".into(), to: "2024-01-21".into() }),
+    };
+    let spec = serde_json::from_value(json!({
+        "section": "regularity", "metric": "count", "window": 4, "options": options
+    })).unwrap();
+    let path = dir.path().join("frequency.csv");
+    let page = store.with_analysis_work_selection(
+        revision, "day", &["A".into()], &[], &[], |analysis, scope| -> Result<_, String> {
+            let page = analysis.unified_pattern_page_at_page(
+                revision, scope, &q, Some("month"), "regularity", 4, &options, 0,
+            )?;
+            analysis.reference_detail_csv(revision, scope, &q, Some("month"), &spec, &path)?;
+            Ok(page)
+        },
+    ).unwrap();
+    assert_eq!((page.used, page.previous_used), (1, 1));
+    for (name, hits, frequency) in [("Частичная", 1, 100.0), ("Нулевая", 0, 0.0)] {
+        let row = page.rows.iter().find(|row| row["name"] == name).unwrap();
+        assert_eq!(row["hits"], hits, "current {name}");
+        assert_eq!(row["previousHits"], hits, "baseline {name}");
+        assert_eq!(row["frequency"], frequency);
+        assert_eq!(row["previousFrequency"], frequency);
+    }
+
+    let csv = std::fs::read_to_string(path).unwrap();
+    assert!(csv.contains(r#""Частичная";"1";"100";"1";"100";"0""#), "{csv}");
+    assert!(csv.contains(r#""Нулевая";"0";"0";"0";"0";"0""#), "{csv}");
+}
+
 #[path="reference_detail_csv_tests.rs"]
 mod reference_detail_csv_tests;
 
