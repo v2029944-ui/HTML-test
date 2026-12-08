@@ -84,19 +84,20 @@ function New-EphemeralPassword {
     } finally { [Array]::Clear($bytes, 0, $bytes.Length); $rng.Dispose() }
 }
 
-function Invoke-SystemWindow($Client, [long]$TokenHandle, [int]$Session, [string]$Desktop, $Result) {
-    $broker = Join-Path $root "broker-$($Client.label)"
+function Invoke-SystemWindow($Client, [long]$TokenHandle, [int]$Session, [string]$Desktop, $Result, [string]$Phase = 'Probe') {
+    $broker = Join-Path $root "broker-$($Client.label)-$Phase"
     Private-Directory $broker
     foreach ($file in @('system-launch.ps1', 'native.cs')) {
         [IO.File]::WriteAllBytes((Join-Path $broker $file), [IO.File]::ReadAllBytes((LocalPath (Join-Path $PSScriptRoot $file))))
     }
-    [ordered]@{ caller = $PID; token = $TokenHandle; sid = $Client.sid; name = $Client.name; session = $Session; desktop = $Desktop } |
+    [ordered]@{ caller = $PID; token = $TokenHandle; sid = $Client.sid; name = $Client.name; session = $Session; desktop = $Desktop; phase = $Phase } |
         ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $broker 'request.json') -Encoding UTF8
     $headless = LocalPath (Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe')
     $arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}"' -f (Join-Path $broker 'system-launch.ps1')
     $action = New-ScheduledTaskAction -Execute $headless -Argument $arguments -WorkingDirectory $broker
-    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds 90)
-    $taskName = "F32-$runKey-$($Client.label)"
+    $seconds = if ($Phase -ceq 'Probe') { 90 } else { 270 }
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds $seconds)
+    $taskName = "F32-$runKey-$($Client.label)-$Phase"
     $taskPath = '\'
     Require ($null -eq (Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction SilentlyContinue)) 'Temporary task name collision'
     $Result.launch.mode = 'temporary-system-task'
@@ -117,15 +118,16 @@ function Invoke-SystemWindow($Client, [long]$TokenHandle, [int]$Session, [string
         Require ($ready.system -eq $true -and [int]$ready.pid -gt 0) 'Unexpected system task proof'
         $child = [F32Native]::AttachWindow($ready.pid, $Client.sid, $Session)
         [IO.File]::WriteAllText((Join-Path $broker 'attached'), '')
-        $gui = $child.Observe($desktopAccess)
+        $gui = if ($Phase -ceq 'Probe') { $child.Observe($desktopAccess) } else { $child.WaitStock() }
         $limit.Restart()
         while (!(Test-Path -LiteralPath $donePath -PathType Leaf)) {
             Require ($limit.Elapsed.TotalSeconds -lt 10) 'System task did not clean up the user profile'
             Start-Sleep -Milliseconds 150
         }
         $done = [IO.File]::ReadAllText((LocalPath $donePath)) | ConvertFrom-Json
+        $expectedExit = if ($Phase -ceq 'Probe') { $gui.ExitCode } else { $gui }
         Require ($done.system -eq $true -and $done.cleaned -eq $true -and $done.status -ceq 'EXITED' -and
-            $done.exitCode -eq $gui.ExitCode) 'System task did not verify exit and cleanup'
+            $done.exitCode -eq $expectedExit) 'System task did not verify exit and cleanup'
         $gui
     } finally {
         try { if ($child) { $child.Dispose() } }
@@ -188,6 +190,28 @@ function Read-WindowStage([string]$Receipt) {
     if (!(Test-Path -LiteralPath $Receipt -PathType Leaf)) { return }
     $phase = [IO.File]::ReadAllText((LocalPath $Receipt))
     if ($phase -cmatch '^(entered|user32-loaded|registered|created|closed|write-folders|(load-user32|load-folder-api|folder-(profile|documents|local|roaming)|register-class|create-window)(:[0-9]{1,10})?)$') { $phase }
+}
+
+function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+
+function Prepare-StockArtifact([string]$Destination) {
+    $Head = '9204cf2278ca2648ddaa6d1b40a18ccc981ecffe'
+    $Tree = 'ad09b8be8b2e5fff78275111cc333204ecf2eb63'
+    $Workflow = 420138938
+    $ArtifactName = 'Tauri-Windows-experimental'
+    $SourceRun = 47969886179
+    $SourceJob = 147152995185
+    $ArtifactId = 16129869290
+    $BuildCommit = '8444e52052886069b5e3ded13c9e50656aa56b4a'
+    $ArchiveSha256 = '16330bbc17d051fe960d127709410b87d7d6d5827e5fa4884e29c11e17cb7736'
+    $SetupSha256 = 'c108d285ff81d815440f310aea03f30fe0594c3f812d43f3514669be0e9523da'
+    . (LocalPath (Join-Path $PSScriptRoot 'stock\stock-artifact.ps1'))
+    try {
+        Assert-Artifact
+        Save-Installer $Destination
+        $summary.stockInstaller = [ordered]@{ artifact=$ArtifactId; candidate=$Head; checkout=$BuildCommit
+            tree=$Tree; archiveSha256=$ArchiveSha256; setupSha256=$SetupSha256 }
+    } finally { Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue }
 }
 
 function Measure-RunnerWindow {
@@ -260,6 +284,11 @@ try {
     $cmd = LocalPath (Join-Path $system 'cmd.exe')
     $profileRegistry = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
     $profilesRoot = LocalPath ([Environment]::ExpandEnvironmentVariables($profileRegistry.ProfilesDirectory))
+
+    $summary.stage = 'stock-artifact'
+    $download = Join-Path $root 'download'
+    Private-Directory $download
+    Prepare-StockArtifact $download
 
     $summary.stage = 'accounts'
     $usersGroup = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
@@ -465,6 +494,21 @@ exit /b %errorlevel%
     $summary.smb.writerOwnerVerified = $true
     $summary.smb.readerVerified = $true
     $summary.smb.controlSha256 = (Get-FileHash -LiteralPath $control -Algorithm SHA256).Hash.ToLowerInvariant()
+    $summary.environment = 'OBSERVED_ENVIRONMENT'
+
+    $summary.stage = 'stock-prepare'
+    foreach ($file in @('stock-worker.ps1', 'stock-matrix-uia.ps1', 'stock-matrix-observer.py', 'stock-personal-observer.py', 'observe_recovery.py')) {
+        $source = LocalPath (Join-Path $PSScriptRoot ('stock\' + $file))
+        [IO.File]::WriteAllBytes((Join-Path $inputDir $file), [IO.File]::ReadAllBytes($source))
+    }
+    foreach ($file in @('native.cs', 'setup.exe')) {
+        $basePath = if ($file -ceq 'native.cs') { $PSScriptRoot } else { $download }
+        [IO.File]::WriteAllBytes((Join-Path $inputDir $file), [IO.File]::ReadAllBytes((LocalPath (Join-Path $basePath $file))))
+    }
+    . (LocalPath (Join-Path $inputDir 'stock-matrix-uia.ps1'))
+    . (LocalPath (Join-Path $PSScriptRoot 'stock\stock-matrix-controller.ps1'))
+    Invoke-MatrixController
+    Require ($summary.matrix.status -ceq 'OBSERVED_STOCK_CORE') 'Pinned stock installer matrix did not finish'
     $complete = $true
 } catch {
     $checkpoint = if ($summary.checkpoint) { $summary.checkpoint } else { $summary.stage }
@@ -545,7 +589,7 @@ exit /b %errorlevel%
     }
     $summary.cleanup = @($cleanup.ToArray())
     if ($cleanup.Count) { $summary.stage = 'cleanup-incomplete' }
-    if ($complete -and $cleanup.Count -eq 0) { $summary.status = 'OBSERVED_ENVIRONMENT' }
+    if ($complete -and $cleanup.Count -eq 0) { $summary.status = 'OBSERVED_STOCK_CORE' }
     if ($proofPath) {
         try {
             Require (!(Test-Path -LiteralPath $proofPath)) 'Proof path already exists'
@@ -558,5 +602,5 @@ exit /b %errorlevel%
     }
     $summary | ConvertTo-Json -Depth 7 -Compress | Write-Output
 }
-if ($summary.status -ceq 'OBSERVED_ENVIRONMENT') { exit 0 }
+if ($summary.status -ceq 'OBSERVED_STOCK_CORE') { exit 0 }
 exit 42

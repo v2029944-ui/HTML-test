@@ -77,6 +77,8 @@ public static class F32Native {
     static extern bool GetExitCodeProcess(IntPtr handle, out uint exitCode);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool TerminateProcess(IntPtr handle, uint exitCode);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder path, ref int size);
     [DllImport("advapi32.dll", SetLastError=true)]
     static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
     [DllImport("advapi32.dll", SetLastError=true)]
@@ -99,6 +101,7 @@ public static class F32Native {
     [DllImport("user32.dll", SetLastError=true)]
     static extern bool EnumDesktopWindows(IntPtr desktop, DesktopWindowCallback callback, IntPtr context);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint relation);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
 
@@ -465,6 +468,7 @@ public static class F32Native {
             resumed = true;
         }
         public long Wait() { return WaitExit(child.process, 44000); }
+        public long WaitStock() { return WaitExit(child.process, 220000); }
         public ProbeProcess Observe(DesktopAccess access) {
             var result = new ProbeProcess { Pid = child.pid, Owner = owner };
             ObserveWindow(child, result, access);
@@ -628,5 +632,16 @@ public static class F32Native {
             if (!OwnerAndLevel(handle).StartsWith(sid + "|", StringComparison.Ordinal)) return false;
             return TerminateProcess(handle, 43);
         } finally { CloseHandle(handle); }
+    }
+
+    public static string[] Inspect(int pid) {
+        var process = OpenProcess(0x1000, false, pid);
+        if (process == IntPtr.Zero) throw LaunchError("OpenProcess");
+        try {
+            var path = new StringBuilder(32768);
+            int size = path.Capacity;
+            if (!QueryFullProcessImageName(process, 0, path, ref size)) throw LastError();
+            return new[] { OwnerAndLevel(process), path.ToString() };
+        } finally { CloseHandle(process); }
     }
 }

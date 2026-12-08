@@ -1,4 +1,4 @@
-name: F-32 two Windows profiles and disposable SMB
+name: F-32 stock NSIS on two Windows profiles
 'on':
   pull_request:
     types: [synchronize]
@@ -7,6 +7,7 @@ name: F-32 two Windows profiles and disposable SMB
       - .github/workflows/f32-windows-environment.yml
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: f32-windows-environment
   cancel-in-progress: false
@@ -21,14 +22,16 @@ jobs:
       github.event.pull_request.head.ref == 'test/f32-windows-environment' &&
       github.run_attempt == 1
     runs-on: windows-2022
-    timeout-minutes: 6
+    timeout-minutes: 32
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Prove two Windows profiles, owned windows and SMB
+      - name: Check two Windows profiles and run the pinned stock installer
         shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: .\f32-environment\probe.ps1
       - name: Retain sanitized evidence
         if: always()

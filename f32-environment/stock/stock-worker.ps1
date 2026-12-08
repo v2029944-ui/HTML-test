@@ -1,0 +1,106 @@
+﻿[CmdletBinding()]
+param([Parameter(Mandatory)][string]$ClientConfig)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Require([bool]$Condition, [string]$Reason) {
+    if (!$Condition) { throw $Reason }
+}
+function LocalPath([string]$Path) {
+    $full = [IO.Path]::GetFullPath($Path)
+    Require ($full -match '^[A-Za-z]:\\') 'Expected a local absolute path'
+    $cursor = Get-Item -LiteralPath $full -Force
+    while ($null -ne $cursor) {
+        Require (!(($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint))) 'Reparse point in a stock test path'
+        if ($cursor -is [IO.FileInfo]) { $cursor = $cursor.Directory }
+        else { $cursor = $cursor.Parent }
+    }
+    $full
+}
+function IsBelow([string]$Path, [string]$Root) {
+    $Path.StartsWith($Root.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
+}
+function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Wait-Observed([scriptblock]$Probe, [string]$Label, [int]$Seconds = 18) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($timer.Elapsed.TotalSeconds -lt $Seconds) {
+        $value = & $Probe
+        if ($value) { return $value }
+        Start-Sleep -Milliseconds 175
+    }
+    throw "Required observation unavailable: $Label"
+}
+function Initialize-Native {
+    if (!('F32Native' -as [type])) { Add-Type -Path (LocalPath (Join-Path $PSScriptRoot 'native.cs')) }
+}
+
+. (LocalPath (Join-Path $PSScriptRoot 'stock-matrix-uia.ps1'))
+$root = Split-Path -Parent $PSScriptRoot
+$configPath = LocalPath $ClientConfig
+$cfg = [IO.File]::ReadAllText($configPath) | ConvertFrom-Json
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+Require ((Split-Path -Leaf $root) -cmatch '^f32-preflight-[0-9a-f]{32}$' -and (Split-Path -Parent $root) -ieq $env:ProgramData -and
+    (Split-Path -Parent $configPath) -ieq $PSScriptRoot -and (Split-Path -Leaf $configPath) -ceq "$($cfg.sid)-$($cfg.phase).json" -and
+    $identity.User.Value -ceq $cfg.sid -and $identity.Name -match '\\f32[0-9a-f]{16}$' -and
+    $env:LOCALAPPDATA -ieq $cfg.local -and @(Get-ChildItem Env: | Where-Object Name -Match '^(WEBVIEW2_|ANALIZ_)').Count -eq 0) 'Unexpected stock controller or user'
+Initialize-Native
+Require (([F32Native]::Inspect($PID))[0] -ceq "$($cfg.sid)|S-1-16-8192" -and
+    [F32Native]::ActiveDesktop() -ceq 'WinSta0\Default') 'Stock worker session or token differs'
+if ($cfg.phase -cne 'Install') { Invoke-MatrixClient; exit 42 }
+
+$receipt = Join-Path (Join-Path $root $cfg.sid) 'Install.json'
+$proof = [ordered]@{ status = 'BLOCKED'; phase = 'Install'; sid = $cfg.sid; checkpoint = 'pin'; appClosed = $false }
+$installer = $null
+$app = $null
+try {
+    $setup = LocalPath (Join-Path $PSScriptRoot 'setup.exe')
+    $proof.installerHash = Hash $setup
+    Require ($proof.installerHash -ceq 'c108d285ff81d815440f310aea03f30fe0594c3f812d43f3514669be0e9523da') 'Installer SHA-256 differs'
+    $local = LocalPath $cfg.local
+    $install = Join-Path $local ('F32Candidate-' + (Split-Path $root -Leaf))
+    Require (!(Test-Path -LiteralPath $install)) 'Installation destination already exists'
+    $proof.checkpoint = 'install'
+    $installer = Start-Process -FilePath $setup -ArgumentList ('/S /D=' + $install) -PassThru
+    Require ($installer.WaitForExit(90000) -and $installer.ExitCode -eq 0) 'Current-user installer failed'
+    $exe = LocalPath (Join-Path $install 'analiz-rabot-tauri.exe')
+    Require (IsBelow $exe $local) 'Installation escaped the temporary profile'
+    $registered = @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' | Where-Object {
+        $_.GetValue('InstallLocation', '') -ieq $install -or ([string]$_.GetValue('UninstallString', '')).Trim('"') -ieq (Join-Path $install 'uninstall.exe')
+    })
+    Require ($registered.Count -eq 1 -and $registered[0].GetValue('DisplayVersion', '') -ceq '1.13.16') 'Installed package identity or version differs'
+    $proof.version = $registered[0].GetValue('DisplayVersion', '')
+    $proof.image = $exe
+    $proof.exeHash = Hash $exe
+    $proof.checkpoint = 'stock-window'
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+    $app = Start-Process -FilePath $exe -WorkingDirectory $install -PassThru
+    $actual = [F32Native]::Inspect($app.Id)
+    Require ($actual[0] -ceq "$($cfg.sid)|S-1-16-8192" -and (LocalPath $actual[1]) -ieq $exe -and
+        $app.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId) 'Running image or identity differs'
+    $document = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Document)
+    $null = Wait-Observed {
+        $app.Refresh()
+        if ($app.HasExited) { throw 'Application exited before WebView2 readiness' }
+        if ($app.MainWindowHandle -eq [IntPtr]::Zero) { return }
+        $entry = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+        if ($entry.Current.ProcessId -eq $app.Id -and !$entry.Current.IsOffscreen -and
+            $entry.FindFirst([Windows.Automation.TreeScope]::Descendants, $document)) { $entry }
+    } 'owned stock WebView2 window'
+    $proof.appClosed = $app.CloseMainWindow() -and $app.WaitForExit(10000)
+    Require $proof.appClosed 'The stock application did not close gracefully'
+    $proof.status = 'OBSERVED'
+} catch {
+    $proof.failureType = $_.Exception.GetType().Name
+    $proof.failureLine = $_.InvocationInfo.ScriptLineNumber
+} finally {
+    foreach ($process in @($app, $installer)) {
+        if ($process) {
+            try { if (!$process.HasExited) { $null = [F32Native]::StopIfOwned($process.Id, $cfg.sid) } }
+            finally { $process.Dispose() }
+        }
+    }
+    $proof | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $receipt -Encoding UTF8
+}
+if ($proof.status -ceq 'OBSERVED') { exit 0 }
+exit 42

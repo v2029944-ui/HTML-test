@@ -1,0 +1,139 @@
+﻿function Invoke-MatrixController {
+    $summary.matrix = [ordered]@{ status='BLOCKED'; checkpoint='prepare'; phases=@() }
+    $matrix = $summary.matrix
+    $summary.stage = 'stock-matrix'
+    $matrixBudget = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $active = Join-Path $shareDirectory "f32-$runKey\active"
+        Require (!(Test-Path -LiteralPath $active)) 'Unexpected active synthetic folder'
+        $null = [IO.Directory]::CreateDirectory($active)
+        $shared = "$unc\f32-$runKey\active"
+        $ev = Join-Path $root 'evidence'
+        Private-Directory $ev
+        $python = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        $adapter = Join-Path $inputDir 'stock-matrix-observer.py'
+        $bookDir = Join-Path $inputDir 'books'
+        $scratchTemp = Join-Path $root 'observer-temp'
+        Private-Directory $scratchTemp
+        $priorTemp, $priorTmp = $env:TEMP, $env:TMP
+        $env:TEMP = $scratchTemp
+        $env:TMP = $scratchTemp
+
+        function Run-Observer([string]$Stage, [string[]]$Extra = @()) {
+            $matrix.checkpoint = "observer-$Stage"
+            $obsLog = Join-Path $ev "$Stage.log"
+            & $python -B $adapter $Stage $root $runKey $a.exeHash @Extra 2> $obsLog
+            if ($LASTEXITCODE -ne 0) {
+                $matrix.observerFailed = $Stage
+                throw 'Snapshot observer rejected the evidence'
+            }
+            Get-Content -LiteralPath (Join-Path $ev "$Stage.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+        }
+        function Workbook([string]$Name, [int]$Day, [string]$Source = '', [bool]$Warning = $false, [bool]$Replace = $false) {
+            [ordered]@{ file="$Name.xlsx"; date=('2024-01-{0:00}' -f $Day); source=$Source; warning=$Warning; replace=$Replace }
+        }
+        function Run-Client($Client, $Verified, [string]$Phase, [long]$At, [object[]]$Books = @()) {
+            $matrix.checkpoint = "ui-$Phase"
+            Require ($matrixBudget.Elapsed.TotalMinutes -lt 24) 'Matrix time budget exhausted before the next UI phase'
+            $config = Join-Path $inputDir "$($Client.sid)-$Phase.json"
+            $folders = $verifiedFolders[$Client.sid]
+            $image = if ($Verified) { $Verified.image } else { '' }
+            $hash = if ($Verified) { $Verified.exeHash } else { '' }
+            [ordered]@{ sid=$Client.sid; phase=$Phase; image=$image; installedHash=$hash
+                documents=$folders.documents; local=$folders.localAppData
+                shared=$shared; head=$At; bookDir=$bookDir; books=@($Books) } |
+                    ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $config -Encoding UTF8
+            $result = Join-Path (Join-Path $root $Client.sid) "$Phase.json"
+            $phaseProof = [ordered]@{ phase=$Phase; client=$Client.label; launch=[ordered]@{ mode='temporary-system-task' } }
+            $matrix.phases += @($phaseProof)
+            try {
+                $phaseProof.station = $desktopAccess.PrepareStation($Client.sid)
+                Require (($phaseProof.station.After -band $phaseProof.station.Required) -eq $phaseProof.station.Required) 'Temporary logon lacks the station access'
+                $phaseProof.desktop = $desktopAccess.PrepareDesktop($Client.sid)
+                Require (($phaseProof.desktop.After -band $phaseProof.desktop.Required) -eq $phaseProof.desktop.Required) 'Temporary logon lacks the desktop access'
+                $phaseProof.exitCode = Invoke-SystemWindow $Client ($desktopAccess.ClientTokenHandle($Client.sid)) $session 'WinSta0\Default' $phaseProof $Phase
+            } finally {
+                try {
+                    if (Test-Path -LiteralPath $result -PathType Leaf) {
+                        $phaseProof.witness = [IO.File]::ReadAllText((LocalPath $result)) | ConvertFrom-Json
+                    }
+                } finally {
+                    try { $desktopAccess.LeaveProbeDesktop() }
+                    finally { $desktopAccess.RestoreProbeStation() }
+                }
+            }
+            Require ($phaseProof.Contains('witness')) 'No stock UI witness'
+            $witness = $phaseProof.witness
+            Require ($phaseProof.exitCode -eq 0 -and $phaseProof.launch.taskRemoved -and $witness.status -ceq 'OBSERVED' -and
+                $witness.phase -ceq $Phase -and $witness.sid -ceq $Client.sid -and $witness.appClosed) 'A stock UI phase did not complete or close'
+            if ($Verified) { Require ($witness.exeHash -ceq $hash) 'The stock worker used a different binary' }
+            $witness
+        }
+
+        function Read-Personal([string]$Stage) {
+            $matrix.checkpoint = "observer-$Stage"
+            $log = Join-Path $ev "$Stage.log"
+            & $python -B (Join-Path $inputDir 'stock-personal-observer.py') $Stage $root $runKey $verifiedFolders[$sids[0]].documents 2> $log
+            Require ($LASTEXITCODE -eq 0) 'The personal snapshot observer rejected the evidence'
+            [IO.File]::ReadAllText((LocalPath (Join-Path $ev "$Stage.json"))) | ConvertFrom-Json
+        }
+
+        $fixtures = Join-Path $inputDir 'observe_recovery.py'
+        & $python -B $fixtures fixtures $bookDir 'СМУ16'
+        Require ($LASTEXITCODE -eq 0 -and @(Get-ChildItem -LiteralPath $bookDir -File -Filter '*.xlsx').Count -eq 9) 'Fixture generation failed'
+        $a = Run-Client $created[0] $null 'Install' 0
+        $b = Run-Client $created[1] $null 'Install' 0
+        Require ($a.version -ceq $b.version -and $a.exeHash -ceq $b.exeHash -and $a.installerHash -ceq $b.installerHash) 'Temporary profiles installed different binaries'
+        $matrix.installed = [ordered]@{ version=$a.version; exeHash=$a.exeHash; installerHash=$a.installerHash }
+
+        $first = @((Workbook 'A-before-Jan06' 6 'Источник А' $true), (Workbook 'B-Jan06' 6 'Источник Б' $true),
+                   (Workbook 'A-Jan06' 6 'Источник А' $true $true))
+        $null = Run-Client $created[0] $a 'PersonalSeed' 0 @((Workbook 'legacy-Jan05' 5))
+        $legacyPersonal = Read-Personal 'personal-v4'
+        $null = Run-Client $created[0] $a 'PersonalActivate' 0
+        $null = Run-Client $created[0] $a 'PersonalAB' 0 $first
+        $personal = Read-Personal 'personal-v6'
+        $null = Run-Client $created[0] $a 'PersonalRestore' 0
+        $null = Run-Client $created[0] $a 'PersonalVerify' 0
+        $returned = Read-Personal 'personal-return'
+        $matrix.personal = [ordered]@{ initial=$legacyPersonal.live.schema; active=$personal.live.schema
+            returned=$returned.live.schema; total=$personal.total; retained=$returned.retained }
+
+        $null = Run-Client $created[0] $a 'Seed' 0 @((Workbook 'legacy-Jan05' 5))
+        $legacy = Run-Observer 'before-activation'
+        $activation = Run-Client $created[0] $a 'Activate' $legacy.origin.head
+        $after = Run-Observer 'activated' @('--backup', $activation.backup, '--backup-dir', $activation.backupRoot)
+        $matrix.activation = [ordered]@{ oldHead=$legacy.origin.head; newHead=$after.origin.head; backup=$after.backup }
+        $initial = $first + @((Workbook 'B-Jan07' 7 'Источник Б' $true), (Workbook 'A-Jan08' 8 'Источник А'))
+        $null = Run-Client $created[0] $a 'InitialAB' $after.origin.head $initial
+        $baseline = Run-Observer 'b-offline'
+        Require ($baseline.origin.head -eq $after.origin.head + 5) 'Expected one publication per initial import or replacement'
+        $null = Run-Client $created[1] $b 'HoldB' $baseline.origin.head
+        $null = Run-Observer 'b-held'
+        $extra = @((Workbook 'B-Jan09' 9 'Источник Б'), (Workbook 'B-Jan10' 10 'Источник Б'), (Workbook 'B-Jan11' 11 'Источник Б'))
+        $null = Run-Client $created[0] $a 'AdvanceA' $baseline.origin.head $extra
+        $before = Run-Observer 'before-prune'
+        $null = Run-Client $created[0] $a 'PruneA' $before.origin.head
+        $pruned = Run-Observer 'pruned'
+        $matrix.prune = [ordered]@{ keptHead=$pruned.origin.head; removed=@($pruned.removed); bReference=$pruned.bReference }
+        $null = Run-Client $created[1] $b 'ResumeB' $pruned.origin.head
+        $null = Run-Observer 'b-resumed'
+        $matrix.checkpoint = 'no-local-pending-before-offline-restore'
+        foreach ($sid in $sids) {
+            Assert-QuietCache (Join-Path $verifiedFolders[$sid].localAppData 'local.analiz.rabot.tauri\shared-runtime')
+        }
+        $null = Run-Observer 'restore'
+        $cold = Run-Client $created[1] $b 'ColdB' $pruned.origin.head
+        Require $cold.cleanCheckout 'B cold checkout was not proven'
+        $recovered = Run-Observer 'cold-resumed'
+        $matrix.recovery = [ordered]@{ head=$recovered.origin.head; totals=$recovered.ab; warning=$recovered.warningB
+            originalSnapshotHashes=$recovered.origin.generations; exactSyntheticUnc=$shared }
+        $matrix.status = 'OBSERVED_STOCK_CORE'
+        $matrix.checkpoint = 'personal-and-shared-core-finished'
+    } catch {
+        $matrix.failureType = $_.Exception.GetType().Name
+        $matrix.failureLine = $_.InvocationInfo.ScriptLineNumber
+    } finally {
+        if (Test-Path Variable:priorTemp) { $env:TEMP = $priorTemp; $env:TMP = $priorTmp }
+    }
+}
