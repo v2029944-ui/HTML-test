@@ -264,12 +264,13 @@ function Matrix-Import($App, $Window, $Book, [string]$Books, [bool]$Personal = $
     if ($Book.source) { Matrix-Choice $Window 'Источник отчёта' $Book.source }
     Uia-Button $Window 'Проверить Excel'
     $null = Uia-Text $Window 'Проверка завершена|Excel проверен' 45
+    Matrix-Mark ('preview-' + $Book.file)
+    Uia-Button $Window 'К результатам проверки'
     $caption = if ($Book.source) { 'Вклад по дням' } else { 'Найденные периоды — ограниченная выборка' }
-    $null = Uia-Text $Window ([regex]::Escape($caption))
     $null = Wait-Observed {
         $tables = @($Window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
             Where-Object { $_.Current.ControlType.ProgrammaticName -in @('ControlType.Table','ControlType.DataGrid') -and
-                !$_.Current.IsOffscreen -and ($_.Current.Name -eq $caption -or @(Uia-Elements $_ $Book.date).Count -gt 0) })
+                ($_.Current.Name -ceq $caption -or @(Uia-Elements $_ $caption).Count -gt 0) })
         $matching = @($tables | Where-Object { @(Uia-Elements $_ $Book.date).Count -gt 0 })
         Require ($matching.Count -le 1) 'Ambiguous preview tables'
         if ($matching.Count -eq 1) { $matching[0] }
@@ -278,6 +279,8 @@ function Matrix-Import($App, $Window, $Book, [string]$Books, [bool]$Personal = $
         $null = Uia-Text $Window ("Источник:\s*" + [regex]::Escape($Book.source))
         if ($Book.warning) { $null = Uia-Text $Window 'Есть замечания к качеству Excel' }
     }
+    Matrix-Mark ('confirm-' + $Book.file)
+    Uia-Button $Window 'Перейти к сохранению'
     if ($Book.replace) {
         $checkbox = Uia-Named $Window 'Заменить прежний вклад выбранного источника' 'CheckBox'
         $toggle = Uia-Pattern $checkbox ([Windows.Automation.TogglePattern]::Pattern) 'Missing source replacement confirmation'
