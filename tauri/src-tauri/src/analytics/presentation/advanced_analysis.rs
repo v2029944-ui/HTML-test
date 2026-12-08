@@ -579,7 +579,8 @@ impl Analytics<'_> {
                     JOIN report_rows x ON x.report_id=v.report_id AND x.organization=v.org
                     LEFT JOIN an_scope_groups g ON g.work=x.work
                     JOIN adv_keys k ON k.key=coalesce(g.key,'work:'||x.work)
-                    WHERE v.start BETWEEN ?1 AND ?2 AND (x.count<>0 OR x.amount IS NULL OR x.amount<>0)",
+                    WHERE v.start BETWEEN ?1 AND ?2
+                    AND (x.count IS NULL OR x.count<>0 OR x.amount IS NULL OR x.amount<>0)",
                     params![baseline_from.to_string(), baseline_to.to_string()]).map_err(err)?;
             } else {
                 tx.execute_batch("INSERT INTO adv_baseline_active SELECT key,label FROM adv_combined
