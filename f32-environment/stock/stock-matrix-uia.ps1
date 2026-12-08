@@ -80,7 +80,7 @@ function Owned-Dialogs($App) {
             $seen.Add($current.NativeWindowHandle)) { $candidate }
     }
 }
-function Matrix-Confirm($App, [string]$Prompt, [bool]$Accept) {
+function Matrix-Confirm($App, [string]$Prompt, [bool]$Accept, [switch]$CaptureActivation) {
     $dialog = Wait-Observed {
         $items = @(Owned-Dialogs $App | Where-Object {
             (($_.Current.Name + ' ' + ((Uia-Names $_) -join ' ')) -like "*$Prompt*")
@@ -94,7 +94,15 @@ function Matrix-Confirm($App, [string]$Prompt, [bool]$Accept) {
         Where-Object { $_.Current.ProcessId -eq $App.Id -and $_.Current.AutomationId -ceq $button -and
             $_.Current.Name -match $want -and $_.Current.IsEnabled })
     Require ($buttons.Count -eq 1) 'Native confirmation action is absent or ambiguous'
+    if ($CaptureActivation) {
+        $body = (Uia-Names $dialog -IncludeOffscreen) -join ' '
+        $review = [regex]::Match($body, 'Поколение\s+([0-9]+),\s*ревизия SQLite\s+([0-9]+)\s+SHA-256:\s*([0-9a-f]{64})')
+        Require $review.Success 'Shared activation dialog has no complete revision and digest'
+        $details = [ordered]@{ generation = [long]$review.Groups[1].Value; revision = [long]$review.Groups[2].Value
+            digest = $review.Groups[3].Value }
+    }
     [F32Native]::AnswerTaskDialog([IntPtr]$dialog.Current.NativeWindowHandle, $App.MainWindowHandle, $App.Id, $Accept)
+    if ($CaptureActivation) { $details }
 }
 function Matrix-Picker($App, [string]$Title, [string]$Path, [bool]$Folder) {
     $dialog = Wait-Observed {
@@ -469,11 +477,14 @@ function Invoke-MatrixClient {
             'Activate' {
                 Matrix-Mark 'cancel-activation'
                 Uia-Button $window 'Включить источники отчётов'
-                Matrix-Confirm $app 'Включить источники отчётов для общей базы?' $false
+                $cancelled = Matrix-Confirm $app 'Включить источники отчётов для общей базы?' $false -CaptureActivation
                 Matrix-Head $window $cfg.head
                 Matrix-Mark 'confirm-activation'
                 Uia-Button $window 'Включить источники отчётов'
-                Matrix-Confirm $app 'Включить источники отчётов для общей базы?' $true
+                $reviewed = Matrix-Confirm $app 'Включить источники отчётов для общей базы?' $true -CaptureActivation
+                Require ($reviewed.generation -eq $cfg.head -and $reviewed.generation -eq $cancelled.generation -and
+                    $reviewed.revision -eq $cancelled.revision -and $reviewed.digest -ceq $cancelled.digest) 'Cancellation changed the reviewed share'
+                $proof.reviewed = $reviewed
                 Matrix-Head $window ($cfg.head + 1)
                 $proof.activationNotice = Uia-Text $window '^Источники отчётов включены\.'
                 $notice = Uia-Text $window '^Проверенная резервная копия до включения источников: '

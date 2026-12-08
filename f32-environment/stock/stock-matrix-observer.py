@@ -93,6 +93,9 @@ def main():
     p.add_argument("installed")
     p.add_argument("--backup", type=Path)
     p.add_argument("--backup-dir", type=Path)
+    p.add_argument("--reviewed-generation", type=int)
+    p.add_argument("--reviewed-revision", type=int)
+    p.add_argument("--reviewed-digest")
     p.add_argument("--v6-archive", type=Path)
     a = p.parse_args()
     obs.require(os.name == "nt" and re.fullmatch("[a-f0-9]{32}", a.nonce)
@@ -130,6 +133,8 @@ def main():
                     "Wrong original total")
     elif a.stage == "activated":
         old = read("before-activation")["origin"]
+        obs.require(a.reviewed_generation == old["head"] and a.reviewed_revision is not None
+                    and a.reviewed_digest == old["generations"][str(old["head"])]["digest"], "Activation review mismatched the old snapshot")
         obs.require(current["head"] == old["head"] + 1 and current["activation"] == current["head"]
                     and all(current["generations"][k] == v for k, v in old["generations"].items()), "Activation changed its basis")
         obs.require(a.backup and a.backup_dir and a.backup.parent.parent == plain(a.backup_dir)
@@ -137,8 +142,12 @@ def main():
         plain(a.backup.parent)
         backup, signatures = obs.read_sqlite_file(a.backup)
         backup = json.loads(json.dumps(backup))
-        obs.require(backup["schema"] == 4 and all(backup[k] == old["contents"][k]
-                    for k in ("revision", "reports", "settings")), "Backup differs from the old share")
+        obs.require(backup["schema"] == 4, "Activation reserve is not v4")
+        obs.require(backup["revision"] == a.reviewed_revision, "Reserve revision differs from the native review")
+        for report in backup["reports"]:
+            report[4].pop("desktopFolder", None)  # The wire projection omits machine-local Excel paths.
+        obs.require(backup["reports"] == old["contents"]["reports"], "Reserve reports differ from the old snapshot")
+        obs.require(backup["settings"] == old["contents"]["settings"], "Reserve settings differ from the old snapshot")
         result["backup"] = {**signatures, "revision": backup["revision"], "schema": 4}
     else:
         result["ab"] = obs.known_rows(current["contents"])

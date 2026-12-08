@@ -122,8 +122,11 @@
         $null = Run-Client $created[0] $a 'Seed' 0 @((Workbook 'legacy-Jan05' 5))
         $legacy = Run-Observer 'before-activation'
         $activation = Run-Client $created[0] $a 'Activate' $legacy.origin.head
-        $after = Run-Observer 'activated' @('--backup', $activation.backup, '--backup-dir', $activation.backupRoot)
-        $matrix.activation = [ordered]@{ oldHead=$legacy.origin.head; newHead=$after.origin.head; backup=$after.backup }
+        $after = Run-Observer 'activated' @('--backup', $activation.backup, '--backup-dir', $activation.backupRoot,
+            '--reviewed-generation', [string]$activation.reviewed.generation, '--reviewed-revision', [string]$activation.reviewed.revision,
+            '--reviewed-digest', $activation.reviewed.digest)
+        $matrix.activation = [ordered]@{ oldHead=$legacy.origin.head; newHead=$after.origin.head
+            reviewed=$activation.reviewed; backup=$after.backup }
         $initial = $first + @((Workbook 'B-Jan07' 7 'Источник Б' $true), (Workbook 'A-Jan08' 8 'Источник А'))
         $null = Run-Client $created[0] $a 'InitialAB' $after.origin.head $initial
         $baseline = Run-Observer 'b-offline'
