@@ -143,16 +143,13 @@ function Matrix-Mark([string]$Checkpoint) {
     $proof | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $receipt -Encoding UTF8
 }
 function Matrix-DatabasePage($Window) {
-    $go = @(Uia-Elements $Window 'Управление базами' | Where-Object {
-        $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.IsEnabled
-    })
-    if ($go.Count -eq 1) { Uia-Invoke $go[0]; return }
     $direct = @(Uia-Elements $Window 'Базы данных' | Where-Object {
-        $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.IsEnabled
+        $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen
     })
+    Require ($direct.Count -le 1) 'Ambiguous database navigation'
     if ($direct.Count -eq 1) { Uia-Invoke $direct[0]; return }
     Uia-Button $Window 'Импорт Excel'
-    Uia-Button $Window 'Управление базами'
+    Uia-Button $Window 'Базы данных'
 }
 function Matrix-Head($Window, [long]$Generation) {
     Uia-Text $Window "Общая база подключена\s*·\s*версия $Generation(?![0-9])" | Out-Null
@@ -180,10 +177,10 @@ function Matrix-Import($App, $Window, $Book, [string]$Books, [bool]$Personal = $
         })
         if ($one.Count -eq 1) { Uia-Invoke $one[0] }
         $file = Wait-Observed {
-            $items = @(@('Файл .xlsx','Выберите файл','Выбрать файл Excel…','Выбрать файл') | ForEach-Object {
-                Uia-Elements $Window $_ | Where-Object {
-                    $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.IsEnabled
-                }
+            $buttons = [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+            $items = @($Window.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons) | Where-Object {
+                $_.Current.IsEnabled -and $_.Current.Name -match '^Файл \.xlsx(?:: .+)?$'
             })
             Require ($items.Count -le 1) 'Ambiguous Excel chooser'
             if ($items.Count -eq 1) { $items[0] }
@@ -409,6 +406,8 @@ function Invoke-MatrixClient {
     } catch {
         $proof.errorType = $_.Exception.GetType().Name
         $proof.errorLine = $_.InvocationInfo.ScriptLineNumber
+        $proof.stack = @([regex]::Matches([string]$_.ScriptStackTrace, '(?m)^at ([a-z0-9<>-]+), .*?(stock-[a-z-]+\.ps1): line ([0-9]+)$', 'IgnoreCase') |
+            ForEach-Object { $_.Groups[1].Value + ' ' + $_.Groups[2].Value + ':' + $_.Groups[3].Value })
         # Only own window / owned dialogs. No keystroke fallback or desktop-wide capture.
         try {
             if ($window) { $proof.visible = @(Uia-Names $window 120 | Select-Object -Unique -First 36) }
