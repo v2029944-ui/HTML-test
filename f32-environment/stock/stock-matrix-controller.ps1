@@ -176,7 +176,7 @@
         $destination = Join-Path (Split-Path -Parent $active) 'returned-v4'
         Require (!(Test-Path -LiteralPath $destination)) 'The v4 return folder already exists'
         $null = [IO.Directory]::CreateDirectory($destination)
-        $return = Run-Client $created[0] $a 'ReturnV4' $pruned.origin.head -ActivationBackup $activation.backup
+        $return = Run-Client $created[0] $a 'ReturnLegacy' $pruned.origin.head -ActivationBackup $activation.backup
         $returned = Run-Observer 'returned-v4' @('--v6-archive', $return.v6Archive)
         $matrix.returned = $returned.returned
         $matrix.status = if ($SharedIteration) { 'OBSERVED_SHARED' } else { 'OBSERVED_STOCK_CORE' }

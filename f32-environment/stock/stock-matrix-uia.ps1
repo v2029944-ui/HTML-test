@@ -395,7 +395,7 @@ function Invoke-MatrixClient {
     $cfg = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     Require ($id.Name -match '\\f32[0-9a-f]{16}$' -and $id.User.Value -ceq $cfg.sid -and
-        $cfg.phase -cmatch '^(Seed|Activate|InitialAB|HoldB|AdvanceA|PruneA|ResumeB|ColdB|MissingControlB|AfterControlB|WrongUncB|ReturnV4|PersonalSeed|PersonalActivate|PersonalAB|PersonalRestore|PersonalVerify)$' -and
+        $cfg.phase -cmatch '^(Seed|Activate|InitialAB|HoldB|AdvanceA|PruneA|ResumeB|ColdB|MissingControlB|AfterControlB|WrongUncB|ReturnLegacy|PersonalSeed|PersonalActivate|PersonalAB|PersonalRestore|PersonalVerify)$' -and
         (Split-Path $cfgPath -Leaf) -ceq "$($cfg.sid)-$($cfg.phase).json") 'Unexpected matrix worker identity'
     $root = Split-Path (Split-Path $cfgPath -Parent) -Parent
     Require ((Split-Path $root -Leaf) -match '^f32-preflight-[0-9a-f]{32}$' -and
@@ -524,7 +524,7 @@ function Invoke-MatrixClient {
                 Matrix-Mark 'saved-report-details'
                 Matrix-Report $window
             }
-            'ReturnV4' {
+            'ReturnLegacy' {
                 Matrix-Mark 'return-shared-v4'
                 $backup = LocalPath $cfg.activationBackup
                 $reserve = LocalPath (Join-Path $local 'local.analiz.rabot.tauri\shared-runtime\f32-activation-backups')
