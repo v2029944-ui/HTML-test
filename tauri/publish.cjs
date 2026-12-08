@@ -36,7 +36,11 @@ function githubClient() {
   function call(bin, args) {
     const result = spawnSync(bin, args, {windowsHide: true, timeout: 180_000, maxBuffer: 8 * 1024 * 1024});
     if (result.error) throw result.error;
-    if (result.status !== 0) throw Error(result.stderr?.toString().trim() || `Ошибка ${bin}`);
+    if (result.status !== 0) {
+      // GitHub CLI may include a time-limited, signed download URL in stderr.
+      const message = result.stderr?.toString().trim().replace(/(https?:\/\/[^\s"'<>?#]+)[?#][^\s"'<>]*/gi, '$1');
+      throw Error(message || `Ошибка ${bin}`);
+    }
     return Buffer.from(result.stdout ?? '');
   }
   const gh = args => call('gh', args);

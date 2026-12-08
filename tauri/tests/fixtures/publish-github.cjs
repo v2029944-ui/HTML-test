@@ -128,14 +128,16 @@ function githubFixture(head) {
       if (bin !== 'gh') throw Error('fixture never executes an external program');
       if (args[0] === 'api') return api(args);
       if (args[0] === 'run' && args[1] === 'download') {
-        const {bundle} = attempts.get(args[2]);
-        const destination = args[args.indexOf('--dir') + 1];
-        for (const [leaf, bytes] of bundle) {
-          const file = path.join(destination, leaf);
-          fs.mkdirSync(path.dirname(file), {recursive: true});
-          fs.writeFileSync(file, bytes);
-        }
-        return output();
+        return perform('download-run', {runId: args[2]}, () => {
+          const {bundle} = attempts.get(args[2]);
+          const destination = args[args.indexOf('--dir') + 1];
+          for (const [leaf, bytes] of bundle) {
+            const file = path.join(destination, leaf);
+            fs.mkdirSync(path.dirname(file), {recursive: true});
+            fs.writeFileSync(file, bytes);
+          }
+          return output();
+        });
       }
       const [topic, operation, tag] = args;
       if (topic !== 'release') throw Error('unexpected command');

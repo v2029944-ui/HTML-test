@@ -126,6 +126,19 @@ test('a retained sign-only bundle can publish a new version without rebuilding i
   assertCanonical(f);
 });
 
+test('a failed archive download does not expose a signed redirect', t => {
+  const f = fixture(t);
+  f.faults.push({operation: 'download-run', identify: ({runId}) => runId === id,
+    message: 'Get "https://artifacts.example.test/setup.zip?sig=fixture-value&expires=123": Forbidden'});
+  assert.throws(() => f.publish('publish', id), error => {
+    assert.match(error.message, /setup\.zip": Forbidden/);
+    assert.doesNotMatch(error.message, /fixture-value|expires=/);
+    return true;
+  });
+  assertCanonical(f, f.original);
+  assert.deepEqual(f.writes, []);
+});
+
 test('installer publication failure keeps the canonical manifest', t => {
   const f = fixture(t);
   f.faults.push({operation: 'create', identify: ({tag: name}) => name === tag, message: 'Upload failed'});
