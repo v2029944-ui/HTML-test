@@ -648,7 +648,11 @@ function init(showConfirmation){
   return header?.day_invalid_reports>0||(header?.day_reports>0&&!(point?.available_reports>0));
  }
  async function loadCalendar(){
-  const rev=UI.revision,ticket=++calendarTicket;clearDetails();$('reportCalendar').replaceChildren();calendarData=null;dayPoints=new Map();monthPoints=[];
+  const rev=UI.revision,ticket=++calendarTicket,grid=$('reportCalendar');
+  // Reserve the last displayed grid without retaining cards from the previous selection.
+  if(grid.children.length&&grid.offsetHeight>0)grid.style.minHeight=grid.offsetHeight+'px';
+  if(document.activeElement?.closest('#reportCalendar, #calendarDetails'))yearPicker.focus({preventScroll:true});
+  clearDetails();grid.replaceChildren();calendarData=null;dayPoints=new Map();monthPoints=[];
   calendarAbort?.abort();
   if(!Number.isSafeInteger(rev)){setCalendarLoading(false);return;}
   if(year===null)year=new Date().getUTCFullYear();calendarStatus('Загрузка…');setCalendarLoading(true);
@@ -715,9 +719,10 @@ function init(showConfirmation){
     }
     b.append(el('small',unknownQuality&&(hasWarnings||hasError)?label+' · Качество части отчётов не подтверждено':label));
     if(hasSources){const action=el('span','Открыть месяц →','calendar-month-action');action.setAttribute('aria-hidden','true');b.append(action);}
-    $('reportCalendar').append(b);
+    grid.append(b);
    }
-  }catch(error){if(current()){calendarStatus('Не удалось прочитать календарь: '+String(error.message||error));$('reportCalendar').replaceChildren();clearDetails();}}
+   grid.style.minHeight='';
+  }catch(error){if(current()){calendarStatus('Не удалось прочитать календарь: '+String(error.message||error));grid.replaceChildren();clearDetails();}}
   finally{if(current())setCalendarLoading(false);}
  }
  async function sourceList(root,filter,rev,{index=0,showOrganizations=false}={}){
