@@ -27,7 +27,7 @@ function Preflight-Failure([string]$Checkpoint, [Management.Automation.ErrorReco
             'GetUserObjectInformationW', 'GetUserObjectSecurity', 'SetUserObjectSecurity',
             'CreateDesktopW', 'SwitchDesktop', 'CloseDesktop', 'EnumDesktopWindows', 'LoadUserProfileW', 'UnloadUserProfile',
             'CreateEnvironmentBlock', 'ProcessIdToSessionId', 'OpenProcessToken', 'LookupPrivilegeValueW', 'AdjustTokenPrivileges',
-            'DuplicateHandle', 'ResumeThread', 'OpenProcess')) { $failure.nativeApi = $api }
+            'DuplicateHandle', 'DuplicateToken', 'AccessCheck', 'GetTokenInformation', 'ResumeThread', 'OpenProcess')) { $failure.nativeApi = $api }
         $check = $cause.Data['F32Check']
         if ($check -in @('logon-sid', 'logon-group', 'process-sid', 'process-integrity', 'process-session')) { $failure.tokenCheck = $check }
     }
@@ -154,6 +154,8 @@ function Invoke-Window($Client, $Result, [string]$Receipt) {
     $Result.launch = [ordered]@{ mode = 'direct' }
     $child = $null
     try {
+        $Result.station = $desktopAccess.PrepareStation($Client.sid)
+        Require (($Result.station.After -band $Result.station.Required) -eq $Result.station.Required) 'The verified logon lacks GUI window-station access'
         $desktop = $desktopAccess.EnterProbeDesktop($Client.sid)
         $tokenHandle = $desktopAccess.ClientTokenHandle($Client.sid)
         $command = '"{0}" "{1}"' -f $worker, $Receipt
@@ -173,8 +175,17 @@ function Invoke-Window($Client, $Result, [string]$Receipt) {
         }
     } finally {
         try { if ($child) { $child.Dispose() } }
-        finally { $desktopAccess.LeaveProbeDesktop() }
+        finally {
+            try { $desktopAccess.LeaveProbeDesktop() }
+            finally { $desktopAccess.RestoreProbeStation() }
+        }
     }
+}
+
+function Read-WindowStage([string]$Receipt) {
+    if (!(Test-Path -LiteralPath $Receipt -PathType Leaf)) { return }
+    $phase = [IO.File]::ReadAllText((LocalPath $Receipt))
+    if ($phase -cmatch '^(entered|user32-loaded|registered|created|closed|(load-user32|register-class|create-window)(:[0-9]{1,10})?)$') { $phase }
 }
 
 $summary = [ordered]@{ status = 'BLOCKED'; stage = 'runner'; checkpoint = $null; probes = @() }
@@ -372,19 +383,14 @@ exit /b %errorlevel%
             $result.smbRole = $client.label
         } catch { $result.commandFailure = Preflight-Failure $checkpoint $_ }
         $checkpoint = 'window-launch'
+        $receipt = Join-Path $output 'window-stage.txt'
         try {
-            $receipt = Join-Path $output 'window-stage.txt'
             Require ($result.smbRole -ceq $client.label) 'Verified console logon required before the window probe'
             $gui = Invoke-Window $client $result $receipt
             $result.window = [ordered]@{ pid = $gui.Pid; owner = $gui.Owner; exitCode = $gui.ExitCode; visible = $gui.WindowVisible
                 closed = $gui.WindowClosed; sameSession = $gui.SameSession; folderError = $gui.FolderError }
             $checkpoint = 'window-outcome'
-            if (Test-Path -LiteralPath $receipt -PathType Leaf) {
-                $phase = [IO.File]::ReadAllText((LocalPath $receipt))
-                if ($phase -cmatch '^(entered|user32-loaded|registered|created|closed|(load-user32|register-class|create-window)(:[0-9]{1,10})?)$') {
-                    $result.window.lastStage = $phase
-                }
-            }
+            $result.window.lastStage = Read-WindowStage $receipt
             Require ($gui.ExitCode -eq 0 -and $gui.SameSession -and $gui.WindowVisible -and $gui.WindowClosed -and
                 $result.window['lastStage'] -ceq 'closed') 'Temporary client did not open and close its own window'
             $checkpoint = 'profile-folders'
@@ -413,6 +419,7 @@ exit /b %errorlevel%
             $result.ready = !$result.Contains('commandFailure')
         } catch {
             $result.windowFailure = Preflight-Failure $checkpoint $_
+            if (!$result.Contains('window')) { $result.windowStage = Read-WindowStage $receipt }
             if ($result.Contains('launch') -and $result.launch.mode -ceq 'temporary-system-task' -and !$result.launch.taskRemoved) {
                 $cleanup.Add("system-task-$($client.label)")
             }

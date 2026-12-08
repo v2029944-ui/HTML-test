@@ -33,6 +33,8 @@ public static class F32Native {
     struct Luid { public uint low; public int high; }
     [StructLayout(LayoutKind.Sequential)]
     struct TokenPrivilege { public int count; public Luid id; public int attributes; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct GenericMapping { public uint read, write, execute, all; }
 
     [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     static extern bool LogonUserW(string name, string domain, IntPtr password, int logonType, int provider, out IntPtr token);
@@ -48,6 +50,11 @@ public static class F32Native {
     [DllImport("advapi32.dll", SetLastError=true)]
     static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAll, ref TokenPrivilege state,
         int size, out TokenPrivilege previous, out int returned);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool DuplicateToken(IntPtr token, int impersonationLevel, out IntPtr duplicate);
+    [DllImport("advapi32.dll", SetLastError=true)]
+    static extern bool AccessCheck(byte[] descriptor, IntPtr token, uint desired, ref GenericMapping mapping,
+        [Out] byte[] privileges, ref int length, out uint granted, out bool accessAllowed);
     [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     static extern bool LoadUserProfileW(IntPtr token, ref ProfileInfo profile);
     [DllImport("userenv.dll", SetLastError=true)]
@@ -62,6 +69,7 @@ public static class F32Native {
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool ProcessIdToSessionId(int pid, out int session);
     [DllImport("kernel32.dll", SetLastError=true)] static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32.dll", ExactSpelling=true)] static extern void SetLastError(uint error);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll", SetLastError=true)]
@@ -115,6 +123,8 @@ public static class F32Native {
     }
     public sealed class DesktopAccess {
         const int ReadControl = 0x20000, WriteDac = 0x40000, DaclInformation = 4;
+        const int StationEnumDesktops = 1, StationReadAttributes = 2, StationGlobalAtoms = 0x20;
+        const int StationGuiRights = StationEnumDesktops | StationReadAttributes | StationGlobalAtoms;
         const int ReadObjects = 1, CreateWindow = 2, CreateMenu = 4, Enumerate = 0x40, WriteObjects = 0x80;
         const int Switch = 0x100;
         const int WindowRights = ReadObjects | CreateWindow | CreateMenu | Enumerate | WriteObjects;
@@ -124,6 +134,7 @@ public static class F32Native {
         readonly byte[] originalDesktop, originalStation;
         readonly Dictionary<string, IntPtr> tokens = new Dictionary<string, IntPtr>(StringComparer.Ordinal);
         IntPtr desktop, station, probeDesktop;
+        byte[] stationBeforeGrant;
         public int VerifiedDesktops { get; private set; }
         public int ClosedDesktops { get; private set; }
         public bool InputRestored { get; private set; }
@@ -156,8 +167,10 @@ public static class F32Native {
             }
         }
 
-        static byte[] ReadDacl(IntPtr handle) {
-            int information = DaclInformation, size;
+        static byte[] ReadDacl(IntPtr handle) { return ReadSecurity(handle, DaclInformation); }
+
+        static byte[] ReadSecurity(IntPtr handle, int information) {
+            int size;
             if (GetUserObjectSecurity(handle, ref information, null, 0, out size) ||
                 Marshal.GetLastWin32Error() != 122 || size <= 0)
                 throw LaunchError("GetUserObjectSecurity");
@@ -203,6 +216,83 @@ public static class F32Native {
             IntPtr token;
             if (!tokens.TryGetValue(sid, out token)) throw TokenError("logon-sid");
             return token.ToInt64();
+        }
+
+        public sealed class StationAccess {
+            public uint Before;
+            public uint After;
+            public uint Added;
+            public uint Required { get { return StationGuiRights; } }
+        }
+
+        uint StationRights(IntPtr impersonationToken) {
+            const int ownerGroupDacl = 7;
+            const uint maximumAllowed = 0x02000000;
+            var mapping = new GenericMapping {
+                read = ReadControl | StationEnumDesktops | StationReadAttributes | 0x100 | 0x200,
+                write = ReadControl | 4 | 8 | 0x10,
+                execute = ReadControl | StationGlobalAtoms | 0x40,
+                all = 0x000f037f
+            };
+            var privileges = new byte[1024];
+            int length = privileges.Length;
+            uint granted;
+            bool allowed;
+            if (!AccessCheck(ReadSecurity(station, ownerGroupDacl), impersonationToken, maximumAllowed, ref mapping,
+                    privileges, ref length, out granted, out allowed)) throw LaunchError("AccessCheck");
+            return allowed ? granted : 0;
+        }
+
+        static SecurityIdentifier LogonSessionSid(IntPtr token) {
+            const int tokenLogonSid = 28, enabledLogon = unchecked((int)0xc0000004);
+            int size;
+            GetTokenInformation(token, tokenLogonSid, IntPtr.Zero, 0, out size);
+            if (size <= 0) throw LaunchError("GetTokenInformation");
+            var data = Marshal.AllocHGlobal(size);
+            try {
+                if (!GetTokenInformation(token, tokenLogonSid, data, size, out size)) throw LaunchError("GetTokenInformation");
+                // TOKEN_GROUPS with its single SID_AND_ATTRIBUTES entry aligned to a pointer boundary.
+                if (Marshal.ReadInt32(data) != 1 || (Marshal.ReadInt32(data, IntPtr.Size * 2) & enabledLogon) != enabledLogon)
+                    throw TokenError("logon-sid");
+                return new SecurityIdentifier(Marshal.ReadIntPtr(data, IntPtr.Size));
+            } finally { Marshal.FreeHGlobal(data); }
+        }
+
+        public StationAccess PrepareStation(string expectedSid) {
+            if (stationBeforeGrant != null) throw new InvalidOperationException("The previous station grant is still active");
+            var token = new IntPtr(ClientTokenHandle(expectedSid));
+            IntPtr copy;
+            if (!DuplicateToken(token, 2, out copy)) throw LaunchError("DuplicateToken");
+            try {
+                var proof = new StationAccess { Before = StationRights(copy) };
+                proof.After = proof.Before;
+                proof.Added = StationGuiRights & ~proof.Before;
+                if (proof.Added == 0) return proof;
+                using (var identity = new WindowsIdentity(token)) {
+                    if (identity.User.Value != expectedSid) throw TokenError("logon-sid");
+                }
+                var logonSid = LogonSessionSid(token);
+                stationBeforeGrant = ReadDacl(station);
+                var descriptor = new RawSecurityDescriptor(stationBeforeGrant, 0);
+                var dacl = descriptor.DiscretionaryAcl;
+                if (dacl == null) throw new InvalidOperationException("Missing window station DACL");
+                int index = 0;
+                while (index < dacl.Count && (dacl[index].AceFlags & AceFlags.Inherited) == 0) index++;
+                // Add only missing GUI access for this logon. No inheritance to other desktops.
+                dacl.InsertAce(index, new CommonAce(AceFlags.None, AceQualifier.AccessAllowed, (int)proof.Added, logonSid, false, null));
+                var expected = new byte[descriptor.BinaryLength];
+                descriptor.GetBinaryForm(expected, 0);
+                SetDacl(station, expected);
+                RequireDacl(station, expected);
+                proof.After = StationRights(copy);
+                return proof;
+            } finally { CloseHandle(copy); }
+        }
+
+        public void RestoreProbeStation() {
+            if (stationBeforeGrant == null) return;
+            RestoreDacl(station, stationBeforeGrant);
+            stationBeforeGrant = null;
         }
 
         public string EnterProbeDesktop(string expectedSid) {
@@ -297,6 +387,7 @@ public static class F32Native {
                 try {
                     // The console launch uses Windows' implicit grant. Restore it if it changed WinSta0.
                     RestoreDacl(station, originalStation);
+                    stationBeforeGrant = null;
                     StationRestored = true;
                 } finally { CloseHandles(); }
             }
@@ -312,13 +403,17 @@ public static class F32Native {
         internal IntPtr FindVisibleWindow(int pid) {
             IntPtr found = IntPtr.Zero;
             RequireInputDesktop(ObjectName(probeDesktop));
-            if (!EnumDesktopWindows(probeDesktop, delegate(IntPtr window, IntPtr context) {
+            DesktopWindowCallback visit = delegate(IntPtr window, IntPtr context) {
                 uint owner;
                 if (found == IntPtr.Zero && IsWindowVisible(window) &&
                     GetWindowThreadProcessId(window, out owner) != 0 && owner == (uint)pid)
                     found = window;
                 return true;
-            }, IntPtr.Zero)) throw LaunchError("EnumDesktopWindows");
+            };
+            SetLastError(0);
+            // An empty desktop may report false without a Win32 error while the process is starting.
+            if (!EnumDesktopWindows(probeDesktop, visit, IntPtr.Zero) && Marshal.GetLastWin32Error() != 0)
+                throw LaunchError("EnumDesktopWindows");
             return found;
         }
     }
