@@ -65,25 +65,52 @@ function Read-BrowserDiagnostics([string]$Path) {
         invalidWindow='invalid window handle|SetParent failed'
     }
     $lines = @(Get-Content -LiteralPath (LocalPath $Path) -Tail 160)
-    foreach ($key in $rules.Keys) {
-        if ($lines -match $rules[$key]) { $key }
-    }
+    $markers = @($rules.Keys | Where-Object { $lines -match $rules[$_] })
+    $singleton = @(foreach ($line in ($lines -match $rules.processSingleton)) {
+        $source = [regex]::Match($line, '(?i)\b([a-z0-9_]{1,60}\.(?:cc|cpp)\(\d{1,5}\))\]').Groups[1].Value
+        $errorCode = [regex]::Match($line, '(?i)(?:error(?: code)?[: =]+|\()(0x[0-9a-f]{8}|\d{1,5})\b').Groups[1].Value
+        $signature = [regex]::Match($line, '(?i)Failed to create a ProcessSingleton|CreateMutex failed|Lock file can not be created|Lock file exists but is writable').Value
+        [ordered]@{ source=$source; signature=$signature; code=$errorCode }
+    })
+    $lockCodes = @(foreach ($line in ($lines -match 'Lock file can not be created')) {
+        $found = [regex]::Match($line, '(?i)error code[: =]+(\d{1,5})\b')
+        if ($found.Success) { $found.Groups[1].Value }
+    })
+    [ordered]@{ markers=$markers; singleton=@($singleton | Select-Object -First 8); lockCodes=$lockCodes }
 }
 
-function Trace-WebViewStartup([string]$Exe, [string]$Install, [string]$Log, [string]$Sid) {
-    $trace = [ordered]@{ phase = 'browser-log'; emitted = $false }
+function Test-StockWindow($App, $Document) {
+    $App.Refresh()
+    if ($App.MainWindowHandle -eq [IntPtr]::Zero) { return }
+    $entry = [Windows.Automation.AutomationElement]::FromHandle($App.MainWindowHandle)
+    if ($entry.Current.ProcessId -eq $App.Id -and !$entry.Current.IsOffscreen -and
+        $entry.FindFirst([Windows.Automation.TreeScope]::Descendants, $Document)) { $entry }
+}
+
+function Trace-WebViewStartup([string]$Exe, [string]$Install, [string]$Log, [string]$Sid, $Document, [string]$UserData = '') {
+    $trace = [ordered]@{ phase = 'browser-log'; emitted = $false; useFreshUserData = [bool]$UserData; document = $false }
     $process = $null
     try {
         $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--enable-logging --v=1 --log-file="' + $Log + '"'
+        if ($UserData) { $env:WEBVIEW2_USER_DATA_FOLDER = $UserData }
         try { $process = Start-Process -FilePath $Exe -WorkingDirectory $Install -PassThru }
-        finally { Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS }
-        $trace.exited = $process.WaitForExit(17000)
-        if ($trace.exited) { $trace.exitCode = $process.ExitCode }
+        finally {
+            Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+            if ($UserData) { Remove-Item Env:WEBVIEW2_USER_DATA_FOLDER }
+        }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (!$process.HasExited -and $timer.Elapsed.TotalSeconds -lt 17) {
+            if (Test-StockWindow $process $Document) { $trace.document = $true; break }
+            Start-Sleep -Milliseconds 175
+        }
+        $trace.exited = $process.HasExited
+        if ($trace.exited) { $process.WaitForExit(); $trace.exitCode = $process.ExitCode }
         $trace.emitted = Test-Path -LiteralPath $Log -PathType Leaf
-        $trace.markers = @(Read-BrowserDiagnostics $Log)
+        $trace.browserLog = Read-BrowserDiagnostics $Log
         $owned = @(Owned-Processes 'msedgewebview2' $Sid)
         try { $trace.browserProcessCount = $owned.Count }
         finally { foreach ($browser in $owned) { $browser.Dispose() } }
+        if ($trace.document) { $trace.closed = $process.CloseMainWindow() -and $process.WaitForExit(5000) }
     } finally {
         if ($process) {
             try {
@@ -142,6 +169,7 @@ try {
     $proof.exeHash = Hash $exe
     $proof.checkpoint = 'stock-window'
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+    $proof.chromiumMutexBefore = [F32Native]::ChromiumStartupMutexStatus()
     $previous = @(Owned-Processes 'analiz-rabot-tauri' $cfg.sid $exe)
     $proof.launchAlreadyRunning = $previous.Count -eq 1
     Require ($previous.Count -le 1) 'The installer started more than one owned application'
@@ -159,10 +187,7 @@ try {
             $proof.appExitCode = $app.ExitCode
             throw 'Application exited before WebView2 readiness'
         }
-        if ($app.MainWindowHandle -eq [IntPtr]::Zero) { return }
-        $entry = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-        if ($entry.Current.ProcessId -eq $app.Id -and !$entry.Current.IsOffscreen -and
-            $entry.FindFirst([Windows.Automation.TreeScope]::Descendants, $document)) { $entry }
+        Test-StockWindow $app $document
     } 'owned stock WebView2 window'
     $proof.appClosed = $app.CloseMainWindow() -and $app.WaitForExit(10000)
     Require $proof.appClosed 'The stock application did not close gracefully'
@@ -207,7 +232,16 @@ try {
         }
     }
     if ($proof.checkpoint -ceq 'stock-window' -and '0x800700AA' -in $proof.startupCodes -and $app -and $app.HasExited) {
-        try { $proof.browserTrace = Trace-WebViewStartup $exe $install (Join-Path (Split-Path -Parent $receipt) 'webview-start.log') $cfg.sid }
+        try {
+            $proof.chromiumMutexAfter = [F32Native]::ChromiumStartupMutexStatus()
+            $logs = Split-Path -Parent $receipt
+            $proof.browserTrace = Trace-WebViewStartup $exe $install (Join-Path $logs 'webview-start.log') $cfg.sid $document
+            # Compare a fresh, writable WebView2 data folder only in the diagnostic launch.
+            $fresh = Join-Path $local ('F32WebViewTrace-' + (Split-Path $root -Leaf))
+            Require (!(Test-Path -LiteralPath $fresh)) 'Diagnostic data directory already exists'
+            $null = [IO.Directory]::CreateDirectory($fresh)
+            $proof.freshUserDataTrace = Trace-WebViewStartup $exe $install (Join-Path $logs 'webview-fresh.log') $cfg.sid $document (LocalPath $fresh)
+        }
         catch { $proof.browserTrace = [ordered]@{ failed = $_.Exception.GetType().Name; line = $_.InvocationInfo.ScriptLineNumber } }
     }
 } finally {

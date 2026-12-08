@@ -593,14 +593,14 @@ exit /b %errorlevel%
     if ($proofPath) {
         try {
             Require (!(Test-Path -LiteralPath $proofPath)) 'Proof path already exists'
-            $summary | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $proofPath -Encoding UTF8
+            $summary | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $proofPath -Encoding UTF8
         } catch {
             if (!$summary.Contains('failure')) { $summary.failure = Preflight-Failure 'proof-write' $_ }
             $summary.status = 'BLOCKED'
             $summary.stage = 'proof-write'
         }
     }
-    $summary | ConvertTo-Json -Depth 7 -Compress | Write-Output
+    $summary | ConvertTo-Json -Depth 10 -Compress | Write-Output
 }
 if ($summary.status -ceq 'OBSERVED_STOCK_CORE') { exit 0 }
 exit 42

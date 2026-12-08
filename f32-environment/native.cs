@@ -71,6 +71,8 @@ public static class F32Native {
     static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    static extern IntPtr OpenMutexW(uint access, bool inherit, string name);
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
     [DllImport("kernel32.dll", SetLastError=true)]
@@ -116,6 +118,14 @@ public static class F32Native {
         error.Data["F32Check"] = check;
         return error;
     }
+    public static int ChromiumStartupMutexStatus() {
+        // Match the access requested by Chromium 131's CreateMutex call, without creating an object.
+        var mutex = OpenMutexW(0x001f0001, false, @"Local\ChromeProcessSingletonStartup!");
+        if (mutex == IntPtr.Zero) return Marshal.GetLastWin32Error();
+        if (!CloseHandle(mutex)) throw LastError();
+        return 0;
+    }
+
     public sealed class DesktopAccess {
         const int ReadControl = 0x20000, WriteDac = 0x40000, DaclInformation = 4;
         const int StationEnumDesktops = 1, StationReadAttributes = 2, StationClipboard = 4, StationCreateDesktop = 8;
