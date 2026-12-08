@@ -4,7 +4,11 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 function Require([bool]$Condition, [string]$Reason) {
-    if (!$Condition) { throw $Reason }
+    if (!$Condition) {
+        $failure = [InvalidOperationException]::new($Reason)
+        $failure.Data['F32Requirement'] = $Reason
+        throw $failure
+    }
 }
 function LocalPath([string]$Path) {
     $full = [IO.Path]::GetFullPath($Path)
@@ -28,7 +32,7 @@ function Wait-Observed([scriptblock]$Probe, [string]$Label, [int]$Seconds = 18) 
         if ($value) { return $value }
         Start-Sleep -Milliseconds 175
     }
-    throw "Required observation unavailable: $Label"
+    Require $false "Required observation unavailable: $Label"
 }
 function Initialize-Native {
     if (!('F32Native' -as [type])) { Add-Type -Path (LocalPath (Join-Path $PSScriptRoot 'native.cs')) }

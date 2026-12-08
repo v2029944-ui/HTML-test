@@ -27,7 +27,12 @@ function Uia-Invoke($Item) {
         (Uia-Pattern $Item ([Windows.Automation.ScrollItemPattern]::Pattern) 'Control is offscreen and cannot scroll').ScrollIntoView()
     }
     Require (!$Item.Current.IsOffscreen -and $Item.Current.IsEnabled) 'UIA control is not actionable'
-    (Uia-Pattern $Item ([Windows.Automation.InvokePattern]::Pattern) 'Control has no InvokePattern').Invoke()
+    $action = $null
+    if ($Item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$action)) {
+        $action.Invoke()
+    } else {
+        (Uia-Pattern $Item ([Windows.Automation.TogglePattern]::Pattern) 'Control has neither InvokePattern nor TogglePattern').Toggle()
+    }
 }
 function Uia-Names($Root, [int]$Limit = 600) {
     foreach ($item in $Root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
@@ -143,11 +148,9 @@ function Matrix-Mark([string]$Checkpoint) {
     $proof | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath $receipt -Encoding UTF8
 }
 function Matrix-DatabasePage($Window) {
-    $direct = @(Uia-Elements $Window 'Базы данных' | Where-Object {
-        $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen
-    })
-    Require ($direct.Count -le 1) 'Ambiguous database navigation'
-    if ($direct.Count -eq 1) { Uia-Invoke $direct[0]; return }
+    $shortcut = @(Uia-Names $Window | Where-Object { $_ -match '^(Локальная|Общая) база SQLite\..+ · Открыть базы данных$' } | Select-Object -Unique)
+    Require ($shortcut.Count -le 1) 'Ambiguous database shortcut'
+    if ($shortcut.Count -eq 1) { Uia-Button $Window $shortcut[0]; return }
     Uia-Button $Window 'Импорт Excel'
     Uia-Button $Window 'Базы данных'
 }
@@ -339,7 +342,7 @@ function Invoke-MatrixClient {
 
         switch ($cfg.phase) {
             'PersonalSeed' {
-                $null = Uia-Text $window '^Проверить копию и перейти на v6…$'
+                $null = Uia-Named $window 'Проверить копию и перейти на v6…' 'Button'
                 Matrix-Import $app $window $cfg.books[0] $cfg.bookDir $true
             }
             'PersonalActivate' {
@@ -352,7 +355,7 @@ function Invoke-MatrixClient {
                 $proof.personalNotice = Uia-Text $window 'Личная база v6 будет открыта после перезапуска. Проверенные копии сохранены.'
             }
             'PersonalAB' {
-                $null = Uia-Text $window '^Проверить копию и вернуться к v4…$'
+                $null = Uia-Named $window 'Проверить копию и вернуться к v4…' 'Button'
                 foreach ($book in $cfg.books) { Matrix-Import $app $window $book $cfg.bookDir $true }
                 Matrix-Report $window
             }
@@ -362,7 +365,7 @@ function Invoke-MatrixClient {
                 $proof.personalNotice = Uia-Text $window 'Личная база v4 будет открыта после перезапуска. Проверенные копии сохранены.'
             }
             'PersonalVerify' {
-                $proof.personalNotice = Uia-Text $window '^Проверить копию и перейти на v6…$'
+                $proof.personalNotice = (Uia-Named $window 'Проверить копию и перейти на v6…' 'Button').Current.Name
             }
             'Seed' { Matrix-Import $app $window $cfg.books[0] $cfg.bookDir }
             'Activate' {
@@ -406,7 +409,9 @@ function Invoke-MatrixClient {
     } catch {
         $proof.errorType = $_.Exception.GetType().Name
         $proof.errorLine = $_.InvocationInfo.ScriptLineNumber
-        $proof.stack = @([regex]::Matches([string]$_.ScriptStackTrace, '(?m)^at ([a-z0-9<>-]+), .*?(stock-[a-z-]+\.ps1): line ([0-9]+)$', 'IgnoreCase') |
+        $requirement = [string]$_.Exception.Data['F32Requirement']
+        if ($requirement -and $requirement.Length -le 160 -and $requirement -notmatch '[\\\r\n]') { $proof.requirement = $requirement }
+        $proof.stack = @([regex]::Matches([string]$_.ScriptStackTrace, '(?m)^at ([a-z0-9<>-]+), .*?(stock-[a-z-]+\.ps1): line ([0-9]+)\r?$', 'IgnoreCase') |
             ForEach-Object { $_.Groups[1].Value + ' ' + $_.Groups[2].Value + ':' + $_.Groups[3].Value })
         # Only own window / owned dialogs. No keystroke fallback or desktop-wide capture.
         try {
