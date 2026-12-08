@@ -4,7 +4,6 @@ import json
 import os
 import re
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import observe_recovery as obs
 from observe_recovery import plain
@@ -12,20 +11,6 @@ from observe_recovery import plain
 
 def fingerprint(value):
     return obs.digest(json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8"))
-
-
-def read_database(path):
-    wal = path.with_name(path.name + "-wal")
-    main = obs.bounded_read(path)
-    log = obs.bounded_read(wal) if wal.exists() else b""
-    if not log:
-        return obs.wire_contents(main)
-    # Read the committed state from a private copy. Opening the originals can modify their WAL sidecars.
-    with TemporaryDirectory(prefix="f32-personal-observer-") as temp:
-        copy = Path(temp) / path.name
-        copy.write_bytes(main)
-        copy.with_name(wal.name).write_bytes(log)
-        return obs.sqlite_contents(copy, replay_wal=True)
 
 
 def record(contents):
@@ -53,10 +38,11 @@ def main():
                 and documents.name.casefold() == "documents", "Unexpected personal test location")
     evidence = plain(root / "evidence")
     personal = plain(documents / "Анализ работ")
-    live = read_database(personal / "reports.sqlite3")
+    live, _ = obs.read_sqlite_file(personal / "reports.sqlite3")
     result = {"live": record(live), "retained": {}}
     for path in sorted(personal.glob(".analiz-personal-saved-*.sqlite3")):
-        result["retained"][path.name] = {**record(read_database(path)), "sha256": obs.digest(obs.bounded_read(path))}
+        contents, signatures = obs.read_sqlite_file(path)
+        result["retained"][path.name] = {**record(contents), **signatures}
     v4 = next((r for r in live["reports"] if r[1:4] == ("day", "2024-01-05", "2024-01-05")), None)
     obs.require(v4 is not None, "Missing the original legacy report")
     obs.require([(row["count"], row["amount"]) for row in v4[4]["rows"]] == [(1, 50)],

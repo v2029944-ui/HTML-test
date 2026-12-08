@@ -135,13 +135,11 @@ def main():
         obs.require(a.backup and a.backup_dir and a.backup.parent.parent == plain(a.backup_dir)
                     and a.backup.suffix == ".sqlite3", "Backup is outside the pinned local reserve root")
         plain(a.backup.parent)
-        obs.require(not any(a.backup.with_name(a.backup.name + suffix).exists() for suffix in ("-wal", "-shm")),
-                    "Activation backup has WAL sidecars")
-        data = obs.bounded_read(a.backup)
-        backup = json.loads(json.dumps(obs.wire_contents(data)))
+        backup, signatures = obs.read_sqlite_file(a.backup)
+        backup = json.loads(json.dumps(backup))
         obs.require(backup["schema"] == 4 and all(backup[k] == old["contents"][k]
                     for k in ("revision", "reports", "settings")), "Backup differs from the old share")
-        result["backup"] = {"sha256": obs.digest(data), "revision": backup["revision"], "schema": 4}
+        result["backup"] = {**signatures, "revision": backup["revision"], "schema": 4}
     else:
         result["ab"] = obs.known_rows(current["contents"])
         obs.require(result["ab"] == {"knownCount": 15, "knownAmount": 190}, "Wrong known amount or quantity")
@@ -188,12 +186,12 @@ def main():
         obs.require(returned["head"] == 1 and returned["activation"] is None and returned["format"] == "ANALIZ02"
                     and all(returned["contents"][key] == original[key] for key in ("reports", "settings")), "Returned v4 differs")
         obs.require(a.v6_archive and a.v6_archive.name == "latest-v6.sqlite3", "Missing verified private v6 archive")
-        archive = obs.bounded_read(a.v6_archive)
-        archived = json.loads(json.dumps(obs.wire_contents(archive)))
+        archived, signatures = obs.read_sqlite_file(a.v6_archive)
+        archived = json.loads(json.dumps(archived))
         obs.require(archived.pop("schema") == 6
                     and archived == {key: value for key, value in current["contents"].items() if key != "schema"}, "Archived v6 differs")
         result["returned"] = {"head": returned["head"], "format": returned["format"], "digest": returned["generations"]["1"]["digest"],
-                              "v6ArchiveSha256": obs.digest(archive)}
+                              "v6Archive": signatures}
     with (evidence / (a.stage + ".json")).open("x", encoding="utf-8") as out:
         json.dump(result, out, ensure_ascii=False, indent=2)
 

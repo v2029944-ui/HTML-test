@@ -94,6 +94,22 @@ def wire_contents(payload):
         return sqlite_contents(db)
 
 
+def read_sqlite_file(path):
+    main = bounded_read(path)
+    wal = path.with_name(path.name + "-wal")
+    log = bounded_read(wal) if wal.exists() else b""
+    signatures = {"sha256": digest(main)}
+    if not log:
+        return wire_contents(main), signatures
+    # Read the committed state from a private copy without opening or rewriting the originals.
+    with TemporaryDirectory(prefix="f32-sqlite-observer-") as temp:
+        copy = Path(temp) / path.name
+        copy.write_bytes(main)
+        copy.with_name(wal.name).write_bytes(log)
+        signatures["walSha256"] = digest(log)
+        return sqlite_contents(copy, replay_wal=True), signatures
+
+
 def run_observer(main):
     try:
         main()
