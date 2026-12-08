@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([ValidateSet('Controller','Probe')][string]$Mode = 'Controller', [string]$ClientConfig)
+param()
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -39,8 +39,8 @@ function LocalPath([string]$Path) {
 function IsBelow([string]$Path, [string]$RootPath) {
     $Path.StartsWith($RootPath.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
 }
-function Initialize-Native {
-    Add-Type -TypeDefinition @'
+function Initialize-Native([string]$AssemblyPath) {
+    $nativeSource = @'
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -220,112 +220,18 @@ public static class F32Native {
     }
 }
 '@
+    $client = [IO.File]::ReadAllText((LocalPath (Join-Path $PSScriptRoot 'client-probe.cs')))
+    $sourcePath = Join-Path (Split-Path $AssemblyPath -Parent) 'client-probe-source.cs'
+    [IO.File]::WriteAllText($sourcePath, $nativeSource + [Environment]::NewLine + $client, [Text.Encoding]::UTF8)
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Web.Extensions
+    $references = @([System.Windows.Forms.Form], [System.Drawing.Size], [System.Web.Script.Serialization.JavaScriptSerializer]) |
+        ForEach-Object { '/reference:' + $_.Assembly.Location }
+    $compiler = LocalPath (Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe')
+    & $compiler /nologo /target:winexe /platform:x64 @references "/out:$AssemblyPath" $sourcePath
+    Require ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $AssemblyPath -PathType Leaf)) 'Native client probe did not compile'
+    # Load from bytes so the protected scratch directory remains removable after the test.
+    $null = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($AssemblyPath))
 }
-
-function Resolve-ProfileFolder([string]$Id, [string]$ProfilePath) {
-    # KF_FLAG_DONT_VERIFY returns the effective path even if the new user's
-    # shell has not created the directory. Validate the location before writing.
-    $path = [IO.Path]::GetFullPath([F32Native]::Folder($Id, 0x4000))
-    Require (IsBelow $path $ProfilePath) 'Known Folder escaped its temporary profile'
-    if (!(Test-Path -LiteralPath $path)) {
-        $null = LocalPath (Split-Path $path -Parent)
-        $null = [IO.Directory]::CreateDirectory($path)
-    }
-    LocalPath $path
-}
-function Set-ProbeStage([Collections.IDictionary]$Proof, [string]$ProgressFile, [string]$Stage) {
-    $Proof.stage = $Stage
-    [IO.File]::WriteAllText($ProgressFile, $Stage, [Text.Encoding]::ASCII)
-}
-function Invoke-Probe {
-    $cfgPath = LocalPath $ClientConfig
-    $config = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    Require ($identity.Name -match '\\f32[0-9a-f]{16}$' -and $identity.User.Value -eq $config.sid) 'Unexpected client identity'
-    Require ((Split-Path $cfgPath -Leaf) -ceq "$($config.sid).json") 'Client configuration does not match its SID'
-    $root = Split-Path (Split-Path $cfgPath -Parent) -Parent
-    Require ((Split-Path $root -Leaf) -match '^f32-preflight-[0-9a-f]{32}$' -and
-        (Split-Path $root -Parent) -ieq $env:ProgramData) 'Unexpected client scratch root'
-    $out = Join-Path (Join-Path $root $config.sid) 'probe.json'
-    $progressFile = Join-Path (Split-Path $out -Parent) 'stage.txt'
-    $proof = [ordered]@{ sid = $config.sid; stage = 'identity'; ready = $false }
-    try {
-        Set-ProbeStage $proof $progressFile 'initializing-native'
-        Initialize-Native
-        Set-ProbeStage $proof $progressFile 'identity'
-        $proof.session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-        $clientToken = ([F32Native]::Inspect($PID))[0]
-        Require ($clientToken -eq "$($config.sid)|S-1-16-8192" -and
-            'S-1-5-32-544' -notin @($identity.Groups | ForEach-Object Value)) 'Client is not a standard medium-integrity user'
-        Require (@(Get-ChildItem Env: | Where-Object Name -Match '^(WEBVIEW2_|ANALIZ_)').Count -eq 0) 'Diagnostic environment override present'
-        $member = [Security.Principal.WindowsPrincipal]::new($identity)
-        Require ($member.IsInRole([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'))) 'Temporary token is not in Users'
-        $proof.mediumIntegrity = $true
-        Set-ProbeStage $proof $progressFile 'active-desktop'
-        $proof.desktop = [F32Native]::ActiveDesktop()
-        Require ($proof.desktop -ceq $config.desktop -and $proof.session -eq $config.session) 'Client desktop or session differs from controller'
-
-        Set-ProbeStage $proof $progressFile 'known-folders'
-        $profilePath = LocalPath ([F32Native]::Folder('5E6C858F-0E22-4760-9AFE-EA3317B67173', 0))
-        Require (IsBelow $profilePath $config.profilesRoot) 'Foreign profile root'
-        $documents = Resolve-ProfileFolder 'FDD39AD0-238F-46AF-ADB4-6C85480369C7' $profilePath
-        $local = Resolve-ProfileFolder 'F1B32785-6FBA-4FCF-9D55-7B8E7F157091' $profilePath
-        $roaming = Resolve-ProfileFolder '3EB685DB-65F9-4CF6-A03A-E3EF65729F3D' $profilePath
-        Require ((LocalPath $env:USERPROFILE) -ieq $profilePath -and
-            (LocalPath $env:LOCALAPPDATA) -ieq $local -and (LocalPath $env:APPDATA) -ieq $roaming) 'Profile environment does not match Known Folders'
-        $marker = 'Software\F32Preflight-' + (Split-Path $root -Leaf)
-        $proof.hkcuRoot = "HKEY_USERS\$($config.sid)"
-        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($marker)
-        try { $key.SetValue('Owner', $config.sid) } finally { $key.Dispose() }
-        $mapped = [Microsoft.Win32.Registry]::Users.OpenSubKey("$($config.sid)\$marker")
-        Require ($null -ne $mapped) 'HKCU is not mapped to the expected SID'
-        try { Require ($mapped.GetValue('Owner') -ceq $config.sid) 'HKCU marker mismatch' } finally { $mapped.Dispose() }
-        $proof.knownFolders = [ordered]@{ profile = $profilePath; documents = $documents; localAppData = $local; roamingAppData = $roaming }
-        Set-ProbeStage $proof $progressFile 'own-window-create'
-        Add-Type -AssemblyName System.Windows.Forms
-        $form = [Windows.Forms.Form]::new()
-        try {
-            $form.Text = 'F32 desktop probe'
-            $form.StartPosition = [Windows.Forms.FormStartPosition]::CenterScreen
-            $form.Show()
-            [Windows.Forms.Application]::DoEvents()
-            $window = $form.Handle
-            Set-ProbeStage $proof $progressFile 'own-window-visible'
-            Require ([F32Native]::IsOwnVisibleWindow($window) -and [F32Native]::ActiveDesktop() -ceq $config.desktop) 'Probe window is not visible on the verified active desktop or has a different owner'
-            Set-ProbeStage $proof $progressFile 'own-window-close'
-            $form.Close()
-            [Windows.Forms.Application]::DoEvents()
-            Require (![F32Native]::IsWindow($window)) 'Probe window is still open'
-        } finally { $form.Dispose() }
-        $proof.ownWindowClosed = $true
-        Require ($config.share -cmatch '^\\\\localhost\\f32-[0-9a-f]{32}\$$') 'Unexpected temporary UNC'
-        Require ($config.runKey -cmatch '^[0-9a-f]{32}$' -and $config.share -ceq ('\\localhost\f32-' + $config.runKey + '$')) 'Temporary share identity mismatch'
-        $file = Join-Path $config.share 'control.txt'
-        $expected = 'f32:' + $config.runKey + ':' + $config.writerSid
-        if ($config.role -ceq 'A') {
-            Set-ProbeStage $proof $progressFile 'smb-write'
-            Require ($identity.User.Value -ceq $config.writerSid) 'Writer SID mismatch'
-            $data = [Text.Encoding]::ASCII.GetBytes($expected)
-            $stream = [IO.File]::Open($file, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            try { $stream.Write($data, 0, $data.Length); $stream.Flush($true) } finally { $stream.Dispose() }
-        } else {
-            Set-ProbeStage $proof $progressFile 'smb-read'
-            Require ($config.role -ceq 'B' -and $identity.User.Value -cne $config.writerSid) 'Reader SID mismatch'
-            Require ([IO.File]::ReadAllText($file) -ceq $expected) 'SMB control content differs'
-        }
-        $proof.smbRole = $config.role
-        Set-ProbeStage $proof $progressFile 'probe-complete'
-        $proof.ready = $true
-    } catch {
-        $proof.failure = Preflight-Failure $proof.stage $_
-    } finally {
-        $proof | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $out -Encoding UTF8
-    }
-    if (!$proof.ready) { exit 42 }
-    exit 0
-}
-
-if ($Mode -eq 'Probe') { Invoke-Probe }
 
 function Private-Directory([string]$Path, [string[]]$Readers = @(), [string[]]$Writers = @()) {
     $acl = New-Object Security.AccessControl.DirectorySecurity
@@ -399,10 +305,12 @@ try {
     $principal = [Security.Principal.WindowsPrincipal]::new($current)
     Require ($current.User.Value -cne 'S-1-5-18' -and
         $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'Runner has no supported elevated controller'
-    Initialize-Native
+    $builtWorker = Join-Path $root 'client-probe.exe'
+    Initialize-Native $builtWorker
     $summary.desktop = [F32Native]::ActiveDesktop()
     $summary.windowsBuild = [Environment]::OSVersion.Version.Build
     $summary.launcher = 'CreateProcessWithTokenW'
+    $summary.worker = 'WinForms'
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
     $profileRegistry = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
     $profilesRoot = LocalPath ([Environment]::ExpandEnvironmentVariables($profileRegistry.ProfilesDirectory))
@@ -451,17 +359,8 @@ try {
     Set-Acl -LiteralPath $root -AclObject $rootAcl
     $inputDir = Join-Path $root 'input'
     Private-Directory $inputDir -Readers $sids
-    $worker = Join-Path $inputDir 'worker.ps1'
-    [IO.File]::WriteAllBytes($worker, [IO.File]::ReadAllBytes($PSCommandPath))
-    $bootstrap = Join-Path $inputDir 'bootstrap.cmd'
-    $bootstrapScript = @'
-@echo off
-> "%~2" echo cmd-entered
-if errorlevel 1 exit /b 44
-"%~3" -NoLogo -NoProfile -NonInteractive -STA -Command "[IO.File]::WriteAllText('%~4','pwsh-entered'); & '%~dp0worker.ps1' -Mode Probe -ClientConfig '%~1'"
-exit /b %errorlevel%
-'@
-    [IO.File]::WriteAllText($bootstrap, ($bootstrapScript -replace '\r?\n', "`r`n") + "`r`n", [Text.Encoding]::ASCII)
+    $worker = Join-Path $inputDir 'worker.exe'
+    [IO.File]::WriteAllBytes($worker, [IO.File]::ReadAllBytes($builtWorker))
     $summary.stage = 'smb-acl'
     $summary.checkpoint = $null
     $shareName = "f32-$runKey" + '$'
@@ -489,11 +388,6 @@ exit /b %errorlevel%
 
 
     $summary.stage = 'temporary-clients'
-    $programFiles = LocalPath ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles))
-    $powershell = LocalPath ((Get-Command pwsh.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source)
-    Require (IsBelow $powershell (Join-Path $programFiles 'PowerShell\7')) 'PowerShell 7 is outside the installed runner tool directory'
-    $summary.workerShellVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($powershell).ProductVersion
-    $cmd = LocalPath (Join-Path ([Environment]::SystemDirectory) 'cmd.exe')
     $verifiedFolders = @{}
     foreach ($client in $created) {
         $result = [ordered]@{ client = $client.label; ready = $false }
@@ -502,31 +396,21 @@ exit /b %errorlevel%
             $output = Join-Path $root $client.sid
             Private-Directory $output -Writers @($client.sid)
             $configPath = Join-Path $inputDir "$($client.sid).json"
-            $bootstrapReceipt = Join-Path $output 'bootstrap.txt'
-            $shellReceipt = Join-Path $output 'shell.txt'
             [ordered]@{ sid = $client.sid; role = $client.label; profilesRoot = $profilesRoot
                 desktop = $summary.desktop; session = $session; runKey = $runKey; share = $unc; writerSid = $sids[0] } |
                 ConvertTo-Json -Compress | Set-Content -LiteralPath $configPath -Encoding UTF8
-            foreach ($path in @($cmd, $bootstrap, $configPath, $bootstrapReceipt, $powershell, $shellReceipt)) {
-                Require ($path -match '^[A-Za-z0-9 ._:\\-]+$') 'Unexpected character in bootstrap path'
-            }
-            $arguments = '"' + $cmd + '" /d /s /c ""' + $bootstrap + '" "' + $configPath +
-                '" "' + $bootstrapReceipt + '" "' + $powershell + '" "' + $shellReceipt + '""'
+            $arguments = '"' + $worker + '" "' + $configPath + '"'
             $checkpoint = 'worker-launch'
             Require ($arguments.Length -lt 1024) 'Worker command exceeds the Win32 limit'
-            $run = [F32Native]::RunProbe($client.name, $client.sid, $client.password, $cmd, $arguments, $inputDir)
+            $run = [F32Native]::RunProbe($client.name, $client.sid, $client.password, $worker, $arguments, $inputDir)
             $result.pid = $run.Pid
             $result.owner = $run.Owner
             $result.exitCode = $run.ExitCode
             $checkpoint = 'worker-exit'
-            $result.bootstrapStarted = (Test-Path -LiteralPath $bootstrapReceipt -PathType Leaf) -and
-                ([IO.File]::ReadAllText((LocalPath $bootstrapReceipt)).Trim() -ceq 'cmd-entered')
-            $result.shellStarted = (Test-Path -LiteralPath $shellReceipt -PathType Leaf) -and
-                ([IO.File]::ReadAllText((LocalPath $shellReceipt)) -ceq 'pwsh-entered')
             $progressFile = Join-Path $output 'stage.txt'
             if (Test-Path -LiteralPath $progressFile -PathType Leaf) {
                 $phase = [IO.File]::ReadAllText((LocalPath $progressFile))
-                if ($phase -cmatch '^(initializing-native|identity|active-desktop|known-folders|own-window-(create|visible|close)|smb-(write|read)|probe-complete)$') {
+                if ($phase -cmatch '^(native-entered|identity|active-desktop|known-folders|own-window-(create|visible|close)|smb-(write|read)|probe-complete)$') {
                     $result.lastStage = $phase
                 }
             }
@@ -550,8 +434,7 @@ exit /b %errorlevel%
                 $result.profileVerified = $true
             }
             $checkpoint = 'worker-outcome'
-            Require ($result.exitCode -eq 0 -and $result.bootstrapStarted -and $result.shellStarted -and
-                $probe.ready -and $probe.stage -ceq 'probe-complete' -and
+            Require ($result.exitCode -eq 0 -and $probe.ready -and $probe.stage -ceq 'probe-complete' -and
                 $probe.session -eq $session -and $probe.desktop -ceq $summary.desktop -and
                 $probe.mediumIntegrity -and $probe.ownWindowClosed -and $probe.smbRole -ceq $client.label) 'Temporary client did not complete its probe'
             $result.ready = $true
