@@ -52,11 +52,19 @@ $receipt = Join-Path (Join-Path $root $cfg.sid) 'Install.json'
 $proof = [ordered]@{ status = 'BLOCKED'; phase = 'Install'; sid = $cfg.sid; checkpoint = 'pin'; appClosed = $false }
 $installer = $null
 $app = $null
+$stdout = Join-Path (Split-Path -Parent $receipt) 'Install-app.stdout'
+$stderr = Join-Path (Split-Path -Parent $receipt) 'Install-app.stderr'
 try {
     $setup = LocalPath (Join-Path $PSScriptRoot 'setup.exe')
     $proof.installerHash = Hash $setup
     Require ($proof.installerHash -ceq 'c108d285ff81d815440f310aea03f30fe0594c3f812d43f3514669be0e9523da') 'Installer SHA-256 differs'
     $local = LocalPath $cfg.local
+    $profile = LocalPath $env:USERPROFILE
+    $documents = [IO.Path]::GetFullPath($cfg.documents)
+    Require ((IsBelow $documents $profile) -and (LocalPath (Split-Path -Parent $documents)) -ieq $profile) 'Documents escaped the temporary profile'
+    $proof.documentsInitiallyPresent = Test-Path -LiteralPath $documents -PathType Container
+    if (!$proof.documentsInitiallyPresent) { $null = [IO.Directory]::CreateDirectory($documents) }
+    $null = LocalPath $documents
     $install = Join-Path $local ('F32Candidate-' + (Split-Path $root -Leaf))
     Require (!(Test-Path -LiteralPath $install)) 'Installation destination already exists'
     $proof.checkpoint = 'install'
@@ -73,7 +81,7 @@ try {
     $proof.exeHash = Hash $exe
     $proof.checkpoint = 'stock-window'
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
-    $app = Start-Process -FilePath $exe -WorkingDirectory $install -PassThru
+    $app = Start-Process -FilePath $exe -WorkingDirectory $install -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
     $actual = [F32Native]::Inspect($app.Id)
     Require ($actual[0] -ceq "$($cfg.sid)|S-1-16-8192" -and (LocalPath $actual[1]) -ieq $exe -and
         $app.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId) 'Running image or identity differs'
@@ -81,7 +89,10 @@ try {
         [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Document)
     $null = Wait-Observed {
         $app.Refresh()
-        if ($app.HasExited) { throw 'Application exited before WebView2 readiness' }
+        if ($app.HasExited) {
+            $proof.appExitCode = $app.ExitCode
+            throw 'Application exited before WebView2 readiness'
+        }
         if ($app.MainWindowHandle -eq [IntPtr]::Zero) { return }
         $entry = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
         if ($entry.Current.ProcessId -eq $app.Id -and !$entry.Current.IsOffscreen -and
@@ -93,6 +104,19 @@ try {
 } catch {
     $proof.failureType = $_.Exception.GetType().Name
     $proof.failureLine = $_.InvocationInfo.ScriptLineNumber
+    $proof.startupMarkers = @()
+    $signatures = [ordered]@{ tauri='tauri application|setup hook'; document='document dir|failed to get.*path|Документы';
+        database='sqlite|database|баз[аы] данн'; webview='webview2|msedgewebview'; denied='access is denied|отказано в доступе|0x80070005';
+        missing='not found|не удается найти|0x80070002|0x80070003'; com='0x80040154|class not registered';
+        lock='locked|lock file|sharing violation'; panic='panicked|panic' }
+    foreach ($log in @($stdout, $stderr)) {
+        if (Test-Path -LiteralPath $log -PathType Leaf) {
+            $output = @(Get-Content -LiteralPath (LocalPath $log) -Tail 40)
+            foreach ($signature in $signatures.Keys) {
+                if ($output -match $signatures[$signature] -and $signature -notin $proof.startupMarkers) { $proof.startupMarkers += $signature }
+            }
+        }
+    }
 } finally {
     foreach ($process in @($app, $installer)) {
         if ($process) {
