@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
-const {advanceChannel, channelTag, compareVersions, manifestName, restoreChannel} = require('./release-channel.cjs');
+const {advanceChannel, channelTag, compareVersions, manifestName, restoreChannel, sha256} = require('./release-channel.cjs');
 
 const repo = 'v2029944-ui/HTML-test';
 const apiRoot = `repos/${repo}`;
@@ -230,6 +230,15 @@ function recoveryReleases(github) {
   }
 }
 
+function newerWindowsRelease(releases, version) {
+  const release = releases.find(({tag_name: tag, draft}) => {
+    const publishedVersion = tag.slice('tauri-v'.length);
+    return !draft && tag.startsWith('tauri-v') && versionPattern.test(publishedVersion)
+      && compareVersions(publishedVersion, version) > 0;
+  });
+  return release?.tag_name.slice('tauri-v'.length);
+}
+
 function restorePreviousManifest(hash = process.env.RECOVERY_CANDIDATE_SHA256) {
   const github = githubClient();
   const sha = process.env.GITHUB_SHA;
@@ -255,12 +264,9 @@ function restorePreviousManifest(hash = process.env.RECOVERY_CANDIDATE_SHA256) {
         item.id === known.id && item.tag_name === known.tag_name && !item.draft))) {
         throw Error(recoveryListError);
       }
-      for (const {tag_name: name, draft} of currentReleases) {
-        if (draft || !name.startsWith('tauri-v')) continue;
-        const publishedVersion = name.slice('tauri-v'.length);
-        if (versionPattern.test(publishedVersion) && compareVersions(publishedVersion, candidateVersion) > 0) {
-          throw Error(`Опубликован более новый Windows-выпуск ${publishedVersion}. Восстановление по старой попытке остановлено.`);
-        }
+      const newerVersion = newerWindowsRelease(currentReleases, candidateVersion);
+      if (newerVersion) {
+        throw Error(`Опубликован более новый Windows-выпуск ${newerVersion}. Восстановление по старой попытке остановлено.`);
       }
     }, confirmMain);
     console.log(`Канонический манифест восстановлен для предыдущей версии ${version}.`);
@@ -291,18 +297,30 @@ function publish(operation = 'publish', runId = process.env.SIGNED_RUN_ID) {
     requireRelease(github, tag, sha, 'resume-publish');
     verifyPublishedFiles(github, tag, folder, scratch);
     let channel = github.releases().find(item => item.tag_name === channelTag);
-    const createChannel = !channel && operation === 'publish';
-    if (createChannel) {
+    const channelNotes = 'Signed update manifest for Tauri Windows builds.\n\n' +
+      `Initial verified manifest SHA-256: ${sha256(manifest.bytes)}.`;
+    if (!channel && operation === 'publish') {
+      const newerVersion = newerWindowsRelease(recoveryReleases(github), version);
+      if (newerVersion) throw Error(`Опубликован более новый Windows-выпуск ${newerVersion}. Создание канала остановлено.`);
       requireMain(github, sha);
       github.gh(['release', 'create', channelTag, '--repo', repo, '--target', sha,
-        '--title', 'Tauri update channel', '--notes', 'Signed update manifest for Tauri Windows builds.', '--prerelease', '--latest=false']);
+        '--title', 'Tauri update channel', '--notes', channelNotes, '--prerelease', '--latest=false']);
       channel = github.releases().find(item => item.tag_name === channelTag);
     }
     if (!channel) throw Error('Канал обновлений не найден. Продвижение остановлено.');
+    const verifyBootstrap = () => {
+      const releases = recoveryReleases(github);
+      const knownChannel = releases.find(item => item.tag_name === channelTag);
+      if (knownChannel?.id !== channel.id || knownChannel.draft || knownChannel.immutable ||
+          knownChannel.body?.trim() !== channelNotes || tagCommit(github, channelTag) !== sha) return false;
+      const newerVersion = newerWindowsRelease(releases, version);
+      if (newerVersion) throw Error(`Опубликован более новый Windows-выпуск ${newerVersion}. Продолжение остановлено.`);
+      return true;
+    };
     const advanced = advanceChannel(github, channel, manifest, parseManifest, () => {
       requireMain(github, sha);
       requireRelease(github, tag, sha, 'resume-publish');
-    }, scratch, createChannel);
+    }, scratch, verifyBootstrap);
     console.log(advanced ? `Канал обновлений подтверждён для ${tag}.` : `Канал уже подтверждён для ${tag}.`);
   } finally {
     fs.rmSync(scratch, {recursive: true, force: true});

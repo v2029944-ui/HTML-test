@@ -162,6 +162,49 @@ test('manifest upload failure leaves old bytes and allows verified continuation 
   assert.deepEqual(f.writes.filter(([operation]) => operation === 'delete'), [['delete', channelTag, stranded.name]]);
 });
 
+test('a failed first manifest upload can resume on the verified initial channel', t => {
+  for (const starter of [false, true]) {
+    const f = fixture(t);
+    f.releases.delete(channelTag);
+    f.tags.delete(channelTag);
+    uploadFault(f, {starter});
+    assert.throws(f.publish, /502 Bad Gateway/);
+    assert.match(f.downloadCanonical().stderr, /no downloadable manifest/);
+    const writes = f.writes.length;
+    f.resume();
+    assertCanonical(f);
+    noVersionWrites(f.writes.slice(writes));
+  }
+});
+
+test('a vacant channel with no initial manifest proof still requires a verified backup', t => {
+  const f = fixture(t, {existing: true});
+  f.channel.assets.delete(manifestName);
+  assert.throws(f.resume, /Проверенный резерв этой попытки не найден/);
+  assert.deepEqual(f.writes, []);
+});
+
+test('an interrupted initial upload cannot promote a version after a newer Windows release', t => {
+  const f = fixture(t);
+  f.releases.delete(channelTag);
+  f.tags.delete(channelTag);
+  uploadFault(f);
+  assert.throws(f.publish, /502 Bad Gateway/);
+  f.addRelease('tauri-v1.13.18');
+  const writes = f.writes.slice();
+  assert.throws(f.resume, /более новый Windows-выпуск 1\.13\.18/);
+  assert.deepEqual(f.writes, writes);
+});
+
+test('a first publication cannot reserve the channel after a newer Windows release', t => {
+  const f = fixture(t);
+  f.releases.delete(channelTag);
+  f.tags.delete(channelTag);
+  f.addRelease('tauri-v1.13.18');
+  assert.throws(f.publish, /более новый Windows-выпуск 1\.13\.18/);
+  assert.equal(f.releases.has(channelTag), false);
+});
+
 test('backup upload failure leaves the previous canonical asset and its bytes intact', t => {
   const f = fixture(t, {existing: true});
   const prior = f.channel.assets.get(manifestName).id;

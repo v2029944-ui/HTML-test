@@ -131,7 +131,7 @@ function restoreChannel(github, channel, hash, parseManifest, verifyPrevious, co
   return current.manifest.version;
 }
 
-function advanceChannel(github, channel, candidate, parseManifest, confirmMain, scratch, allowEmpty) {
+function advanceChannel(github, channel, candidate, parseManifest, confirmMain, scratch, verifyBootstrap) {
   const {pendingName, previousPrefix, backupName, previousName} = attemptNames(sha256(candidate.bytes));
   const {assets, byName, bytesFor, verifyAsset, verifyPublic, rename, restore} = channelFiles(github, channel);
   function upload(name, expected) {
@@ -160,7 +160,9 @@ function advanceChannel(github, channel, candidate, parseManifest, confirmMain, 
   }
 
   let current = byName(manifestName);
-  if (!current && !allowEmpty) {
+  const canBootstrap = () => assets().every(asset => asset.name === pendingName) && verifyBootstrap();
+  const bootstrap = !current && canBootstrap();
+  if (!current && !bootstrap) {
     // A terminated process can leave the old asset under its deterministic
     // name. Use it only with an independently verified copy of its bytes.
     const displaced = assets().filter(asset => asset.name.startsWith(previousPrefix));
@@ -192,6 +194,7 @@ function advanceChannel(github, channel, candidate, parseManifest, confirmMain, 
   }
   const pending = upload(pendingName, candidate.bytes);
   if (original) upload(backupName(original), original);
+  if (bootstrap && !canBootstrap()) throw Error('Условия первого заполнения канала изменились. Продвижение остановлено.');
   confirmMain();
   const now = byName(manifestName);
   if (now?.id !== current?.id || (now && !bytesFor(now).equals(original))) {

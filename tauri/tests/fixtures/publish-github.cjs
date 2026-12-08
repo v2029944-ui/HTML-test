@@ -144,6 +144,7 @@ function githubFixture(head) {
       if (operation === 'create') return perform('create', {tag}, () => {
         const release = addRelease(tag, args[args.indexOf('--target') + 1]);
         release.prerelease = args.includes('--prerelease');
+        release.body = args.includes('--notes') ? args[args.indexOf('--notes') + 1] : '';
         writes.push(['create', tag]);
         for (const file of args.slice(3, args.indexOf('--repo'))) {
           addAsset(release, path.basename(file), fs.readFileSync(file));
