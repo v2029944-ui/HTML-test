@@ -50,12 +50,24 @@ function Uia-Text($Root, [string]$Pattern, [int]$Seconds = 22) {
 }
 function Owned-Dialogs($App) {
     $App.Refresh()
-    @([Windows.Automation.AutomationElement]::RootElement.FindAll(
-        [Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition) | Where-Object {
-        $_.Current.ProcessId -eq $App.Id -and $_.Current.NativeWindowHandle -and
-        [F32Native]::GetWindow([IntPtr]$_.Current.NativeWindowHandle, 4) -eq $App.MainWindowHandle -and
-        !$_.Current.IsOffscreen
-    })
+    $hostHandle = $App.MainWindowHandle
+    if ($hostHandle -eq [IntPtr]::Zero) { return }
+    $owner = [F32Native]::GetAncestor($hostHandle, 3) # GA_ROOTOWNER
+    $hostElement = [Windows.Automation.AutomationElement]::FromHandle($hostHandle)
+    $process = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ProcessIdProperty, $App.Id)
+    $windowType = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Window)
+    $seen = [Collections.Generic.HashSet[int]]::new()
+    $top = [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $process)
+    $nested = $hostElement.FindAll([Windows.Automation.TreeScope]::Descendants, $windowType)
+    foreach ($candidate in @($top) + @($nested)) {
+        $current = $candidate.Current
+        $handle = [IntPtr]$current.NativeWindowHandle
+        if ($current.ProcessId -eq $App.Id -and !$current.IsOffscreen -and $handle -ne [IntPtr]::Zero -and
+            $handle -ne $hostHandle -and $owner -ne [IntPtr]::Zero -and [F32Native]::GetAncestor($handle, 3) -eq $owner -and
+            $seen.Add($current.NativeWindowHandle)) { $candidate }
+    }
 }
 function Matrix-Confirm($App, [string]$Prompt, [bool]$Accept) {
     $dialog = Wait-Observed {
