@@ -36,24 +36,11 @@ function Uia-Invoke($Item) {
         $action.Toggle()
         return
     }
-    $rect = $Item.Current.BoundingRectangle
-    Require (!$rect.IsEmpty -and $rect.Width -gt 3 -and $rect.Height -gt 3) 'Button has no accessible bounds'
-    $x = [int][Math]::Floor($rect.Left + $rect.Width / 2)
-    $y = [int][Math]::Floor($rect.Top + $rect.Height / 2)
-    try {
-        $hit = [Windows.Automation.AutomationElement]::FromPoint([Windows.Point]::new($x, $y))
-        $walker = [Windows.Automation.TreeWalker]::RawViewWalker
-        for ($depth=0; $depth -lt 12 -and $hit -and !$hit.Equals($Item); $depth++) {
-            $hit = $walker.GetParent($hit)
-        }
-        Require ($hit -and $hit.Equals($Item)) 'Hit testing did not resolve to the requested button'
-    } catch {
-        $cause = $_.Exception.InnerException
-        if ($cause -isnot [ComponentModel.Win32Exception] -or $cause.NativeErrorCode -ne 5) { throw }
-        # The UIA desktop lookup can require access to another process. Win32 still verifies the exact foreground HWND.
-        $proof.uiaDesktopHitDenied = $true
+    if ($Item.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$action)) {
+        $action.Expand()
+        return
     }
-    [F32Native]::ClickOwnedAppWindow($app.MainWindowHandle, $app.Id, $x, $y)
+    Require $false 'Control exposes no accessible activation pattern'
 }
 function Uia-Names($Root, [int]$Limit = 600) {
     foreach ($item in $Root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {

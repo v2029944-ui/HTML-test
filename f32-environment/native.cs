@@ -41,12 +41,6 @@ public static class F32Native {
         public uint attributes;
         public IntPtr securityDescriptor, securityQualityOfService;
     }
-    [StructLayout(LayoutKind.Sequential)]
-    struct Point { public int x, y; }
-    [StructLayout(LayoutKind.Sequential)]
-    struct MouseInput { public int dx, dy; public uint data, flags, time; public UIntPtr extra; }
-    [StructLayout(LayoutKind.Sequential)]
-    struct MouseEvent { public uint type; public MouseInput mouse; }
 
     [DllImport("advapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     static extern bool LogonUserW(string name, string domain, IntPtr password, int logonType, int provider, out IntPtr token);
@@ -131,12 +125,6 @@ public static class F32Native {
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
-    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
-    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
-    [DllImport("user32.dll", SetLastError=true)] static extern bool GetCursorPos(out Point point);
-    [DllImport("user32.dll", SetLastError=true)] static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll", SetLastError=true)] static extern uint SendInput(uint count, [In] MouseEvent[] events, int size);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
@@ -225,35 +213,6 @@ public static class F32Native {
             throw LaunchError("BM_CLICK");
     }
 
-    public static void ClickOwnedAppWindow(IntPtr main, int processId, int x, int y) {
-        const uint root = 2, leftDown = 2, leftUp = 4;
-        var target = new Point { x = x, y = y };
-        uint pid;
-        GetWindowThreadProcessId(main, out pid);
-        if (main == IntPtr.Zero || pid != (uint)processId || !IsWindowVisible(main))
-            throw ObservationFailure("The stock app window no longer belongs to the tested process");
-        if (GetAncestor(GetForegroundWindow(), root) != main) SetForegroundWindow(main);
-        if (GetAncestor(GetForegroundWindow(), root) != main || GetAncestor(WindowFromPoint(target), root) != main)
-            throw ObservationFailure("The button is outside the foreground window of the stock app");
-        Point original;
-        if (!GetCursorPos(out original)) throw LaunchError("GetCursorPos");
-        if (!SetCursorPos(target.x, target.y)) throw LaunchError("SetCursorPos");
-        try {
-            if (GetAncestor(GetForegroundWindow(), root) != main || GetAncestor(WindowFromPoint(target), root) != main)
-                throw ObservationFailure("The stock app no longer owns the button point");
-            var input = new[] { new MouseEvent { mouse = new MouseInput { flags = leftDown } },
-                new MouseEvent { mouse = new MouseInput { flags = leftUp } } };
-            int size = Marshal.SizeOf(typeof(MouseEvent));
-            uint count = SendInput((uint)input.Length, input, size);
-            if (count != input.Length) {
-                var failure = LaunchError("SendInput");
-                if (count == 1) SendInput(1, new[] { input[1] }, size);
-                throw failure;
-            }
-        } finally {
-            if (!SetCursorPos(original.x, original.y)) throw LaunchError("SetCursorPos");
-        }
-    }
     const string ChromiumStartupMutex = @"Local\ChromeProcessSingletonStartup!";
 
     public static int ChromiumStartupMutexStatus() {
