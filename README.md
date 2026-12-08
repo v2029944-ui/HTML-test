@@ -2,11 +2,13 @@
 Единственный разрабатываемый и поддерживаемый продукт — приложение Windows x64 на Tauri.
 Отдельная браузерная версия и запуск корневого `index.html` напрямую не поддерживаются.
 
-## Выпуск 1.13.16 для Windows x64
+## Выпуск 1.13.17 для Windows x64
 
-[Скачать установщик](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.16/Analiz-rabot-Tauri-Windows-x64-setup.exe) · [Подпись](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.16/Analiz-rabot-Tauri-Windows-x64-setup.exe.sig) · [Изменения в версии 1.13.16](https://github.com/v2029944-ui/HTML-test/releases/tag/tauri-v1.13.16)
+[Скачать установщик](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.17/Analiz-rabot-Tauri-Windows-x64-setup.exe) · [Подпись](https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v1.13.17/Analiz-rabot-Tauri-Windows-x64-setup.exe.sig) · [Изменения в версии 1.13.17](https://github.com/v2029944-ui/HTML-test/releases/tag/tauri-v1.13.17)
 
-Обновление до 1.13.16 доступно через «Управление → Настройки → Проверить обновления». [План разработки и оставшиеся задачи](https://github.com/v2029944-ui/HTML-test/issues/79).
+Обновление до 1.13.17 доступно через «Управление → Настройки → Проверить обновления». [План разработки и оставшиеся задачи](https://github.com/v2029944-ui/HTML-test/issues/79).
+
+Дневные отчёты можно вести по двум источникам A и B в личной и общей базе. Переход на A/B требует подтверждения и проверенной резервной копии. [Условия обновления](tauri/release-notes/1.13.17.md#обновление-и-ограничения).
 
 Рабочая копия общей базы сохраняется между запусками и при обновлении получает изменившиеся блоки. В фильтре сначала показываются группы, их состав загружается при раскрытии. Аналитика переиспользует подготовленные выборки. Компактные линейные графики «Динамики» можно прокручивать и сохранять в PDF. [Подключение сотрудников](tauri/README.md#общая-база-сотрудников).
 
