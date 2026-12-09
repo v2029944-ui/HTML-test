@@ -49,6 +49,12 @@
 @media screen and (max-width: 2000px) and (max-aspect-ratio: 2/1) {
   #refRoot { --max: calc(2000px / var(--desktop-ui-scale, 1)); }
 }
+@media screen and (min-width: 901px) and (max-aspect-ratio: 2/1) {
+  #refRoot:not([data-filter-placement="side"]) {
+    --max: 100%;
+    --page-inset: 16px;
+  }
+}
 
 :root[data-theme="dark"][data-palette="neon"] {
   --figma-compact-background: #131a26;

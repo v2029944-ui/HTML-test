@@ -789,6 +789,10 @@ def check_f32_share(client, observer, folder, connect_shared, native_select, gen
     navigate(page, 'storage')
     names = page.locator('#reportPartsNames')
     expect(names.locator('input')).to_have_count(2)
+    gaps = names.locator(':scope > div').evaluate_all("""rows => rows.map(row =>
+        row.querySelector('button').getBoundingClientRect().top -
+        row.querySelector('input').getBoundingClientRect().bottom)""")
+    assert len(gaps) == 2 and min(gaps) >= 6, gaps
     source_rows = read_sources(page, read_workspace_context(page)['token'])
     path_a = workbook(directory / 'f32-a.xlsx', first, [100, 0, None])
     path_b = workbook(directory / 'f32-b.xlsx', second, [60, 0], control_amounts=[65, 0])

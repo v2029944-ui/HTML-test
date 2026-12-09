@@ -553,9 +553,9 @@
     native.dataset.panel = key;
     init();
     scopeLine(key);
-    resetEmpty(key);
-    if(key==='comparison'){selectButtons('comparisonMode','refComparisonModes',false);compareDates();}
     const analytic = analyticPanels.includes(key);
+    if (!analytic || window.unifiedUI.snapshot?.reports === 0) resetEmpty(key);
+    if(key==='comparison'){selectButtons('comparisonMode','refComparisonModes',false);compareDates();}
     const advanced = $('advancedAnalytics');
     advanced.open = analytic;
     $('analyticsDetails').hidden = true;
@@ -564,7 +564,7 @@
       const mode = $('workViewMode');
       mode.value = key === 'structurePanel' ? 'composition' : 'trend';
       mode.dispatchEvent(new Event('change'));
-      if (key === 'comparison') window.unifiedExtended.openComparison();
+      if (key === 'comparison') window.unifiedExtended.openComparison(0, false, true);
       if (key === 'usualPanel') window.unifiedExtended.openPatterns('usual');
       if (key === 'regularityPanel') window.unifiedExtended.openPatterns('regularity');
     }
