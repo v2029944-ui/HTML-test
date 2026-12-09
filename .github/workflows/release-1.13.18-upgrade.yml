@@ -1,0 +1,144 @@
+name: Verify and publish Windows 1.13.18 on the hosted runner
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened]
+    paths: ['.github/workflows/release-1.13.18-upgrade.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: temporary-verified-release-1.13.18
+  cancel-in-progress: false
+
+env:
+  RELEASE_HEAD: '7b1ab1d83a78fb492cb8bd14796047c5fb365cf0'
+  RELEASE_VERSION: '1.13.18'
+  MAIN_WINDOWS_RUN: '48318076597'
+  SIGNING_WORKFLOW: tauri-signed-release.yml
+
+jobs:
+  sign:
+    if: >-
+      github.repository == 'v2029944-ui/HTML-test' &&
+      github.event.repository.id == 1456834275 &&
+      github.event.repository.visibility == 'public' &&
+      github.event.pull_request.head.repo.id == 1456834275 &&
+      github.event.pull_request.head.ref == 'test/windows-upgrade-1.13.18' &&
+      github.event.pull_request.base.sha == '7b1ab1d83a78fb492cb8bd14796047c5fb365cf0' &&
+      github.run_attempt == 1 &&
+      github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      run_id: ${{ steps.dispatch.outputs.run_id }}
+    steps:
+      - name: Await the existing main verification and sign once
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          run_endpoint="repos/$repo/actions/runs/$MAIN_WINDOWS_RUN"
+          run="$(gh api "$run_endpoint")"
+          jq -e --arg sha "$RELEASE_HEAD" '
+            .head_sha == $sha and .head_branch == "main" and .event == "push"
+            and .path == ".github/workflows/tauri-windows.yml"
+          ' <<<"$run" >/dev/null
+          gh run watch "$MAIN_WINDOWS_RUN" --repo "$repo" --interval 25 --exit-status
+          test "$(gh api "$run_endpoint" --jq '.conclusion')" = success
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" = "$RELEASE_HEAD"
+          find_runs() {
+            gh api "repos/$repo/actions/workflows/$SIGNING_WORKFLOW/runs?event=workflow_dispatch&per_page=100" |
+              jq -r --arg sha "$RELEASE_HEAD" '.workflow_runs[] | select(.head_sha == $sha and .head_branch == "main") | .id'
+          }
+          test -z "$(find_runs)"
+          gh workflow run "$SIGNING_WORKFLOW" --repo "$repo" --ref main -f operation=sign-only -f version="$RELEASE_VERSION"
+          for poll in {1..30}; do
+            rows="$(find_runs)"
+            if [[ -n "$rows" ]]; then break; fi
+            sleep 5
+          done
+          [[ "$rows" =~ ^[1-9][0-9]+$ ]]
+          echo "run_id=$rows" >> "$GITHUB_OUTPUT"
+          echo "Signed build: https://github.com/$repo/actions/runs/$rows"
+          gh run watch "$rows" --repo "$repo" --interval 20 --exit-status
+
+  upgrade:
+    needs: sign
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      HARNESS_SHA: ${{ github.event.pull_request.head.sha }}
+      SIGNED_RUN_ID: ${{ needs.sign.outputs.run_id }}
+    steps:
+      - name: Check out the verified same-repository test
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check out the release verifier on the pinned main commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 7b1ab1d83a78fb492cb8bd14796047c5fb365cf0
+          path: .f32-release-source
+          persist-credentials: false
+      - name: Fetch the retained signed candidate and published installer
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .\.github\f32-stock-windows\fetch-inputs.ps1 -InputDir (Join-Path $env:RUNNER_TEMP 'f32-stock-v4-inputs') -SignedRunId $env:SIGNED_RUN_ID
+      - name: Verify both signatures and upgrade 1.13.17 on synthetic SQLite
+        shell: powershell
+        env:
+          ANALIZ_UPDATER_PUBLIC_KEY: ${{ secrets.ANALIZ_UPDATER_PUBLIC_KEY }}
+        run: |
+          $inputs = Join-Path $env:RUNNER_TEMP 'f32-stock-v4-inputs'
+          $sources = Get-Content -LiteralPath (Join-Path $inputs 'sources.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+          $candidate = Join-Path $inputs 'signed'
+          node -e "require('./.f32-release-source/tauri/publish.cjs').verifyBundle(process.argv[1], '1.13.18')" $candidate
+          if ($LASTEXITCODE -ne 0) { throw 'The signed release candidate could not be verified.' }
+          .\.github\f32-stock-windows\windows-stock-upgrade.ps1 -Candidate (Join-Path $candidate 'Analiz-rabot-Tauri-Windows-x64-setup.exe') -CandidateSha256 $sources.setupSha256 -CandidateSourceHead $sources.sourceHead -StableInstaller (Join-Path $inputs 'stable.exe') -StableSignature (Join-Path $inputs 'stable.exe.sig')
+
+  publish:
+    needs: [sign, upgrade]
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Publish the retained installer after the successful upgrade
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED_RUN_ID: ${{ needs.sign.outputs.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" = "$RELEASE_HEAD"
+          [[ "$SIGNED_RUN_ID" =~ ^[1-9][0-9]+$ ]]
+          find_publication_runs() {
+            gh api "repos/$repo/actions/workflows/$SIGNING_WORKFLOW/runs?event=workflow_dispatch&per_page=100" |
+              jq -r --arg sha "$RELEASE_HEAD" --arg signed "$SIGNED_RUN_ID" '
+                .workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and (.id|tostring) != $signed) | .id'
+          }
+          test -z "$(find_publication_runs)"
+          gh workflow run "$SIGNING_WORKFLOW" --repo "$repo" --ref main -f operation=publish -f version="$RELEASE_VERSION" -f signed_run_id="$SIGNED_RUN_ID"
+          for poll in {1..30}; do
+            rows="$(find_publication_runs)"
+            if [[ -n "$rows" ]]; then break; fi
+            sleep 5
+          done
+          [[ "$rows" =~ ^[1-9][0-9]+$ ]]
+          echo "Publishing run: https://github.com/$repo/actions/runs/$rows"
+          gh run watch "$rows" --repo "$repo" --interval 10 --exit-status
