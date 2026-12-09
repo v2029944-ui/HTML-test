@@ -80,9 +80,10 @@ function init(showConfirmation){
   clearTimeout(p.searchTimer);
   p.searchTimer=undefined;
  }
- function clear(p){cancelPageSearch(p);if(p.prefix==='groupAudit'&&auditError)auditError.hidden=true;p.actions?.replaceChildren();window.sqlRowScroll?.reset(p.root);++p.ticket;p.loading=false;p.total=0;p.root?.replaceChildren();p.label.textContent='';lock();}
+ function clear(p){cancelPageSearch(p);if(p.prefix==='groupAudit'&&auditError)auditError.hidden=true;p.actions?.replaceChildren();window.sqlRowScroll?.reset(p.root);++p.ticket;p.loading=false;p.loaded=false;p.total=0;p.root?.replaceChildren();p.label.textContent='';lock();}
  function markPageLoading(p){
   p.loading=true;
+  p.loaded=false;
   p.label.textContent='Загрузка…';
   if(p===groups)found.textContent='Загрузка групп…';
   if(p.prefix==='catalog')$('catalogStatus').textContent='Загрузка справочника…';
@@ -117,6 +118,7 @@ function init(showConfirmation){
    if(ticket!==p.ticket||!valid(expected)||busy)return false;
    return load(p,i*LIMIT);
   }});
+  p.loaded=true;
  }catch(e){if(ticket===p.ticket&&valid(expected)){
   window.sqlRowScroll?.reset(p.root);p.root.replaceChildren();p.total=0;
   if(p.prefix==='groupAudit'&&auditError){
@@ -1083,13 +1085,12 @@ function init(showConfirmation){
   auditSelected.clear();markedGroups.clear();selectingGroups=false;revision=Number.isSafeInteger(snapshot?.revision)?snapshot.revision:null;editTicket++;editing=null;selected=new Set();resetCatalogEditor();for(const p of pages)clear(p);found.textContent='';coverage.textContent='';$('catalogStatus').textContent='';$('groupAuditCoverage').textContent=U.scope?'':auditEmptyPeriod;organizationFields();lock();if(active&&valid(revision)){void reloadGroups();if(auditPanel.open)void load(audit);else if(!exchange||editor.open)void load(works);if(exchange||auditPanel.open)void readGroupTotals(revision);if(catalogPanel.open)void load(catalog);}});
  U.onView('groups',()=>{
   active=true;
-  if(valid(revision))void reloadGroups(groups.offset);
-  if(valid(revision)){
-   if(auditPanel.open)void load(audit,audit.offset);
-   else if(!exchange||editor.open)void load(works,works.offset);
-   if(!coverage.textContent&&(exchange||auditPanel.open||workSearch.value.trim()))void readGroupTotals(revision);
-   if(catalogPanel.open)void load(catalog);
-  }
+  if(!valid(revision))return;
+  if(!groups.loaded&&!groups.loading)void reloadGroups(groups.offset);
+  const visiblePage=auditPanel.open?audit:(!exchange||editor.open?works:null);
+  if(visiblePage&&!visiblePage.loaded&&!visiblePage.loading)void load(visiblePage,visiblePage.offset);
+  if(!coverage.textContent&&(exchange||auditPanel.open||workSearch.value.trim()))void readGroupTotals(revision);
+  if(catalogPanel.open&&!catalog.loaded&&!catalog.loading)void load(catalog,catalog.offset);
  });U.onView('storage',()=>{organizationFields();});
 }
 window.unifiedManagement={init};

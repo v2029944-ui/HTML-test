@@ -10,6 +10,10 @@
 #refNative #storage .panel[aria-labelledby="appearanceHeading"] {
  padding:0;
 }
+#refNative #reportPartsNames > div > button {
+ display:block;
+ margin-block-start:var(--figma-gap-xs);
+}
 #refNative[data-panel="storage"] #storage.active {gap:var(--settings-gap)}
 #refNative #storage #appearanceHeading + p {
  margin:0;

@@ -890,7 +890,7 @@
 #sharedHeader,#reportShell {width:100%;max-width:none;zoom:1}
 @media screen {#sharedHeader {position:sticky;top:0;z-index:10}}
 
-#reportShell {--filter-sidebar-min-width:208px;--filter-sidebar-max-width:272px;--filter-sidebar-gap:12px;position:sticky;top:var(--app-header-height,46px);z-index:8;overflow:visible;overflow-anchor:none;background:var(--ui-bg)}
+#reportShell {--filter-sidebar-min-width:208px;--filter-sidebar-max-width:272px;--filter-sidebar-gap:9px;position:sticky;top:var(--app-header-height,46px);z-index:8;overflow:visible;overflow-anchor:none;background:var(--ui-bg)}
 #reportShell>.report-filter {margin:0 auto;width:min(calc(100% - 2 * var(--gutter)),calc(var(--max) - 2 * var(--gutter)));border:1px solid var(--ui-line);border-radius:9px}
 #reportShell .filter-fold > summary {position:sticky;top:0;z-index:1;background:var(--ui-surface);border-radius:inherit}
 #reportShell .filter-fold:not([open]) > summary {background:var(--ui-bg);border-radius:8px}
@@ -954,6 +954,9 @@
 #sheet::backdrop {background:#080b10b8}
 #refNative .ref-calendar-source {display:none!important}
 body:has(#refRoot)>footer {display:none}
+@media screen {
+ html:has(#refRoot) {scrollbar-gutter:stable}
+}
 /* The folded bar stays pinned. Opening it after scrolling must not change
    the height of the report above the current reading position. */
 #reportShell[data-floating] {height:var(--filter-slot);pointer-events:none;background:transparent!important}

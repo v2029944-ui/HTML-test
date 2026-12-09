@@ -77,6 +77,79 @@ class PeriodDynamics(unittest.TestCase):
     def test_organization_picker_text_contrast(self):
         check_organization_contrast(self.page, common_filters(self.page), self.output)
 
+    def test_report_and_group_tabs_keep_the_rendered_page_on_return(self):
+        page = self.page
+        page.evaluate("""() => {
+            const invoke = window.__TAURI__.core.invoke.bind(window.__TAURI__.core);
+            window.tabReads = {groups: 0, calendar: 0, quality: 0};
+            window.__TAURI__.core.invoke = async (command, args) => {
+                if (command === 'unified_management_page') {
+                    const groups = args.kind === 'groups' || args.kind === 'group_tree';
+                    if (groups) ++tabReads.groups;
+                    return groups ? {rows:[{id:'g',handle:'g',name:'Проверочная группа',members:0}],total:1}
+                                  : {rows:[],total:0,grouped:0};
+                }
+                if (command === 'unified_calendar') {
+                    ++tabReads.calendar;
+                    return {days:[]};
+                }
+                if (command === 'native_daily_rollup') return {points:[],next_cursor:null};
+                if (command === 'unified_quality_page') {
+                    ++tabReads.quality;
+                    return {issues:[],counts:{},total:0};
+                }
+                return invoke(command, args);
+            };
+        }""")
+        page.locator('#refSettings').click()
+        group_tab = page.locator('.tool-tabs [data-section="groups"]')
+        settings_tab = page.locator('.tool-tabs [data-section="storage"]')
+        group_tab.click()
+        group = page.locator('#groupList details').first
+        expect(group).to_contain_text('Проверочная группа')
+        group.evaluate("element => element.dataset.retained = 'yes'")
+        settings_tab.click()
+        group_tab.click()
+        expect(group).to_have_attribute('data-retained', 'yes')
+
+        page.locator('#refImport').click()
+        calendar_tab = page.locator('#unifiedUploadCalendar')
+        quality_tab = page.locator('#unifiedUploadQuality')
+        calendar_tab.click()
+        month = page.locator('#reportCalendar button').first
+        expect(month).to_contain_text(re.compile('январь', re.I))
+        month.evaluate("element => element.dataset.retained = 'yes'")
+        quality_tab.click()
+        expect(page.locator('#qualitySummary')).to_contain_text('Замечаний по выбранным условиям нет')
+        calendar_tab.click()
+        expect(month).to_have_attribute('data-retained', 'yes')
+        quality_tab.click()
+        expect(page.locator('#qualitySummary')).to_contain_text('Замечаний по выбранным условиям нет')
+        self.assertEqual(page.evaluate('tabReads'), {'groups': 1, 'calendar': 1, 'quality': 1})
+
+    def test_period_comparison_keeps_results_visible_while_reopening(self):
+        self.view.click()
+        result = self.dynamic.locator('.period-dynamics-totals')
+        expect(result.locator('table').first).to_be_visible()
+        self.page.locator('.tool-tabs [data-section="chartPanel"]').click()
+        self.page.evaluate("fixture.delays.push('2024-02-01')")
+        self.page.locator('.tool-tabs [data-section="comparison"]').click()
+        self.page.wait_for_function("fixture.holds.some(read => read.from === '2024-02-01')")
+        expect(result.locator('table').first).to_be_visible()
+        self.page.evaluate('fixture.holds.forEach(read => read.resolve())')
+        expect(self.dynamic).to_have_attribute('aria-busy', 'false')
+
+    def test_widescreen_uses_window_width_with_small_edge_padding(self):
+        for width, height in ((1920, 1080), (2560, 1440)):
+            with self.subTest(width=width):
+                self.page.set_viewport_size({'width': width, 'height': height})
+                self.page.locator('#reportShell > .report-filter').evaluate("""element => {
+                    const rect = element.getBoundingClientRect();
+                    if (rect.left > 40 || document.documentElement.clientWidth - rect.right > 40)
+                        throw Error('Фильтры сужают рабочую область: ' + rect.width);
+                }""")
+                self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), width)
+
     def test_sidebar_shift_buttons_fit_and_move_period(self):
         page = self.page
         page.locator('#refSettings').click()

@@ -40,8 +40,9 @@ function pager(name,result,index){
 }
 function loading(name,ids,paging=false){
  const panel={usual:'usualPanel',regularity:'regularityPanel',structure:'structurePanel'}[name];
- if(panel)window.referenceDetail?.resetEmpty?.(panel);
- const s=slot(name),ticket=++s.ticket,revision=UI.revision,retain=s.renderedRevision===revision;
+ const s=slot(name),ticket=++s.ticket,revision=UI.revision,requestedScope=scope;
+ const retain=s.renderedRevision===revision&&s.renderedScope===requestedScope;
+ if(panel&&!retain)window.referenceDetail?.resetEmpty?.(panel);
  s.control?.abort();
  s.exportControl?.abort();
  const control=new AbortController();s.control=control;
@@ -55,8 +56,9 @@ function loading(name,ids,paging=false){
   if(s.control===control)s.control=null;
   if(!current(s,ticket,revision))return;
   s.renderedRevision=failed?null:revision;
+  s.renderedScope=failed?null:requestedScope;
   for(const id of ids){const node=$(id);if(node){node.inert=false;node.setAttribute('aria-busy','false');}}
- },error(error){if(current(s,ticket,revision)){failed=true;for(const id of ids)clear(id,'Не удалось загрузить данные. '+textError(error));if($(name+'Page'))$(name+'Page').textContent='Не удалось загрузить строки.';}}};
+ },error(error){if(current(s,ticket,revision)){failed=true;if(panel)window.referenceDetail?.resetEmpty?.(panel);for(const id of ids)clear(id,'Не удалось загрузить данные. '+textError(error));if($(name+'Page'))$(name+'Page').textContent='Не удалось загрузить строки.';}}};
 }
 function schedule(name,fn){const s=invalidate(name);s.timer=setTimeout(()=>{s.timer=null;fn();},160);}
 function checkboxList(id,items,chosen,onChange){
@@ -370,7 +372,7 @@ async function comparison(index=0,paging=false,keepSummary=false){
   state.renderedMode=mode;state.renderedRevision=null;
   slot('contribution').renderedRevision=null;
  }
- window.referenceDetail?.resetEmpty?.('comparison',mode==='periods'&&state.renderedRevision===UI.revision&&(paging||keepSummary));
+ window.referenceDetail?.resetEmpty?.('comparison',mode==='periods'&&state.renderedRevision===UI.revision&&state.renderedScope===scope&&(paging||keepSummary));
  const task=loading('comparison',['comparisonTable','comparisonCoverage','comparisonCharts','comparisonDynamicsPlots','kpis'],paging);$('analyticsDetails').hidden=true;
  const contributionTask=loading('contribution',contributionFields);
  window.sqlRowScroll?.reset($('contributionResults'));
@@ -678,7 +680,7 @@ async function structure(){
    request:A.dailyPair({...s,baseFrom:before.from,baseTo:before.to}),selectedNames:workSelection(s),
    metric,structureLimit:selectedLimit
   },task.signal):await api.nativeCompositionPage(compositionRequest(s,{percent:0,min_count:0,min_amount:0}),{from:before.from,to:before.to},'structure',metric,null,selectedLimit);
-  if(!task.valid())return;clear('structureResults');const root=$('structureResults');
+  if(!task.valid())return;window.referenceDetail?.resetEmpty?.('structurePanel');clear('structureResults');const root=$('structureResults');
   if(!page.currentComplete&&!page.currentAvailable){if(window.referenceDetail?.setEmpty?.('structurePanel','range'))return;clear('structureResults','Нет доступных значений за анализируемый период.');return;}
   if(s.excludedGroupKeys?.length)root.append(UI.el('p',excludedWorksLabel+'.','muted small'));
   root.append(UI.el('p',(page.currentComplete?'Итог: ':'Частичный итог: ')+fmt(page.total,metric),'small'));
@@ -733,7 +735,7 @@ async function patterns(mode,index=0,paging=false){
   const readNamedPage=mode==='usual'?api.unifiedDailyDeviationsPage:api.unifiedDailyFrequencyPage;
   const page=sourceId?await readNamedPage({request:req,windowSize,options:opts,pageIndex:index,dailyData:s.data},task.signal):
    await api.unifiedPatternPageAtPage(req,mode,windowSize,opts,index,task.signal);
-  if(!task.valid())return;clear(name+'Results','',false);clear(name+'Coverage','',false);
+  if(!task.valid())return;window.referenceDetail?.resetEmpty?.(name+'Panel');clear(name+'Results','',false);clear(name+'Coverage','',false);
   const coverage=$(name+'Coverage');
   if(s.excludedGroupKeys?.length)coverage.append(UI.el('p',excludedWorksLabel+'.','muted small'));
   const baselineCaption=opts.baseline?caption({...s,...opts.baseline}):sampleCaption(page.baseline_from,page.baseline_to,s.displayType);
@@ -862,7 +864,7 @@ function workView(){
  if(help)help.textContent=showComposition?
   'Рейтинг по доле работ и сравнению с базовым периодом; расчёт выполняется отдельно в SQLite.':
   'Значения по периодам. Выбранные работы не влияют на итог по всем работам без явного фильтра.';
- if(showComposition&&compositionVisible()&&scope&&activeView==='dashboard')void structure();
+ if(showComposition&&compositionVisible()&&scope&&(activeView==='dashboard'||referencePanel('structurePanel')))void structure();
  else if(!showComposition)invalidate('structure');
 }
 function init(){if(initialized)return;initialized=true;explainSensitivity();describeActiveFilters();
@@ -906,10 +908,10 @@ function init(){if(initialized)return;initialized=true;explainSensitivity();desc
   $('advancedAnalytics').open=true;comparison();$('comparison').scrollIntoView?.({block:'start'});
  });
  UI.onScope(resetScope);UI.onSnapshot(snapshot=>{if(!snapshot){scope=null;clearExtended();}});
- UI.onView('changes',()=>{activeView='changes';const saved=slot('changes');if(scope&&!(saved.renderedRevision===UI.revision&&saved.captured&&saved.page))changes();});UI.onView('dashboard',()=>{activeView='dashboard';if(scope?.revision===UI.revision&&$('advancedAnalytics').open){comparison();if(compositionVisible())structure();}});for(const view of ['upload','groups','storage'])UI.onView(view,()=>{activeView=view;});
+ UI.onView('changes',()=>{activeView='changes';const saved=slot('changes');if(scope&&!(saved.renderedRevision===UI.revision&&saved.captured&&saved.page))changes();});UI.onView('dashboard',()=>{activeView='dashboard';if(!window.referenceDetail?.active&&scope?.revision===UI.revision&&$('advancedAnalytics').open){comparison();if(compositionVisible())structure();}});for(const view of ['upload','groups','storage'])UI.onView(view,()=>{activeView=view;});
 }
 function leaveDetail(){
- window.periodDynamics?.clear();
+ window.periodDynamics?.suspend();
  if(referencePanel('changes')&&channels.has('changes')){
   const s=slot('changes');
   if(s.control||$('changes')?.dataset.empty){invalidate('changes');s.displayedContext=null;s.renderedRevision=null;}

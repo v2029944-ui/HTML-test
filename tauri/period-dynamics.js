@@ -260,10 +260,15 @@ function buttonChoice(label,items,initial){
 }
 function active(){return Boolean(toggle&&toggle.getAttribute('aria-pressed')==='true'&&
  window.referenceDetail?.active==='comparison'&&UI.$('comparisonMode').value==='periods');}
-function clear(){
+function suspend(){
  run?.abort();run=null;
  if(!output)return;
  host.setAttribute('aria-busy','false');
+ output.inert=true;
+}
+function clear(){
+ suspend();
+ if(!output)return;
  clearOutput();
 }
 function clearOutput(){
@@ -443,5 +448,5 @@ async function refresh(scope,ranges){
   }
  }finally{if(run===control)host.setAttribute('aria-busy','false');}
 }
-window.periodDynamics=Object.freeze({mount,active,update,clear,refresh,capture,load});
+window.periodDynamics=Object.freeze({mount,active,update,clear,suspend,refresh,capture,load});
 })();

@@ -9,6 +9,7 @@ function init(showConfirmation){
  const LIMIT=50,kinds={day:'День',week:'Неделя',month:'Месяц'},types={invalid:'Некорректное значение',skipped:'Пропуск строки',mismatch:'Расхождение',warning:'Предупреждение',missing:'Пропущен период',duplicate:'Повторный период',overlap:'Пересечение','empty-name':'Пустое название',import:'Импорт'};
  let generation=0,reportTicket=0,calendarTicket=0,qualityTicket=0,detailTicket=0;
  let reportIndex=0,qualityOffset=0;
+ let renderedCalendar=null,renderedQuality=null;
  let year=null,calendarData=null,monthPoints=[],dayPoints=new Map(),selectedMonth=null,calendarLoading=false;
  let calendarScope=null,calendarAbort=null;
  let sourcePath=null,sheets=[],review=null,options=null,importBusy=false,sourceTicket=0,parameterTicket=0;
@@ -34,11 +35,11 @@ function init(showConfirmation){
   ['import','Загрузка','Загрузка отчётов'],['calendar','Календарь отчётов','Календарь отчётов'],
   ['list','Список отчётов','Загруженные отчёты'],['quality','Контроль качества','Контроль качества данных']
  ];
- for(const [mode,title]of reportViews){const b=button(title,()=>openUploadView(mode));b.id='unifiedUpload'+mode[0].toUpperCase()+mode.slice(1);b.dataset.uploadMode=mode;uploadNav.append(b);}
+ for(const [mode,title]of reportViews){const b=button(title,()=>openUploadView(mode,mode!==uploadMode));b.id='unifiedUpload'+mode[0].toUpperCase()+mode.slice(1);b.dataset.uploadMode=mode;uploadNav.append(b);}
  if(uploadPanels.import&&$('additionalMetrics'))$('importAdvanced').append($('additionalMetrics'));
  const workspacePanel=$('sharedWorkspacePanel');
  $('upload').prepend(uploadNav);
- function openUploadView(mode){
+ function openUploadView(mode,reuse=false){
   if(!Object.hasOwn(uploadPanels,mode))return;
   closeReportRows(false);
   uploadMode=mode;
@@ -49,7 +50,7 @@ function init(showConfirmation){
   const title=$('toolsTitle');
   if(title&&$('refNative')?.dataset.panel==='upload')title.textContent=reportViews.find(([key])=>key===mode)[2];
   if(workspacePanel)workspacePanel.hidden=mode!=='import';
-  return refreshUpload();
+  return refreshUpload(reuse);
  }
  async function openList(opener){
   window.referenceDesktop.openPanel('upload',opener);
@@ -647,17 +648,22 @@ function init(showConfirmation){
  function calendarDayError(header,point){
   return header?.day_invalid_reports>0||(header?.day_reports>0&&!(point?.available_reports>0));
  }
- async function loadCalendar(){
-  const rev=UI.revision,ticket=++calendarTicket,grid=$('reportCalendar');
+ async function loadCalendar(reuse=false){
+  const rev=UI.revision,grid=$('reportCalendar');
+  const workspace=workspaceState(),scoped=workspace?.daily_source_filters===true,selection=calendarScope;
+  if(year===null&&Number.isSafeInteger(rev))year=new Date().getUTCFullYear();
+  const view=JSON.stringify([rev,generation,workspace?.workspace_token,year,scoped,
+   scoped?selection?.data?.source_id:null,scoped?selection?.organizations:null]);
+  if(reuse&&renderedCalendar===view)return;
+  renderedCalendar=null;
+  const ticket=++calendarTicket;
   // Reserve the last displayed grid without retaining cards from the previous selection.
   if(grid.children.length&&grid.offsetHeight>0)grid.style.minHeight=grid.offsetHeight+'px';
   if(document.activeElement?.closest('#reportCalendar, #calendarDetails'))yearPicker.focus({preventScroll:true});
   clearDetails();grid.replaceChildren();calendarData=null;dayPoints=new Map();monthPoints=[];
   calendarAbort?.abort();
   if(!Number.isSafeInteger(rev)){setCalendarLoading(false);return;}
-  if(year===null)year=new Date().getUTCFullYear();calendarStatus('Загрузка…');setCalendarLoading(true);
-  const workspace=workspaceState(), scoped=workspace?.daily_source_filters===true;
-  const selection=calendarScope;
+  calendarStatus('Загрузка…');setCalendarLoading(true);
   if(scoped&&(!selection?.data||selection.revision!==rev||selection.workspaceToken!==workspace.workspace_token)){
    calendarStatus('Подготовка выбранных данных…');return;
   }
@@ -722,6 +728,7 @@ function init(showConfirmation){
     grid.append(b);
    }
    grid.style.minHeight='';
+   renderedCalendar=view;
   }catch(error){if(current()){calendarStatus('Не удалось прочитать календарь: '+String(error.message||error));grid.replaceChildren();clearDetails();}}
   finally{if(current())setCalendarLoading(false);}
  }
@@ -973,10 +980,16 @@ function init(showConfirmation){
   }),[null,null,null,null,null,
    'Адреса ячеек на исходном листе, если они сохранены. При расхождении итогов указаны контрольные ячейки. Причина расхождения может находиться в строках детализации.',null]);
  }
- async function loadQuality(){
+ async function loadQuality(reuse=false){
+  const rev=UI.revision,pending=$('qualitySource').value==='pending',checked=review;
+  const token=workspaceState()?.workspace_token,filter=qualityFilter();
+  const previewToken=pending?checked?.reviewToken:null;
+  const view=pending&&!previewToken?null:JSON.stringify([rev,generation,token,qualityOffset,filter,previewToken]);
+  if(reuse&&view!==null&&renderedQuality===view)return;
+  renderedQuality=null;
   closeIssueDetail();
   clearReportFilter.hidden=!qualityReportId;
-  const rev=UI.revision,ticket=++qualityTicket,pending=$('qualitySource').value==='pending',checked=review;
+  const ticket=++qualityTicket;
   window.referenceDetail?.selectButtons?.('qualitySource','qualitySourceButtons');
   qualityCoverage.hidden=pending;
   qualityDataCard.hidden=true;qualityReportOverview.hidden=true;qualityReportOverview.replaceChildren();
@@ -989,8 +1002,8 @@ function init(showConfirmation){
   if(pending&&!checked){window.sqlRowScroll?.reset($('qualityTable'));status('qualitySummary','Сначала проверьте Excel.');return;}
   if(pending&&checked.source){window.sqlRowScroll?.reset($('qualityTable'));status('qualitySummary','Замечания к этому файлу приведены в предпросмотре по источнику.');return;}
   if(!Number.isSafeInteger(rev))return;
-  const filter=qualityFilter(),query=pending?{source:sourcePath,selection:{format:$('importFormat').value==='daily-wide'?'daily-wide':'legacy',options},reviewToken:checked.reviewToken,filter}:null;
-  const current=()=>live(rev,ticket,qualityTicket)&&(!pending||review===checked);
+  const query=pending?{source:sourcePath,selection:{format:$('importFormat').value==='daily-wide'?'daily-wide':'legacy',options},reviewToken:checked.reviewToken,filter}:null;
+  const current=()=>live(rev,ticket,qualityTicket)&&workspaceState()?.workspace_token===token&&(!pending||review===checked);
   try{
    const offset=qualityOffset;
    let response;
@@ -1070,6 +1083,7 @@ function init(showConfirmation){
     if(!current())return false;
     qualityOffset=i*LIMIT;return loadQuality();
    }});
+   renderedQuality=view;
   }catch(error){if(current()){window.sqlRowScroll?.reset($('qualityTable'));status('qualitySummary','Не удалось прочитать замечания: '+String(error.message||error));$('qualityTable').replaceChildren();}}
  }
  for(const id of ['qualitySource','qualityPeriod','qualityOrg','qualityType','qualityReportSource','qualitySearch'])$(id).addEventListener(id==='qualitySearch'||id==='qualityReportSource'?'input':'change',()=>{if(['qualitySource','qualityReportSource','qualityPeriod'].includes(id))qualityReportId=null;qualityOffset=0;if(id==='qualitySource')syncQualityPeriods();if(id==='qualityPeriod')setQualityDates();void loadQuality();});
@@ -1799,7 +1813,7 @@ function init(showConfirmation){
   const selected=$('qualityOrg').value;$('qualityOrg').replaceChildren();for(const [value,label]of [['all','Все подразделения'],...(snapshot.org_names||[]).map(v=>[v,v])]){const o=el('option',label);o.value=value;$('qualityOrg').append(o);}$('qualityOrg').value=(snapshot.org_names||[]).includes(selected)?selected:'all';
   if(!databaseVisible)void refreshUpload();
  });
- async function refreshUpload(){if(uploadMode==='calendar')return loadCalendar();if(uploadMode==='list'&&reportListActive())return loadReports();if(uploadMode==='quality')return loadQuality();}
+ async function refreshUpload(reuse=false){if(uploadMode==='calendar')return loadCalendar(reuse);if(uploadMode==='list'&&reportListActive())return loadReports();if(uploadMode==='quality')return loadQuality(reuse);}
  UI.onView('upload',()=>openUploadView('import'));
  if(databaseDeleteScope)UI.onView('databases',updateDatabaseDeleteScope);
  importLock();formatChanged();folderControls();buildUploadLayout();status('unifiedImportStatus','');void openUploadView('import');

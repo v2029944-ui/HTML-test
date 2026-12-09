@@ -65,6 +65,10 @@ with tempfile.TemporaryDirectory() as prepared, sync_playwright() as pw:
     expect(page.locator('#reportPartsSettings')).to_be_visible()
     first=page.locator('#reportPartsNames input').first
     expect(first).to_have_value('Подрядчик')
+    gaps = page.locator('#reportPartsNames > div').evaluate_all("""rows => rows.map(row =>
+        row.querySelector('button').getBoundingClientRect().top -
+        row.querySelector('input').getBoundingClientRect().bottom)""")
+    assert len(gaps) == 2 and min(gaps) >= 6, gaps
     first.fill('Собственные работы')
     page.locator('#reportPartsNames button').first.click()
     expect(page.locator('#reportPartsSettingsStatus')).to_contain_text('уже существует')
