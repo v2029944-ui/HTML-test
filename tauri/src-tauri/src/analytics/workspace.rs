@@ -115,8 +115,8 @@ fn prepare_workspace(
  CREATE TEMP TABLE an_missing(slot INTEGER,org TEXT,start TEXT,PRIMARY KEY(slot,org,start)) WITHOUT ROWID;
  CREATE TEMP TABLE an_combined(slot INTEGER,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,active INTEGER,known_amount REAL,paired_count REAL,source_work TEXT,report_rows INTEGER,priced_rows INTEGER,quantified_rows INTEGER,paired_amount REAL,PRIMARY KEY(slot,key)) WITHOUT ROWID;").map_err(err)?;
     let weekly = s.report_type == "week";
-    if let Some(q) = range {
-        let (from, to) = range_bounds(&s.report_type, q)?;
+    let bounds = range.map(|query| range_bounds(&s.report_type, query)).transpose()?;
+    if let Some((from, to)) = bounds {
         let padding = Duration::days(if weekly { 6 } else { 0 });
         let first = (from - padding).max(NaiveDate::from_ymd_opt(0, 1, 1).unwrap());
         let last = (to + padding).min(NaiveDate::from_ymd_opt(9999, 12, 31).unwrap());
@@ -135,7 +135,7 @@ fn prepare_workspace(
     c.execute("INSERT INTO temp.an_valid SELECT * FROM temp.an_candidates a
         WHERE (?1 IS NULL OR a.start BETWEEN ?1 AND ?2)
           AND NOT EXISTS(SELECT 1 FROM temp.an_issues i WHERE i.report_id=a.report_id AND i.org=a.org)",
-        params![range.map(|q| &q.from), range.map(|q| &q.to)]).map_err(err)?;
+        params![bounds.map(|(from, _)| from.to_string()), bounds.map(|(_, to)| to.to_string())]).map_err(err)?;
     Ok(())
 }
 // Limit the report IDs before reading report_rows. A report can cover several

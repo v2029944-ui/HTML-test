@@ -82,6 +82,25 @@ fn weekly_timeline_keeps_conflicts_at_both_edges_and_history_diagnostics() {
 }
 
 #[test]
+fn bounded_timeline_uses_the_same_normalized_dates_as_range_summary() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let data = json!({
+        "reports":[{"id":"early","type":"day","start":"0123-01-01","end":"0123-01-01",
+            "organizations":["A"],"rows":[{"organization":"A","work":"Work","count":2,"amount":20}]}],
+        "settings":{"orgNames":["A","B","C","D"],"groups":[],"catalog":[]}
+    });
+    let revision = prepare(&store, &data);
+    let selected = scope(&store, revision, "day", &["A"], None);
+    let range = query("+123-01-01", "+123-01-01");
+    let summary = store.analysis_range_summary(revision, &selected, &range).unwrap();
+    assert!(summary.complete);
+    let points = store.analysis_timeline(revision, &selected, &range).unwrap().points;
+    assert_eq!(points[0].start, "0123-01-01");
+    assert_eq!(points[0].total.amount, summary.total.amount);
+}
+
+#[test]
 fn daily_trend_and_csv_leave_an_invalid_day_empty_between_valid_days() {
     let dir = tempdir().unwrap();
     let store = Storage::new(dir.path().into()).unwrap();
