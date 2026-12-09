@@ -1,0 +1,102 @@
+name: Confirm and mark Windows 1.13.18 stable
+
+on:
+  pull_request:
+    branches: [main]
+    types: [synchronize]
+    paths: ['.github/workflows/release-1.13.18-confirm.yml']
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: temporary-verified-release-1.13.18
+  cancel-in-progress: false
+
+env:
+  RELEASE_HEAD: '7b1ab1d83a78fb492cb8bd14796047c5fb365cf0'
+  RELEASE_TAG: tauri-v1.13.18
+  SIGNING_WORKFLOW: tauri-signed-release.yml
+  SIGNED_RUN_ID: '48329358309'
+  PREVIOUS_PUBLISH_RUN: '48330742531'
+  UPGRADE_JOB: '148397536405'
+  SETUP_SHA256: '64eaf38537ad6ad703d9a06e7c61e94805a0aca6bcbf51146489bb963a50cab7'
+
+jobs:
+  confirm:
+    if: >-
+      github.repository == 'v2029944-ui/HTML-test' &&
+      github.event.repository.id == 1456834275 &&
+      github.event.pull_request.head.repo.id == 1456834275 &&
+      github.event.pull_request.head.ref == 'test/windows-upgrade-1.13.18' &&
+      github.event.pull_request.number == 480 &&
+      github.event.pull_request.base.sha == '7b1ab1d83a78fb492cb8bd14796047c5fb365cf0' &&
+      github.run_attempt == 1 &&
+      github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Confirm publication with the already verified signed installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" = "$RELEASE_HEAD"
+          test "$(gh api "repos/$repo/commits/$RELEASE_TAG" --jq '.sha')" = "$RELEASE_HEAD"
+          test "$(gh api "repos/$repo/actions/jobs/$UPGRADE_JOB" --jq '.conclusion')" = success
+          test "$(gh api "repos/$repo/actions/runs/$SIGNED_RUN_ID" --jq '.conclusion')" = success
+          test "$(gh api "repos/$repo/actions/runs/$PREVIOUS_PUBLISH_RUN" --jq '.conclusion')" = failure
+          find_resume_runs() {
+            gh api "repos/$repo/actions/workflows/$SIGNING_WORKFLOW/runs?event=workflow_dispatch&per_page=100" |
+              jq -r --arg sha "$RELEASE_HEAD" --arg signed "$SIGNED_RUN_ID" --arg previous "$PREVIOUS_PUBLISH_RUN" '
+                .workflow_runs[] | select(.head_sha == $sha and .head_branch == "main" and
+                  (.id|tostring) != $signed and (.id|tostring) != $previous) | .id'
+          }
+          test -z "$(find_resume_runs)"
+          gh workflow run "$SIGNING_WORKFLOW" --repo "$repo" --ref main -f operation=resume-publish -f version=1.13.18 -f signed_run_id="$SIGNED_RUN_ID"
+          for poll in {1..30}; do
+            rows="$(find_resume_runs)"
+            if [[ -n "$rows" ]]; then break; fi
+            sleep 5
+          done
+          [[ "$rows" =~ ^[1-9][0-9]+$ ]]
+          echo "Publication confirmation: https://github.com/$repo/actions/runs/$rows"
+          gh run watch "$rows" --repo "$repo" --interval 10 --exit-status
+
+  stable:
+    needs: confirm
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Verify the public installer and mark the release stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" = "$RELEASE_HEAD"
+          test "$(gh api "repos/$repo/commits/$RELEASE_TAG" --jq '.sha')" = "$RELEASE_HEAD"
+          latest="$(gh api "repos/$repo/releases/latest" --jq '.tag_name')"
+          [[ "$latest" == tauri-v1.13.17 || "$latest" == "$RELEASE_TAG" ]]
+          base="https://github.com/$repo/releases/download"
+          installer="$base/$RELEASE_TAG/Analiz-rabot-Tauri-Windows-x64-setup.exe"
+          curl -fsSL --retry 2 --max-time 45 "$installer" -o candidate.exe
+          curl -fsSL --retry 2 --max-time 25 "$installer.sig" -o candidate.exe.sig
+          curl -fsSL --retry 2 --max-time 25 "$base/tauri-updates/tauri-latest.json" -o manifest.json
+          printf '%s  candidate.exe\n' "$SETUP_SHA256" | sha256sum --check
+          jq -e --arg url "$installer" --rawfile sig candidate.exe.sig '
+            .version == "1.13.18" and .platforms["windows-x86_64"].url == $url
+              and (.platforms["windows-x86_64"].signature|gsub("[[:space:]]+$";"")) == ($sig|gsub("[[:space:]]+$";""))
+          ' manifest.json >/dev/null
+          gh release edit "$RELEASE_TAG" --repo "$repo" --prerelease=false --latest
+          test "$(gh api "repos/$repo/releases/latest" --jq '.tag_name')" = "$RELEASE_TAG"
+          test "$(gh release view "$RELEASE_TAG" --repo "$repo" --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" = false
