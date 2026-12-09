@@ -768,3 +768,32 @@ fn summary_csv_overall_average_uses_all_known_values_without_changing_each_org()
     assert!(csv.lines().any(|line| line == r#""Итого";"7";"-2";"100";"";"";"""#), "{csv}");
     assert_eq!(store.revision().unwrap(), revision);
 }
+
+#[test]
+fn zero_relative_threshold_includes_a_significant_increase_from_known_zero() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let revision = prepare(&store, vec![
+        report("base", "2024-01-01", json!([row("A", "Existing", 5., 0.)])),
+        report("now", "2024-01-10", json!([row("A", "Existing", 5., 30.)])),
+    ]);
+    let mut q = request(revision);
+    q.to = q.from.clone();
+    q.organizations = vec!["A".into()];
+    q.percent = 0.;
+    q.min_amount = 20.;
+    q.kind = "significant".into();
+    let page = store.reference_changes(&q).unwrap();
+    assert_eq!((page.significant, page.counts.up), (1, 1));
+    assert_eq!((page.rows[0].delta, page.rows[0].percent), (Some(30.), None));
+    let mut printed = Vec::new();
+    store.reference_changes_print(&q, &AnalysisReadControl::default(), |rows| {
+        printed.extend(rows);
+        Ok(())
+    }).unwrap();
+    assert_eq!((printed[0].delta, printed[0].percent), (Some(30.), None));
+    let path = dir.path().join("growth.csv");
+    store.reference_changes_csv(&q, &path).unwrap();
+    let csv = fs::read_to_string(path).unwrap();
+    assert!(csv.lines().any(|l| l == r#""Existing";"A";"0";"30";"30";"""#), "{csv}");
+}

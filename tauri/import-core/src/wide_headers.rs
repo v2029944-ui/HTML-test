@@ -261,13 +261,14 @@ impl Stage<'_> {
     }
 
     pub fn detect_wide(
-        &self,
+        &mut self,
         cfg: &WideOptions,
         cancel: Arc<AtomicBool>,
     ) -> Result<Vec<WideSheet>> {
         validate(cfg)?;
         check_cancel(&cancel)?;
-        self.hook(cancel.clone());
+        let interrupted = cancel.clone();
+        self.db.progress_handler(10000, Some(move || interrupted.load(Ordering::Acquire)))?;
         let result = (|| {
             let p = Patterns::new();
             self.wide_setup(&cancel)?;
@@ -306,8 +307,10 @@ impl Stage<'_> {
             }
             Ok(found)
         })();
-        self.unhook();
-        result
+        let reset = self.db.progress_handler(0, None::<fn() -> bool>);
+        let found = result?;
+        reset?;
+        Ok(found)
     }
     fn column_date(
         &self,

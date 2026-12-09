@@ -297,9 +297,14 @@ impl Runtime {
         check_local_cache(&root)?;
         fs::create_dir_all(root.join("shared-cache")).map_err(err)?;
         let personal = Storage::new_personal(personal_root)?;
-        let selection = match fs::read(root.join("shared-workspace.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(err)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Selection::default(),
+        let (selection, selection_error) = match fs::read(root.join("shared-workspace.json")) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(selection) => (selection, None),
+                Err(_) => (Selection::default(), Some(
+                    "Настройки подключения к общей базе повреждены. Открыта личная база. Настройки и ожидающие публикации общей базы сохранены.".into(),
+                )),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Selection::default(), None),
             Err(e) => return Err(err(e)),
         };
         let sessions = Mutex::new(personal.folder_import_cancellation());
@@ -317,7 +322,7 @@ impl Runtime {
                 checkout: None,
                 pending: None,
                 available: true,
-                error: None,
+                error: selection_error,
                 retention_warning: None,
                 token: token(),
                 grants: Vec::new(),
@@ -673,6 +678,9 @@ impl Runtime {
         let mut state = self.state.write().map_err(err)?;
         if Some(state.token.as_str()) != expected {
             return Err("Выбранная база изменилась. Повторите переключение.".into());
+        }
+        if state.selection.folder.is_none() && state.error.is_some() {
+            return Ok(Self::snapshot(&state));
         }
         if state.pending.is_some() {
             return Err("Сначала подтвердите подготовленную публикацию общей базы.".into());

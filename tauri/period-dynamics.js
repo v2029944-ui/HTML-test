@@ -54,7 +54,9 @@ function displayPoint(point,metric,expected){
 }
 
 function incomplete(point,metric){
- return metric==='count'?point.complete===false||point.missing>0:A.incomplete(point);
+ return metric==='count'
+  ? point.complete===false||point.missing>0||point.quantity_missing_rows===true||point.total?.count===null
+  : A.incomplete(point);
 }
 
 function printList(labels){

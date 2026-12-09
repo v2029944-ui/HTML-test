@@ -706,7 +706,10 @@ fn partial_analytics_keeps_observed_amounts_and_report_gaps_separate() {
     let contribution_query = ChangeQuery { from: q.after.from.clone(), to: q.after.to.clone(), ..selection.clone() };
     let contributions = store.advanced_composition(revision, &selected, &contribution_query, None,
         &q.before, "contributions", "amount", None).unwrap();
-    assert_eq!(contributions["rows"][0]["delta"], 10.);
+    let row = &contributions["rows"][0];
+    assert_eq!((row["base"].as_f64(), row["current"].as_f64()), (Some(20.), Some(30.)));
+    // The before/after amounts are known in different organizations.
+    assert!(row["delta"].is_null() && row["contribution"].is_null());
     let structure = store.advanced_composition(revision,&selected,&selection,None,&q.before,"structure","amount",None).unwrap();
     assert_eq!(structure["currentAvailable"],true);
     assert_eq!(structure["currentComplete"],false);

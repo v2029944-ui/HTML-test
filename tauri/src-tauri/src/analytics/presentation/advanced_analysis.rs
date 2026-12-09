@@ -762,19 +762,49 @@ fn percent_of(value: f64, total: f64, valid: bool) -> Result<Option<f64>, String
     }
 }
 
-pub(super) fn observed_contribution_rows(c: &Connection, metric: &str) -> Result<String, String> {
-    let (before, after) = match metric {
-        "count" => ("bc", "cc"),
-        "amount" => ("coalesce(ba,b_known)", "coalesce(ca,a_known)"),
+pub(super) fn partial_contributions(c: &Connection, metric: &str) -> Result<bool, String> {
+    let value = match metric {
+        "count" => "count",
+        "amount" => "amount",
         _ => return Err("Select amount or count".into()),
     };
-    let base_observed = observed_reports(c, 1, None)?;
-    let current_observed = observed_reports(c, 2, None)?;
-    let before = if base_observed { before } else { "NULL" };
-    let after = if current_observed { after } else { "NULL" };
-    let delta = format!("{after}-{before}");
-    Ok(format!("SELECT key,name,kind,{before} AS base,{after} AS current,{delta} AS delta FROM an_comparison
-        WHERE key NOT LIKE 'absent:%' AND ({before} IS NOT NULL OR {after} IS NOT NULL)"))
+    if !observed_reports(c, 1, None)? || !observed_reports(c, 2, None)? {
+        return Ok(true);
+    }
+    c.query_row(&format!("SELECT EXISTS(
+        SELECT 1 FROM an_values v WHERE v.{value} IS NULL OR (
+            EXISTS(SELECT 1 FROM an_missing m WHERE m.slot=3-v.slot AND m.org=v.org)
+            AND NOT EXISTS(SELECT 1 FROM an_values other
+                WHERE other.slot=3-v.slot AND other.org=v.org AND other.key=v.key)
+        ))"), [], |r| r.get(0)).map_err(err)
+}
+
+pub(super) fn observed_contribution_rows(metric: &str) -> Result<String, String> {
+    let value = match metric {
+        "count" => "count",
+        "amount" => "known_amount",
+        _ => return Err("Select amount or count".into()),
+    };
+    // The same work can have comparable data in one organization and a
+    // missing report in another. Establish pairs before aggregating by work.
+    Ok(format!("WITH keys AS (SELECT DISTINCT org,key FROM an_values),
+        pairs AS (
+            SELECT k.key,
+                CASE WHEN b.key IS NOT NULL THEN b.{value}
+                     WHEN NOT EXISTS(SELECT 1 FROM an_missing m WHERE m.slot=1 AND m.org=k.org) THEN 0 END base,
+                CASE WHEN a.key IS NOT NULL THEN a.{value}
+                     WHEN NOT EXISTS(SELECT 1 FROM an_missing m WHERE m.slot=2 AND m.org=k.org) THEN 0 END current
+            FROM keys k
+            LEFT JOIN an_values b ON b.slot=1 AND b.org=k.org AND b.key=k.key
+            LEFT JOIN an_values a ON a.slot=2 AND a.org=k.org AND a.key=k.key
+        ), totals AS (
+            SELECT key,SUM(base) base,SUM(current) current,SUM(current-base) delta,
+                SUM(base) FILTER (WHERE current IS NOT NULL) compared_base
+            FROM pairs GROUP BY key
+        )
+        SELECT t.key,c.name,c.kind,t.base,t.current,t.delta,t.compared_base
+        FROM totals t JOIN an_comparison c USING(key)
+        WHERE t.base IS NOT NULL OR t.current IS NOT NULL"))
 }
 
 pub(super) fn observed_contribution_delta(c: &Connection, source: &str) -> Result<Option<f64>, String> {
@@ -872,12 +902,12 @@ impl Analytics<'_> {
         result["currentComplete"] = json!(current_complete);
         let base_complete = base_complete && bt.is_some();
         result["baseComplete"] = json!(base_complete);
-        if mode == "contributions" && !(base_observed && current_observed && bt.is_some() && at.is_some()) {
+        if mode == "contributions" && partial_contributions(tx, metric)? {
             if let Some(cursor) = after {
                 finite(cursor.magnitude)?;
                 key_bound(&cursor.key)?;
             }
-            let source = observed_contribution_rows(tx, metric)?;
+            let source = observed_contribution_rows(metric)?;
             let total = count_sql(tx, &format!("SELECT count(*) FROM ({source})"))?;
             let offset = page_index.map(|index| crate::storage::direct_page_offset(index, 50, total)).transpose()?.unwrap_or(0);
             let compared_delta = observed_contribution_delta(tx, &source)?;
@@ -892,7 +922,7 @@ impl Analytics<'_> {
                 let base = row.get::<_,Option<f64>>(3).map_err(err)?.map(finite).transpose()?;
                 let current = row.get::<_,Option<f64>>(4).map_err(err)?.map(finite).transpose()?;
                 let delta = row.get::<_,Option<f64>>(5).map_err(err)?.map(finite).transpose()?;
-                let (percent, contribution) = observed_contribution_metrics(base, delta, compared_delta)?;
+                let (percent, contribution) = observed_contribution_metrics(row.get(6).map_err(err)?, delta, compared_delta)?;
                 rows.push(json!({"key":row.get::<_,String>(0).map_err(err)?,
                     "name":row.get::<_,String>(1).map_err(err)?,"kind":row.get::<_,String>(2).map_err(err)?,
                     "base":base,"current":current,"delta":delta,"percent":percent,"contribution":contribution}));
@@ -903,13 +933,17 @@ impl Analytics<'_> {
         }
         // Use the same observed values for the displayed amounts and their shares.
         let a = if mode == "structure" && metric == "amount" { "coalesce(ca,a_known)" } else { a };
+        let available_total = |slot| -> Result<Option<f64>, String> {
+            let total = range_summary(tx,s,slot)?.available_total;
+            Ok(if metric == "count" { total.count } else { total.amount })
+        };
         let current_total = if mode == "structure" && at.is_none() {
-            range_summary(tx,s,2)?.available_total.amount
+            available_total(2)?
         } else { at };
         let Some(at) = current_total else { return Ok(result); };
         let b = if mode == "structure" && metric == "amount" { "coalesce(ba,b_known)" } else { b };
         let bt = if mode == "structure" && base_observed && bt.is_none() {
-            range_summary(tx,s,1)?.available_total.amount
+            available_total(1)?
         } else {
             bt.filter(|_| base_observed)
         };

@@ -51,9 +51,9 @@ impl AnalysisReadControl {
         }
     }
 
-    pub(super) fn install(&self, connection: &Connection) {
+    pub(super) fn install(&self, connection: &mut Connection) -> rusqlite::Result<()> {
         let control = self.clone();
-        connection.progress_handler(1_000, Some(move || control.is_cancelled()));
+        connection.progress_handler(1_000, Some(move || control.is_cancelled()))
     }
 }
 
@@ -383,10 +383,10 @@ impl Storage {
             connection.execute_batch(SESSION_PRAGMAS)?;
             *slot = Some(connection);
         }
-        let lease = AnalysisConnection { slot, snapshot_metrics };
+        let mut lease = AnalysisConnection { slot, snapshot_metrics };
         if let Some(control) = control {
             control.check()?;
-            control.install(&lease);
+            control.install(&mut lease).map_err(AnalysisReadError::from)?;
         }
         Ok(lease)
     }
@@ -414,7 +414,8 @@ impl DerefMut for AnalysisConnection<'_> {
 
 impl Drop for AnalysisConnection<'_> {
     fn drop(&mut self) {
-        if reset(self, self.snapshot_metrics.is_some()).is_err() {
+        let keep_snapshot = self.snapshot_metrics.is_some();
+        if reset(self, keep_snapshot).is_err() {
             self.slot.take();
             if let Some(metrics) = self.snapshot_metrics {
                 metrics.discard();
@@ -424,8 +425,8 @@ impl Drop for AnalysisConnection<'_> {
     }
 }
 
-fn reset(connection: &Connection, keep_snapshot: bool) -> rusqlite::Result<()> {
-    connection.progress_handler(0, None::<fn() -> bool>);
+fn reset(connection: &mut Connection, keep_snapshot: bool) -> rusqlite::Result<()> {
+    connection.progress_handler(0, None::<fn() -> bool>)?;
     if !connection.is_autocommit() {
         connection.execute_batch("ROLLBACK")?;
     }
@@ -534,10 +535,10 @@ mod tests {
             &second.local_connections
         ));
         let changes = {
-            let connection = first.connect_analysis().unwrap();
+            let mut connection = first.connect_analysis().unwrap();
             connection.execute_batch("CREATE TEMP TABLE pending(k); CREATE TEMP VIEW summaries AS SELECT k FROM pending; BEGIN; INSERT INTO pending VALUES('live');").unwrap();
             // A cancellation from this request must never affect the next one.
-            connection.progress_handler(1, Some(|| true));
+            connection.progress_handler(1, Some(|| true)).unwrap();
             assert!(connection
                 .query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
                 .is_err());

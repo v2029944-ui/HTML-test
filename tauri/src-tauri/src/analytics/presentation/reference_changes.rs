@@ -214,7 +214,7 @@ fn prepare_reference(c:&Connection,q:&ReferenceChangesRequest,s:&AnalysisScope)-
         let value = measure(b, a, minimum, q.percent)?;
         let kind = if !lifecycle.is_empty() {
             lifecycle
-        } else if (b != 0. || !(before_complete && after_complete)) && value.significant {
+        } else if (b != 0. || q.percent == 0. || !(before_complete && after_complete)) && value.significant {
             if value.delta > 0. {
                 "up"
             } else {

@@ -422,3 +422,22 @@ test('management bridge tracks revision-checked settings reads and writes',async
  ]);
  assert.equal(window.tauriOperations.saves,0);
 });
+
+test('cancellable manual imports send progress and control together',async()=>{
+ const calls=[];
+ class Channel {constructor(handler){this.onmessage=handler;}}
+ const window={__TAURI__:{core:{Channel,invoke:async(command,args)=>{calls.push({command,args});return {};}},
+  dialog:{open:async()=>null},event:{emit:async()=>{}}}};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../bridge.js'),'utf8'),{window});
+ for(const name of ['nativeLegacyImportApply','nativeWideImportApply']){
+  const progress=[];
+  const saving=window.desktopAPI[name]('synthetic.xlsx',{},'review-token',{},x=>progress.push(x),new AbortController().signal);
+  const {args}=calls.at(-1);
+  assert.ok(args.control instanceof Channel);
+  assert.ok(args.progress instanceof Channel);
+  args.progress.onmessage({phase:'before_commit'});
+  await saving;
+  args.progress.onmessage({phase:'finished'});
+  assert.deepEqual(progress,[{phase:'before_commit'}]);
+ }
+});

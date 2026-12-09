@@ -65,6 +65,7 @@ function githubClient() {
     uploadChannelAsset: file => gh(['release', 'upload', channelTag, file, '--repo', repo]),
     deleteAsset: id => gh(['api', '-X', 'DELETE', assetRoute(id)]),
     renameAsset: (id, name) => gh(['api', '-X', 'PATCH', assetRoute(id), '-f', `name=${name}`]),
+    waitForManifest: milliseconds => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds),
     publicManifest: () => call('curl', ['--fail', '--silent', '--show-error', '--location',
       '--max-time', '15', '--max-filesize', '1048576', '-H', 'Cache-Control: no-cache', updateUrl]),
   };

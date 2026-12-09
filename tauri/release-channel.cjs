@@ -51,7 +51,8 @@ function channelFiles(github, channel) {
   }
   function verifyPublic(expected) {
     let problem;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (const milliseconds of [0, 1000, 2000, 4000, 8000]) {
+      if (milliseconds) github.waitForManifest(milliseconds);
       try {
         if (github.publicManifest().equals(expected)) return;
         problem = 'Скачанные байты отличаются.';
@@ -59,7 +60,7 @@ function channelFiles(github, channel) {
         problem = error.message;
       }
     }
-    throw Error(`Канонический URL пока не подтвердил ожидаемый манифест. ${problem}`);
+    throw Error(`Проверка канонического URL после публикации не подтвердила ожидаемый манифест. ${problem}`);
   }
   function rename(asset, name) {
     const existing = byName(name);
