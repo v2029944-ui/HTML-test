@@ -1,7 +1,26 @@
 //! Disk-backed SQL workspace shared by bounded analysis queries.
 use super::*;
 
+#[cfg(test)]
+#[path = "tests/workspace_benchmark.rs"]
+mod benchmark;
+
 pub(in crate::storage) const CONFLICT_SQL:&str="INSERT INTO temp.an_issues SELECT a.report_id,a.org,CASE WHEN a.start=b.start AND a.end=b.end THEN 'duplicate' ELSE 'overlap' END,b.report_id FROM temp.an_candidates a JOIN temp.an_candidates b ON a.org=b.org AND b.start BETWEEN date(a.start,?1) AND a.end AND a.start<=b.end AND a.report_id<>b.report_id";
+
+const CANDIDATES_SQL: &str = "INSERT INTO temp.an_candidates
+    SELECT o.org,r.period_start,r.period_end,r.id,a.warned FROM reports r
+    JOIN analysis_reports a ON a.report_id=r.id AND a.valid=1
+    JOIN analysis_orgs o ON o.report_id=r.id
+    JOIN analysis_filter_items f ON f.id=?1 AND f.item=o.org
+    WHERE r.report_type=?2";
+
+const RANGE_CANDIDATES_SQL: &str = "INSERT INTO temp.an_candidates
+    SELECT o.org,r.period_start,r.period_end,r.id,a.warned
+    FROM reports r INDEXED BY reports_by_period
+    CROSS JOIN analysis_reports a ON a.report_id=r.id AND a.valid=1
+    CROSS JOIN analysis_orgs o ON o.report_id=r.id
+    CROSS JOIN analysis_filter_items f ON f.id=?1 AND f.item=o.org
+    WHERE r.report_type=?2 AND r.period_start BETWEEN ?3 AND ?4";
 
 fn group_scope(c: &Connection, filter: Option<&str>) -> Result<(), String> {
     let hierarchy = tree_indexed(c)?;
@@ -50,6 +69,20 @@ fn group_scope(c: &Connection, filter: Option<&str>) -> Result<(), String> {
 }
 // Connection-local relational workspaces are deliberately on disk; no history Vec.
 pub(super) fn workspace(c: &Connection, expected: i64, s: &AnalysisScope) -> Result<(), String> {
+    prepare_workspace(c, expected, s, None)
+}
+
+// Consumers of this workspace read only the requested periods. Callers that
+// expose history-wide diagnostics or discover periods still use workspace().
+pub(super) fn range_workspace(
+    c: &Connection, expected: i64, s: &AnalysisScope, q: &RangeQuery,
+) -> Result<(), String> {
+    prepare_workspace(c, expected, s, Some(q))
+}
+
+fn prepare_workspace(
+    c: &Connection, expected: i64, s: &AnalysisScope, range: Option<&RangeQuery>,
+) -> Result<(), String> {
     check_revision(c, expected)?;
     check_metadata_bounds(c)?;
     if !REPORT_TYPES.contains(&s.report_type.as_str()) {
@@ -81,20 +114,28 @@ pub(super) fn workspace(c: &Connection, expected: i64, s: &AnalysisScope) -> Res
  CREATE TEMP TABLE an_values(slot INTEGER,org TEXT,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,active INTEGER,known_amount REAL,paired_count REAL,source_work TEXT,report_rows INTEGER,priced_rows INTEGER,quantified_rows INTEGER,paired_amount REAL,PRIMARY KEY(slot,org,key)) WITHOUT ROWID;
  CREATE TEMP TABLE an_missing(slot INTEGER,org TEXT,start TEXT,PRIMARY KEY(slot,org,start)) WITHOUT ROWID;
  CREATE TEMP TABLE an_combined(slot INTEGER,key TEXT,name TEXT,kind TEXT,count REAL,amount REAL,active INTEGER,known_amount REAL,paired_count REAL,source_work TEXT,report_rows INTEGER,priced_rows INTEGER,quantified_rows INTEGER,paired_amount REAL,PRIMARY KEY(slot,key)) WITHOUT ROWID;").map_err(err)?;
-    c.execute("INSERT INTO temp.an_candidates SELECT o.org,r.period_start,r.period_end,r.id,a.warned FROM reports r JOIN analysis_reports a ON a.report_id=r.id AND a.valid=1 JOIN analysis_orgs o ON o.report_id=r.id JOIN analysis_filter_items f ON f.id=?1 AND f.item=o.org WHERE r.report_type=?2",params![s.organizations,s.report_type]).map_err(err)?;
-    c.execute("INSERT INTO temp.an_issues SELECT r.id,'','invalid','' FROM reports r JOIN analysis_reports a ON a.report_id=r.id WHERE r.report_type=?1 AND a.valid=0",[&s.report_type]).map_err(err)?;
+    let weekly = s.report_type == "week";
+    if let Some(q) = range {
+        let (from, to) = range_bounds(&s.report_type, q)?;
+        let padding = Duration::days(if weekly { 6 } else { 0 });
+        let first = (from - padding).max(NaiveDate::from_ymd_opt(0, 1, 1).unwrap());
+        let last = (to + padding).min(NaiveDate::from_ymd_opt(9999, 12, 31).unwrap());
+        let index = ReportPeriodIndex::detect(c)?;
+        c.execute(&index.sql(RANGE_CANDIDATES_SQL),
+            params![s.organizations, s.report_type, first.to_string(), last.to_string()]).map_err(err)?;
+    } else {
+        c.execute(CANDIDATES_SQL, params![s.organizations, s.report_type]).map_err(err)?;
+        c.execute("INSERT INTO temp.an_issues SELECT r.id,'','invalid','' FROM reports r JOIN analysis_reports a ON a.report_id=r.id WHERE r.report_type=?1 AND a.valid=0",[&s.report_type]).map_err(err)?;
+    }
     // A valid day/month can overlap only the same start; a seven-day window
     // can start at most six days earlier. Constrain BOTH B-tree range ends.
-    c.execute(
-        CONFLICT_SQL,
-        [if s.report_type == "week" {
-            "-6 day"
-        } else {
-            "0 day"
-        }],
-    )
-    .map_err(err)?;
-    c.execute("INSERT INTO temp.an_valid SELECT * FROM temp.an_candidates a WHERE NOT EXISTS(SELECT 1 FROM temp.an_issues i WHERE i.report_id=a.report_id AND i.org=a.org)",[]).map_err(err)?;
+    c.execute(CONFLICT_SQL, [if weekly { "-6 day" } else { "0 day" }]).map_err(err)?;
+    // Padding supplies overlap and report-presence evidence. A neighbor's own
+    // eligibility may depend on another report beyond the padded interval.
+    c.execute("INSERT INTO temp.an_valid SELECT * FROM temp.an_candidates a
+        WHERE (?1 IS NULL OR a.start BETWEEN ?1 AND ?2)
+          AND NOT EXISTS(SELECT 1 FROM temp.an_issues i WHERE i.report_id=a.report_id AND i.org=a.org)",
+        params![range.map(|q| &q.from), range.map(|q| &q.to)]).map_err(err)?;
     Ok(())
 }
 // Limit the report IDs before reading report_rows. A report can cover several

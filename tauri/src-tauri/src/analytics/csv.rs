@@ -66,7 +66,7 @@ impl Analytics<'_> {
     ) -> Result<(), String> {
         let mut c = self.database.connect()?;
         let tx = c.transaction().map_err(err)?;
-        workspace(&tx, expected, s)?;
+        super::workspace::range_workspace(&tx, expected, s, q)?;
         org_check(&tx, s, org)?;
         fill_range(&tx, s, q, 1)?;
         let available = complete(&tx, 1, org)?;
