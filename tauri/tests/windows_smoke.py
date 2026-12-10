@@ -1,5 +1,7 @@
 """Run the packaged Tauri app through its real WebView2 and SQLite on an isolated Windows CI runner."""
 import json,os,subprocess,sys,tempfile,time,urllib.request,shutil,hashlib,sqlite3,io,re,zipfile
+import errno
+import socket
 from pathlib import Path
 from datetime import date
 from contextlib import contextmanager, closing
@@ -63,6 +65,18 @@ def record_secondary_failure(error, description, action):
         action()
     except Exception as followup:
         error.add_note(f'{description}: {type(followup).__name__}: {followup}')
+
+def wait_for_webview_shutdown(port, timeout=60):
+    """Wait until the previous WebView2 releases the disposable CDP port."""
+    deadline = time.monotonic() + timeout
+    while True:
+        with socket.socket() as probe:
+            probe.settimeout(4)
+            if probe.connect_ex(('127.0.0.1', port)) in (errno.ECONNREFUSED, 10061):
+                return
+        if time.monotonic() >= deadline:
+            raise RuntimeError('WebView2 listener did not close after application exit: ' + str(port))
+        time.sleep(.25)
 
 
 class NativeConfirmations:
@@ -2268,6 +2282,9 @@ def run():
             if personal_v2_token is not None:
                 assert data_root is not None and (data_root / '.analiz-ci-personal-v2').is_file()
                 run_env['ANALIZ_SMOKE_PERSONAL_V2'] = personal_v2_token
+            # After a normal window close, a WebView2 child can still answer
+            # /json/version for the previous app until its port closes.
+            wait_for_webview_shutdown(9227)
             process=subprocess.Popen([str(executables[0])],env=run_env)
             try:
                 deadline=time.monotonic()+90

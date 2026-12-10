@@ -31,7 +31,7 @@ impl Storage {
         if !self.personal_parts_read_only {
             return Err("Подготовка личных проекций требует личную базу F-32.".into());
         }
-        let connection = Connection::open_with_flags(
+        let mut connection = Connection::open_with_flags(
             self.db_path(),
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         ).map_err(err)?;
@@ -63,7 +63,7 @@ impl Storage {
                 ]
             }
         };
-        connection.authorizer(Some(move |context: AuthContext<'_>| authorize(context, tables)));
+        connection.authorizer(Some(move |context: AuthContext<'_>| authorize(context, tables))).map_err(err)?;
         #[cfg(test)]
         WRITER_OPENS.with(|counts| {
             let mut value = counts.get();

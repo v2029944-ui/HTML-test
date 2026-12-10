@@ -226,11 +226,10 @@
    * @param {AbortSignal} [signal]
    */
   function applyImport(command,args,onProgress,signal){
-    if(signal)return checkedCancellableCall(command,args,signal,'saves');
     if(operations.updating||typeof onProgress!=='function'||typeof tauri.core.Channel!=='function')
-      return checkedCall(command,args,'saves');
+      return checkedCancellableCall(command,args,signal,'saves');
     const progress=new tauri.core.Channel(onProgress);
-    return checkedCall(command,{...args,progress},'saves').finally(()=>{progress.onmessage=()=>{};});
+    return checkedCancellableCall(command,{...args,progress},signal,'saves').finally(()=>{progress.onmessage=()=>{};});
   }
   window.desktopAPI=Object.freeze({
     referenceChangesPrint:(request,onRows,signal)=>streamChangesPrint({request},onRows,signal),

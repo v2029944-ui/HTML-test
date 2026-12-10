@@ -38,11 +38,12 @@ function fixture(t, options = {}) {
   fs.mkdirSync(path.join(root, 'release-notes'));
   if (!options.missingNotes) fs.writeFileSync(path.join(root, 'release-notes', `${version}.md`), options.notes ?? notes);
   writeBundle(folder, bundle);
+  const waits = [];
   const env = {GITHUB_REPOSITORY: repository, GITHUB_REF: 'refs/heads/main', GITHUB_SHA: sha,
     EXPECTED_VERSION: version, ANALIZ_UPDATER_PUBLIC_KEY: publicKey};
   const module = {exports: {}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../publish.cjs'), 'utf8'), {
-    module, __dirname: root, Buffer, process: {env}, console: {log() {}},
+    module, __dirname: root, Buffer, process: {env}, console: {log() {}}, Atomics: {wait: (_, __, ___, ms) => waits.push(ms)},
     require(name) {
       if (name === 'node:child_process') return {spawnSync: remote.spawnSync};
       if (name === './release-channel.cjs') return require('../release-channel.cjs');
@@ -76,7 +77,7 @@ function fixture(t, options = {}) {
     return release;
   }
   return {
-    ...remote, publish, preflight, trustedRun, channel, original, bundle, folder, env, existing, signedBundle, publishedPrevious,
+    ...remote, publish, preflight, trustedRun, channel, original, bundle, folder, env, existing, signedBundle, publishedPrevious, waits,
     restore: (hash = sha256(bundle.get(manifestName))) => restorePreviousManifest(hash),
     resume: () => publish('resume-publish', id),
     downloadCanonical: () => remote.spawnSync('curl', ['--fail', endpoint]),
@@ -238,6 +239,21 @@ test('retry reads already-applied promotion after lost reply and does not replac
   assert.deepEqual(f.writes, writes);
   assert.ok(f.commands.slice(initial).some(args => args.at(-1) === endpoint));
   assertCanonical(f);
+});
+
+test('canonical verification waits for propagation without promoting twice', t => {
+  const f = fixture(t, {existing: true});
+  const expected = f.bundle.get(manifestName);
+  for (let i = 0; i < 3; i++) {
+    f.faults.push({operation: 'download-public', identify: ({asset}) => asset.bytes.equals(expected),
+      message: 'CDN still serves the previous manifest'});
+  }
+  f.resume();
+  assert.deepEqual(f.waits, [1000, 2000, 4000]);
+  assertCanonical(f);
+  const writes = f.writes.slice();
+  f.resume();
+  assert.deepEqual(f.writes, writes);
 });
 
 function interruptBetweenRenames(f) {

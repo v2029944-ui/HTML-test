@@ -14,9 +14,43 @@ test('one canonical application retains the whole original interface and never s
 test('the source renderer is available without invoking old wire, storage or full report loading',()=>{
  const out=fs.mkdtempSync(path.join(os.tmpdir(),'unified-entry-'));
  try{prepare({output:out});const file=path.join(out,'tauri-unified-original.js');assert.ok(fs.existsSync(file),'canonical presentation helpers must be generated');
-  const window={};vm.runInNewContext(fs.readFileSync(file,'utf8'),{window,document:{getElementById(){throw Error('unexpected bootstrap');}}});
+  const built=fs.readFileSync(file,'utf8'),window={};
+  vm.runInNewContext(built,{window,document:{getElementById(){throw Error('unexpected bootstrap');}}});
   assert.equal(window.unifiedOriginal.state.reports.length,0);assert.equal(typeof window.unifiedOriginal.drawChart,'function');assert.equal(window.appReady,undefined);
+  const ts=require('typescript');
+  const functions=code=>ts.createSourceFile('presentation.js',code,ts.ScriptTarget.Latest).statements
+   .filter(node=>ts.isFunctionDeclaration(node)).map(node=>node.name.text);
+  const retained=functions(built);
+  const baseline=functions(require('../unified-build.cjs').buildUnified(original).script);
+  assert.ok(retained.length < baseline.length, 'desktop should omit unused canonical functions');
+  for(const name of ['wire','loadData','saveImport','renderDashboard','buildPrintReport','analyzeWorkChanges'])assert.ok(!retained.includes(name), name);
  }finally{fs.rmSync(out,{recursive:true,force:true});}
+});
+test('presentation pruning keeps exports and packaged consumers with their transitive dependencies',()=>{
+ const {prunePresentation}=require('../desktop-presentation.cjs');
+ const files=new Map([
+  ['presentation.js',`
+   function format(){return nested();}
+   function nested(){return 3;}
+   function usedByFolder(){return 5;}
+   function usedByProperty(){return 7;}
+   function shadowed(){return 11;}
+   function unused(){return shadowed();}
+   window.presentation={format};
+  `],
+  ['folder.js',`
+   (() => {
+     const shadowed=13;
+     window.result=[usedByFolder(),window['usedByProperty'](),shadowed];
+   })();
+  `]
+ ]);
+ const built=prunePresentation(files,'presentation.js'),context=vm.createContext({});
+ vm.runInContext('var window=globalThis;',context);
+ vm.runInContext(built,context);
+ vm.runInContext(files.get('folder.js'),context);
+ assert.equal(vm.runInContext('JSON.stringify([presentation.format(),...result])',context),'[3,5,7,13]');
+ assert.doesNotMatch(built,/function (?:shadowed|unused)\(/);
 });
 test('both installed and GUI-test windows use the sole application entry',()=>{
  for(const name of ['src-tauri/tauri.conf.json','tests/ci-webview2.json']){

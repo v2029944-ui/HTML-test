@@ -4,7 +4,6 @@ Only the separately compiled ci-webview2 installer accepts the root/port hooks.
 No bridge, dialog, storage command, polling timer or network share is replaced.
 """
 import ctypes
-import errno
 import hashlib
 import json
 import ntpath
@@ -28,7 +27,7 @@ from reference_f32_smb import check_f32_share
 from reference_file_dialogs import OwnedFileDialogs
 from windows_smoke import (ROOT, NativeConfirmations, api, navigate, ready,
                            record_secondary_failure, set_calendar_field, wait_for_app_state, wait_for_text,
-                           wait_for_webview_page, wide_xlsx, windows_test_workspace)
+                           wait_for_webview_page, wait_for_webview_shutdown, wide_xlsx, windows_test_workspace)
 
 
 INSTALLER_AUTOSTART_CLEANUP = r"""
@@ -129,19 +128,6 @@ def smb_workspace(root):
         else:
             action()
 
-
-
-def wait_for_webview_shutdown(port, timeout=60):
-    """Verify the disposable worker cleanup released each diagnostic endpoint."""
-    deadline = time.monotonic() + timeout
-    while True:
-        with socket.socket() as probe:
-            probe.settimeout(4)
-            if probe.connect_ex(('127.0.0.1', port)) in (errno.ECONNREFUSED, 10061):
-                return
-        if time.monotonic() >= deadline:
-            raise RuntimeError('WebView2 listener did not close after application exit: ' + str(port))
-        time.sleep(.25)
 
 
 class InstalledClient:

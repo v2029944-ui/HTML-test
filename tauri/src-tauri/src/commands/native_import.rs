@@ -115,24 +115,39 @@ fn manual_preview(
     use crate::storage::shared_runtime::Access;
 
     if period && app.state::<Runtime>().status()?.personal_excel {
-        let workspace = workspace.ok_or("Не указан профиль.")?;
-        let lease = app.state::<crate::storage::AppRestoreLock>();
-        let period_file = personal_period_file_resolver(app)?;
-        return execute(app, Some(workspace), Access::PersonalOnly, |store| {
-            lease.check_personal_excel(store)?;
-            let file = period_file(store, source)?;
-            let workbook = file.to_str().ok_or("Недопустимый путь к Excel.")?;
-            let staging = tempfile::tempdir_in(store.root()).map_err(|error| error.to_string())?;
-            let mut result = run(store, ManualStage::PersonalPeriod(staging.path(), None), workbook)?;
-            lease.check_personal_excel(store)?;
-            if period_file(store, source)? != file {
-                return Err("Файл Excel изменился. Повторите предпросмотр.".into());
-            }
+        return personal_period_read(app, workspace, source, |store, staging, workbook, workspace, verify| {
+            let mut result = run(store, staging, workbook)?;
+            verify()?;
             result.review_token = period_review_token(workspace, &result.review_token);
             Ok(result)
         });
     }
     execute(app, workspace, Access::Read, |store| run(store, ManualStage::Standard("native-import-stages"), source))
+}
+
+fn personal_period_read<T>(
+    app: &tauri::AppHandle,
+    workspace: Option<&str>,
+    source: &str,
+    read: impl FnOnce(&Storage, ManualStage<'_>, &str, &str, &dyn Fn() -> Result<(), String>) -> Result<T, String>,
+) -> Result<T, String> {
+    let workspace = workspace.ok_or("Не указан профиль.")?;
+    let lease = app.state::<crate::storage::AppRestoreLock>();
+    let period_file = personal_period_file_resolver(app)?;
+    crate::native_shared_runtime::execute(app, Some(workspace), crate::storage::shared_runtime::Access::PersonalOnly, |store| {
+        lease.check_personal_excel(store)?;
+        let file = period_file(store, source)?;
+        let workbook = file.to_str().ok_or("Недопустимый путь к Excel.")?;
+        let staging = tempfile::tempdir_in(store.root()).map_err(|error| error.to_string())?;
+        let verify = || {
+            lease.check_personal_excel(store)?;
+            if period_file(store, source)? != file {
+                return Err("Файл Excel изменился. Повторите предпросмотр.".into());
+            }
+            Ok(())
+        };
+        read(store, ManualStage::PersonalPeriod(staging.path(), None), workbook, workspace, &verify)
+    })
 }
 
 fn manual_excel_path(source: &str) -> Result<std::path::PathBuf, String> {
@@ -920,10 +935,17 @@ pub struct ReviewedQualityQuery {
     filter:crate::storage::UnifiedQualityFilter,
 }
 impl ReviewedQualityQuery {
-    fn read<T>(self,store:&Storage,action:impl FnOnce(&PreparedImport<'_>,i64,&crate::storage::UnifiedQualityFilter)->Result<T,String>)->Result<T,String>{
+    fn read<T>(
+        self, store: &Storage, stage: ManualStage<'_>, source: &str, workspace: Option<&str>,
+        action: impl FnOnce(&PreparedImport<'_>, i64, &crate::storage::UnifiedQualityFilter) -> Result<T, String>,
+    ) -> Result<T, String> {
         if self.review_token.len()!=64||!self.review_token.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid import review token".into());}
         let accept=|prepared:&PreparedImport<'_>,preview:&ImportPreview,current:NativeWideReview|{
-            if current.review_token!=self.review_token{return Err("Excel, report quality, conflicts or SQLite changed. Preview again.".into());}
+            let token = match workspace {
+                Some(workspace) => period_review_token(workspace, &current.review_token),
+                None => current.review_token,
+            };
+            if token!=self.review_token{return Err("Excel, report quality, conflicts or SQLite changed. Preview again.".into());}
             action(prepared,preview.revision(),&self.filter)
         };
         // A quality read can outlive the WebView filter which started it. Keep
@@ -931,11 +953,38 @@ impl ReviewedQualityQuery {
         static READING: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = READING.lock().map_err(|_| "Quality staging is unavailable")?;
         match self.selection{
-            QualityImportOptions::Wide(options)=>with_prepared(store,ManualStage::Standard("native-quality-stages"),&self.source,options,|p,v,o|accept(p,v,review(p,v,o,b"wide-manual-review-v1\0",&o.organizations)?)),
-            QualityImportOptions::Legacy(options)=>with_legacy_prepared(store,ManualStage::Standard("native-quality-stages"),&self.source,options,|p,v,o|accept(p,v,review(p,v,o,b"legacy-manual-review-v1\0",&o.organizations)?)),
+            QualityImportOptions::Wide(options)=>with_prepared(store,stage,source,options,|p,v,o|accept(p,v,review(p,v,o,b"wide-manual-review-v1\0",&o.organizations)?)),
+            QualityImportOptions::Legacy(options)=>with_legacy_prepared(store,stage,source,options,|p,v,o|accept(p,v,review(p,v,o,b"legacy-manual-review-v1\0",&o.organizations)?)),
         }
     }
 }
+
+fn read_preview_quality<T>(
+    app: &tauri::AppHandle, workspace: Option<&str>, query: ReviewedQualityQuery,
+    read: impl FnOnce(&Storage, &PreparedImport<'_>, i64, &crate::storage::UnifiedQualityFilter) -> Result<T, String>,
+) -> Result<T, String> {
+    use crate::native_shared_runtime::execute;
+    use crate::storage::shared_runtime::Access;
+
+    let kind = match &query.selection {
+        QualityImportOptions::Wide(options) => options.kind.as_str(),
+        QualityImportOptions::Legacy(options) => options.kind.as_str(),
+    };
+    let source = query.source.clone();
+    if matches!(kind, "week" | "month") && app.state::<Runtime>().status()?.personal_excel {
+        return personal_period_read(app, workspace, &source, |store, stage, file, workspace, verify| {
+            query.read(store, stage, file, Some(workspace), |prepared, revision, filter| {
+                verify()?;
+                read(store, prepared, revision, filter)
+            })
+        });
+    }
+    execute(app, workspace, Access::Read, |store| {
+        query.read(store, ManualStage::Standard("native-quality-stages"), &source, None,
+            |prepared, revision, filter| read(store, prepared, revision, filter))
+    })
+}
+
 #[tauri::command]
 pub async fn native_preview_quality_page(
     app: tauri::AppHandle,
@@ -944,17 +993,8 @@ pub async fn native_preview_quality_page(
     workspace_token: Option<String>,
 ) -> Result<crate::storage::UnifiedQualityPage, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
-            |routed_storage| {
-                let store = routed_storage;
-                query.read(&store, |prepared, revision, filter| {
-                    store.prepared_quality_page(revision, prepared, filter, offset)
-                })
-            },
-        )
+        read_preview_quality(&app, workspace_token.as_deref(), query,
+            |store, prepared, revision, filter| store.prepared_quality_page(revision, prepared, filter, offset))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -967,17 +1007,8 @@ pub async fn native_preview_quality_csv(
     workspace_token: Option<String>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        crate::native_shared_runtime::execute(
-            &app,
-            workspace_token.as_deref(),
-            crate::storage::shared_runtime::Access::Read,
-            |routed_storage| {
-                let store = routed_storage;
-                query.read(&store, |prepared, revision, filter| {
-                    store.prepared_quality_csv(revision, prepared, filter, Path::new(&destination))
-                })
-            },
-        )
+        read_preview_quality(&app, workspace_token.as_deref(), query,
+            |store, prepared, revision, filter| store.prepared_quality_csv(revision, prepared, filter, Path::new(&destination)))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1031,10 +1062,10 @@ mod reviewed_quality_tests {
         let make_query=||ReviewedQualityQuery{
             source:source.into(),selection:QualityImportOptions::Legacy(options()),review_token:reviewed.review_token.clone(),filter:Default::default(),
         };
-        make_query().read(&store,|p,r,f|store.prepared_quality_page(r,p,f,0)).unwrap();
+        make_query().read(&store,ManualStage::Standard("native-quality-stages"),source,None,|p,r,f|store.prepared_quality_page(r,p,f,0)).unwrap();
         workbook(&path,"Изменённая работа");
         let output=dir.path().join("stale.csv");
-        let result=make_query().read(&store,|p,r,f|store.prepared_quality_csv(r,p,f,&output));
+        let result=make_query().read(&store,ManualStage::Standard("native-quality-stages"),source,None,|p,r,f|store.prepared_quality_csv(r,p,f,&output));
         assert!(result.unwrap_err().contains("Preview again"));
         assert!(!output.exists());assert_eq!(store.revision().unwrap(),reviewed.revision);
     }

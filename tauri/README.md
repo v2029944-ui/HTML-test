@@ -75,6 +75,8 @@ npm --prefix tauri run build:windows -- -- --locked
 
 Готовый NSIS-установщик появляется в `tauri/src-tauri/target/release/bundle/nsis/`. Команда `build:windows` создаёт локальную сборку без настройки публикации обновлений. Тесты папочного импорта находятся в `tests/test_folder_importer.cjs`; устаревшие Electron-тесты исключены. Локальный скрипт не запускает установленное приложение, WebView2 и два клиента через SMB — эти проверки выполняет [Windows CI](../.github/workflows/tauri-windows.yml). [Требования к окружению и подробности](../docs/WINDOWS_RUNNER.md).
 
+Исторические `native_*_golden.cjs` сравнивают результаты SQLite с эталоном из исходного HTML. Для текущего интерфейса отдельные проверки выполняют подготовленный Tauri-фронтенд в Chromium и установленный WebView2. Команда `native_analysis_range_page` используется в диагностике установщика и тесте IPC. Штатные вкладки аналитики используют специализированные запросы.
+
 ### Подписанные обновления
 
 - `ANALIZ_UPDATER_PUBLIC_KEY` — открытый ключ проверки; `TAURI_SIGNING_PRIVATE_KEY` — закрытый ключ (GitHub Secret); `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — пароль ключа, если нужен. **Никогда не загружать закрытый ключ в репозиторий.**

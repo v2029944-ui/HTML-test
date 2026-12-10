@@ -569,6 +569,7 @@ impl Analytics<'_> {
                 periods: "SELECT COUNT(*) FROM (SELECT start FROM temp.an_currents UNION SELECT base FROM temp.an_currents)",
                 works: "SELECT COUNT(DISTINCT key) FROM temp.an_period_values",
                 range_slots: false,
+                report_range: None,
             },
             |tx| prepare_unified(tx, s, q, grouping, options, self.daily_data.is_some()).map(|_| ()),
             |tx| {

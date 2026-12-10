@@ -414,8 +414,8 @@ fn attributes(e: &BytesStart<'_>) -> Result<Vec<(String, String)>> {
     for a in e.attributes() {
         let a = a?;
         out.push((
-            String::from_utf8(a.key.as_ref().to_vec())?,
-            a.unescape_value()?.into_owned(),
+            a.key.as_ref().to_owned(),
+            quick_xml::escape::unescape(&a.value)?.into_owned(),
         ));
     }
     Ok(out)
@@ -512,12 +512,12 @@ fn parse_component<R: Read>(
                     }
                 }
                 let local = e.local_name();
-                let tag = std::str::from_utf8(local.as_ref())?;
+                let tag = local.as_ref();
                 if depth == if empty { 0 } else { 1 } {
                     sheet = tag == "worksheet";
                 }
                 if matches!(
-                    reader.resolve_element(e.name()).0,
+                    reader.resolver().resolve_element(e.name()).0,
                     quick_xml::name::ResolveResult::Unknown(_)
                 ) {
                     return Err(fail("undefined XML element prefix"));
@@ -528,7 +528,7 @@ fn parse_component<R: Read>(
                         && !key.starts_with("xmlns:")
                         && matches!(
                             reader
-                                .resolve_attribute(quick_xml::name::QName(key.as_bytes()))
+                                .resolver().resolve_attribute(quick_xml::name::QName(key))
                                 .0,
                             quick_xml::name::ResolveResult::Unknown(_)
                         )
@@ -622,11 +622,11 @@ fn parse_component<R: Read>(
                             Some("http://www.w3.org/2000/xmlns/".to_owned())
                         } else {
                             match reader
-                                .resolve_attribute(quick_xml::name::QName(key.as_bytes()))
+                                .resolver().resolve_attribute(quick_xml::name::QName(key))
                                 .0
                             {
                                 quick_xml::name::ResolveResult::Bound(ns) => {
-                                    Some(std::str::from_utf8(ns.as_ref())?.to_owned())
+                                    Some(ns.as_ref().to_owned())
                                 }
                                 quick_xml::name::ResolveResult::Unbound => None,
                                 quick_xml::name::ResolveResult::Unknown(_) => {
@@ -662,11 +662,11 @@ fn parse_component<R: Read>(
                 depth -= 1;
                 tags.pop();
                 match e.local_name().as_ref() {
-                    b"c" if sheet => {
+                    "c" if sheet => {
                         let c = cell.take().ok_or_else(|| fail("invalid cell end"))?;
                         write_cell(stage, name, c, l, progress)?;
                     }
-                    b"si" if strings => {
+                    "si" if strings => {
                         stage.db.execute(
                             "INSERT INTO strings VALUES(?1,?2)",
                             params![stage.stats.strings as i64, text],
@@ -674,27 +674,27 @@ fn parse_component<R: Read>(
                         stage.stats.strings += 1;
                         shared = false;
                     }
-                    b"t" | b"v" => capture = false,
+                    "t" | "v" => capture = false,
                     _ => {}
                 }
             }
             Event::Text(e) => {
-                let value = e.decode()?;
+                let value: &str = e;
                 if depth == 0 && !value.trim().is_empty() {
                     return Err(fail("text outside XML root"));
                 }
                 if capture {
-                    append_value(&mut cell, &mut text, shared, &value, l)?;
+                    append_value(&mut cell, &mut text, shared, value.as_ref(), l)?;
                 }
             }
             Event::GeneralRef(e) => {
-                let raw = format!("&{};", e.decode()?);
+                let raw = format!("&{};", &**e);
                 let value = quick_xml::escape::unescape(&raw)?;
                 if depth == 0 {
                     return Err(fail("entity outside XML root"));
                 }
                 if capture {
-                    append_value(&mut cell, &mut text, shared, &value, l)?;
+                    append_value(&mut cell, &mut text, shared, value.as_ref(), l)?;
                 }
             }
             Event::CData(e) => {
@@ -702,7 +702,7 @@ fn parse_component<R: Read>(
                     return Err(fail("CDATA outside XML root"));
                 }
                 if capture {
-                    append_value(&mut cell, &mut text, shared, &e.decode()?, l)?;
+                    append_value(&mut cell, &mut text, shared, e, l)?;
                 }
             }
             Event::Eof => {

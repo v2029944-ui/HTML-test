@@ -157,6 +157,7 @@ def check_personal_period_preview(page, profile, database, confirmations, previo
     page.locator('#unifiedWideSheetMode').select_option('selected')
     page.locator('#unifiedWideSheet0').check()
     inspect('2024-02-01', '2024-02-29', 1, 1, replacements=1)
+    expect(page.locator('#importPreview').get_by_role('button', name='Просмотреть все замечания')).to_be_visible()
 
     picker.click()
     hwnd, owner = dialogs.find(PICKER)
@@ -171,6 +172,13 @@ def check_personal_period_preview(page, profile, database, confirmations, previo
             'organizations': orgs, 'sheets': ['Проверка источника'], 'mappings': {}}}
     valid = invoke(page, 'native_wide_import_preview', args)
     assert valid['revision'] == revision and valid['reportCount'] == 1
+    quality_query = {'source': str(month), 'selection': {'format': 'daily-wide', 'options': args['options']},
+                     'reviewToken': valid['reviewToken'], 'filter': {'report_type': 'month'}}
+    quality = invoke(page, 'native_preview_quality_page', {'query': quality_query, 'offset': 0})
+    assert quality['revision'] == revision and isinstance(quality['issues'], list), quality
+    quality_csv = profile / 'personal-month-preview-quality.csv'
+    invoke(page, 'native_preview_quality_csv', {'query': quality_query, 'destination': str(quality_csv)})
+    assert quality_csv.is_file()
     assert_rejected(lambda: invoke(page, 'native_wide_import_preview', {**args, 'workspaceToken': previous_token}),
                     'Period preview accepted the token from before restart', 'выбранная база изменилась')
     assert_rejected(lambda: invoke(page, 'native_wide_import_apply', {**args, 'reviewToken': valid['reviewToken'],

@@ -211,5 +211,14 @@ const U={api,state,$,el,notice:O.notice,fmt:O.fmt,table,tableHelp,addTablePrint,
  onSnapshot(fn){snapshots.add(fn);return()=>snapshots.delete(fn);},onView(name,fn){if(!views.has(name))views.set(name,new Set());views.get(name).add(fn);},
  onScope(fn){scopes.add(fn);},publishScope(value){scope=value;for(const fn of scopes)fn(value);},isCurrent(value){return revision!==null&&value===revision;}};
 window.unifiedUI=Object.freeze(U);
-window.nativeWorkspaceRefresh=()=>refresh().then(()=>true,()=>false);
+window.nativeWorkspaceRefresh=async minimumRevision=>{
+ const workspace=()=>window.sharedWorkspace?.state?.workspace_token;
+ const expected=workspace();
+ try{
+  let next=await refresh();
+  if(Number.isSafeInteger(minimumRevision)&&next.revision<minimumRevision&&workspace()===expected)
+   next=await refresh();
+  return workspace()===expected&&(!Number.isSafeInteger(minimumRevision)||next.revision>=minimumRevision);
+ }catch{return false;}
+};
 })();

@@ -2,7 +2,7 @@
 
 This standalone crate implements **bounded ZIP/XML ingestion (B1) and disk-backed business-report conversion (B2)**. `Stage::convert_legacy` converts ordinary day/week/month report triples; `Stage::convert_wide` handles supported daily-wide quarter/year sheets. Rows, financial controls, source provenance, and diagnostics stay in private SQLite and are available via bounded page APIs and CLI JSONL output. See [ordinary conversion](REPORT_CONVERSION.md) and [daily-wide conversion](WIDE_REPORTS.md) for the supported semantics.
 
-**Production boundary (current `main`, 2026-11-18):** the crate is **not wired to Tauri commands or the JavaScript importer**. It does not publish reports into the live `reports.sqlite3`, perform user confirmation or replace whole-history `load()`/`save()`. The 0.1.3 installer was built before this crate was merged.
+**Production boundary:** Tauri uses the crate to stage and convert Excel in its native preview and apply commands. The application validates the current revision, review token, and user confirmation before publishing data to the selected SQLite database. The standalone CLI uses the same staging and conversion but does not publish reports into an application database.
 
 ## Local commands
 
@@ -17,7 +17,7 @@ python tools/test_native_recovery.py "$PWD/tauri/import-core/target/release/stag
 python tools/profile_browser_reader.py /tmp/native-profile/3000000-values.xlsx
 ```
 
-Rust tests do not require GTK, WebKit, Node, Tauri GUI or GitHub Actions. Browser comparison requires installed Python Playwright and `/usr/bin/chromium`. Tests are Linux tests, not Windows/WebView2 validation. Development uses Rust 1.100; the standalone crate declares 1.82, which has not separately been tested. The existing Tauri manifest/toolchain is unchanged.
+Rust tests do not require GTK, WebKit, Node, Tauri GUI or GitHub Actions. Browser comparison requires installed Python Playwright and `/usr/bin/chromium`. Tests are Linux tests, not Windows/WebView2 validation. Development and Windows CI use Rust 1.100, the supported minimum for these manifests.
 
 ## Ownership and lifecycle
 

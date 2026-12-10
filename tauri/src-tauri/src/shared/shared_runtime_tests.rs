@@ -1862,3 +1862,27 @@ fn retry_requires_the_exact_reset_backup_before_shared_admission() {
         .next().unwrap().unwrap().path().join("before-reset.sqlite3");
     assert_eq!(fs::read(retained).unwrap(), backup_bytes);
 }
+
+#[test]
+fn damaged_workspace_selection_keeps_personal_reports_and_pending_publications() {
+    let (root, runtime) = runtime_fixture();
+    let personal = runtime.status().unwrap();
+    runtime.execute(Some(&personal.workspace_token), Access::Write, |store| store.save(data("personal"))).unwrap();
+    drop(runtime);
+
+    let private = root.path().join("private-workspace");
+    let selection = private.join("shared-workspace.json");
+    fs::write(&selection, b"{").unwrap();
+    let pending = private.join("shared-cache").join("previous-folder").join("pending");
+    fs::create_dir_all(&pending).unwrap();
+    fs::write(pending.join("marker"), b"unconfirmed").unwrap();
+
+    let runtime = Runtime::new(root.path().into()).unwrap();
+    let status = runtime.status().unwrap();
+    assert_eq!(status.mode, "personal");
+    assert!(status.available && status.error.unwrap().contains("повреждены"));
+    assert_eq!(read(&runtime, &status.workspace_token)["reports"][0]["id"], "personal");
+    runtime.disconnect(Some(&status.workspace_token)).unwrap();
+    assert_eq!(fs::read(selection).unwrap(), b"{");
+    assert_eq!(fs::read(pending.join("marker")).unwrap(), b"unconfirmed");
+}

@@ -61,3 +61,22 @@ test('startup timings separate bootstrap and indexing and remain stable on refre
   {name:'analiz-startup-indexing',start:20,end:undefined}
  ]);
 });
+
+test('autoimport refresh waits for at least the committed revision',async()=>{
+ const m=mount();
+ const commit={revision:7},orig=m.UI.api.nativeSettingsBootstrap;
+ m.UI.api.nativeSettingsBootstrap=async()=>({...await orig(),revision:commit.revision});
+ let indexed,finish;
+ const indexing=new Promise(resolve=>{indexed=resolve;});
+ const pending=new Promise(resolve=>{finish=resolve;});
+ m.UI.api.nativeAnalysisIndexSettings=async rev=>{if(rev===7){indexed();await pending;}};
+ const manual=m.UI.refresh();
+ await indexing;
+ commit.revision=8;
+ const afterImport=m.window.nativeWorkspaceRefresh(8);
+ finish();
+ assert.equal((await manual).revision,7);
+ assert.equal(await afterImport,true);
+ assert.equal(m.UI.snapshot.revision,8);
+ assert.deepEqual(m.listeners,[null,7,null,8]);
+});

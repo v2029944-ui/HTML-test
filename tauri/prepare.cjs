@@ -1,6 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
 const {buildUnified,referenceStyles,desktopScripts}=require('./unified-build.cjs');
+const {prunePresentation}=require('./desktop-presentation.cjs');
 const styles=['sql-row-scroll','unified','app-status',...referenceStyles];
 function prepareHtml(source){return buildUnified(source).html;}
 function prepare(options={}){
@@ -19,6 +20,7 @@ function prepare(options={}){
  }
  // These are loaded after the native folder controls have been created.
  for(const name of ['native-folder-auto-import','native-folder-status'])assets.set(name+'.js',fs.readFileSync(path.join(__dirname,name+'.js')));
+ assets.set('tauri-unified-original.js',prunePresentation(assets,'tauri-unified-original.js'));
  const designAssets=path.join(__dirname,'assets','figma');
  for(const asset of fs.readdirSync(designAssets,{withFileTypes:true})){
   if(asset.isFile())assets.set('assets/figma/'+asset.name,fs.readFileSync(path.join(designAssets,asset.name)));
