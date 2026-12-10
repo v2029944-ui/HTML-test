@@ -395,7 +395,7 @@ async function comparison(index=0,paging=false,keepSummary=false){
   const coverage=$('comparisonCoverage'),warnings=[];
   const beforeComplete=summary.before.complete,afterComplete=summary.after.complete;
   const beforeValues=observed(summary.before),afterValues=observed(summary.after);
-  const beforeObserved=beforeComplete||Number.isFinite(beforeValues?.count),afterObserved=afterComplete||Number.isFinite(afterValues?.count);
+  const beforeObserved=A.hasReports(summary.before),afterObserved=A.hasReports(summary.after);
   const compareAvailable=beforeObserved&&afterObserved;
   if(!beforeComplete||!afterComplete)warnings.push('Неполные данные '+(!beforeComplete&&!afterComplete?'базового и анализируемого периодов':!beforeComplete?'базового периода':'анализируемого периода')+
    (compareAvailable?'. Разница и проценты рассчитаны по доступным отчётам.':'. Показаны доступные показатели.')+' Пропуски не считаются нулём.');

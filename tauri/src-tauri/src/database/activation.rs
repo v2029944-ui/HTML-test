@@ -16,6 +16,48 @@ pub(crate) use personal_switch::wal_start::{PersonalSwitchReview, PersonalSwitch
 
 const REQUEST: &str = ".analiz-restore-pending.json";
 
+fn matches_restore_table_constraints(
+    conn: &Connection, standard: &Connection, name: &str,
+    sql: Option<&str>, known: Option<&str>, legacy: bool,
+) -> Result<bool, String> {
+    let columns = |db: &Connection| -> Result<Vec<((String, String, i64, i64), bool)>, String> {
+        let mut statement = db.prepare(
+            "SELECT name,type,pk,hidden,\"notnull\" FROM pragma_table_xinfo(?1) ORDER BY name",
+        ).map_err(err)?;
+        let rows = statement.query_map([name], |r| Ok(((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?), r.get(4)?))).map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)
+    };
+    let actual = columns(conn)?;
+    let expected = columns(standard)?;
+    let allowed = if legacy {
+        // Historical schemas can omit newer columns or require a previously
+        // mandatory amount, but may not drop a still-required NOT NULL.
+        actual.iter().all(|(column, not_null)| expected.iter().any(|(other, required)|
+            column == other && (!required || *not_null)))
+    } else {
+        actual == expected
+    };
+    if !allowed {
+        return Ok(false);
+    }
+    let foreign_keys = |db: &Connection| -> Result<String, String> {
+        db.query_row(
+            "SELECT json_group_array(json_array(id,seq,\"table\",\"from\",\"to\",on_update,on_delete,\"match\") ORDER BY id,seq)
+             FROM pragma_foreign_key_list(?1)", [name], |row| row.get(0),
+        ).map_err(err)
+    };
+    if foreign_keys(conn)? != foreign_keys(standard)? {
+        return Ok(false);
+    }
+    // SQLite does not expose CHECK constraints in pragma_table_xinfo.
+    // Definitions of tables with CHECK are stable on the supported versions.
+    if [sql, known].into_iter().flatten().any(|definition| definition.to_ascii_uppercase().contains("CHECK")) {
+        return Ok(sql.zip(known).is_some_and(|(actual, expected)|
+            actual.split_ascii_whitespace().eq(expected.split_ascii_whitespace())));
+    }
+    Ok(true)
+}
+
 fn check_personal_restore_schema(path: &Path) -> Result<(), String> {
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
@@ -43,21 +85,9 @@ fn check_personal_restore_schema(path: &Path) -> Result<(), String> {
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema='main' AND name=?1 AND type='table')",
                 [&name], |row| row.get(0),
             ).map_err(err)?;
-            let columns = |db: &Connection| -> Result<Vec<(String, String, i64, i64)>, String> {
-                let mut statement = db.prepare(
-                    "SELECT name,type,pk,hidden FROM pragma_table_xinfo(?1) ORDER BY name",
-                ).map_err(err)?;
-                let rows = statement.query_map([&name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(err)?;
-                rows.collect::<rusqlite::Result<_>>().map_err(err)
-            };
-            let actual = columns(&conn)?;
-            let expected = columns(&standard)?;
-            let allowed = if version == STORAGE_SCHEMA_VERSION {
-                actual == expected
-            } else {
-                actual.iter().all(|column| expected.contains(column))
-            };
-            if !physical || !allowed {
+            if !physical || !matches_restore_table_constraints(
+                &conn, &standard, &name, sql.as_deref(), known.as_deref(), version < STORAGE_SCHEMA_VERSION,
+            )? {
                 return Err(invalid());
             }
         } else if sql != known {
@@ -549,6 +579,50 @@ mod tests {
         assert!(error.contains("неподдерживаемые объекты"), "{error}");
         assert!(!store.restore_is_pending().unwrap());
         assert_eq!(store.load().unwrap(), data(10.0));
+    }
+
+    #[test]
+    fn restore_checks_required_table_constraints() {
+        const STANDARD: &str = "CREATE TABLE sample(
+            id INTEGER PRIMARY KEY, label TEXT NOT NULL CHECK(length(label)>0),
+            parent INTEGER REFERENCES parent_sample(id))";
+        let sample = |ddl: &str| {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch("CREATE TABLE parent_sample (id INTEGER PRIMARY KEY);").unwrap();
+            conn.execute_batch(ddl).unwrap();
+            conn
+        };
+        let expected = sample(STANDARD);
+        assert!(matches_restore_table_constraints(
+            &sample(STANDARD), &expected, "sample", Some(STANDARD), Some(STANDARD), false,
+        ).unwrap());
+        for constraint in [" NOT NULL", " CHECK(length(label)>0)", " REFERENCES parent_sample(id)"] {
+            let variant = STANDARD.replace(constraint, "");
+            let actual = sample(&variant);
+            for legacy in [false, true] {
+                assert!(!matches_restore_table_constraints(
+                    &actual, &expected, "sample", Some(&variant), Some(STANDARD), legacy,
+                ).unwrap(), "missing {constraint}, legacy={legacy}");
+            }
+        }
+        let unchecked = STANDARD.replace(" CHECK(length(label)>0)", "");
+        assert!(!matches_restore_table_constraints(
+            &expected, &sample(&unchecked), "sample", Some(STANDARD), Some(&unchecked), false,
+        ).unwrap());
+    }
+
+    #[test]
+    fn migrated_restore_tables_keep_supported_constraints() {
+        let directory = tempdir().unwrap();
+        let store = Storage::new(directory.path().join("live")).unwrap();
+        let db = store.connect().unwrap();
+        // Exercise the existing v1-to-current table rebuilds on an empty fixture.
+        db.pragma_update(None, "user_version", 1).unwrap();
+        drop(db);
+        let db = store.connect().unwrap();
+        assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), STORAGE_SCHEMA_VERSION);
+        drop(db);
+        check_personal_restore_schema(&store.db_path()).unwrap();
     }
 
     #[test]

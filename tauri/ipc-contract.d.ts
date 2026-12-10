@@ -760,6 +760,10 @@ export interface DivisionPeriodChange {
   organization: string;
   before: AnalysisTotals;
   after: AnalysisTotals;
+  before_complete: boolean;
+  after_complete: boolean;
+  before_observed: boolean;
+  after_observed: boolean;
   count: ChangeMeasure | null;
   amount: ChangeMeasure | null;
 }

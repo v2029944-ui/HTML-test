@@ -256,28 +256,31 @@ fn report_rows_query(
     (sql, values)
 }
 
-fn ready(c: &Connection, rev: i64, f: &ManagementReportFilter) -> Result<(), String> {
+fn ready(store: &Storage, c: &Connection, rev: i64, f: &ManagementReportFilter) -> Result<(), String> {
     check_revision(c, rev)?;
-    check_metadata_bounds(c)?;
     valid_filter(f)?;
-    // Keep checking the whole selected report type, including records outside
-    // the date/organization filters, with the same readiness rules as before.
-    let report_type = if f.report_type.is_some() { "r.report_type=? AND " } else { "" };
-    let missing: bool = c.query_row(
-        &format!(
-            "SELECT EXISTS(SELECT 1 FROM reports r
-             LEFT JOIN management_report_meta m ON m.report_id=r.id
-             LEFT JOIN report_row_index i ON i.report_id=r.id
-             WHERE {report_type}(m.report_id IS NULL OR i.report_id IS NULL))"
-        ),
-        params_from_iter(f.report_type.iter()),
-        |row| row.get(0),
-    ).map_err(err)?;
-    if missing {
-        Err("Report summaries contain unindexed history".into())
-    } else {
+    // Pin the main read above. Index-only writes do not change the report
+    // revision, but change this connection's SQLite data version.
+    let data_version = c.pragma_query_value(Some("main"), "data_version", |r| r.get(0)).map_err(err)?;
+    store.local_connections.check_report_readiness(rev, data_version, f.report_type.as_deref(), || {
+        check_metadata_bounds(c)?;
+        // The readiness check still covers reports outside the page filters.
+        let report_type = if f.report_type.is_some() { "r.report_type=? AND " } else { "" };
+        let missing: bool = c.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM reports r
+                 LEFT JOIN management_report_meta m ON m.report_id=r.id
+                 LEFT JOIN report_row_index i ON i.report_id=r.id
+                 WHERE {report_type}(m.report_id IS NULL OR i.report_id IS NULL))"
+            ),
+            params_from_iter(f.report_type.iter()),
+            |row| row.get(0),
+        ).map_err(err)?;
+        if missing {
+            return Err("Report summaries contain unindexed history".into());
+        }
         Ok(())
-    }
+    })
 }
 fn index_management_report_in(c: &Connection, id: &str, job: &ManagementJob) -> Result<(), String> {
     label(id)?;
@@ -408,7 +411,7 @@ impl Storage {
     ) -> Result<ManagementReportSummary, String> {
         let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
-        ready(&tx, rev, f)?;
+        ready(self, &tx, rev, f)?;
         let (predicate, values) = report_filters(f);
         let sql = format!(
             "SELECT COUNT(*),COALESCE(SUM(i.row_count),0),
@@ -453,7 +456,7 @@ impl Storage {
         }
         let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
-        ready(&tx, rev, f)?;
+        ready(self, &tx, rev, f)?;
         Self::report_rows(&tx, f, after, size, 0)
     }
 
@@ -467,7 +470,7 @@ impl Storage {
         batch(size)?;
         let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
-        ready(&tx, rev, f)?;
+        ready(self, &tx, rev, f)?;
         let (predicate, values) = report_filters(f);
         let count = format!("SELECT COUNT(*) {REPORT_TABLES} WHERE {predicate}");
         let total_rows = tx.query_row(&count, params_from_iter(values), |r| r.get(0)).map_err(err)?;
@@ -525,7 +528,7 @@ impl Storage {
         }
         let mut c = self.management_read_connection()?;
         let tx = c.transaction().map_err(err)?;
-        ready(&tx, rev, f)?;
+        ready(self, &tx, rev, f)?;
         let (mut predicate, mut values) = report_filters(f);
         if let Some(after) = after {
             predicate.push_str(" AND r.period_start<?");

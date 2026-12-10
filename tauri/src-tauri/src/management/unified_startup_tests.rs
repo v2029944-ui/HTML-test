@@ -41,6 +41,20 @@ fn startup_batch_rolls_back_every_projection_and_retries_without_duplicates() {
     assert!(batch(None).unwrap().is_empty());
     assert_eq!(count("management_report_meta"), 21);
     assert_eq!(count("report_rows"), 21);
+
+    let filter = ManagementReportFilter {
+        report_type: Some("day".into()),
+        from: Some("2024-02-01".into()), to: Some("2024-02-01".into()),
+        ..Default::default()
+    };
+    let report_window = || store.management_report_window(revision,&filter,0,1);
+    assert_eq!(report_window().unwrap().total_rows,1);
+    assert_eq!(report_window().unwrap().rows[0].id,"2024-02-01");
+    conn.execute("DELETE FROM management_report_meta WHERE report_id='2024-02-21'", []).unwrap();
+    assert_eq!(store.revision().unwrap(),revision);
+    assert!(report_window().unwrap_err().contains("unindexed history"));
+    assert_eq!(batch(None).unwrap()[0].id,"2024-02-21");
+    assert_eq!(report_window().unwrap().total_rows,1);
 }
 
 #[test]

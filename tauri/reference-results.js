@@ -2,7 +2,7 @@
 (function(){
 'use strict';
 const api=window.desktopAPI,$=selector=>document.querySelector(selector),all=selector=>[...document.querySelectorAll(selector)];
-const {titles,observed,summaryAverage,incomplete,workLabel,workSelection}=window.analysisSummary,categories={up:'Рост',down:'Снижение',new:'Новые работы',gone:'Только в периоде сравнения'};
+const {titles,observed,hasReports,summaryAverage,incomplete,workLabel,workSelection}=window.analysisSummary,categories={up:'Рост',down:'Снижение',new:'Новые работы',gone:'Только в периоде сравнения'};
 let initialized=false,scope=null,screen='s1',generation=0,changesTicket=0,modalTicket=0,searchTimer=null,summaryData=null,changeData=null,changeRequest=null;
 let selectedSummaryAbort=null,selectedSummaryRows=null;
 let csvJob=null;
@@ -84,8 +84,23 @@ function labeledSummaryAverage(values){
  const average=summaryAverage(values);
  return Number.isFinite(average)?fmt(average,'average')+' '+summaryAverageBasis:'—';
 }
-const hasReports=period=>period?.complete||period?.available_reports>0;
 const hasMetricData=value=>Number.isFinite(value?.count)||Number.isFinite(value?.amount);
+const completeDivisionSide=(row,side)=>row?.[side+'_complete']??hasMetricData(row?.[side]);
+function divisionCoverageText(row){
+ const before=completeDivisionSide(row,'before'),after=completeDivisionSide(row,'after');
+ const hasBefore=row?.before_observed??before,hasAfter=row?.after_observed??after;
+ const coverage=before&&after?'полные отчёты за оба интервала':
+  !hasBefore&&!hasAfter?'нет пригодных отчётов за оба интервала':
+  !before&&!after?'неполные базовый и анализируемый интервалы':
+  !before?'неполный базовый интервал':'неполный анализируемый интервал';
+ const notes=[];
+ for(const [side,label,complete] of [['before','база',before],['after','анализ',after]]){
+  if(!complete)continue;
+  const missing=['count','amount'].filter(metric=>!Number.isFinite(row?.[side]?.[metric])).map(metric=>titles[metric].toLowerCase());
+  if(missing.length)notes.push(label+' · нет полного значения: '+missing.join(', '));
+ }
+ return [coverage,...notes].join('. ');
+}
 const canCompare=summary=>hasReports(summary?.before)&&hasReports(summary?.after);
 const partialComparison=summary=>canCompare(summary)&&!(summary.before.complete&&summary.after.complete);
 function averageDisplay(values){
@@ -294,7 +309,7 @@ async function refreshSummary(s,ticket){
   const [result,organizations]=await window.analysisSummary.read(api,s,true);
   if(!current())return;
   if(!result?.summary?.after||!Array.isArray(result.divisions)||!Array.isArray(organizations))throw Error('Некорректный результат SQL-сводки.');
-  const comparable=result.divisions.filter(r=>s.organizations.includes(r.organization)&&hasMetricData(r.before)&&hasMetricData(r.after)).map(r=>r.organization);
+  const comparable=result.divisions.filter(r=>s.organizations.includes(r.organization)&&completeDivisionSide(r,'before')&&completeDivisionSide(r,'after')).map(r=>r.organization);
   const rows=organizations.map(org=>({...org,observed:observed(org)}));
   const after=result.summary.after,available=observed(after);
   captions(s,['#s1']);shownSummaryRevision=s.revision;summaryData={scope:s,result,organizations:rows,observed:available,comparable};
@@ -494,7 +509,7 @@ async function loadChanges(s,captured,current,focusAnchor,control){
  }}
 
 }
-function openSample(anchor){const data=summaryData,s=scope;if(!data||data.scope!==s)return;const root=resultDialog('Состав сравнения',anchor);document.getElementById('sheet')?.addEventListener('close',()=>{if(scope===s&&anchor?.isConnected)anchor.focus({preventScroll:true});},{once:true});const summary=data.result.summary;root.append(el('p',comparisonStatus(data.comparable.length,s.organizations.length,summary)),el('p','База: '+baseRange(s)+' · Анализ: '+visibleRange(s)));const list=el('ul');for(const org of s.organizations){const d=data.result.divisions.find(row=>row.organization===org),before=Number.isFinite(d?.before?.count),after=Number.isFinite(d?.after?.count);list.append(el('li',org+': '+(before&&after?'полные отчёты за оба интервала':!before&&!after?'неполные базовый и анализируемый интервалы':!before?'неполный базовый интервал':'неполный анализируемый интервал')));}root.append(list);
+function openSample(anchor){const data=summaryData,s=scope;if(!data||data.scope!==s)return;const root=resultDialog('Состав сравнения',anchor);document.getElementById('sheet')?.addEventListener('close',()=>{if(scope===s&&anchor?.isConnected)anchor.focus({preventScroll:true});},{once:true});const summary=data.result.summary;root.append(el('p',comparisonStatus(data.comparable.length,s.organizations.length,summary)),el('p','База: '+baseRange(s)+' · Анализ: '+visibleRange(s)));const list=el('ul');for(const org of s.organizations){const row=data.result.divisions.find(value=>value.organization===org);list.append(el('li',org+': '+divisionCoverageText(row)));}root.append(list);
  if(hasReports(summary.before)||hasReports(summary.after)){
   const table=el('table');table.className='sample-values';table.setAttribute('aria-label','Итоги по доступным отчётам');
   writeTable(table,['Показатель','Базовый период','Анализируемый период'],['amount','count'].map(metric=>[titles[metric],fmt(observed(summary.before)?.[metric],metric),fmt(observed(summary.after)?.[metric],metric)]));
@@ -584,9 +599,11 @@ function printContext(root,s,comparable,overview){
  if(s.dataLabel)root.append(el('p','Данные: '+s.dataLabel+' · Ревизия '+s.revision));
  root.append(el('p','Анализируемый период: '+visibleRange(s)),el('p','Базовый период: '+baseRange(s)),el('p','Область работ: Все работы'),el('p','Выбраны подразделения: '+s.organizations.join(', ')),el('p','Подразделения с полными отчётами: '+comparable.length+' из '+s.organizations.length+(comparable.length?' · '+comparable.join(', '):'')));
  if(comparable.length<s.organizations.length)root.append(el('p',comparisonStatus(comparable.length,s.organizations.length,summary)));
- const excluded=s.organizations.filter(org=>!comparable.includes(org));
- if(excluded.length){
-  for(const org of excluded){const row=overview?.divisions?.find(value=>value.organization===org),before=hasMetricData(row?.before),after=hasMetricData(row?.after);if(before&&after)continue;root.append(el('p',org+': '+(row?!before&&!after?'неполные базовый и анализируемый интервалы':!before?'неполный базовый интервал':'неполный анализируемый интервал':'нет пригодных отчётов за весь базовый или анализируемый интервал')+'.'));}
+ for(const org of s.organizations){
+  const row=overview?.divisions?.find(value=>value.organization===org);
+  const hasAllValues=['before','after'].every(side=>completeDivisionSide(row,side)&&
+   ['count','amount'].every(metric=>Number.isFinite(row?.[side]?.[metric])));
+  if(!hasAllValues)root.append(el('p',org+': '+divisionCoverageText(row)+'.'));
  }
  for(const [label,period]of [['База',overview?.summary?.before],['Анализ',overview?.summary?.after]]){
   if(period)root.append(el('p',label+': пропусков отчётов — '+(Number.isSafeInteger(period.missing)?period.missing:'—')+'.'));

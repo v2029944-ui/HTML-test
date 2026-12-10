@@ -1886,3 +1886,69 @@ fn damaged_workspace_selection_keeps_personal_reports_and_pending_publications()
     assert_eq!(fs::read(selection).unwrap(), b"{");
     assert_eq!(fs::read(pending.join("marker")).unwrap(), b"unconfirmed");
 }
+
+#[test]
+fn unreadable_workspace_selection_keeps_personal_database_open() {
+    let (root, runtime) = runtime_fixture();
+    let personal = runtime.status().unwrap();
+    runtime.execute(Some(&personal.workspace_token), Access::Write, |store| store.save(data("personal"))).unwrap();
+    drop(runtime);
+
+    let selection = root.path().join("private-workspace/shared-workspace.json");
+    fs::create_dir(&selection).unwrap();
+    fs::write(selection.join("keep"), b"unchanged").unwrap();
+    let restarted = Runtime::new(root.path().to_owned()).unwrap();
+    let personal = restarted.status().unwrap();
+    assert_eq!(personal.mode, "personal");
+    assert!(personal.available && personal.error.unwrap().contains("Не удалось прочитать"));
+    assert_eq!(read(&restarted, &personal.workspace_token)["reports"][0]["id"], "personal");
+    assert_eq!(fs::read(selection.join("keep")).unwrap(), b"unchanged");
+}
+
+#[test]
+fn reconnect_recovers_durable_publication_after_damaged_workspace_selection() {
+    let (root, runtime) = runtime_fixture();
+    let share = tempfile::tempdir().unwrap();
+    let folder = share.path().join("team");
+    let offline = share.path().join("offline");
+    fs::create_dir(&folder).unwrap();
+    let team = connect(&runtime, &folder);
+    runtime.execute(Some(&team.workspace_token), Access::Write, |store| store.save(data("base"))).unwrap();
+    let team = runtime.status().unwrap();
+    assert!(runtime.execute(Some(&team.workspace_token), Access::Write, |store| {
+        store.save(data("once"))?;
+        fs::rename(&folder, &offline).unwrap();
+        Ok(())
+    }).is_err());
+    let journal = runtime.cache_dir(&runtime.state.read().unwrap()).unwrap()
+        .join(PENDING_DIRECTORY).join("pending.snapshot");
+    let original = fs::read(&journal).unwrap();
+    drop(runtime);
+
+    let selection = root.path().join("private-workspace/shared-workspace.json");
+    fs::write(&selection, b"{").unwrap();
+    let restarted = Runtime::new(root.path().to_owned()).unwrap();
+    assert_eq!(restarted.status().unwrap().mode, "personal");
+    // An empty directory at the same path does not match the trusted team.
+    fs::create_dir(&folder).unwrap();
+    restarted.grant(folder.clone()).unwrap();
+    assert!(restarted.connect(&folder).unwrap_err().contains("потеряла подтверждённое поколение"));
+    assert_eq!(fs::read(&journal).unwrap(), original);
+    assert_eq!(fs::read(&selection).unwrap(), b"{");
+    fs::remove_dir(&folder).unwrap();
+    fs::rename(&offline, &folder).unwrap();
+
+    let recovered = restarted.connect(&folder).unwrap();
+    assert_eq!(recovered.mode, "shared");
+    assert!(recovered.pending && !recovered.available);
+    assert_eq!(shared_folder::head(&folder).unwrap(), 1);
+    assert_eq!(fs::read(&journal).unwrap(), original);
+    let synced = restarted.sync().unwrap();
+    assert!(synced.available && !synced.pending);
+    assert_eq!(synced.generation, Some(2));
+    assert_eq!(read(&restarted, &synced.workspace_token)["reports"][0]["id"], "once");
+    assert!(!journal.exists());
+    assert_eq!(restarted.sync().unwrap().generation, Some(2));
+    drop(restarted);
+    assert!(Runtime::new(root.path().to_owned()).unwrap().status().unwrap().available);
+}

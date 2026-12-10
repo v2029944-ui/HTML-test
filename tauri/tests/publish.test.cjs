@@ -256,6 +256,34 @@ test('canonical verification waits for propagation without promoting twice', t =
   assert.deepEqual(f.writes, writes);
 });
 
+test('verified publication tolerates propagation beyond the original retry window', t => {
+  const f = fixture(t, {existing: true});
+  const expected = f.bundle.get(manifestName);
+  for (let i = 0; i < 6; i++) {
+    f.faults.push({operation: 'download-public', identify: ({asset}) => asset.bytes.equals(expected),
+      message: 'CDN still serves the previous manifest'});
+  }
+  f.resume();
+  assert.deepEqual(f.waits, [1000, 2000, 4000, 8000, 15000, 30000]);
+  assertCanonical(f);
+  const writes = f.writes.slice();
+  f.resume();
+  assert.deepEqual(f.writes, writes);
+});
+
+test('resuming a published version requires the exact verified manifest bytes', t => {
+  const f = fixture(t, {existing: true});
+  const expected = f.bundle.get(manifestName);
+  const different = Buffer.from(JSON.stringify(JSON.parse(expected), null, 4));
+  assert.notDeepEqual(different, expected);
+  f.channel.assets.delete(manifestName);
+  f.addAsset(f.channel, manifestName, different);
+
+  assert.throws(f.resume, /отличается от проверенного кандидата/);
+  assert.deepEqual(f.writes, []);
+  assertCanonical(f, different);
+});
+
 function interruptBetweenRenames(f) {
   promotionFault(f);
   f.faults.push({operation: 'rename', message: 'interruption during recovery',

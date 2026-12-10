@@ -3,7 +3,7 @@ use super::{err, AnalysisReadError, Storage};
 use rusqlite::{Connection, OpenFlags, Transaction};
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
@@ -207,6 +207,7 @@ struct SnapshotSlot {
 #[derive(Default)]
 pub(super) struct LocalConnections {
     analysis: Mutex<Option<Connection>>,
+    report_readiness: Mutex<ReportReadiness>,
     snapshots: [SnapshotSlot; 2],
     migrated: Mutex<bool>,
     filter_writer: Mutex<()>,
@@ -214,7 +215,30 @@ pub(super) struct LocalConnections {
     catalog_metrics: CacheMetrics,
 }
 
+#[derive(Default)]
+struct ReportReadiness {
+    stamp: Option<(i64, i64)>,
+    ready_types: HashSet<Option<String>>,
+}
+
 impl LocalConnections {
+    pub(super) fn check_report_readiness(
+        &self, revision: i64, data_version: i64, report_type: Option<&str>,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut state = self.report_readiness.lock().map_err(err)?;
+        let stamp = Some((revision, data_version));
+        if state.stamp != stamp {
+            state.stamp = stamp;
+            state.ready_types.clear();
+        }
+        if !state.ready_types.iter().any(|ready| ready.is_none() || ready.as_deref() == report_type) {
+            check()?;
+            state.ready_types.insert(report_type.map(str::to_owned));
+        }
+        Ok(())
+    }
+
     pub(super) fn migrate_once(&self, migrate: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         let mut migrated = self.migrated.lock().map_err(err)?;
         if !*migrated {
@@ -351,7 +375,10 @@ impl Storage {
             // Preserve each caller's initialization rules before converting
             // the long-lived connection into a read-only SQLite handle.
             drop(open()?);
-            self.open_analysis_reader()
+            let reader = self.open_analysis_reader()?;
+            // PRAGMA data_version is only comparable on the same connection.
+            *self.local_connections.report_readiness.lock().map_err(err)? = ReportReadiness::default();
+            Ok(reader)
         }).map_err(Into::into)
     }
 
@@ -469,6 +496,21 @@ fn reset(connection: &mut Connection, keep_snapshot: bool) -> rusqlite::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_readiness_is_reused_only_for_a_checked_type_and_snapshot() {
+        let connections = LocalConnections::default();
+        connections.check_report_readiness(3,1,Some("day"),|| Ok(())).unwrap();
+        connections.check_report_readiness(3,1,Some("day"),||
+            panic!("the same snapshot was already checked")).unwrap();
+        assert!(connections.check_report_readiness(3,1,Some("week"),||
+            Err("unfinished weekly projection".into())).is_err());
+        assert!(connections.check_report_readiness(3,2,Some("day"),||
+            Err("an external write changed the projection".into())).is_err());
+        connections.check_report_readiness(3,2,None,|| Ok(())).unwrap();
+        connections.check_report_readiness(3,2,Some("week"),||
+            panic!("the whole snapshot was already checked")).unwrap();
+    }
 
     #[test]
     fn concurrent_projections_cannot_overbook_the_process_budget() {

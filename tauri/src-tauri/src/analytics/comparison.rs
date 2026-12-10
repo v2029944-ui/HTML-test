@@ -46,6 +46,10 @@ pub struct DivisionPeriodChange {
     pub organization: String,
     pub before: AnalysisTotals,
     pub after: AnalysisTotals,
+    pub before_complete: bool,
+    pub after_complete: bool,
+    pub before_observed: bool,
+    pub after_observed: bool,
     pub count: Option<ChangeMeasure>,
     pub amount: Option<ChangeMeasure>,
 }
@@ -173,13 +177,40 @@ fn prepare_comparison(
         "AND ?1 IS NULL"
     };
     // Group values use all priced pairs. Source identity still gates partial deltas.
-    c.execute(&format!("INSERT INTO temp.an_comparison WITH b AS (SELECT * FROM {table} WHERE slot=1 {predicate}),a AS (SELECT * FROM {table} WHERE slot=2 {predicate}),keys AS (SELECT key FROM b UNION SELECT key FROM a) SELECT keys.key,COALESCE(b.name,a.name),COALESCE(b.kind,a.kind),CASE WHEN b.key IS NULL THEN 0.0 ELSE b.count END,CASE WHEN b.key IS NULL THEN 0 ELSE b.amount END,CASE WHEN a.key IS NULL THEN 0.0 ELSE a.count END,CASE WHEN a.key IS NULL THEN 0 ELSE a.amount END,b.known_amount,a.known_amount,CASE WHEN b.kind='group' OR b.source_work IS NOT NULL THEN b.paired_count END,CASE WHEN a.kind='group' OR a.source_work IS NOT NULL THEN a.paired_count END,b.source_work IS NOT NULL AND b.source_work=a.source_work,b.paired_amount,a.paired_amount,COALESCE(b.quantified_rows<b.report_rows,0),COALESCE(a.quantified_rows<a.report_rows,0) FROM keys LEFT JOIN b USING(key) LEFT JOIN a USING(key)"),[org]).map_err(err)?;
+    // An absent work is zero only when all divisions that reported that work
+    // on the other side have their reports for this interval.
+    c.execute(&format!("INSERT INTO temp.an_comparison
+        WITH b AS (SELECT * FROM {table} WHERE slot=1 {predicate}),
+             a AS (SELECT * FROM {table} WHERE slot=2 {predicate}),
+             keys AS (SELECT key FROM b UNION SELECT key FROM a),
+             gaps AS (
+                 SELECT v.key,MAX(m.slot=1) before_missing,MAX(m.slot=2) after_missing
+                 FROM (SELECT DISTINCT slot,org FROM temp.an_missing WHERE ?1 IS NULL OR org=?1) m
+                 JOIN temp.an_values v ON v.slot=3-m.slot AND v.org=m.org
+                 GROUP BY v.key
+             )
+        SELECT keys.key,COALESCE(b.name,a.name),COALESCE(b.kind,a.kind),
+            CASE WHEN b.key IS NOT NULL THEN b.count WHEN NOT COALESCE(g.before_missing,0) THEN 0.0 END,
+            CASE WHEN b.key IS NOT NULL THEN b.amount WHEN NOT COALESCE(g.before_missing,0) THEN 0.0 END,
+            CASE WHEN a.key IS NOT NULL THEN a.count WHEN NOT COALESCE(g.after_missing,0) THEN 0.0 END,
+            CASE WHEN a.key IS NOT NULL THEN a.amount WHEN NOT COALESCE(g.after_missing,0) THEN 0.0 END,
+            b.known_amount,a.known_amount,
+            CASE WHEN b.kind='group' OR b.source_work IS NOT NULL THEN b.paired_count END,
+            CASE WHEN a.kind='group' OR a.source_work IS NOT NULL THEN a.paired_count END,
+            b.source_work IS NOT NULL AND b.source_work=a.source_work,b.paired_amount,a.paired_amount,
+            COALESCE(b.quantified_rows<b.report_rows,0),COALESCE(a.quantified_rows<a.report_rows,0)
+        FROM keys LEFT JOIN b USING(key) LEFT JOIN a USING(key) LEFT JOIN gaps g USING(key)"),[org]).map_err(err)?;
+    let before_zero = complete(c, 1, org)?.then_some(0.0);
+    let after_zero = complete(c, 2, org)?.then_some(0.0);
     if super::workspace::tree_indexed(c)? {
-        c.execute_batch("INSERT INTO temp.an_comparison
-            SELECT s.key,s.name,s.kind,0,0,0,0,NULL,NULL,NULL,NULL,0,NULL,NULL,0,0 FROM an_scope_selections s
-            WHERE NOT EXISTS(SELECT 1 FROM an_comparison a WHERE a.key=s.key)").map_err(err)?;
+        c.execute("INSERT INTO temp.an_comparison
+            SELECT s.key,s.name,s.kind,?1,?1,?2,?2,NULL,NULL,NULL,NULL,0,NULL,NULL,0,0 FROM an_scope_selections s
+            WHERE NOT EXISTS(SELECT 1 FROM an_comparison a WHERE a.key=s.key)",params![before_zero,after_zero]).map_err(err)?;
     } else {
-        c.execute("INSERT INTO temp.an_comparison SELECT 'absent:'||f.item,f.item,'work',0,0,0,0,NULL,NULL,NULL,NULL,0,NULL,NULL,0,0 FROM analysis_filter_items f WHERE f.id=?1 AND NOT EXISTS(SELECT 1 FROM temp.an_comparison a WHERE a.name=f.item)",[&s.names]).map_err(err)?;
+        c.execute("INSERT INTO temp.an_comparison
+            SELECT 'absent:'||f.item,f.item,'work',?2,?2,?3,?3,NULL,NULL,NULL,NULL,0,NULL,NULL,0,0
+            FROM analysis_filter_items f WHERE f.id=?1 AND NOT EXISTS(SELECT 1 FROM temp.an_comparison a WHERE a.name=f.item)",
+            params![s.names,before_zero,after_zero]).map_err(err)?;
     }
     Ok(())
 }
@@ -338,7 +369,7 @@ impl Analytics<'_> {
                 while let Some(row) = orgs.next()? {
                     if divisions.len()>=100 {return Err("Comparison exceeds 100 divisions".into());}
                     let org: String = row.get(0)?;
-                    let get_totals = |slot: i64| -> Result<(AnalysisTotals, AnalysisTotals), AnalysisReadError> {
+                    let get_totals = |slot: i64| -> Result<(AnalysisTotals, AnalysisTotals, bool, bool), AnalysisReadError> {
                         let (count, amount, known, incomplete): (Option<f64>, Option<f64>, Option<f64>, bool) =
                             tx.query_row(
                                 "SELECT CASE WHEN COUNT(*)=0 THEN 0.0 ELSE SUM(count) END,
@@ -353,16 +384,20 @@ impl Analytics<'_> {
                              JOIN temp.an_periods p ON p.slot=?1 AND p.start=v.start WHERE v.org=?2)",
                             params![slot, &org], |row| row.get(0),
                         )?;
-                        Ok((totals(if incomplete {None} else {count}, amount, complete(&tx, slot, Some(&org))?)?,
-                            observed_totals(count, amount, known, observed)?))
+                        let covered = complete(&tx, slot, Some(&org))?;
+                        Ok((totals(if incomplete {None} else {count}, amount, covered)?,
+                            observed_totals(count, amount, known, observed)?, covered, observed))
                     };
-                    let (before, observed_before) = get_totals(1)?;
-                    let (after, observed_after) = get_totals(2)?;
+                    let (before, observed_before, before_complete, before_observed) = get_totals(1)?;
+                    let (after, observed_after, after_complete, after_observed) = get_totals(2)?;
                     let count = observed_before.count.zip(observed_after.count)
                         .map(|(b, a)| measure(b, a, q.min_count, q.percent)).transpose()?;
                     let amount = observed_before.amount.zip(observed_after.amount)
                         .map(|(b, a)| measure(b, a, q.min_amount, q.percent)).transpose()?;
-                    divisions.push(DivisionPeriodChange { organization: org, before, after, count, amount });
+                    divisions.push(DivisionPeriodChange {
+                        organization: org, before, after, before_complete, after_complete,
+                        before_observed, after_observed, count, amount,
+                    });
                 }
                 drop(orgs);
                 drop(stmt);
@@ -372,7 +407,8 @@ impl Analytics<'_> {
                 if summary.before.available_reports > 0 && summary.after.available_reports > 0 {
                     for metric in ["amount","count"] {
                         let sql = format!("SELECT {COMPARISON_COLUMNS} FROM temp.an_comparison
-                            WHERE ?1='count' OR (coalesce(ba,b_known) IS NOT NULL AND coalesce(ca,a_known) IS NOT NULL)
+                            WHERE (?1='count' AND bc IS NOT NULL AND cc IS NOT NULL)
+                               OR (?1='amount' AND coalesce(ba,b_known) IS NOT NULL AND coalesce(ca,a_known) IS NOT NULL)
                             ORDER BY ABS(CASE WHEN ?1='amount' THEN coalesce(ca,a_known)-coalesce(ba,b_known)
                                               ELSE cc-bc END) DESC, key ASC LIMIT 12");
                         let mut ranking = tx.prepare(&sql)?;
