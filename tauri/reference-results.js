@@ -2,7 +2,7 @@
 (function(){
 'use strict';
 const api=window.desktopAPI,$=selector=>document.querySelector(selector),all=selector=>[...document.querySelectorAll(selector)];
-const {titles,observed,incomplete,workLabel,workSelection}=window.analysisSummary,categories={up:'Рост',down:'Снижение',new:'Новые работы',gone:'Только в периоде сравнения'};
+const {titles,observed,summaryAverage,incomplete,workLabel,workSelection}=window.analysisSummary,categories={up:'Рост',down:'Снижение',new:'Новые работы',gone:'Только в периоде сравнения'};
 let initialized=false,scope=null,screen='s1',generation=0,changesTicket=0,modalTicket=0,searchTimer=null,summaryData=null,changeData=null,changeRequest=null;
 let selectedSummaryAbort=null,selectedSummaryRows=null;
 let csvJob=null;
@@ -80,12 +80,6 @@ function captions(s,roots=['#s1','#s2']){
  }
 }
 const summaryAverageBasis='По доступным данным';
-function summaryAverage(values){
- const {amount,count}=values??{};
- if(!Number.isFinite(amount)||!Number.isFinite(count)||count<=0)return null;
- const average=amount/count;
- return Number.isFinite(average)?average:null;
-}
 function labeledSummaryAverage(values){
  const average=summaryAverage(values);
  return Number.isFinite(average)?fmt(average,'average')+' '+summaryAverageBasis:'—';

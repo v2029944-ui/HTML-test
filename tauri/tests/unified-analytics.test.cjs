@@ -280,6 +280,24 @@ test('quantity and average labels never claim fractional volume is a count of jo
  assert.doesNotMatch(printed,/Средняя сумма на работу/);
 });
 
+test('the overview and both printed totals divide all known amounts by all known quantities',async()=>{
+ const before={complete:true,periods:1,available_reports:1,total:{count:20,amount:30000,average:1500}};
+ const after={complete:false,periods:1,missing:1,available_reports:1,amount_missing_rows:true,
+  total:{count:null,amount:null,average:null},
+  available_total:{count:19,amount:35000,average:35000/15,partial_average_quantity:15}};
+ const f=fixture({nativeAnalysisCompare:async()=>({summary:{before,after,average:{delta:null}}})});
+ await f.bootstrap();
+ const card=f.nodes.get('overviewKpis').children[2];
+ assert.equal(card.children[1].textContent,String(35000/19));
+ assert.match(card.children[2].textContent,/22,8%/);
+ f.nodes.get('printSummary').dispatch('click');
+ const report=f.nodes.get('printReport');
+ const averageRows=descendants(report).filter(node=>node.tagName==='TD'&&node.textContent===String(35000/19));
+ assert.equal(averageRows.length,2);
+ assert.doesNotMatch(report.textContent,/2333\.333/);
+ assert.match(report.textContent,/Известная сумма \/ всё известное количество/);
+});
+
 
 test('charts default to columns and switch orientation without changing data grouping',async()=>{
  const f=fixture();await f.bootstrap();

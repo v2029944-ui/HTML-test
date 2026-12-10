@@ -2,9 +2,10 @@
 // SQLite returns metadata pages and bounded aggregates, never report JSON.
 (function(){
 'use strict';
-const {observed,incomplete,topLevelWorkRows,workSelection,workSelectionText,dailyTrend,dailyWindow,organizationRanges,tableOutput,outputContext}=window.analysisSummary;
+const {observed,summaryAverage,incomplete,topLevelWorkRows,workSelection,workSelectionText,dailyTrend,dailyWindow,organizationRanges,tableOutput,outputContext}=window.analysisSummary;
 const excludedWorksLabel='Все работы, кроме выбранных групп';
 const partialChartNote=' Частичные значения рассчитаны по доступным отчётам и заполненным суммам. Пропуски не считаются нулём.';
+const summaryAverageNote='Известная сумма / всё известное количество.';
 const UI=window.unifiedUI,O=window.unifiedOriginal,api=UI.api,$=UI.$;
 const titles=window.analysisSummary.titles;
 let initialized=false,scope=null,ticket=0,nameTicket=0,selectionTicket=0,chartTicket=0,selectionReady=false,allNames=false,totalNames=0;
@@ -219,11 +220,7 @@ function overviewDifference(now,before,metric){
  if(change.direction==='neutral')return change.label;
  return change.value+' ('+(before===0?'процент не рассчитан':(delta/Math.abs(before)*100).toLocaleString('ru-RU',{maximumFractionDigits:1})+'%')+')';
 }
-const overviewValue=(period,metric)=>observed(period)?.[metric];
-function overviewBase(summary,metric){
- if(metric==='average'&&summary.average&&summary.average.delta==null)return null;
- return overviewValue(summary.before,metric);
-}
+const overviewValue=(period,metric)=>metric==='average'?summaryAverage(observed(period)):observed(period)?.[metric];
 function dateLabel(iso){return /^\d{4}-\d{2}-\d{2}$/.test(iso)?iso.slice(8,10)+'.'+iso.slice(5,7)+'.'+iso.slice(0,4):iso;}
 function rangeLabel(from,to){return dateLabel(from)+(from===to?'':' — '+dateLabel(to));}
 function sourceRangeLabel(s){return rangeLabel(s.from,s.source==='daily'?s.to:O.periodEnd(s.to,s.displayType));}
@@ -243,14 +240,13 @@ function drawOverview(result,organizations,s,before){
  $('overviewPeriodText').textContent=sourceRangeLabel(s)+' · '+s.organizations.join(', ')+(s.dataLabel?' · Данные: '+s.dataLabel:'');
  $('printSummary').disabled=!current.periods;
  for(const [metric,label] of [['amount','Сумма выполненных работ'],['count','Количество'],['average','Сумма / количество']]){
-  const card=UI.el('div',null,'kpi'),shown=observed(current)?.[metric],now=overviewValue(current,metric),old=overviewBase(summary,metric);
+  const card=UI.el('div',null,'kpi'),now=overviewValue(current,metric),old=overviewValue(previous,metric);
   const comparable=Number.isFinite(now)&&Number.isFinite(old);
-  card.append(UI.el('span',label),UI.el('strong',fmt(shown,metric)),UI.el('small',!comparable&&incomplete(current)&&Number.isFinite(shown)?'Частичное значение':overviewDifference(now,old,metric),comparable?changeClass(changeValue(now-old,metric).direction):''));root.append(card);
+  card.append(UI.el('span',label),UI.el('strong',fmt(now,metric)),UI.el('small',!comparable&&incomplete(current)&&Number.isFinite(now)?'Частичное значение':overviewDifference(now,old,metric),comparable?changeClass(changeValue(now-old,metric).direction):''));root.append(card);
  }
  const orgCard=UI.el('div',null,'kpi');orgCard.append(UI.el('span','Выбрано подразделений'),UI.el('strong',String(s.organizations.length)),UI.el('small','Из '+UI.snapshot.org_names.length+' подразделений'));root.append(orgCard);
  for(const item of organizations){const line=UI.el('div',null,'overview-unit');line.append(UI.el('span',item.org),UI.el('strong',fmt(observed(item)?.amount,'amount')+' · Количество: '+fmt(observed(item)?.count,'count')+(incomplete(item)?' · Неполные данные':''),incomplete(item)?'quality-bad':''));$('overviewOrganizations').append(line);}
- const averageNotice=window.analysisSummary.averageNote(current);
- if(averageNotice)root.append(UI.el('p',averageNotice,'muted small'));
+ if(Number.isFinite(overviewValue(current,'average')))root.append(UI.el('p',summaryAverageNote,'muted small'));
  const flagged=!current.complete||Boolean(current.invalid_reports||current.duplicate_issues||current.overlap_issues||current.import_warning_reports);
  if(!current.complete){
   const alert=UI.el('div',null,'overview-alert warn');
@@ -723,12 +719,15 @@ function print(){const captured=printCapture;
   UI.el('p','Базовый период: '+sourceRangeLabel(captured.before)),UI.el('p','Подразделения: '+captured.scope.organizations.join(', ')),UI.el('p','Дата подготовки: '+new Date().toLocaleDateString('ru-RU')));
  if(captured.scope.data)root.append(UI.el('p','Данные: '+captured.scope.dataLabel+' · Ревизия '+captured.revision));
  const add=(title,headers,rows)=>{root.append(UI.el('h2',title));const table=UI.el('table'),head=UI.el('thead'),tr=UI.el('tr');for(const label of headers)tr.append(UI.el('th',label));head.append(tr);table.append(head);const body=UI.el('tbody');for(const values of rows){const line=UI.el('tr');for(const v of values)line.append(UI.el('td',v));body.append(line);}table.append(body);root.append(table);};
- add('Основные показатели',['Показатель','Текущий результат','Относительно базового периода'],Object.keys(titles).map(metric=>[titles[metric],fmt(observed(captured.summary.after)?.[metric],metric),overviewDifference(overviewValue(captured.summary.after,metric),overviewBase(captured.summary,metric),metric)]));
+ const {before,after:current}=captured.summary;
+ const average=overviewValue(current,'average');
+ add('Основные показатели',['Показатель','Текущий результат','Относительно базового периода'],Object.keys(titles).map(metric=>{
+  const value=overviewValue(current,metric);
+  return [titles[metric],fmt(value,metric),overviewDifference(value,overviewValue(before,metric),metric)];
+ }));
  if(!captured.summary.after.complete||!captured.summary.before.complete)root.append(UI.el('p','Сравнение учитывает доступные отчёты. Пропуски не считаются нулём.'));
- const current=captured.summary.after;
- const averageNotice=window.analysisSummary.averageNote(current);
- if(averageNotice)root.append(UI.el('p',averageNotice));
- if(!current.complete&&current.available_reports>0)add('Частичный итог по доступным отчётам',['Исходных отчётов','Сумма','Количество','Сумма / количество'],[[String(current.available_reports),fmt(current.available_total.amount,'amount'),fmt(current.available_total.count,'count'),fmt(current.available_total.average,'average')]]);
+ if(Number.isFinite(average))root.append(UI.el('p',summaryAverageNote));
+ if(!current.complete&&current.available_reports>0)add('Частичный итог по доступным отчётам',['Исходных отчётов','Сумма','Количество','Сумма / количество'],[[String(current.available_reports),fmt(current.available_total.amount,'amount'),fmt(current.available_total.count,'count'),fmt(average,'average')]]);
  if(current.invalid_reports||current.duplicate_issues||current.overlap_issues||current.import_warning_reports)root.append(UI.el('p','В исходных отчётах есть замечания. Некорректных: '+current.invalid_reports+', дубликатов: '+current.duplicate_issues+', перекрытий: '+current.overlap_issues+', с замечаниями импорта: '+current.import_warning_reports+'. Суммы относятся к распознанной детализации; перед использованием проверьте контроль качества данных.'));
  add('По подразделениям',['Подразделение','Сумма','Количество'],captured.organizations.map(org=>[org.org,fmt(observed(org)?.amount,'amount'),fmt(observed(org)?.count,'count')]));
  for(const metric of ['amount','count']){const entries=(captured.result['top_'+metric]||[]).filter(row=>Number.isFinite(row[metric]?.delta)&&row[metric].delta!==0).slice(0,5);if(entries.length)add('Крупнейшие изменения: '+titles[metric],['Услуга или группа','Было','Стало','Изменение'],entries.map(row=>[window.analysisSummary.itemLabel(row),fmt(row[metric].base,metric),fmt(row[metric].current,metric),changeValue(row[metric].delta,metric).value]));}

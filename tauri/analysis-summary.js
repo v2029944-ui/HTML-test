@@ -104,6 +104,12 @@
   function observed(item) {
     return item?.available_total ?? item?.total ?? null;
   }
+  function summaryAverage(values) {
+    const {amount,count}=values??{};
+    if(!Number.isFinite(amount)||!Number.isFinite(count)||count<=0)return null;
+    const average=amount/count;
+    return Number.isFinite(average)?average:null;
+  }
   function incomplete(item) {
     return item?.complete === false || item?.quantity_missing_rows === true || item?.missing > 0 || (Number.isFinite(observed(item)?.count) && item?.total?.amount == null);
   }
@@ -122,5 +128,5 @@
     return '';
   }
   window.analysisSummary = Object.freeze({titles,read,compare,dailyPair,dailyTrend,dailyWindow,organizationRanges,outputContext,tableOutput,sourceOutputUnavailable,
-    timelinePeriods,displayedChange,workLabel,itemLabel,topLevelWorkRows,workSelectionText,workSelection,observed,incomplete,averageNote});
+    timelinePeriods,displayedChange,workLabel,itemLabel,topLevelWorkRows,workSelectionText,workSelection,observed,summaryAverage,incomplete,averageNote});
 })();
