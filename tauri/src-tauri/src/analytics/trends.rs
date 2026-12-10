@@ -1,5 +1,7 @@
 //! Calendar bucket queries for timelines and daily rollups.
 use super::*;
+use super::snapshot_cache::{SnapshotSize, RANGE_KEYS};
+use super::workspace::range_workspace;
 
 #[derive(Debug, Serialize)]
 pub struct DailyRollupPoint {
@@ -220,43 +222,48 @@ impl Analytics<'_> {
         q: &RangeQuery,
         grouping: Option<&str>,
     ) -> Result<TimelineSummary, AnalysisReadError> {
-        self.with_range_snapshot(expected, s, q, |tx| {
-            let period_count: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
-                [], |r| r.get(0),
-            )?;
-            let (mode, granularity) = timeline_grouping(s,q,grouping,period_count,true)?;
-            let point_limit = timeline_point_limit(mode, grouping);
-            let organizations = selected_organization_count(&tx, s)?;
-            let mut stmt = tx.prepare(TIMELINE_BUCKET_TOTALS)?;
-            let mut rows = stmt.query(params![mode, &s.organizations, &s.names])?;
-            let mut points = Vec::new();
-            while let Some(row) = rows.next()? {
-                if points.len() >= point_limit {
-                    return Err(format!("Analysis timeline exceeds {point_limit} points").into());
+        self.with_cached_snapshot(
+            expected, s, json!(["timeline", q]),
+            SnapshotSize::range(RANGE_KEYS).bounded_to(q),
+            |tx| fill_range(tx, s, q, 1),
+            |tx| {
+                let period_count: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM temp.an_periods WHERE slot=1",
+                    [], |r| r.get(0),
+                )?;
+                let (mode, granularity) = timeline_grouping(s,q,grouping,period_count,true)?;
+                let point_limit = timeline_point_limit(mode, grouping);
+                let organizations = selected_organization_count(&tx, s)?;
+                let mut stmt = tx.prepare(TIMELINE_BUCKET_TOTALS)?;
+                let mut rows = stmt.query(params![mode, &s.organizations, &s.names])?;
+                let mut points = Vec::new();
+                while let Some(row) = rows.next()? {
+                    if points.len() >= point_limit {
+                        return Err(format!("Analysis timeline exceeds {point_limit} points").into());
+                    }
+                    let missing: i64 = row.get(2)?;
+                    let periods: i64 = row.get(1)?;
+                    points.push(TimelinePoint {
+                        first_start: row.get(6)?,
+                        last_start: row.get(7)?,
+                        has_activity: row.get(5)?,
+                        start: row.get(0)?,
+                        periods: row.get(1)?,
+                        missing,
+                        total: totals(if row.get::<_,bool>(11)? {None} else {row.get(3)?},row.get(4)?,missing==0)?,
+                        available_total: paired_quantity_totals(row.get(3)?,row.get(4)?,row.get(8)?,
+                            (row.get(9)?,row.get(10)?),row.get(11)?,missing < periods * organizations)?,
+                    });
                 }
-                let missing: i64 = row.get(2)?;
-                let periods: i64 = row.get(1)?;
-                points.push(TimelinePoint {
-                    first_start: row.get(6)?,
-                    last_start: row.get(7)?,
-                    has_activity: row.get(5)?,
-                    start: row.get(0)?,
-                    periods: row.get(1)?,
-                    missing,
-                    total: totals(if row.get::<_,bool>(11)? {None} else {row.get(3)?},row.get(4)?,missing==0)?,
-                    available_total: paired_quantity_totals(row.get(3)?,row.get(4)?,row.get(8)?,
-                        (row.get(9)?,row.get(10)?),row.get(11)?,missing < periods * organizations)?,
-                });
-            }
-            let zero_buckets_with_nonzero_works = zero_buckets_with_nonzero_works(&tx, mode, s, &points)?;
-            Ok(TimelineSummary {
-                granularity: granularity.into(),
-                points,
-                zero_buckets_with_nonzero_works,
-                buckets_with_reports: timeline_report_buckets(&tx, mode, s)?,
-            })
-        })
+                let zero_buckets_with_nonzero_works = zero_buckets_with_nonzero_works(&tx, mode, s, &points)?;
+                Ok(TimelineSummary {
+                    granularity: granularity.into(),
+                    points,
+                    zero_buckets_with_nonzero_works,
+                    buckets_with_reports: timeline_report_buckets(&tx, mode, s)?,
+                })
+            },
+        )
     }
     pub(super) fn analysis_organization_trends(
         &self,
@@ -279,7 +286,7 @@ impl Analytics<'_> {
             super::super::read_model::check_analysis_revision(&tx, expected)?;
             data.install(&tx)?;
         }
-        workspace(&tx, expected, s)?;
+        range_workspace(&tx, expected, s, q)?;
         let selected_organizations: i64 = tx.query_row(
             "SELECT COUNT(*) FROM analysis_filter_items WHERE id=?1",
             [&s.organizations],
@@ -570,7 +577,7 @@ impl Analytics<'_> {
     ) -> Result<T, AnalysisReadError> {
         self.with_cached_snapshot(
             expected, scope, json!(["work-timeline-periods", range]),
-            super::snapshot_cache::SnapshotSize::range("SELECT 1"),
+            SnapshotSize::range("SELECT 1").bounded_to(range),
             |connection| super::workspace::fill_periods(connection, scope, range, 1),
             |connection| {
                 org_check(connection, scope, organization)?;

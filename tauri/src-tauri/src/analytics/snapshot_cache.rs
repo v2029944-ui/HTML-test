@@ -7,19 +7,26 @@ pub(super) const RANGE_KEYS: &str = "SELECT COUNT(DISTINCT key) FROM temp.an_com
 const RANGE_PERIODS: &str = "SELECT COUNT(*) FROM temp.an_periods";
 
 #[derive(Clone, Copy)]
-pub(super) struct SnapshotSize {
+pub(super) struct SnapshotSize<'a> {
     pub periods: &'static str,
     pub works: &'static str,
     pub range_slots: bool,
+    pub report_range: Option<&'a RangeQuery>,
 }
 
-impl SnapshotSize {
+impl<'a> SnapshotSize<'a> {
     pub fn range(works: &'static str) -> Self {
         Self {
             periods: RANGE_PERIODS,
             works,
             range_slots: false,
+            report_range: None,
         }
+    }
+
+    pub fn bounded_to(mut self, range: &'a RangeQuery) -> Self {
+        self.report_range = Some(range);
+        self
     }
 
     pub fn filled_ranges(works: &'static str) -> Self {
@@ -131,7 +138,7 @@ fn clear_range_slot(c: &Connection, slot: i64) -> Result<(), String> {
 fn within_budget(
     connection: &Connection,
     scope: &AnalysisScope,
-    size: SnapshotSize,
+    size: SnapshotSize<'_>,
 ) -> Result<bool, String> {
     let periods = count_sql(connection, size.periods)?;
     let organizations = selected_organization_count(connection, scope)?;
@@ -172,7 +179,7 @@ impl Analytics<'_> {
         revision: i64,
         scope: &AnalysisScope,
         parameters: Value,
-        size: SnapshotSize,
+        size: SnapshotSize<'_>,
         prepare: impl FnOnce(&Connection) -> Result<(), String>,
         read: impl FnOnce(&Connection) -> Result<T, E>,
     ) -> Result<T, E> {
@@ -195,7 +202,7 @@ impl Analytics<'_> {
             data.install(&tx)?;
         }
         let identity = analysis_presentation::fingerprint(
-            &tx, revision, scope, json!([schema, version, self.daily_data]),
+            &tx, revision, scope, json!([schema, version, self.daily_data, size.report_range]),
         )?;
         let preparation = format!(
             "{:x}",
@@ -235,7 +242,11 @@ impl Analytics<'_> {
                 && previous.as_ref().is_some_and(|(_, _, permits)| *permits);
             clear_preparation(&tx, same_scope, retain_ranges)?;
             if !same_scope {
-                workspace(&tx, revision, scope)?;
+                if let Some(range) = size.report_range {
+                    super::workspace::range_workspace(&tx, revision, scope, range)?;
+                } else {
+                    workspace(&tx, revision, scope)?;
+                }
             }
             if size.range_slots && !retain_ranges {
                 tx.execute_batch("CREATE TEMP TABLE an_snapshot_ranges(slot INTEGER PRIMARY KEY, first TEXT NOT NULL, last TEXT NOT NULL);").map_err(AnalysisReadError::from)?;

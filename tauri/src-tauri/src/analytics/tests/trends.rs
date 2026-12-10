@@ -40,6 +40,67 @@ fn sql_timeline_preserves_missing_and_zero_amounts_without_loading_history() {
 }
 
 #[test]
+fn weekly_timeline_keeps_conflicts_at_both_edges_and_history_diagnostics() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let week = |id: &str, from: &str, to: &str, count: f64, amount: Option<f64>| {
+        json!({"id":id,"type":"week","start":from,"end":to,"organizations":["A"],
+            "rows":[{"organization":"A","work":"Work","count":count,"amount":amount}]})
+    };
+    let data = json!({
+        "reports":[
+            week("old1","2023-01-01","2023-01-07",9.,Some(90.)),
+            week("old2","2023-01-01","2023-01-07",9.,Some(90.)),
+            week("left","2024-02-06","2024-02-12",9.,Some(90.)),
+            week("first","2024-02-12","2024-02-18",2.,Some(20.)),
+            week("zero","2024-02-19","2024-02-25",0.,Some(0.)),
+            week("unknown","2024-02-26","2024-03-03",3.,None),
+            week("last","2024-03-04","2024-03-10",4.,Some(40.)),
+            week("right","2024-03-10","2024-03-16",9.,Some(90.))
+        ],
+        "settings":{"orgNames":["A","B","C","D"],"groups":[],"catalog":[]}
+    });
+    let revision = prepare(&store, &data);
+    let selected = scope(&store, revision, "week", &["A"], None);
+    let range = query("2024-02-12", "2024-03-04");
+    let trend = store.analysis_timeline(revision, &selected, &range).unwrap();
+    let totals: Vec<_> = trend.points.iter()
+        .map(|p| (p.missing, p.total.count, p.total.amount)).collect();
+    assert_eq!(totals, [
+        (1, None, None), (0, Some(0.), Some(0.)), (0, Some(3.), None), (1, None, None),
+    ]);
+    assert_eq!(trend.buckets_with_reports, ["2024-02-12", "2024-02-19", "2024-02-26", "2024-03-04"]);
+
+    // A second range on the same scope must read its own candidates.
+    let next = store.analysis_timeline(revision, &selected, &query("2024-03-10", "2024-03-10")).unwrap();
+    assert_eq!(next.points[0].missing, 1);
+    assert_eq!(next.buckets_with_reports, ["2024-03-10"]);
+
+    let summary = store.analysis_range_summary(revision, &selected, &range).unwrap();
+    assert_eq!(summary.available_total.count, Some(3.));
+    assert_eq!((summary.missing, summary.duplicate_issues, summary.overlap_issues), (2, 2, 4));
+}
+
+#[test]
+fn bounded_timeline_uses_the_same_normalized_dates_as_range_summary() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let data = json!({
+        "reports":[{"id":"early","type":"day","start":"0123-01-01","end":"0123-01-01",
+            "organizations":["A"],"rows":[{"organization":"A","work":"Work","count":2,"amount":20}]}],
+        "settings":{"orgNames":["A","B","C","D"],"groups":[],"catalog":[]}
+    });
+    let revision = prepare(&store, &data);
+    let selected = scope(&store, revision, "day", &["A"], None);
+    let range = query("+123-01-01", "+123-01-01");
+    let summary = store.analysis_range_summary(revision, &selected, &range).unwrap();
+    assert!(summary.complete);
+    let points = store.analysis_timeline(revision, &selected, &range).unwrap().points;
+    assert_eq!(points[0].start, "0123-01-01");
+    assert_eq!(points[0].total.amount, summary.total.amount);
+}
+
+#[test]
 fn daily_trend_and_csv_leave_an_invalid_day_empty_between_valid_days() {
     let dir = tempdir().unwrap();
     let store = Storage::new(dir.path().into()).unwrap();

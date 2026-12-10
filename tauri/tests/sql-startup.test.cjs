@@ -24,6 +24,8 @@ test('the default installer frontend contains exactly the current generated file
    const [top]=path.relative(tauri,file).split(path.sep);
    return !top||top==='assets'||/\.(?:js|cjs|css|html)$/.test(top);
   }});
+  const typescript=path.dirname(require.resolve('typescript/package.json'));
+  fs.cpSync(typescript,path.join(copy,'node_modules','typescript'),{recursive:true});
   fs.copyFileSync(path.join(tauri,'../index.html'),path.join(root,'index.html'));
   const prepareDistribution=require(path.join(copy,'prepare.cjs')).prepare;
   prepareDistribution();

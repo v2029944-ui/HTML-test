@@ -131,7 +131,7 @@ impl Analytics<'_> {
         if (hi-lo).num_days()>3660 { return Err("Select up to ten years".into()); }
         let mut c=self.database.connect()?;
         let tx=c.transaction().map_err(err)?;
-        workspace(&tx,revision,scope)?;
+        super::workspace::range_workspace(&tx, revision, scope, range)?;
         fill_range(&tx,scope,range,1)?;
         if options.table == TrendTable::OrganizationTotals {
             return organization_totals_csv(&tx, scope, &options.metrics, options.match_chart, destination);
