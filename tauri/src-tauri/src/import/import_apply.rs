@@ -200,39 +200,33 @@ fn lock_import_gate<'a>(gate: &'a Mutex<()>, cancel: &AtomicBool) -> Result<Mute
         }
     }
 }
-/// The SQLite callback owns its cancellation flag. A scoped monitor bridges the
-/// existing borrowed-token API without unsafe pointers or a 'static borrow.
+/// An import may already hold a transaction. Interrupt its active SQL through
+/// the connection handle while the cancellation monitor owns no SQLite state.
 fn with_sql_cancel<T>(
     conn: &Connection,
     cancel: &AtomicBool,
     work: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    struct Hooks<'a> {
-        conn: &'a Connection,
-        done: Arc<AtomicBool>,
-    }
-    impl Drop for Hooks<'_> {
+    struct Monitor(Arc<AtomicBool>);
+    impl Drop for Monitor {
         fn drop(&mut self) {
-            self.conn.progress_handler(0, None::<fn() -> bool>);
-            self.done.store(true, Ordering::Release);
+            self.0.store(true, Ordering::Release);
         }
     }
+    ensure_import_active(cancel)?;
     std::thread::scope(|scope| {
-        let interrupted = Arc::new(AtomicBool::new(cancel.load(Ordering::Acquire)));
         let done = Arc::new(AtomicBool::new(false));
-        let observed = interrupted.clone();
         let finished = done.clone();
+        let interrupt = conn.get_interrupt_handle();
         scope.spawn(move || {
             while !finished.load(Ordering::Acquire) {
                 if cancel.load(Ordering::Acquire) {
-                    observed.store(true, Ordering::Release);
-                    break;
+                    interrupt.interrupt();
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
         });
-        conn.progress_handler(1000, Some(move || interrupted.load(Ordering::Acquire)));
-        let _hooks = Hooks { conn, done };
+        let _monitor = Monitor(done);
         work()
     })
 }

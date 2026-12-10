@@ -66,6 +66,7 @@ function scheduleBusyRetry(){
 }
 async function drain(){
  let imported=0,refreshFailed=false;
+ let lastCommitted=null;
  try{
   while(session&&latest){
    const current=latest, lease=session, workspace=workspaceVersion;
@@ -92,8 +93,10 @@ async function drain(){
         imported+=receipt.reports;
         revision=receipt.revision;
         manual=false;
-        if(workspace===workspaceVersion&&current.folder===activeFolder&&receipt.reports>0)
+        if(workspace===workspaceVersion&&current.folder===activeFolder&&receipt.reports>0){
          lastImport=Date.now();
+         lastCommitted={workspace,folder:current.folder,revision:receipt.revision};
+        }
        }
       }catch(error){
        if(session!==lease||latest!==current)break;
@@ -121,8 +124,8 @@ async function drain(){
    if(latest?.folder===current.folder&&latest.revision<revision)latest={...latest,revision};
   }
  }finally{
-  if(imported){
-   try{refreshFailed=await window.nativeWorkspaceRefresh?.()!==true;}
+  if(lastCommitted?.workspace===workspaceVersion&&lastCommitted.folder===activeFolder){
+   try{refreshFailed=await window.nativeWorkspaceRefresh?.(lastCommitted.revision)!==true;}
    catch{refreshFailed=true;}
   }
   if(session){

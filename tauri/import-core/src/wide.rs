@@ -264,13 +264,6 @@ fn resolved() -> &'static str {
     "CASE WHEN c.kind='s' THEN s.value WHEN c.kind='b' THEN CASE c.value WHEN '1' THEN 'true' ELSE 'false' END ELSE c.value END"
 }
 impl Stage<'_> {
-    fn hook(&self, cancel: Arc<AtomicBool>) {
-        self.db
-            .progress_handler(10000, Some(move || cancel.load(Ordering::Acquire)));
-    }
-    fn unhook(&self) {
-        self.db.progress_handler(0, None::<fn() -> bool>);
-    }
     fn wide_setup(&self, cancel: &AtomicBool) -> Result<()> {
         self.db.execute_batch(WIDE_SCHEMA)?;
         self.db.execute_batch("CREATE INDEX IF NOT EXISTS cells_by_column ON cells(sheet,col_num,row_num)")?;
@@ -335,7 +328,8 @@ impl Stage<'_> {
     ) -> Result<ConversionSummary> {
         validate(cfg)?;
         check_cancel(&cancel)?;
-        self.hook(cancel.clone());
+        let interrupted = cancel.clone();
+        self.db.progress_handler(10000, Some(move || interrupted.load(Ordering::Acquire)))?;
         let result = (|| {
             let p = Patterns::new();
             self.wide_setup(&cancel)?;
@@ -864,11 +858,13 @@ impl Stage<'_> {
             self.db.execute_batch("COMMIT")?;
             Ok(summary)
         })();
-        self.unhook();
+        let reset = self.db.progress_handler(0, None::<fn() -> bool>);
         if result.is_err() && !self.db.is_autocommit() {
             let _ = self.db.execute_batch("ROLLBACK");
         }
-        result
+        let summary = result?;
+        reset?;
+        Ok(summary)
     }
     #[allow(clippy::too_many_arguments)]
     fn source_issue(

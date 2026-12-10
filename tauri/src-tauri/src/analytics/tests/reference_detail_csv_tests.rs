@@ -402,3 +402,110 @@ fn department_work_pages_and_detail_csvs_keep_group_and_work_namesakes_separate(
         assert_eq!(csv.lines().filter(|r|r.starts_with(r#""Я";"#)).count(),1,"{section}: {csv}");
     }
 }
+
+fn partial_personal_ranges(
+    before: &[crate::storage::report_parts::PartRow<'_>],
+    after: &[crate::storage::report_parts::PartRow<'_>],
+) -> (tempfile::TempDir, Storage, i64, RangeQuery, ChangeQuery) {
+    use crate::storage::report_parts::{self, DayPart, PartChange};
+
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    store.save(json!({
+        "reports": [], "settings": {"orgNames": ["A", "B", "C", "D"], "catalog": [], "groups": []}
+    })).unwrap();
+    store.analysis_index_settings(store.revision().unwrap()).unwrap();
+    let mut conn = store.connect().unwrap();
+    report_parts::migrate_v4(&mut conn).unwrap();
+    let source: String = conn.query_row(
+        "SELECT id FROM report_data_sources WHERE slot=1", [], |r| r.get(0),
+    ).unwrap();
+    for (day, rows, file) in [("2024-01-01", before, 1), ("2024-01-02", after, 2)] {
+        let organizations: Vec<_> = rows.iter().map(|row| row.organization)
+            .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let revision = crate::storage::read_model::revision(&conn).unwrap();
+        let part = DayPart { day, source_id: &source, file_sha256: [file; 32], organizations: &organizations, rows };
+        assert_eq!(report_parts::apply_day_part(&mut conn, revision, &part, false).unwrap(), PartChange::Published);
+    }
+    drop(conn);
+    let store = Storage::new_personal(dir.path().into()).unwrap();
+    let revision = store.revision().unwrap();
+    let before = RangeQuery { from: "2024-01-01".into(), to: "2024-01-01".into() };
+    (dir, store, revision, before, query())
+}
+
+#[test]
+fn work_leaders_preserve_a_known_baseline_amount_without_quantity() {
+    use crate::storage::report_parts::PartRow;
+    let before_row = PartRow { organization: "A", work: "Existing", count: None, amount: Some(100.) };
+    let after_row = PartRow { count: Some(10.), amount: Some(110.), ..before_row };
+    let (_dir, store, revision, before, q) = partial_personal_ranges(&[before_row], &[after_row]);
+    let comparison = crate::storage::ComparisonQuery {
+        before, after: RangeQuery { from: q.from, to: q.to }, percent: 0., min_count: 0., min_amount: 0.,
+    };
+    let dashboard = store.with_analysis_work_selection(
+        revision, "day", &["A".into()], &[], &[],
+        |analysis, scope| analysis.analysis_comparison_dashboard(revision, scope, &comparison, true),
+    ).unwrap();
+    let leader = &dashboard.amount_leaders.up[0];
+    assert_eq!((leader.delta, leader.percent, leader.is_new), (10., Some(10.), false));
+    assert!(dashboard.count_leaders.up.is_empty());
+}
+
+#[test]
+fn partial_quantity_structure_and_contributions_use_their_own_denominators() {
+    use crate::storage::report_parts::PartRow;
+    let known = PartRow { organization: "A", work: "Known", count: Some(2.), amount: Some(100.) };
+    let unknown = PartRow { work: "MissingCount", count: Some(7.), amount: Some(200.), ..known };
+    let (dir, store, revision, before, q) = partial_personal_ranges(
+        &[known, unknown], &[PartRow { count: Some(5.), ..known }, PartRow { count: None, ..unknown }],
+    );
+    for (section, column, expected) in [("structure", "share", r#""Known";"2";"5";"22,222222"#),
+        ("contributions", "contribution", r#""Known";"2";"5";"3";"150";"100""#)] {
+        let spec = serde_json::from_value(json!({"section":section,"metric":"count","before":before,"limit":12})).unwrap();
+        let path = dir.path().join(format!("{section}.csv"));
+        let page = store.with_analysis_work_selection(
+            revision, "day", &["A".into()], &[], &[], |analysis, scope| -> Result<_, String> {
+                let page = analysis.advanced_composition_limit(revision, scope, &q, None, &before, section, "count", None, 12)?;
+                analysis.reference_detail_csv(revision, scope, &q, None, &spec, &path)?;
+                Ok(page)
+            },
+        ).unwrap();
+        let row = page["rows"].as_array().unwrap().iter().find(|row| row["name"] == "Known").unwrap();
+        assert_eq!(row[column], 100.);
+        let csv = std::fs::read_to_string(path).unwrap();
+        let line = csv.lines().find(|line| line.starts_with(r#""Known";"#)).unwrap();
+        assert!(line.starts_with(expected), "{line}");
+        if section == "structure" {
+            assert!(line.contains(r#";"100";"100";"#), "{line}");
+        }
+    }
+}
+
+#[test]
+fn contributions_preserve_disjoint_organizations_without_comparing_them() {
+    use crate::storage::report_parts::PartRow;
+    let south = PartRow { organization: "B", work: "South", count: Some(3.), amount: Some(30.) };
+    let north = PartRow { organization: "A", work: "North", count: Some(5.), amount: Some(50.) };
+    let (dir, store, revision, before, q) = partial_personal_ranges(&[south], &[north]);
+    let spec = serde_json::from_value(json!({"section":"contributions","metric":"count","before":before})).unwrap();
+    let path = dir.path().join("coverage.csv");
+    let page = store.with_analysis_work_selection(
+        revision, "day", &["A".into(), "B".into()], &[], &[], |analysis, scope| -> Result<_, String> {
+            let page = analysis.advanced_composition_at_page(revision, scope, &q, None, &before, "contributions", "count", 12, 0)?;
+            analysis.reference_detail_csv(revision, scope, &q, None, &spec, &path)?;
+            Ok(page)
+        },
+    ).unwrap();
+    assert!(page.get("check").is_none(), "{page}");
+    let rows = page["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let north = rows.iter().find(|r| r["name"] == "North").unwrap();
+    let south = rows.iter().find(|r| r["name"] == "South").unwrap();
+    assert!(north["base"].is_null() && south["current"].is_null());
+    assert_eq!((south["base"].as_f64(), north["current"].as_f64()), (Some(3.), Some(5.)));
+    assert!(rows.iter().all(|r| r["delta"].is_null() && r["contribution"].is_null()));
+    let csv = std::fs::read_to_string(path).unwrap();
+    assert!(csv.lines().any(|l| l == r#""North";"";"5";"";"";"""#), "{csv}");
+    assert!(csv.lines().any(|l| l == r#""South";"3";"";"";"";"""#), "{csv}");
+}

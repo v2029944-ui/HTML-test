@@ -3,6 +3,7 @@
 //! opens SQLite. Keep original and verified safety copies on disk.
 use super::*;
 use fs2::FileExt;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,11 +16,53 @@ pub(crate) use personal_switch::wal_start::{PersonalSwitchReview, PersonalSwitch
 
 const REQUEST: &str = ".analiz-restore-pending.json";
 
-fn check_personal_restore_version(path: &Path) -> Result<(), String> {
+fn check_personal_restore_schema(path: &Path) -> Result<(), String> {
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(err)?;
     if version > STORAGE_SCHEMA_VERSION {
         return Err("Формат резервной копии пока не поддерживается для замены личной базы. Проверьте резерв, восстановив его в отдельный файл.".into());
+    }
+    let standard = Connection::open_in_memory().map_err(err)?;
+    initialize_storage_schema(&standard, 0)?;
+    let invalid = || "В резервной копии есть неподдерживаемые объекты схемы личной базы.".to_string();
+    let mut objects = conn.prepare(
+        "SELECT type,name,tbl_name,sql FROM main.sqlite_schema WHERE substr(name,1,7)<>'sqlite_'",
+    ).map_err(err)?;
+    let mut objects = objects.query([]).map_err(err)?;
+    while let Some(obj) = objects.next().map_err(err)? {
+        let kind: String = obj.get(0).map_err(err)?;
+        let name: String = obj.get(1).map_err(err)?;
+        let table: String = obj.get(2).map_err(err)?;
+        let sql: Option<String> = obj.get(3).map_err(err)?;
+        let known: Option<String> = standard.query_row(
+            "SELECT sql FROM sqlite_schema WHERE type=?1 AND name=?2 AND tbl_name=?3",
+            params![kind, name, table], |row| row.get(0),
+        ).optional().map_err(err)?.ok_or_else(invalid)?;
+        if kind == "table" {
+            let physical: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema='main' AND name=?1 AND type='table')",
+                [&name], |row| row.get(0),
+            ).map_err(err)?;
+            let columns = |db: &Connection| -> Result<Vec<(String, String, i64, i64)>, String> {
+                let mut statement = db.prepare(
+                    "SELECT name,type,pk,hidden FROM pragma_table_xinfo(?1) ORDER BY name",
+                ).map_err(err)?;
+                let rows = statement.query_map([&name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).map_err(err)?;
+                rows.collect::<rusqlite::Result<_>>().map_err(err)
+            };
+            let actual = columns(&conn)?;
+            let expected = columns(&standard)?;
+            let allowed = if version == STORAGE_SCHEMA_VERSION {
+                actual == expected
+            } else {
+                actual.iter().all(|column| expected.contains(column))
+            };
+            if !physical || !allowed {
+                return Err(invalid());
+            }
+        } else if sql != known {
+            return Err(invalid());
+        }
     }
     Ok(())
 }
@@ -241,7 +284,7 @@ impl Storage {
         }
         // Independent copies support F-32, but the personal database still opens v4.
         let source = recovery::validate_backup(&self.db_path(), source)?;
-        check_personal_restore_version(&source)?;
+        check_personal_restore_schema(&source)?;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_nanos();
         let tag = format!("{}-{stamp}",std::process::id());
         let req = RestoreRequest {
@@ -253,7 +296,7 @@ impl Storage {
         };
         let candidate = leaf(&root, &req.stage, ".analiz-restore-stage-")?;
         let copied = self.restore_verified_copy(&source, digest, &candidate)?;
-        check_personal_restore_version(&candidate)?;
+        check_personal_restore_schema(&candidate)?;
         // Publish only a complete, synced request. The verified candidate
         // remains available for recovery if publication fails.
         super::file_publish::write_new_file_before(
@@ -351,7 +394,7 @@ pub fn apply_pending_restore(root: &Path) -> Result<Option<RestoreLaunchResult>,
     }
 
     ensure_regular(&candidate)?;
-    check_personal_restore_version(&candidate)?;
+    check_personal_restore_schema(&candidate)?;
     let target = recovery::check_snapshot(&candidate)?;
     if target.verification != req.digest {
         return Err("Подготовленная копия изменилась или повреждена. Рабочая база не затронута.".into());
@@ -490,6 +533,22 @@ mod tests {
         assert_eq!(fs::read(request_file(&root)).unwrap(), winning_marker);
         assert!(store.restore_is_pending().unwrap());
         assert_eq!(store.load().unwrap(), data(20.0));
+    }
+
+    #[test]
+    fn refuses_unknown_restore_schema_before_scheduling_a_swap() {
+        let dir = tempdir().unwrap();
+        let store = Storage::new(dir.path().join("live")).unwrap();
+        store.save(data(10.0)).unwrap();
+        let backup = dir.path().join("source.sqlite3");
+        store.backup_sqlite_verified(&backup).unwrap();
+        Connection::open(&backup).unwrap()
+            .execute_batch("CREATE TABLE unsupported_copy_metadata(value TEXT)").unwrap();
+        let digest = store.restore_preview(&backup).unwrap().verification;
+        let error = store.schedule_restore(&backup, &digest).unwrap_err();
+        assert!(error.contains("неподдерживаемые объекты"), "{error}");
+        assert!(!store.restore_is_pending().unwrap());
+        assert_eq!(store.load().unwrap(), data(10.0));
     }
 
     #[test]

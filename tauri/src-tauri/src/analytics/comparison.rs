@@ -92,21 +92,25 @@ fn dashboard_work_leaders(c: &Connection) -> Result<(WorkLeaders, WorkLeaders), 
         ), pairs AS (
             SELECT org,work,
                 MAX(quantity) FILTER (WHERE slot=1) bq,MAX(quantity) FILTER (WHERE slot=2) aq,
-                MAX(amount) FILTER (WHERE slot=1) ba,MAX(amount) FILTER (WHERE slot=2) aa
+                MAX(amount) FILTER (WHERE slot=1) ba,MAX(amount) FILTER (WHERE slot=2) aa,
+                MAX(slot=1) has_base,MAX(slot=2) has_current
             FROM observed GROUP BY org,work
         ), comparable AS (
-            SELECT work,bq,coalesce(bq,0) base_quantity,coalesce(aq,0)-coalesce(bq,0) quantity,
-                (CASE WHEN bq IS NULL THEN 0 ELSE ba END) base_amount,
-                (CASE WHEN aq IS NULL THEN 0 ELSE aa END) -
-                (CASE WHEN bq IS NULL THEN 0 ELSE ba END) amount
+            SELECT work,has_base,
+                CASE WHEN has_base THEN bq ELSE 0 END base_quantity,
+                (CASE WHEN has_current THEN aq ELSE 0 END) -
+                (CASE WHEN has_base THEN bq ELSE 0 END) quantity,
+                CASE WHEN has_base THEN ba ELSE 0 END base_amount,
+                (CASE WHEN has_current THEN aa ELSE 0 END) -
+                (CASE WHEN has_base THEN ba ELSE 0 END) amount
             FROM pairs w
-            WHERE (bq IS NOT NULL OR NOT EXISTS (SELECT 1 FROM an_missing m WHERE m.slot=1 AND m.org=w.org))
-              AND (aq IS NOT NULL OR NOT EXISTS (SELECT 1 FROM an_missing m WHERE m.slot=2 AND m.org=w.org))
+            WHERE (has_base OR NOT EXISTS (SELECT 1 FROM an_missing m WHERE m.slot=1 AND m.org=w.org))
+              AND (has_current OR NOT EXISTS (SELECT 1 FROM an_missing m WHERE m.slot=2 AND m.org=w.org))
         )
         SELECT work,SUM(quantity) quantity,SUM(amount) amount,
-            SUM(base_quantity) base_quantity,
+            SUM(base_quantity) FILTER (WHERE quantity IS NOT NULL) base_quantity,
             SUM(base_amount) FILTER (WHERE amount IS NOT NULL) base_amount,
-            COUNT(bq)=0 is_new FROM comparable GROUP BY work").map_err(err)?;
+            MAX(has_base)=0 is_new FROM comparable GROUP BY work").map_err(err)?;
     let rank = |metric: &str| -> Result<WorkLeaders, String> {
         let mut leaders = WorkLeaders::default();
         for (condition, order, destination) in [

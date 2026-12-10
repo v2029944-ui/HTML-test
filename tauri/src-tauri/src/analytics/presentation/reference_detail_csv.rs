@@ -412,20 +412,17 @@ fn write_structure(w: &mut impl Write, page: &Value) -> Result<(), String> {
     Ok(())
 }
 fn write_contributions(w: &mut impl Write, tx: &Connection, metric: &str, complete: bool) -> Result<(), String> {
-    use super::advanced_analysis::{observed_contribution_delta, observed_contribution_metrics, observed_contribution_rows};
+    use super::advanced_analysis::{observed_contribution_delta, observed_contribution_metrics, observed_contribution_rows, partial_contributions};
     let (before, after) = match metric {
         "count" => ("bc", "cc"),
         "amount" => ("ba", "ca"),
         _ => return Err("Select count or amount for contributions".into()),
     };
-    let incomplete_amount = metric == "amount" && tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM an_comparison WHERE ba IS NULL OR ca IS NULL)",
-        [], |r| r.get::<_,bool>(0),
-    ).map_err(err)?;
+    let partial = partial_contributions(tx, metric)?;
     let both_observed = observed_reports(tx, 1, None)? && observed_reports(tx, 2, None)?;
-    if !complete || incomplete_amount {
-        let note = if both_observed && incomplete_amount {
-            "Показаны доступные значения. Вклады рассчитаны по работам с известной суммой в обоих интервалах."
+    if !complete || partial {
+        let note = if both_observed && partial {
+            "Показаны доступные значения. Вклады рассчитаны по сопоставимым данным в обоих интервалах."
         } else if both_observed {
             "Показаны доступные значения. Изменение и вклад рассчитаны по доступным отчётам."
         } else {
@@ -444,8 +441,8 @@ fn write_contributions(w: &mut impl Write, tx: &Connection, metric: &str, comple
             "Вклад в общее изменение, %",
         ],
     )?;
-    if !both_observed || incomplete_amount {
-        let source = observed_contribution_rows(tx, metric)?;
+    if partial {
+        let source = observed_contribution_rows(metric)?;
         let compared_delta = observed_contribution_delta(tx, &source)?;
         let mut stmt = tx.prepare(&format!("{source} ORDER BY key")).map_err(err)?;
         let mut rows = stmt.query([]).map_err(err)?;
@@ -454,7 +451,7 @@ fn write_contributions(w: &mut impl Write, tx: &Connection, metric: &str, comple
             let name = work_label(&row.get::<_, String>(1).map_err(err)?, &row.get::<_, String>(2).map_err(err)?);
             let base = row.get(3).map_err(err)?;
             let delta = row.get::<_, Option<f64>>(5).map_err(err)?.map(finite).transpose()?;
-            let (percent, contribution) = observed_contribution_metrics(base, delta, compared_delta)?;
+            let (percent, contribution) = observed_contribution_metrics(row.get(6).map_err(err)?, delta, compared_delta)?;
             csv_record(w, &[Text(&name), Number(base), Number(row.get(4).map_err(err)?),
                 Number(delta), Number(percent), Number(contribution)])?;
             let Some(next) = rows.next().map_err(err)? else { break };

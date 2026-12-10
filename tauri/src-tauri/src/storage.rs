@@ -392,28 +392,32 @@ fn new_connection(path: &Path) -> Result<Connection, String> {
         return Err("Версия схемы SQLite новее поддерживаемой программой.".into());
     }
     if version < STORAGE_SCHEMA_VERSION {
-        tx.execute_batch("CREATE TABLE IF NOT EXISTS reports (
-           id TEXT PRIMARY KEY, report_type TEXT NOT NULL,
-           period_start TEXT NOT NULL, period_end TEXT NOT NULL,
-           source_name TEXT, json TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS kv (name TEXT PRIMARY KEY, json TEXT NOT NULL);").map_err(err)?;
-        if version == 1 {
-            read_model::allow_missing_amount(&tx)?;
-            management::allow_missing_amount(&tx)?;
-        }
-        read_model::initialize(&tx)?;
-        metric_reports::initialize(&tx)?;
-        analytics::initialize(&tx)?;
-        if version == 2 {
-            // The previous marker does not certify the new hierarchy indexes.
-            tx.execute("DELETE FROM analysis_settings", []).map_err(err)?;
-        }
-        management::initialize(&tx)?;
-        import_apply::initialize(&tx)?;
-        tx.pragma_update(None, "user_version", STORAGE_SCHEMA_VERSION).map_err(err)?;
+        initialize_storage_schema(&tx, version)?;
     }
     tx.commit().map_err(err)?;
     Ok(conn)
+}
+
+fn initialize_storage_schema(conn: &Connection, version: i64) -> Result<(), String> {
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS reports (
+       id TEXT PRIMARY KEY, report_type TEXT NOT NULL,
+       period_start TEXT NOT NULL, period_end TEXT NOT NULL,
+       source_name TEXT, json TEXT NOT NULL);
+     CREATE TABLE IF NOT EXISTS kv (name TEXT PRIMARY KEY, json TEXT NOT NULL);").map_err(err)?;
+    if version == 1 {
+        read_model::allow_missing_amount(conn)?;
+        management::allow_missing_amount(conn)?;
+    }
+    read_model::initialize(conn)?;
+    metric_reports::initialize(conn)?;
+    analytics::initialize(conn)?;
+    if version == 2 {
+        // The previous marker does not certify the new hierarchy indexes.
+        conn.execute("DELETE FROM analysis_settings", []).map_err(err)?;
+    }
+    management::initialize(conn)?;
+    import_apply::initialize(conn)?;
+    conn.pragma_update(None, "user_version", STORAGE_SCHEMA_VERSION).map_err(err)
 }
 
 fn configure_connection(conn: &Connection) -> Result<(), String> {

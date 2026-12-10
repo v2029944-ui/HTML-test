@@ -189,3 +189,13 @@ test('unknown amounts and native paired averages stay distinct; a failed or canc
  api.nativeWorkTimelines=async()=>{throw Error('Источник временно недоступен');};
  await assert.rejects(feature.load(capture(feature,ranges),new AbortController().signal),/Источник временно недоступен/);
 });
+
+test('available quantities remain partial when the strict quantity is unknown',async()=>{
+ const ranges=pair('2024-01-02','2024-01-02','2024-02-02','2024-02-02');
+ const {api}=workApi(from=>[{...bucket(from,{amount:35,count:null,available:values(35,5,7)}),complete:true,quantity_missing_rows:true}]);
+ const feature=fixture(api);
+ const model=await feature.load(capture(feature,ranges,{metric:'count'}),new AbortController().signal);
+ const point=model.points[0].objects[0].before;
+ assert.equal(point.value,5);
+ assert.equal(point.status,'partial');
+});

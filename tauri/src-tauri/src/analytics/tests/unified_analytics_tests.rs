@@ -146,7 +146,7 @@ fn options() -> UnifiedChangeOptions {
 #[test]
 fn large_adjacent_search_keeps_filtered_totals_with_bounded_sql_work() {
     let (_dir, store, revision, scope) = fixture_with_works(4000);
-    let conn = store.connect().unwrap();
+    let mut conn = store.connect().unwrap();
     workspace(&conn, revision, &scope).unwrap();
     let mut options = options();
     options.search = "Работа 1".into();
@@ -157,7 +157,7 @@ fn large_adjacent_search_keeps_filtered_totals_with_bounded_sql_work() {
     conn.progress_handler(1000, Some(move || {
         ticks += 1;
         ticks >= 8000
-    }));
+    })).unwrap();
     prepare_unified(&conn, &scope, &query, None, &options, false)
         .expect("adjacent-period search exceeded its SQLite instruction budget");
     let summary = changes_summary(&conn, &query).unwrap();
