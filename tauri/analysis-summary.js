@@ -104,6 +104,9 @@
   function observed(item) {
     return item?.available_total ?? item?.total ?? null;
   }
+  function hasReports(item) {
+    return item?.complete === true || item?.available_reports > 0;
+  }
   function summaryAverage(values) {
     const {amount,count}=values??{};
     if(!Number.isFinite(amount)||!Number.isFinite(count)||count<=0)return null;
@@ -128,5 +131,5 @@
     return '';
   }
   window.analysisSummary = Object.freeze({titles,read,compare,dailyPair,dailyTrend,dailyWindow,organizationRanges,outputContext,tableOutput,sourceOutputUnavailable,
-    timelinePeriods,displayedChange,workLabel,itemLabel,topLevelWorkRows,workSelectionText,workSelection,observed,summaryAverage,incomplete,averageNote});
+    timelinePeriods,displayedChange,workLabel,itemLabel,topLevelWorkRows,workSelectionText,workSelection,observed,hasReports,summaryAverage,incomplete,averageNote});
 })();

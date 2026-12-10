@@ -368,7 +368,7 @@ test('confirmed zero comparison retains real values and matching CSV columns',as
 
 test('reference comparison uses exact shared intervals and preserves selected organizations in SQL and export',async()=>{
  const requests=[],applied=[],exports=[];
- const total={complete:true,periods:1,missing:0,total:{count:1,amount:15,average:15}};
+ const total={complete:true,periods:1,missing:0,available_reports:1,total:{count:1,amount:15,average:15}};
  const f=fixture({
   nativeAnalysisOrganizations:async(_rev,_kind,from,to)=>[
    {org:'A',complete:true,missing:0},{org:'B',complete:from==='2024-01-01',missing:from==='2024-01-01'?0:1}
@@ -472,7 +472,7 @@ test('reference comparison and its CSV keep four organizations and calculate dif
   const selected=['A','B','C','D'],exports=[],calls=[];
   const baseline=zeroBase?0:90,current=210;
   const values=n=>({count:n/10,amount:n,average:n?10:null});
-  const total=(n,missing)=>({complete:!missing,periods:2,missing:Number(missing),total:missing?{count:null,amount:null,average:null}:values(n),available_total:values(n)});
+  const total=(n,missing)=>({complete:!missing,periods:2,missing:Number(missing),available_reports:missing?7:8,total:missing?{count:null,amount:null,average:null}:values(n),available_total:values(n)});
   const f=fixture({
    nativeAnalysisOrganizations:async(_rev,_kind,from)=>selected.map(org=>({org,complete:org!=='D'||!(from==='2024-01-01'?missingBefore:missingAfter),missing:org==='D'&&(from==='2024-01-01'?missingBefore:missingAfter)?1:0})),
    nativeAnalysisCompare:async(...args)=>{calls.push(args);assert.deepEqual([...args[6]],selected);return {summary:{before:total(baseline,missingBefore),after:total(current,missingAfter)}};},
@@ -875,6 +875,31 @@ test('comparison shows differences for both observed partial intervals with one 
  const coverage=f.nodes.get('comparisonCoverage');
  assert.match(coverage.textContent,/разница.*по доступным отч[её]там/i);
  assert.equal(coverage.children.length,1);
+});
+
+test('daily comparison and its CSV show known amounts with missing quantities and reports',async()=>{
+ const metrics=amount=>({count:null,amount,average:null});
+ for(const base of [40,0]){
+  const period=(amount,missing)=>({complete:!missing,periods:1,missing,available_reports:1,
+   total:metrics(missing?null:amount),available_total:metrics(amount),quantity_missing_rows:true});
+  const f=fixture({
+   nativeDailyAnalysisCompare:async({request})=>{
+    const missing=request.organizations.length-1;
+    const organizations=request.organizations.map((org,i)=>({org,complete:i===0,missing:i}));
+    return {summary:{before:period(base,missing),after:period(60,missing)},
+     organization_ranges:{before:organizations,after:organizations}};
+   },
+   nativeDailyAnalysisCompareWindow:async()=>({rows:[],total_rows:0})
+  });
+  f.window.referenceDetail={active:'comparison'};
+  for(const organizations of [['A','B'],['A']]){
+   f.tables.length=0;
+   f.publish({data:{source_id:'B'},organizations,from:'2024-02-11',to:'2024-02-11',baseFrom:'2024-02-10',baseTo:'2024-02-10'});
+   await f.window.unifiedExtended.openComparison();
+   const table=f.tables.find(t=>t.root==='comparisonTable'&&t.metric==='amount');
+   assert.deepEqual([...table.options.csvRows[0]].slice(1),[base,60,60-base,base?50:null]);
+  }
+ }
 });
 
 test('department comparison graphs one selected metric, preserving zero and missing values',async()=>{

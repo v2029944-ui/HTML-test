@@ -7,6 +7,8 @@ const path = require('node:path');
 const channelTag = 'tauri-updates';
 const manifestName = 'tauri-latest.json';
 const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+const manifestReadDelays = [0, 1000, 2000, 4000, 8000];
+const manifestPromotionDelays = [...manifestReadDelays, 15000, 30000, 60000];
 
 function compareVersions(a, b) {
   const other = b.split('.').map(BigInt);
@@ -49,9 +51,9 @@ function channelFiles(github, channel) {
     if (!bytesFor(asset).equals(expected)) throw Error('Содержимое служебного манифеста не совпадает с ожидаемым.');
     return asset;
   }
-  function verifyPublic(expected) {
+  function verifyPublic(expected, delays = manifestReadDelays) {
     let problem;
-    for (const milliseconds of [0, 1000, 2000, 4000, 8000]) {
+    for (const milliseconds of delays) {
       if (milliseconds) github.waitForManifest(milliseconds);
       try {
         if (github.publicManifest().equals(expected)) return;
@@ -188,7 +190,10 @@ function advanceChannel(github, channel, candidate, parseManifest, confirmMain, 
       if (previous.artifact.signature !== candidate.artifact.signature) {
         throw Error('Эта версия уже в канале с другой подписью.');
       }
-      verifyPublic(original);
+      if (!original.equals(candidate.bytes)) {
+        throw Error('Манифест этой версии уже в канале и отличается от проверенного кандидата.');
+      }
+      verifyPublic(candidate.bytes, manifestPromotionDelays);
       return false;
     }
     verifyPublic(original);
@@ -208,7 +213,7 @@ function advanceChannel(github, channel, candidate, parseManifest, confirmMain, 
     try {
       const canonical = byName(manifestName);
       if (canonical?.id === pending.id && bytesFor(canonical).equals(candidate.bytes)) {
-        verifyPublic(candidate.bytes);
+        verifyPublic(candidate.bytes, manifestPromotionDelays);
         return true;
       }
       if (!canonical && original) {
@@ -225,7 +230,7 @@ function advanceChannel(github, channel, candidate, parseManifest, confirmMain, 
     }
     throw error;
   }
-  verifyPublic(candidate.bytes);
+  verifyPublic(candidate.bytes, manifestPromotionDelays);
   return true;
 }
 

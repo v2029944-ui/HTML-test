@@ -199,3 +199,17 @@ test('available quantities remain partial when the strict quantity is unknown',a
  assert.equal(point.value,5);
  assert.equal(point.status,'partial');
 });
+
+test('average coverage follows the paired quantity even when the amount is complete',async()=>{
+ const ranges=pair('2024-01-02','2024-01-02','2024-02-02','2024-02-02');
+ const paired={...values(150,5,20),partial_average_quantity:5};
+ const {api}=workApi(from=>[{...bucket(from,{amount:150,count:null,available:paired}),complete:true}]);
+ const period={available_reports:1,complete:true,missing:0,quantity_missing_rows:true,total:values(150,null,null),available_total:paired};
+ api.nativeAnalysisCompare=async()=>({summary:{before:period,after:period,average:{delta:0,percent:0}}});
+ const feature=fixture(api);
+ for(const [metric,expected] of [['average','partial'],['count','partial'],['amount','complete']]){
+  const model=await feature.load(capture(feature,ranges,{metric}),new AbortController().signal);
+  assert.equal(model.points[0].objects[0].before.status,expected);
+  assert.equal(model.summaries[0].before.status,expected);
+ }
+});

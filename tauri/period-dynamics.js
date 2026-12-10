@@ -54,9 +54,12 @@ function displayPoint(point,metric,expected){
 }
 
 function incomplete(point,metric){
- return metric==='count'
-  ? point.complete===false||point.missing>0||point.quantity_missing_rows===true||point.total?.count===null
-  : A.incomplete(point);
+ if(point.complete===false||point.missing>0)return true;
+ const count=point.quantity_missing_rows===true||point.total?.count===null;
+ const amount=point.amount_missing_rows===true||point.total?.amount===null;
+ if(metric==='count')return count;
+ if(metric==='amount')return amount;
+ return count||amount||Number.isFinite(A.observed(point)?.partial_average_quantity);
 }
 
 function printList(labels){

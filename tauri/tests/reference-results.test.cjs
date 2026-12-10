@@ -356,6 +356,31 @@ test('summary print uses the same observed comparison as the cards',async()=>{
  assert.match(proof.comparison,/100,00150,00\+50,00/);assert.match(proof.observed,/150,00/);assert.equal(anchor.focused,true);
 });
 
+test('summary, sample and print distinguish reported periods from incomplete metrics',async()=>{
+ const f=fixture();
+ const strict={count:null,amount:null,average:null};
+ const period=amount=>({...f.full,total:strict,available_total:{...strict,amount},
+  quantity_missing_rows:true,amount_missing_rows:true});
+ const before=period(40),after=period(60);
+ f.api.nativeAnalysisCompare=async()=>({summary:{before,after,amount:{delta:20,percent:50}},
+  divisions:[{organization:'A',before:strict,after:strict,before_complete:true,after_complete:true,before_observed:true,after_observed:true}],
+  top_amount:[],top_count:[]});
+ f.api.nativeAnalysisOrganizations=async()=>[{org:'A',...after}];
+ f.window.referenceResults.init();
+ await f.window.referenceResults.refresh(f.scope);
+ assert.equal(f.s1.querySelector('.metric-value').textContent,'60,00');
+ await f.s1.querySelector('.metric-sample').click();
+ const sample=f.document.getElementById('sheet').textContent;
+ assert.match(sample,/Полные отчёты у 1 из 1/);
+ assert.match(sample,/A: полные отчёты за оба интервала.*нет полного значения: количество, сумма/);
+ let printed;
+ f.window.print=()=>{printed=f.document.getElementById('referencePrintDocument').textContent;};
+ await f.s1.querySelectorAll('button').find(n=>n.textContent==='Печать / PDF').click();
+ assert.match(printed,/Подразделения с полными отчётами: 1 из 1/);
+ assert.match(printed,/A: полные отчёты за оба интервала.*нет полного значения: количество, сумма/);
+ assert.doesNotMatch(printed,/нет пригодных отчётов/);
+});
+
 test('same-revision summary and changes keep their own completed captions and rows during SQL, then clear explicitly on failure',async()=>{
  const f=fixture();f.window.referenceResults.init();await f.window.referenceResults.refresh(f.scope);await f.window.referenceResults.setScreen('s2');
  const oldRow=f.s2.querySelector('tbody tr'),oldSummary=f.s1.querySelector('tbody tr');

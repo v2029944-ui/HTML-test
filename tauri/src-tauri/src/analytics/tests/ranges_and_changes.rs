@@ -337,6 +337,104 @@ fn comparisons_full_totals_org_scope_and_incomplete_nulls() {
 }
 
 #[test]
+fn comparison_and_csv_distinguish_missing_division_reports_from_zero() {
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    let mut data = fixture();
+    data["reports"] = json!([
+        {"id":"base","type":"day","start":"2026-01-05","end":"2026-01-05","organizations":["A","B"],"rows":[
+            {"organization":"B","work":"South","count":1,"amount":90},
+            {"organization":"A","work":"Absent work","count":1,"amount":80},
+            {"organization":"A","work":"Explicit zero","count":1,"amount":25}
+        ]},
+        {"id":"current","type":"day","start":"2026-01-12","end":"2026-01-12","organizations":["A"],"rows":[
+            {"organization":"A","work":"Explicit zero","count":0,"amount":0},
+            {"organization":"A","work":"New","count":1,"amount":30}
+        ]}
+    ]);
+    let rev = prepare(&store, &data);
+    let scope = scope(&store, rev, "day", &["A","B"], None);
+    let q = ComparisonQuery {
+        before: query("2026-01-05","2026-01-05"),
+        after: query("2026-01-12","2026-01-12"),
+        percent:0., min_count:0., min_amount:0.,
+    };
+    let page = store.analysis_comparison_window(rev, &scope, &q, None, 0, 10).unwrap();
+    let south = page.rows.iter().find(|r| r.name == "South").unwrap();
+    assert_eq!(south.observed_before.as_ref().unwrap().amount, Some(90.));
+    assert_eq!(south.observed_after.as_ref().unwrap().amount, None);
+    assert!(south.amount.is_none() && south.count.is_none());
+    for (name, expected_base, expected_current) in [
+        ("Absent work",80.,0.), ("Explicit zero",25.,0.), ("New",0.,30.),
+    ] {
+        let measure = page.rows.iter().find(|r| r.name == name).unwrap().amount.as_ref().unwrap();
+        assert_eq!((measure.base,measure.current), (expected_base,expected_current));
+    }
+    let north = store.analysis_comparison_window(rev, &scope, &q, Some("A"), 0, 10).unwrap();
+    assert!(north.rows.iter().all(|r| r.name != "South"));
+    let dashboard = store.analysis_comparison_dashboard(rev, &scope, &q).unwrap();
+    assert!(!dashboard.top_amount.iter().any(|r| r.name == "South"));
+    let south_coverage = dashboard.divisions.iter().find(|row| row.organization == "B").unwrap();
+    assert!(south_coverage.before_complete && south_coverage.before_observed);
+    assert!(!south_coverage.after_complete && !south_coverage.after_observed);
+
+    let selection = ChangeQuery {
+        method:"range".into(),from:q.after.from.clone(),to:q.after.to.clone(),
+        percent:0.,min_count:0.,min_amount:0.,
+    };
+    let table=serde_json::from_value(json!({"section":"comparison","metric":"amount","before":q.before})).unwrap();
+    let file=dir.path().join("comparison.csv");
+    store.reference_detail_csv(rev,&scope,&selection,None,&table,&file).unwrap();
+    let csv=std::fs::read_to_string(file).unwrap();
+    assert!(csv.contains(r#""South";"90";"";"";"""#),"{csv}");
+    assert!(csv.contains(r#""Absent work";"80";"0";"-80";"-100""#),"{csv}");
+}
+
+#[test]
+fn daily_source_comparison_preserves_gaps_for_one_source_and_combined() {
+    use crate::storage::report_parts::{self, DayPart, PartRow};
+    let dir = tempdir().unwrap();
+    let store = Storage::new(dir.path().into()).unwrap();
+    store.save(json!({"reports":[],"settings":{"orgNames":["A","B","C","D"],"catalog":[],"groups":[]}})).unwrap();
+    let mut conn = store.connect().unwrap();
+    report_parts::migrate_v4(&mut conn).unwrap();
+    let source = |slot| conn.query_row("SELECT id FROM report_data_sources WHERE slot=?1", [slot],
+        |r| r.get::<_,String>(0)).unwrap();
+    let first = source(1);
+    let second = source(2);
+    let row = |organization,work,amount| PartRow {organization,work,count:Some(1.),amount:Some(amount)};
+    let base = [row("B","South",90.),row("A","Absent work",80.)];
+    let current = [row("A","New",30.)];
+    let other = [row("A","Also present",10.)];
+    for (day,id,orgs,rows,file) in [
+        ("2026-01-05",&first,&["A","B"][..],&base[..],1),
+        ("2026-01-12",&first,&["A"][..],&current[..],2),
+        ("2026-01-12",&second,&["A"][..],&other[..],3),
+    ] {
+        let revision = crate::storage::read_model::revision(&conn).unwrap();
+        let part = DayPart {day,source_id:id,file_sha256:[file;32],organizations:orgs,rows};
+        report_parts::apply_day_part(&mut conn,revision,&part,false).unwrap();
+    }
+    drop(conn);
+    let store = Storage::new_personal(dir.path().into()).unwrap();
+    let revision = store.revision().unwrap();
+    store.analysis_index_settings(revision).unwrap();
+    for source_id in [Some(first),None] {
+        let request = DailySummaryRequest {
+            revision,data:DailyDataScope {source_id},organizations:vec!["A".into(),"B".into()],
+            base:query("2026-01-05","2026-01-05"),current:query("2026-01-12","2026-01-12"),
+        };
+        let page = store.analysis_daily_comparison_window(&request,(&[],&[]),None,0,10,None).unwrap();
+        let south = page.rows.iter().find(|r| r.name == "South").unwrap();
+        assert_eq!(south.observed_before.as_ref().unwrap().amount,Some(90.));
+        assert_eq!(south.observed_after.as_ref().unwrap().amount,None);
+        assert!(south.amount.is_none());
+        let absent = page.rows.iter().find(|r| r.name == "Absent work").unwrap();
+        assert_eq!(absent.amount.as_ref().unwrap().current,0.);
+    }
+}
+
+#[test]
 fn changes_complete_scalars_and_gap_pages_include_later_pairs() {
     let dir = tempdir().unwrap();
     let store = Storage::new(dir.path().into()).unwrap();

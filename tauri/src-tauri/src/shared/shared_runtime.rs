@@ -25,6 +25,7 @@ pub use parts_import::{LegacyReplacementChoice, LegacyReplacementReview, PartsDa
 
 const PENDING_DIRECTORY: &str = "pending";
 const ADMISSION_DIRECTORY: &str = "pending-admission";
+const PENDING_STATUS: &str = "Есть неподтверждённая публикация общей базы. Нажмите «Повторить».";
 const READ_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const PARTS_RETENTION: &str = "Для F-32 очистка приостановлена. Маркер, снимок активации и цепочка поколений сохраняются.";
 
@@ -305,7 +306,9 @@ impl Runtime {
                 )),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Selection::default(), None),
-            Err(e) => return Err(err(e)),
+            Err(e) => (Selection::default(), Some(format!(
+                "Не удалось прочитать настройки подключения к общей базе: {e}. Открыта личная база. Настройки и ожидающие публикации общей базы сохранены."
+            ))),
         };
         let sessions = Mutex::new(personal.folder_import_cancellation());
         let runtime = Self {
@@ -335,23 +338,8 @@ impl Runtime {
             if state.selection.folder.is_some() {
                 let cache = runtime.cache_dir(&state)?;
                 let folder = state.selection.folder.as_deref().unwrap();
-                match Self::pending_location(&cache).and_then(|location| {
-                    location.map(|location| {
-                        let publication = Publication::resume(folder, &location)?;
-                        if location == cache.join(ADMISSION_DIRECTORY) {
-                            if !publication.is_parts() {
-                                return Err("Подготовленный допуск относится не к F-32.".into());
-                            }
-                            Ok(None)
-                        } else {
-                            Ok(Some(publication))
-                        }
-                    }).transpose()
-                }) {
-                    Ok(Some(publication)) => state.pending = Some(Pending {
-                        candidate: None, publication, reserve: None,
-                    }),
-                    Ok(None) => {}
+                match Self::recover_pending(folder, &cache) {
+                    Ok(pending) => state.pending = pending,
                     Err(error) => {
                         state.pending = Some(Pending {
                             candidate: None, publication: None, reserve: None,
@@ -363,10 +351,7 @@ impl Runtime {
                 if state.pending.is_some() {
                     state.available = false;
                     if state.error.is_none() {
-                        state.error = Some(
-                            "Есть неподтверждённая публикация общей базы. Нажмите «Повторить»."
-                                .into(),
-                        );
+                        state.error = Some(PENDING_STATUS.into());
                     }
                 } else if state.error.is_none() {
                     match runtime.pull(&mut state) {
@@ -401,6 +386,19 @@ impl Runtime {
             (false, true) => Ok(Some(admission)),
             (false, false) => Ok(None),
         }
+    }
+    fn recover_pending(folder: &Path, cache: &Path) -> Result<Option<Pending>, String> {
+        let Some(location) = Self::pending_location(cache)? else { return Ok(None) };
+        let publication = Publication::resume(folder, &location)?;
+        let admitted = location != cache.join(ADMISSION_DIRECTORY);
+        if !admitted && !publication.is_parts() {
+            return Err("Подготовленный допуск относится не к F-32.".into());
+        }
+        Ok(Some(Pending {
+            candidate: None,
+            publication: admitted.then_some(publication),
+            reserve: None,
+        }))
     }
     fn save_selection(&self, selection: &Selection) -> Result<(), String> {
         let write = |destination: PathBuf| -> Result<(), String> {
@@ -630,30 +628,42 @@ impl Runtime {
             .position(|path| path == &folder)
             .ok_or("Сначала выберите общую папку в системном диалоге.")?;
         let key = format!("{:x}", Sha256::digest(folder.to_string_lossy().as_bytes()));
-        let mut selection: Selection = match fs::read(
-            self.root
-                .join("shared-cache")
-                .join(key)
-                .join("workspace.json"),
-        ) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(err)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Selection {
-                folder: Some(folder.clone()),
-                ..Selection::default()
-            },
+        let cache = self.root.join("shared-cache").join(key);
+        let saved: Option<Selection> = match fs::read(cache.join("workspace.json")) {
+            Ok(bytes) => Some(serde_json::from_slice(&bytes).map_err(err)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(err(e)),
         };
+        let pending = Self::recover_pending(&folder, &cache)?;
+        if pending.is_some() && saved.is_none() {
+            return Err("Не найдены подтверждённые настройки общей папки. Ожидающая публикация сохранена.".into());
+        }
+        let mut selection = saved.unwrap_or_else(|| Selection {
+            folder: Some(folder.clone()), ..Selection::default()
+        });
         if selection.folder.as_ref() != Some(&folder) {
             return Err("Локальные настройки относятся к другой общей папке.".into());
         }
         // No personal records or local Excel paths are copied into a new team.
-        let key = format!("{:x}", Sha256::digest(folder.to_string_lossy().as_bytes()));
-        let cache = self.root.join("shared-cache").join(key);
         fs::create_dir_all(&cache).map_err(err)?;
-        if Self::pending_location(&cache)?.is_some() {
-            return Err("В этой папке осталась неподтверждённая публикация. Перезапустите приложение с прежним подключением.".into());
-        }
         Self::check_trust(&selection)?;
+        if let Some(pending) = pending {
+            // Persist the trusted selection before the existing sync path can
+            // verify and publish the original journal.
+            self.sessions.lock().map_err(err)?.stop()?;
+            self.save_selection(&selection)?;
+            state.grants.remove(grant);
+            state.selection = selection;
+            state.checkout = None;
+            state.pending = Some(pending);
+            state.retention_warning = None;
+            state.last_read_check = None;
+            state.startup = None;
+            state.available = false;
+            state.error = Some(PENDING_STATUS.into());
+            state.token = token();
+            return Ok(Self::snapshot(&state));
+        }
         let mut checkout = Checkout::open(&folder, &cache)?;
         Self::check_trust(&selection)?;
         Self::confirm_checkout(&mut selection, &checkout)?;
