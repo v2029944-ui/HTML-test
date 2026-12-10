@@ -376,21 +376,23 @@ class DesktopTablePager(unittest.TestCase):
         p.locator('#reportShell .filter-fold > summary').click()
         return p
 
-    def test_imported_week_scope_uses_the_saved_weekday(self):
-        p=self.load_reference_filters()
-        for start,end,last,base in (
-                ('2026-11-09','2026-11-15','2026-11-09','2026-11-02'),
-                ('2026-11-11','2026-11-17','2026-11-11','2026-11-04'),
-                ('2026-11-11','2026-11-24','2026-11-18','2026-10-28')):
-            p.evaluate("([from,to])=>referenceFilters.openImportedPeriod({kind:'week',from,to})", [start,end])
-            scope=p.evaluate('referenceFilters.scope')
-            self.assertEqual((scope['from'],scope['to'],scope['displayTo'],scope['baseFrom']), (start,last,end,base))
-        p.locator('[data-shift="1"]').click()
-        p.locator('[data-apply-filters]').click()
-        self.assertEqual(p.evaluate('referenceFilters.scope.from'),'2026-11-25')
-        p.evaluate("referenceFilters.openImportedPeriod({kind:'week',from:'2026-11-04',to:'2026-12-01',mixedWeekStarts:true})")
-        self.assertEqual(p.evaluate('[referenceFilters.scope.from,referenceFilters.scope.to]'), ['2026-11-25']*2)
-        self.assertIn('последняя загруженная неделя',p.evaluate('lastNotice'))
+    def test_imported_period_opens_only_the_daily_overview(self):
+        page = self.load_reference_filters()
+        open_period = 'range => referenceFilters.openImportedPeriod(range)'
+        initial = page.evaluate('referenceFilters.scope')
+        for kind, start, end in (
+            ('week', '2024-02-12', '2024-02-18'),
+            ('month', '2024-02-01', '2024-02-29'),
+        ):
+            with self.subTest(kind=kind):
+                self.assertIs(page.evaluate(open_period, {'kind': kind, 'from': start, 'to': end}), False)
+                self.assertEqual(page.evaluate('referenceFilters.scope'), initial)
+
+        page.evaluate(open_period, {'kind': 'day', 'from': '2024-02-12', 'to': '2024-02-14'})
+        scope = page.evaluate('referenceFilters.scope')
+        keys = ('type', 'displayType', 'source', 'from', 'to', 'baseFrom', 'baseTo')
+        self.assertEqual(tuple(scope[key] for key in keys),
+                         ('day', 'day', 'daily', '2024-02-12', '2024-02-14', '2024-02-09', '2024-02-11'))
 
     def test_work_picker_actions_fit_in_window_at_130_percent_zoom(self):
         p=self.load_reference_filters()
