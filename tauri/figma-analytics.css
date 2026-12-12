@@ -176,6 +176,7 @@
 #refNative[data-panel] #comparison .detail-settings {display:flex;align-items:center;flex-wrap:wrap;gap:16px;min-height:7rem}
 #refNative[data-panel] #comparison .detail-settings > .section-filter-row {display:flex;max-inline-size:100%}
 #refNative[data-panel] #comparison .detail-settings > .detail-date-scope {margin:0 auto}
+#refNative #comparisonUpdateStatus {min-inline-size:13em;color:var(--muted)}
 #refNative[data-panel] #comparison .detail-settings > #refComparisonDates {margin:0}
 #refNative[data-panel] #comparison .detail-settings > #orgComparisonFilters {flex:1 1 15rem}
 #refNative[data-panel] #comparison .detail-settings:has(#refComparisonDates details[open]) {align-items:flex-start}

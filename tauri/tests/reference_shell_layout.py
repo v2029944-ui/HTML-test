@@ -109,6 +109,23 @@ def check_sidebar_date_labels(page):
     assert content.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
 
 
+def check_widescreen_margins(page):
+    """At standard scale the old side margins included 32 px of page padding."""
+    layout = page.evaluate("""() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const root = rect('#refRoot'), report = rect('#s1 main'), filters = rect('#reportShell > .report-filter');
+      return {viewport:innerWidth, width:root.width, report:[report.left-root.left,root.right-report.right],
+              filters:[filters.left-root.left,root.right-filters.right], overflow:document.documentElement.scrollWidth};
+    }""")
+    limit = 2000 if layout['viewport'] <= 2000 else 1720
+    old_edge = max(0, layout['width'] - limit) / 2
+    for edge in layout['report']:
+        assert abs(edge - old_edge / 1.5) <= 1, layout
+    for edge in layout['filters']:
+        assert abs(edge - (old_edge + 32) / 1.5) <= 1, layout
+    assert layout['overflow'] <= layout['viewport'], layout
+
+
 def check_filter_placement(page, record):
     """Exercise the same report controls as a pinned bar and as a sidebar."""
     placement = page.locator('#appearanceFilterPlacement')
@@ -148,12 +165,10 @@ def check_filter_placement(page, record):
     try:
         page.set_viewport_size({'width':1920,'height':1080})
         appearance(mode='top', scale='standard')
-        report = page.locator('#s1 main').bounding_box()
-        assert report['width'] >= 1856, report
+        check_widescreen_margins(page)
         page.set_viewport_size({'width':2560,'height':1440})
         page.evaluate(settle)
-        report = page.locator('#s1 main').bounding_box()
-        assert report['width'] >= 2496, report
+        check_widescreen_margins(page)
         page.set_viewport_size({'width':1440,'height':650})
         appearance(mode='top')
         # Leave the initially expanded controls in the document and scroll
