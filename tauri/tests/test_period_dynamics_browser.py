@@ -235,11 +235,15 @@ class PeriodDynamics(unittest.TestCase):
         self.assertEqual(cards.first.locator('.upload-layout-diagram').evaluate("node=>getComputedStyle(node).overflow"), 'hidden')
 
         page.locator('#unifiedUploadQuality').click()
-        controls = [page.locator(selector).bounding_box() for selector in
-                    ('#qualitySourceButtons', '#qualityPeriodCalendar', '#qualityOrg', '#qualityType')]
-        for field in controls[1:]:
-            self.assertAlmostEqual(field['y'], controls[0]['y'], delta=1)
-            self.assertAlmostEqual(field['height'], controls[0]['height'], delta=1)
+        for width in (1001, 1028, 1366, 1920):
+            with self.subTest(width=width):
+                page.set_viewport_size({'width':width, 'height':1080})
+                controls = [page.locator(selector).bounding_box() for selector in
+                            ('#qualitySourceButtons', '#qualityPeriodCalendar', '#qualityOrg', '#qualityType')]
+                for field in controls[1:]:
+                    self.assertAlmostEqual(field['y'], controls[0]['y'], delta=1)
+                    self.assertAlmostEqual(field['height'], controls[0]['height'], delta=1)
+                self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
         period = page.locator('#qualityPeriodCalendar')
         period.focus()
         page.keyboard.press('Shift+Tab')

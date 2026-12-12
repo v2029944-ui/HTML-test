@@ -112,6 +112,11 @@
 #refRoot #refNative[data-panel="upload"] #qualityHeading ~ .extended-filters {
   --quality-control-height:max(var(--figma-field-height),var(--tool-control-height));
 }
+@media (min-width:1001px) {
+  #refRoot #refNative[data-panel="upload"] #qualityHeading ~ .extended-filters {
+    grid-template-columns:minmax(max-content,1fr) repeat(3,minmax(0,1fr));
+  }
+}
 #refRoot #refNative[data-panel="upload"] #qualityHeading ~ .extended-filters > :is(label,.analysis-choice-field) {
   display:grid;align-content:start;gap:var(--field-gap);font-size:var(--figma-label-size);line-height:var(--label-leading);
 }
