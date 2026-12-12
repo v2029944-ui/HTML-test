@@ -71,8 +71,9 @@
   display:flex;flex-flow:row;align-items:center;justify-content:flex-start;gap:10px;
 }
 #refNative[data-panel=chartPanel] #chartPanel .detail-settings > .sectionbar {
-  position:static;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));
-  align-items:start;gap:var(--figma-gap-sm);padding:0;background:none;border:0;
+  position:static;display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(clamp(25% - var(--figma-gap-sm),18rem,100%),1fr));
+  align-items:start;align-content:start;gap:var(--figma-gap-sm);padding:0;background:none;border:0;
 }
 #refNative[data-panel=chartPanel] #chartPanel .detail-settings .sectionbar > :first-child {display:none}
 #refNative[data-panel=chartPanel] #chartPanel :is(.chart-presentation,.chart-view-controls) {display:contents}
@@ -80,8 +81,8 @@
   min-width:0;max-width:none;width:100%;
 }
 #refNative[data-panel=chartPanel] #chartPanel :is(.chart-presentation,.chart-view-controls) label {font-size:var(--figma-label-size);font-weight:600}
-#refNative[data-panel=chartPanel] #chartPanel fieldset[data-chart-choice] {margin:0;padding:0;border:0}
-#refNative[data-panel=chartPanel] #chartPanel :is(#chartViewLabel,fieldset[data-chart-choice] > legend,.chart-range-field > span) {
+#refNative[data-panel=chartPanel] #chartPanel fieldset[data-chart-choice] {min-width:0;margin:0;padding:0;border:0}
+#refNative[data-panel=chartPanel] #chartPanel :is(#chartViewLabel,#chartMetricsCaption,fieldset[data-chart-choice] > legend,.chart-range-field > span) {
   margin:0 0 var(--field-gap);padding:0;font-size:var(--figma-label-size);line-height:var(--label-leading);font-weight:600;
 }
 #refNative[data-panel=chartPanel] #chartPanel .chart-range-field {min-width:0}
@@ -101,7 +102,7 @@
 .chart-period-tooltip > div > i {width:.55em;height:.55em;border-radius:50%}
 .chart-period-tooltip > div > b {font-variant-numeric:tabular-nums}
 @media print {.chart-period-tooltip,.chart-period-guide {display:none}}
-#refNative[data-panel=chartPanel] #chartPanel :is(#chartPeriodSpacingLabel,#chartPeriodSpacingLabel[hidden] + #chartHeightLabel) {grid-column:1}
+#refNative[data-panel=chartPanel] #chartPanel :is(#chartOrgScopeLabel,#chartTablePeriods) {grid-column:1}
 #refNative[data-panel=chartPanel] #chartPanel[data-empty]:not([data-example=open])
   :is(#chartHeightLabel,#chartPeriodSpacingLabel,#chartOrientationLabel,#chartReadGuide) {display:none}
 #refNative[data-panel=chartPanel] #chartPanel .chart-range-field > span {
@@ -139,7 +140,7 @@
 }
 #refNative[data-panel=chartPanel] #chartPanel :is(#chartNotes > summary,.detail-example-link) {color:var(--accent);font-size:var(--figma-label-size);font-weight:600;text-decoration:underline;text-underline-offset:.15em;cursor:pointer}
 #refNative[data-panel=chartPanel] #chartPanel .chart-coverage-switch {
-  grid-column:1/-1;justify-self:start;min-height:var(--control-height);font-size:var(--figma-label-size);cursor:pointer;
+  align-self:end;justify-self:start;min-height:var(--control-height);font-size:var(--figma-label-size);cursor:pointer;
 }
 #refNative[data-panel] .detail-workspace .detail-settings .extended-filters {
   display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:16px;align-items:start;padding:0;border:0;background:transparent;
@@ -175,8 +176,11 @@
 #refNative .detail-custom-window label {display:grid;gap:var(--figma-gap-xs);max-width:12rem}
 #refNative[data-panel] #comparison .detail-settings {display:flex;align-items:center;flex-wrap:wrap;gap:16px;min-height:7rem}
 #refNative[data-panel] #comparison .detail-settings > .section-filter-row {display:flex;max-inline-size:100%}
-#refNative[data-panel] #comparison .detail-settings > .detail-date-scope {margin:0 auto}
-#refNative #comparisonUpdateStatus {min-inline-size:13em;color:var(--muted)}
+#refNative[data-panel] #comparison .detail-settings > .detail-date-scope {margin:0 auto;align-items:center}
+#refNative #comparisonUpdateStatus {min-inline-size:13em;min-block-size:1lh;color:var(--muted)}
+/* On first entry, the help and contribution sections belong below the pending results. */
+#refNative[data-panel=comparison] #comparison:has(> #comparisonTable:empty[aria-busy=true])
+  > :is(#comparisonHelp,.quick-help,#contributions,#comparisonDynamics) {visibility:hidden}
 #refNative[data-panel] #comparison .detail-settings > #refComparisonDates {margin:0}
 #refNative[data-panel] #comparison .detail-settings > #orgComparisonFilters {flex:1 1 15rem}
 #refNative[data-panel] #comparison .detail-settings:has(#refComparisonDates details[open]) {align-items:flex-start}
@@ -446,7 +450,9 @@
   #refRoot #toolsPage #refNative :is(.analysis-choice-bar > button[aria-pressed=true],:is(#usualMetrics,#comparisonMetrics,#chartMetrics) .multi-choice:has(:checked)) {outline:1px solid Highlight;outline-offset:-1px}
   #refRoot #toolsPage #refNative :is(.analysis-choice-bar > button:focus-visible,:is(#usualMetrics,#comparisonMetrics,#chartMetrics) .multi-choice:has(:focus-visible)) {outline:2px solid Highlight;outline-offset:-2px}
 }
-#refNative #chartMetricsWrap > span {margin-block-end:var(--field-gap)}
+#refRoot #toolsPage #refNative #chartMetrics .multi-choice {
+  font-size:var(--tool-button-font-size);padding-inline:var(--figma-rule);
+}
 #refNative #chartTablePeriodPager .sql-pager {min-height:var(--tool-control-height);margin:0}
 
 @media screen {

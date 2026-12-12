@@ -20,7 +20,6 @@
   background:var(--field-bg);box-shadow:none;
 }
 #refRoot #toolsPage #refNative #chartPanel :is(.chart-mode-controls,.chart-option-buttons) {width:100%;flex-wrap:nowrap}
-#refRoot #toolsPage #refNative #chartPanel #chartWorkMetricLabel .chart-option-buttons {flex-wrap:wrap}
 #refRoot #toolsPage #refNative :is(#upload,#storage) :is(#unifiedUploadNav,.upload-sources,.appearance-choice-buttons) {width:fit-content}
 #refRoot #toolsPage #refNative #qualitySourceButtons {width:100%}
 #refRoot #toolsPage #refNative #storage .appearance-choice-buttons > label {flex:1 1 auto;min-width:0}
@@ -38,10 +37,6 @@
   white-space:normal;overflow-wrap:normal;text-decoration:none;
 }
 #refRoot #toolsPage #refNative #chartPanel :is(.chart-mode-controls,.chart-option-buttons) button {min-width:min-content}
-#refRoot #toolsPage #refNative #chartPanel #chartWorkMetricLabel .chart-option-buttons button {
-  flex-basis:min-content;padding-inline:var(--figma-rule);
-}
-#refRoot #toolsPage #refNative #chartPanel #chartWorkMetricLabel button[value=""] {flex-grow:2}
 #refRoot :is(
   #toolsPage #refNative :is(#chartPanel,#upload,#storage,#databases) :is(
     .chart-mode-controls,.chart-option-buttons,#unifiedUploadNav,.upload-sources,#qualitySourceButtons,.appearance-choice-buttons,#transferDirectionButtons
