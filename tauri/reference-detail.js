@@ -39,6 +39,10 @@
       line = document.createElement('p');
       line.className = 'detail-date-scope';
       line.append(document.createElement('span'), document.createElement('span'));
+      if(key==='comparison'){
+        const status=document.createElement('span');
+        status.id='comparisonUpdateStatus';status.setAttribute('role','status');line.append(status);
+      }
       (panel.querySelector(':scope > summary, :scope > .sectionbar, :scope > h2') || panel.firstElementChild).after(line);
     }
     const selected = window.unifiedUI.scope;
@@ -51,7 +55,10 @@
     const showDate = value => value.split('-').reverse().join('.');
     const interval = (lo, hi) => lo === hi ? showDate(lo) : showDate(lo) + ' — ' + showDate(hi);
     const end = raw => scope.source === 'daily' ? raw : window.unifiedOriginal.periodEnd(raw, scope.displayType);
-    if(key==='comparison')panel.querySelector('.detail-settings .section-filter-row')?.after(line);
+    if(key==='comparison'){
+      const filters=panel.querySelector('.detail-settings .section-filter-row');
+      if(filters&&filters.nextElementSibling!==line)filters.after(line);
+    }
     const [period, base] = line.children;
     period.textContent = scope ? (separatePeriod ? 'Период раздела ' : 'Общий период ') + interval(scope.from, end(scope.to)) +
       (scope.dataLabel ? ' · Данные: '+scope.dataLabel : '') : 'Нет выбранного периода';
@@ -435,6 +442,11 @@
     return setEmpty(key,window.unifiedUI.snapshot?.reports===0?'database':null);
   }
 
+  function comparisonPending(pending) {
+    const status=$('comparisonUpdateStatus');
+    if(status)status.textContent=pending?'Обновление сравнения…':'';
+  }
+
   function detailLayout(box) {
     const key=box.dataset.detailEmpty, panel=$(key);
     panel.classList.add('detail-workspace');
@@ -534,7 +546,16 @@
     addExample($('chartPanel'), 'Посмотреть пример отображения');
     addExample($('changes'), 'Посмотреть пример истории', true);
     $('refNative').addEventListener('keydown', closeNested);
-    window.unifiedUI.onScope(() => { if (active) { scopeLine(active); resetEmpty(active); } if(active==='chartPanel') { singlePeriodChart=false; chartButtons(); } if(active==='comparison')compareDates(); });
+    window.unifiedUI.onScope(() => {
+      if (!active) return;
+      scopeLine(active);
+      if (active === 'comparison') compareDates();
+      else resetEmpty(active);
+      if (active === 'chartPanel') {
+        singlePeriodChart = false;
+        chartButtons();
+      }
+    });
   }
 
   function show(key) {
@@ -564,7 +585,7 @@
       const mode = $('workViewMode');
       mode.value = key === 'structurePanel' ? 'composition' : 'trend';
       mode.dispatchEvent(new Event('change'));
-      if (key === 'comparison') window.unifiedExtended.openComparison(0, false, true);
+      if (key === 'comparison') window.unifiedExtended.openComparison();
       if (key === 'usualPanel') window.unifiedExtended.openPatterns('usual');
       if (key === 'regularityPanel') window.unifiedExtended.openPatterns('regularity');
     }
@@ -588,7 +609,7 @@
     $('structurePanel').hidden = true;
   }
 
-  window.referenceDetail = Object.freeze({init, show, hide, currentComparison, setEmpty, resetEmpty, periodTotals, contributionPreview, selectButtons,
+  window.referenceDetail = Object.freeze({init, show, hide, currentComparison, setEmpty, resetEmpty, comparisonPending, periodTotals, contributionPreview, selectButtons,
     setChartPeriodCount(count) {
       if (active !== 'chartPanel') return;
       singlePeriodChart = count <= 1;

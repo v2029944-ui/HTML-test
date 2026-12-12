@@ -16,7 +16,7 @@ from playwright.sync_api import expect, sync_playwright
 from shared_period_controls import common_filters, common_period
 from reference_data_smoke import apply_filter_edits, choose_calendar_date, select_filter_period
 from reference_organization_contrast import check_organization_contrast
-from reference_shell_layout import check_sidebar_date_labels, check_sidebar_shift_labels
+from reference_shell_layout import check_sidebar_date_labels, check_sidebar_shift_labels, check_widescreen_margins
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -139,16 +139,138 @@ class PeriodDynamics(unittest.TestCase):
         self.page.evaluate('fixture.holds.forEach(read => read.resolve())')
         expect(self.dynamic).to_have_attribute('aria-busy', 'false')
 
-    def test_widescreen_uses_window_width_with_small_edge_padding(self):
+    def test_comparison_retains_results_during_period_department_and_tab_changes(self):
+        page = self.page
+        summary = page.locator('#referenceComparisonTotals')
+        output = page.locator('#comparisonTable')
+        status = page.locator('#comparisonUpdateStatus')
+        expect(summary).to_be_visible()
+        expect(output).to_have_attribute('aria-busy', 'false')
+        page.evaluate("""() => {
+            const invoke = __TAURI__.core.invoke.bind(__TAURI__.core);
+            window.pendingComparison = {command:null, reads:[]};
+            __TAURI__.core.invoke = async (command,args) => {
+                if(command===pendingComparison.command)
+                    await new Promise(resolve=>pendingComparison.reads.push(resolve));
+                return invoke(command,args);
+            };
+        }""")
+
+        def hold(command='unified_comparison_window'):
+            page.evaluate('(command)=>{pendingComparison.command=command;}', command)
+
+        def expect_retained():
+            page.wait_for_function('pendingComparison.reads.length > 0')
+            expect(summary).to_be_visible()
+            expect(output.locator('table').first).to_be_visible()
+            expect(output).to_have_attribute('aria-busy', 'true')
+            expect(status).to_have_text('Обновление сравнения…')
+            self.assertTrue(output.evaluate('node=>node.inert'))
+
+        def resolve():
+            page.evaluate('pendingComparison.command=null;pendingComparison.reads.splice(0).forEach(resolve=>resolve())')
+            expect(output).to_have_attribute('aria-busy', 'false')
+            expect(status).to_be_empty()
+
+        page.locator('.tool-tabs [data-section="chartPanel"]').click()
+        hold()
+        page.locator('.tool-tabs [data-section="comparison"]').click()
+        expect_retained()
+        resolve()
+
+        hold()
+        page.evaluate("unifiedUI.publishScope(fixture.scope(7,'2024-02-05','2024-02-06'))")
+        expect_retained()
+        expect(summary).to_contain_text('01.02.2024')
+        resolve()
+        expect(summary).to_contain_text('05.02.2024')
+
+        hold()
+        page.evaluate("unifiedUI.publishScope({...fixture.scope(7,'2024-02-05','2024-02-06'),organizations:['Юг']})")
+        expect_retained()
+        resolve()
+
+        hold('native_analysis_organizations')
+        page.locator('#refComparisonModes').get_by_role('button', name='Подразделения').click()
+        expect_retained()
+        resolve()
+        expect(summary).to_be_hidden()
+        expect(page.locator('#kpis')).to_contain_text('Итоги по подразделениям')
+
+        trends = page.locator('#comparisonDynamicsPlots')
+        expect(trends.locator('table').first).to_be_visible()
+        previous = trends.inner_text()
+        hold('native_analysis_organization_trends')
+        page.evaluate("unifiedUI.publishScope(fixture.scope(7,'2024-02-07','2024-02-08'))")
+        page.wait_for_function('pendingComparison.reads.length > 0')
+        self.assertEqual(trends.inner_text(), previous)
+        self.assertTrue(trends.evaluate('node=>node.inert'))
+        resolve()
+        expect(trends).to_contain_text('07.02.2024')
+        self.assertFalse(trends.evaluate('node=>node.inert'))
+
+        page.evaluate("unifiedUI.publishScope(fixture.scope(7,'2024-02-07','2024-02-08',[]))")
+        expect(self.panel).to_have_attribute('data-empty', 'selection')
+        expect(output.locator('table')).to_have_count(0)
+        expect(trends.locator('table')).to_have_count(0)
+
+    def test_report_and_group_controls_align_without_extra_frames(self):
+        page = self.page
+        page.set_viewport_size({'width': 1920, 'height': 1080})
+        page.evaluate("""() => {
+            const invoke=__TAURI__.core.invoke.bind(__TAURI__.core);
+            __TAURI__.core.invoke=async(command,args)=>{
+                if(command==='unified_quality_page')return {issues:[],counts:{},total:0};
+                if(command==='unified_management_page')return {rows:[],total:0,grouped:0};
+                if(command==='unified_group_audit_page')return {rows:[{name:'Работа А',active:null}],total:1,
+                    coverage:{complete:false,periods:7,missing:28},counts:{all:1,ungrouped:1}};
+                return invoke(command,args);
+            };
+        }""")
+        page.locator('#refImport').click()
+        examples = page.locator('#uploadStructureExamples')
+        heading = examples.locator('h3').bounding_box()
+        cards = examples.locator('.upload-structure-example')
+        self.assertGreaterEqual(cards.first.bounding_box()['y'] - heading['y'] - heading['height'], 8)
+        self.assertEqual(cards.first.locator('.upload-layout-diagram').evaluate("node=>getComputedStyle(node).overflow"), 'hidden')
+
+        page.locator('#unifiedUploadQuality').click()
+        controls = [page.locator(selector).bounding_box() for selector in
+                    ('#qualitySourceButtons', '#qualityPeriodCalendar', '#qualityOrg', '#qualityType')]
+        for field in controls[1:]:
+            self.assertAlmostEqual(field['y'], controls[0]['y'], delta=1)
+            self.assertAlmostEqual(field['height'], controls[0]['height'], delta=1)
+        period = page.locator('#qualityPeriodCalendar')
+        period.focus()
+        page.keyboard.press('Shift+Tab')
+        page.keyboard.press('Tab')
+        expect(period).to_be_focused()
+        self.assertTrue(period.evaluate("node=>node.matches(':focus-visible')"))
+
+        page.locator('#refSettings').click()
+        page.locator('.tool-tabs [data-section="groups"]').click()
+        page.locator('#groupAuditPanel > summary').click()
+        toolbar = page.locator('#groupAuditPanel .audit-tools')
+        expect(toolbar).to_be_visible()
+        coverage = page.locator('#groupAuditCoverage')
+        expect(coverage).to_contain_text('Неполные данные')
+        self.assertGreaterEqual(toolbar.bounding_box()['y'] - coverage.bounding_box()['y'] - coverage.bounding_box()['height'], 8)
+        flt = toolbar.locator('.audit-filters')
+        boxes = [node.bounding_box() for node in
+                 [flt.get_by_role('button').first, flt.get_by_role('combobox'), flt.get_by_role('button').last]]
+        bottoms = [box['y'] + box['height'] for box in boxes]
+        self.assertLessEqual(max(bottoms) - min(bottoms), 1)
+        self.assertAlmostEqual(boxes[0]['height'], boxes[1]['height'], delta=1)
+        expect(toolbar.get_by_role('button', name='Назначить группу…')).to_be_disabled()
+        for width in (960, 1920):
+            page.set_viewport_size({'width':width, 'height':1080})
+            self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
+
+    def test_widescreen_uses_two_thirds_of_previous_side_margins(self):
         for width, height in ((1920, 1080), (2560, 1440)):
             with self.subTest(width=width):
                 self.page.set_viewport_size({'width': width, 'height': height})
-                self.page.locator('#reportShell > .report-filter').evaluate("""element => {
-                    const rect = element.getBoundingClientRect();
-                    if (rect.left > 40 || document.documentElement.clientWidth - rect.right > 40)
-                        throw Error('Фильтры сужают рабочую область: ' + rect.width);
-                }""")
-                self.assertLessEqual(self.page.evaluate('document.documentElement.scrollWidth'), width)
+                check_widescreen_margins(self.page)
 
     def test_sidebar_shift_buttons_fit_and_move_period(self):
         page = self.page
@@ -496,7 +618,10 @@ class PeriodDynamics(unittest.TestCase):
             unifiedUI.publishScope(fixture.scope(7,'2024-02-05','2024-02-06'));
         }""")
         self.page.wait_for_function("fixture.holds.some(read=>read.from==='2024-02-05')")
-        expect(self.dynamic.get_by_role('button',name='Печать итогов')).to_be_hidden()
+        retained = self.dynamic.locator('.period-dynamics-totals')
+        expect(retained.locator('table').first).to_be_visible()
+        self.assertTrue(retained.evaluate("node => Boolean(node.closest('[inert]'))"))
+        expect(self.page.locator('#comparisonUpdateStatus')).to_have_text('Обновление сравнения…')
         self.page.evaluate("unifiedUI.publishScope(fixture.scope(7,'2024-02-07','2024-02-08',fixture.names.slice(0,1)))")
         expect(self.dynamic.locator('.chart-legend [data-period-role]')).to_have_count(2)
         expect(self.dynamic).to_contain_text('07.02.2024 — 08.02.2024')

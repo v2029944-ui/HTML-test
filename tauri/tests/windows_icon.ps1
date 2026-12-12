@@ -437,18 +437,19 @@ try{
         if($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:EXPECTED_VERSION -notmatch '^\d+\.\d+\.\d+$'){
             throw 'The signed upgrade test requires a GitHub-hosted runner and an expected version'
         }
-        $baseline='1.13.19'
+        $baseline='1.13.20'
         $old=Join-Path $root 'published.exe'
         $published="https://github.com/v2029944-ui/HTML-test/releases/download/tauri-v${baseline}/Analiz-rabot-Tauri-Windows-x64-setup.exe"
         Invoke-WebRequest -UseBasicParsing -Uri $published -OutFile $old
         $oldDigest=(Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash
-        if($oldDigest -ne 'ec83980659e37247a4b30475ad19ef9e221afb957f0cc447280b31145a65f35b'){
-            throw 'The published 1.13.19 installer digest differs'
+        if($oldDigest -ne 'b24247a5124ba05b520d0974945bf9d9faba23cb45336096204bf2740953d052'){
+            throw "The published $baseline installer digest differs"
         }
         $exe=Run-Setup $old
         $oldBinary=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
-        if([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion -notmatch '^1\.13\.19(?:\.0)?$'){
-            throw 'Expected published 1.13.19 at the test install path'
+        $baselineVersion=[regex]::Escape($baseline)
+        if([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion -notmatch "^${baselineVersion}(?:\.0)?$"){
+            throw "Expected published $baseline at the test install path"
         }
         $null=Main-Window $exe
         $profile=Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Анализ работ'
@@ -460,7 +461,7 @@ try{
         $fixture=Join-Path $PSScriptRoot 'windows_release_v4_fixture.py'
         $seed=Join-Path $root 'upgrade-seed.json'
         python $fixture seed $profile $seed
-        if($LASTEXITCODE -ne 0){throw 'Could not seed the disposable profile created by 1.13.19'}
+        if($LASTEXITCODE -ne 0){throw "Could not seed the disposable profile created by $baseline"}
 
         $upgraded=Run-Setup $Candidate -Update
         if($upgraded -ne $exe -or (Get-FileHash -LiteralPath $upgraded -Algorithm SHA256).Hash -eq $oldBinary){

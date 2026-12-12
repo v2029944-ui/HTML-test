@@ -784,6 +784,38 @@ test('department comparison shows a period table for both single periods and sel
  assert.match(f.nodes.get('comparisonDynamicsPlots').textContent,/10/);
 });
 
+test('a late department trend cannot replace a newer result and a failed trend keeps the new totals',async()=>{
+ const pending=deferred();
+ let amount=10;
+ const f=fixture({
+  nativeAnalysisOrganizations:async()=>[{org:'A',complete:true,total:{count:1,amount,average:amount}}],
+  unifiedOrganizationWorkWindow:async()=>({rows:[],total_rows:0}),
+  nativeOrganizationTrends:async()=>{
+   if(amount===20)return pending.promise;
+   if(amount===30)throw Error('trend unavailable');
+   return {granularity:'period',series:[{organization:'A',points:[{start:'2024-01-02',total:{amount}}]}]};
+  }
+ });
+ f.window.referenceDetail={active:'comparison'};
+ f.nodes.get('comparisonMode').value='organizations';
+ f.publish({overviewMode:'range'});
+ await f.window.unifiedExtended.openComparison();
+ const table=f.nodes.get('comparisonTable'),plots=f.nodes.get('comparisonDynamicsPlots');
+ amount=20;
+ const late=f.window.unifiedExtended.openComparison();
+ await settle();
+ assert.match(table.textContent,/10/);
+ assert.match(plots.textContent,/10/);
+ assert.equal(plots.inert,true);
+ amount=30;
+ await f.window.unifiedExtended.openComparison();
+ pending.resolve({granularity:'period',series:[]});
+ await late;
+ assert.match(table.textContent,/30/);
+ assert.match(plots.textContent,/trend unavailable/);
+ assert.equal(plots.inert,false);
+});
+
 test('switching comparison type clears the previous results before SQL completes',async()=>{
  const pending=deferred();
  const total={count:2,amount:20,average:10};
@@ -808,7 +840,7 @@ test('switching comparison type clears the previous results before SQL completes
  assert.match(table.textContent,/20/);
 });
 
-test('desktop comparison clears incompatible results without showing loading in every section',async()=>{
+test('desktop mode switch retains the previous comparison until the new results arrive',async()=>{
  const pending=deferred(),total={count:2,amount:20,average:10};
  const full={complete:true,periods:1,missing:0,total,available_reports:1,available_total:total};
  const f=fixture({
@@ -816,19 +848,25 @@ test('desktop comparison clears incompatible results without showing loading in 
   nativeAnalysisCompare:()=>pending.promise,
   unifiedComparisonWindow:async()=>({rows:[],total_rows:0})
  });
- f.window.referenceDetail={active:'comparison'};
+ const progress=[];
+ f.window.referenceDetail={active:'comparison',comparisonPending:value=>progress.push(value)};
  f.publish();
  const mode=f.nodes.get('comparisonMode'),table=f.nodes.get('comparisonTable');
  mode.value='organizations';mode.dispatch('change');await settle();
  assert.match(table.textContent,/20/);
+ const visible=table.textContent;
  mode.value='periods';mode.dispatch('change');await settle();
+ assert.equal(table.textContent,visible);
+ assert.equal(progress.at(-1),true);
  for(const id of ['comparisonTable','comparisonCharts','comparisonCoverage','kpis']){
-  assert.equal(f.nodes.get(id).textContent,'');
   assert.equal(f.nodes.get(id).attributes['aria-busy'],'true');
+  assert.equal(f.nodes.get(id).inert,true);
  }
  pending.resolve({summary:{before:full,after:full}});
  await settle();
  assert.equal(table.attributes['aria-busy'],'false');
+ assert.equal(table.inert,false);
+ assert.equal(progress.at(-1),false);
  assert.match(table.textContent,/20/);
 });
 

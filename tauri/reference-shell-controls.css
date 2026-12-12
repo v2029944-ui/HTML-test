@@ -387,10 +387,19 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
 #groupAuditPanel .audit-table input {flex:none}
 #groupAuditPanel .audit-table [data-activity=active] {color:var(--positive)}
 #groupAuditPanel .audit-table [data-activity=unknown] {color:var(--warning)}
-#groupAuditPanel .audit-tools {display:grid;gap:6px;margin:8px 0}
-#groupAuditPanel .audit-filters {display:flex;flex-wrap:wrap;align-items:end;gap:8px 12px}
+#groupAuditPanel .audit-tools {display:grid;gap:var(--figma-gap-sm);margin:0 0 var(--figma-gap-sm)}
+#groupAuditPanel .audit-filters {display:flex;flex-wrap:wrap;align-items:end;gap:var(--figma-gap-xs) var(--figma-gap-sm)}
 #groupAuditPanel .audit-filters label {display:grid;gap:4px;max-width:100%;font-size:var(--figma-label-size)}
 #groupAuditPanel .audit-filters select {margin:0}
+#refRoot #toolsPage #refNative #groupWorkspace #groupAuditPanel .audit-filters :is(select,button) {
+ min-height:var(--control-height);
+}
+#groupAuditPanel .audit-tools .actions {align-items:center;margin:0;gap:var(--figma-gap-xs) var(--figma-gap-sm)}
+#refRoot #toolsPage #refNative #groupWorkspace #groupAuditPanel .audit-tools .actions > button:disabled {
+ color:var(--muted);background:var(--field-bg);border-color:var(--border);
+}
+#groupAuditPanel .audit-tools [role="status"] {font-variant-numeric:tabular-nums}
+#groupAuditResults > .works-list {padding:0;border:0}
 #groupAuditPanel .audit-tools [aria-pressed=true] {border-color:var(--focus);font-weight:700}
 #groupWorkspace .button.secondary,
 #groupWorkspace:has(#groupEditor[open],#catalogForm:not([hidden])) #createGroup,
@@ -447,8 +456,9 @@ input.desktop-switch:disabled {opacity:.5;cursor:default}
 #groupCatalog .catalog-badge[data-department="1"] {--badge:var(--positive)}
 #groupCatalog .catalog-badge[data-department="2"] {--badge:var(--warning)}
 #groupCatalog .catalog-badge[data-department="3"] {--badge:var(--negative)}
-#groupAuditCoverage {display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;font-size:13px;color:var(--text)}
-#groupAuditCoverage .audit-coverage-label {padding:1px 5px;border:1px solid var(--field-border);border-radius:4px}
+#groupAuditCoverage {display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin-block:0 var(--figma-gap-sm);font-size:13px;color:var(--text)}
+#groupAuditCoverage:empty {display:none}
+#groupAuditCoverage .audit-coverage-label {padding:2px 6px;background:var(--field-bg);border:1px solid var(--field-border);border-radius:var(--figma-filter-corner)}
 #groupAuditPanel .audit-tools .audit-zero {color:var(--muted);border-color:var(--border)}
 #refNative :is([data-page-range],#unifiedReportsPager),
 #refNative :is(#groupWorkspace,#storage,#databases,#upload) .muted.small {color:var(--text)}
