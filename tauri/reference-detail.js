@@ -442,9 +442,18 @@
     return setEmpty(key,window.unifiedUI.snapshot?.reports===0?'database':null);
   }
 
+  let comparisonNoticeTimer=null;
   function comparisonPending(pending) {
     const status=$('comparisonUpdateStatus');
-    if(status)status.textContent=pending?'Обновление сравнения…':'';
+    if(!status)return;
+    if(!pending){
+      clearTimeout(comparisonNoticeTimer);
+      comparisonNoticeTimer=null;
+      status.textContent='';
+    }else if(comparisonNoticeTimer===null){
+      // Busy state is immediate, but a quick read shouldn't flash a message.
+      comparisonNoticeTimer=setTimeout(()=>{status.textContent='Обновление сравнения…';},250);
+    }
   }
 
   function detailLayout(box) {
@@ -492,7 +501,12 @@
     const settings=node('div','','detail-settings');
     note.after(settings);
     if (key==='chartPanel') {
-      settings.append(panel.querySelector('.sectionbar'));
+      // Keep the shared controls first in both the visual and keyboard order.
+      $('chartPeriodGroupingLabel').after($('chartBreakdownLabel'),$('chartMetricsWrap'));
+      const bar=panel.querySelector('.sectionbar');
+      $('chartHeightLabel').after($('chartOrientationLabel'));
+      bar.append($('chartOrgScopeLabel'),$('chartSeriesLayoutLabel'));
+      settings.append(bar);
     } else if(key==='comparison') {
       const extras=$('comparisonMetrics').closest('fieldset');
       extras.classList.add('detail-comparison-options');

@@ -28,7 +28,20 @@ function rawDifference(now,base){return [Number.isFinite(now)&&Number.isFinite(b
 function number(id){const raw=value(id).trim(),n=Number(raw);if(!raw||!Number.isFinite(n)||n<0)throw Error('Укажите неотрицательные числовые пороги.');return n;}
 function textError(e){return window.analizUserError?window.analizUserError(e):(e?.message||String(e));}
 function current(s,t,revision){return s.ticket===t&&UI.revision===revision;}
-function invalidate(name){const s=slot(name);s.control?.abort();s.exportControl?.abort();for(const id of s.ids||[]){if($(id)){$(id).inert=false;$(id).setAttribute('aria-busy','false');}window.sqlRowScroll?.reset($(id));}s.ticket++;s.page=null;s.captured=null;s.index=0;delete s.metricTotals;if(s.timer){clearTimeout(s.timer);s.timer=null;}return s;}
+function busy(id,pending,paging=false){
+ const node=$(id);if(!node)return;
+ node.inert=pending;node.setAttribute('aria-busy',String(pending));
+ if(id==='comparisonTable'||id==='contributionResults'){
+  const pager=node.nextElementSibling;
+  if(pager?.matches('.sql-pager,.change-pagination'))pager.inert=pending&&!paging;
+ }
+}
+function invalidate(name,keepPager=false){
+ const s=slot(name);s.control?.abort();s.exportControl?.abort();
+ for(const id of s.ids||[]){busy(id,false);if(!keepPager)window.sqlRowScroll?.reset($(id));}
+ s.ticket++;s.page=null;s.captured=null;s.index=0;delete s.metricTotals;
+ if(s.timer){clearTimeout(s.timer);s.timer=null;}return s;
+}
 function pager(name,result,index){
  const state=slot(name);state.page=result;state.index=index;
  const root=$(name+'Results'),previous=$(name+'Prev'),next=$(name+'Next'),label=$(name+'Page'),revision=UI.revision,mine=state.ticket;
@@ -49,7 +62,7 @@ function loading(name,ids,paging=false,keep){
  s.page=null;s.captured=null;s.ids=ids;
  const pendingText=window.referenceDetail?.active?'':'Загрузка…';
  if(!retain&&$(name+'Page'))$(name+'Page').textContent=pendingText;
- for(const id of ids){if(!retain)clear(id,pendingText,!paging);const node=$(id);if(node){node.inert=true;node.setAttribute('aria-busy','true');}}
+ for(const id of ids){if(!retain)clear(id,pendingText,!paging);busy(id,true,paging);}
  for(const suffix of ['Prev','Next'])if($(name+suffix))$(name+suffix).disabled=true;
  let failed=false;
  return {s,ticket,revision,signal:control.signal,valid:()=>current(s,ticket,revision),done(){
@@ -57,7 +70,7 @@ function loading(name,ids,paging=false,keep){
   if(!current(s,ticket,revision))return;
   s.renderedRevision=failed?null:revision;
   s.renderedScope=failed?null:requestedScope;
-  for(const id of ids){const node=$(id);if(node){node.inert=false;node.setAttribute('aria-busy','false');}}
+  for(const id of ids)busy(id,false);
  },error(error){if(current(s,ticket,revision)){failed=true;if(panel)window.referenceDetail?.resetEmpty?.(panel);for(const id of ids)clear(id,'Не удалось загрузить данные. '+textError(error));if($(name+'Page'))$(name+'Page').textContent='Не удалось загрузить строки.';}}};
 }
 function schedule(name,fn){const s=invalidate(name);s.timer=setTimeout(()=>{s.timer=null;fn();},160);}
@@ -946,7 +959,10 @@ function leaveDetail(){
   const s=slot('changes');
   if(s.control||$('changes')?.dataset.empty){invalidate('changes');s.displayedContext=null;s.renderedRevision=null;}
  }
- for(const key of ['analyticsHistory','comparison','contribution','structure','usual','regularity'])if(channels.has(key))invalidate(key);
+ // Retire old requests and callbacks without collapsing the retained tables' footers.
+ for(const key of ['analyticsHistory','comparison','contribution','structure','usual','regularity']){
+  if(channels.has(key))invalidate(key,key==='comparison'||key==='contribution');
+ }
  historyTriggers.delete('analytics');$('analyticsDetails').hidden=true;
  if(channels.has('changes'))slot('changes').exportControl?.abort();
 }

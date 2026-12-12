@@ -139,6 +139,72 @@ class PeriodDynamics(unittest.TestCase):
         self.page.evaluate('fixture.holds.forEach(read => read.resolve())')
         expect(self.dynamic).to_have_attribute('aria-busy', 'false')
 
+    def test_chart_breakdown_preserves_shared_controls_and_metrics(self):
+        page = self.page
+        page.locator('.tool-tabs [data-section="chartPanel"]').click()
+        settings = page.locator('#chartPanel .detail-settings')
+        metrics = settings.get_by_role('group', name='Показатели', exact=True)
+        expect(settings.get_by_text('По фильтрам', exact=True)).to_have_count(0)
+        expect(metrics.locator('input:checked')).to_have_value('amount')
+        metrics.get_by_role('checkbox', name='Количество', exact=True).check()
+        metrics.get_by_role('checkbox', name='Сумма / количество').check()
+        metrics.get_by_role('checkbox', name='Сумма', exact=True).uncheck()
+        positions = """bar => {
+            const origin=bar.getBoundingClientRect();
+            return [...bar.querySelectorAll('.chart-mode-controls,#chartPeriodGroupingLabel,#chartBreakdownLabel,'+
+                '#chartMetricsWrap,#chartOrientationLabel,#chartPeriodSpacingLabel,#chartHeightLabel,#hideEmptyPeriods')]
+                .filter(node=>node.offsetHeight).map(node=>{
+                    const box=node.getBoundingClientRect();
+                    return [node.id,Math.round(box.left-origin.left),Math.round(box.top-origin.top),Math.round(box.width)];
+                });
+        }"""
+        for width, mode in [(1920, 'line'), (1280, 'bar'), (1024, 'table'), (390, 'line')]:
+            with self.subTest(width=width, mode=mode):
+                page.set_viewport_size({'width':width, 'height':900})
+                settings.locator('[data-reference-line]' if mode=='line' else f'[data-chart="{mode}"]').click()
+                expect(page.locator('#chartsContainer')).to_have_attribute('aria-busy', 'false')
+                original = settings.evaluate(positions)
+                for kind in ('organizations', 'works'):
+                    settings.locator(f'#chartBreakdownLabel button[value="{kind}"]').click()
+                    expect(page.locator('#chartsContainer')).to_have_attribute('aria-busy', 'false')
+                    self.assertEqual(settings.evaluate(positions), original)
+                    self.assertEqual(metrics.locator('input:checked').evaluate_all('boxes=>boxes.map(b=>b.value)'),
+                                     ['count', 'average'])
+                    self.assertEqual(settings.locator('#chartOrgScopeLabel').is_visible(), kind=='organizations')
+                    self.assertEqual(settings.locator('#chartSeriesLayoutLabel').is_visible(),
+                                     kind=='organizations' and mode!='table')
+                    if mode=='table':
+                        expect(page.locator('#dataTable table')).to_have_count(1 if kind=='organizations' else 2)
+                    else:
+                        expect(page.locator('#chartsContainer .metric-chart h3')).to_have_text([
+                            re.compile(r'^Количество ·'), re.compile(r'^Сумма / количество ·')])
+        self.assertEqual(page.evaluate('referenceFilters.scope.metric'), 'amount')
+
+    def test_comparison_first_read_does_not_flash_footer_or_progress(self):
+        page = self.page
+        page.locator('.tool-tabs [data-section="chartPanel"]').click()
+        pending = page.evaluate("""() => {
+            unifiedUI.publishScope(null);
+            unifiedUI.publishScope(fixture.scope());
+            const invoke=__TAURI__.core.invoke.bind(__TAURI__.core);
+            __TAURI__.core.invoke=async (command,args)=>{
+                if(command==='unified_comparison_window')await new Promise(resolve=>window.finishRead=resolve);
+                return invoke(command,args);
+            };
+            document.querySelector('.tool-tabs [data-section="comparison"]').click();
+            return [comparisonTable.getAttribute('aria-busy'),comparisonUpdateStatus.textContent];
+        }""")
+        self.assertEqual(pending, ['true', ''])
+        page.wait_for_function('typeof window.finishRead === "function"')
+        help_section = self.panel.locator(':scope > .quick-help')
+        expect(help_section).to_be_hidden()
+        expect(self.panel.locator('#contributions')).to_be_hidden()
+        expect(self.panel.locator('.detail-settings')).to_be_visible()
+        page.evaluate('finishRead()')
+        expect(self.panel.locator('#referenceComparisonTotals')).to_be_visible()
+        expect(help_section).to_be_visible()
+        expect(self.panel.locator('#contributions')).to_be_visible()
+
     def test_comparison_retains_results_during_period_department_and_tab_changes(self):
         page = self.page
         summary = page.locator('#referenceComparisonTotals')
@@ -176,7 +242,16 @@ class PeriodDynamics(unittest.TestCase):
         hold()
         page.locator('.tool-tabs [data-section="comparison"]').click()
         expect_retained()
+        pager = page.locator('#comparisonTable + .sql-pager')
+        expect(pager).to_be_visible()
+        self.assertTrue(pager.evaluate('node=>node.inert'))
+        date = self.panel.locator('.detail-date-scope > span').first
+        date_top = date.bounding_box()['y']
+        coverage_top = page.locator('#comparisonCoverage').bounding_box()['y']
         resolve()
+        self.assertFalse(pager.evaluate('node=>node.inert'))
+        self.assertAlmostEqual(date.bounding_box()['y'], date_top, delta=1)
+        self.assertAlmostEqual(page.locator('#comparisonCoverage').bounding_box()['y'], coverage_top, delta=1)
 
         hold()
         page.evaluate("unifiedUI.publishScope(fixture.scope(7,'2024-02-05','2024-02-06'))")

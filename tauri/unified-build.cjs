@@ -339,9 +339,6 @@ ${verticalStart}`,`    return;
      <button type="button" data-chart="bar" class="active" title="Сравнить значения по периодам">Диаграмма</button>
      <button type="button" data-chart="table" title="Показать точные значения">Таблица</button>
    </div><small id="chartSinglePeriodHint" hidden>Нужно выбрать несколько периодов</small></div>
-   ${chartChoice('chartWorkMetric','Показатель',[
-    ['','По фильтрам'],['amount','Сумма'],['count','Количество'],['average','Среднее','Сумма / количество'],
-   ])}
    ${chartChoice('chartPeriodGrouping','Шаг периода',[
     ['day','День'],['week','Неделя'],['month','Месяц'],['','По типу отчёта'],
    ])}
@@ -359,13 +356,15 @@ ${verticalStart}`,`    return;
  const chartTablePeriods='<div id="chartTablePeriods" hidden><span class="analysis-choice-caption">Периоды таблицы</span><div id="chartTablePeriodPager"></div></div>';
  html=replaceRequired(html, [
   [originalChartModes, ''],
+  ['class="chart-metric-control" hidden><span id="chartMetricsCaption">Показатели этого графика',
+   'class="chart-metric-control"><span id="chartMetricsCaption">Показатели'],
   ['>С<input id="groupAuditFrom"','>Дата начала<input id="groupAuditFrom"'],
   ['>По<input id="groupAuditTo"','>Дата окончания<input id="groupAuditTo"'],
   ['Поиск по всем названиям<input id="groupAuditSearch"', 'Поиск по названиям<input id="groupAuditSearch"'],
   [/<label>Отбор названий<select id="groupAuditMode">[\s\S]*?<\/select><\/label>/, '']
  ]);
  html=replaceRequired(html, [['<div class="chart-view-controls">', chartViewControls+'<div class="chart-view-controls">']]);
- html=replaceRequired(html, [[/(<\/div>\s*)(<\/div>\s*<details class="quick-help" id="chartNotes")/, `$1${chartSizeControls}${chartTablePeriods}${chartCoverageControl}$2`]]);
+ html=replaceRequired(html, [[/(<\/div>\s*)(<\/div>\s*<details class="quick-help" id="chartNotes")/, `$1${chartSizeControls}${chartCoverageControl}${chartTablePeriods}$2`]]);
 
 
  for(const [id,title,options,settings] of [

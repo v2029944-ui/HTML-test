@@ -39,8 +39,7 @@ function fixture(overrides={}){
  for(const id of ['hideEmptyPeriods','chartOrientation','chartOrientationLabel','analysisBasePeriod','workViewMode',
   'chartPeriodGrouping','chartPeriodSpacing','chartPeriodSpacingLabel','chartPeriodSpacingValue','chartPeriodSpacingTitle',
   'chartTablePeriods','chartTablePeriodPager',
-  'chartHeight','chartHeightLabel','chartHeightValue','chartWorkMetric',
-  'chartWorkMetricLabel','chartOrgScopeLabel','chartSeriesLayoutLabel']){
+  'chartHeight','chartHeightLabel','chartHeightValue','chartOrgScopeLabel','chartSeriesLayoutLabel']){
   const node=new Element('input');node.id=id;nodes.set(id,node);
  }
  for(const [id,min,max,initial] of [['chartPeriodSpacing','24','176','90'],['chartHeight','230','640','420']]){
@@ -161,8 +160,8 @@ test('the works table switches columns locally and keeps its period pager during
  await last.options.csvContext.export();
  assert.deepEqual([saves[0].from,saves[0].to],[filters.from,filters.to]);
 
- const toolbar=f.nodes.get('chartTablePeriods'),metric=f.nodes.get('chartWorkMetric');
- pending=deferred();metric.value='count';metric.dispatch('change');
+ const toolbar=f.nodes.get('chartTablePeriods'),metrics=f.multi.get('chartMetrics');
+ pending=deferred();metrics.selected.add('count');metrics.selected.delete('amount');metrics.callback();
  assert.equal(toolbar.hidden,false);assert.equal(toolbar.inert,true);
  assert.equal(periodNav.go(0),false);
  pending.resolve(await timeline());await settle();
@@ -183,7 +182,7 @@ test('the works table switches columns locally and keeps its period pager during
  f.buttons.find(button=>button.dataset.chart==='table').dispatch('click');await settle();
  assert.equal(toolbar.hidden,false);assert.equal(height.hidden,true);
 
- pending=deferred();metric.value='amount';metric.dispatch('change');
+ pending=deferred();metrics.selected.add('amount');metrics.selected.delete('count');metrics.callback();
  assert.equal(toolbar.hidden,false);assert.equal(toolbar.inert,true);
  pending.reject(Error('database unavailable'));await settle();
  assert.equal(toolbar.hidden,true);assert.equal(toolbar.inert,false);
@@ -543,8 +542,9 @@ test('Dynamics changes calendar buckets, chart metric and dimensions independent
  assert.deepEqual(f.calls.findLast(c=>c.key==='nativeAnalysisTimeline').args.slice(1,4),['day',shared.from,shared.to]);
  assert.equal(f.calls.findLast(c=>c.key==='nativeAnalysisTimeline').args[6],'week');
  assert.equal(f.calls.findLast(c=>c.key==='nativeWorkTimelines').args[6],'week');
- changes('chartWorkMetric').value='amount';
- changes('chartWorkMetric').dispatch('change');
+ const metrics=f.multi.get('chartMetrics');
+ assert.deepEqual([...metrics.selected],['count']);
+ metrics.selected.add('amount');metrics.selected.delete('count');metrics.callback();
  await settle();
  assert.equal(f.draws.at(-1)[2],'amount');
  assert.deepEqual([...f.UI.state.selectedMetrics],['count']);
@@ -602,6 +602,7 @@ test('Dynamics changes calendar buckets, chart metric and dimensions independent
  await f.window.unifiedAnalytics.applyReferenceScope(shared);
  assert.equal(changes('chartPeriodGrouping').value,'week');
  assert.equal(changes('chartPeriodGrouping').disabled,false);
+ assert.deepEqual([...f.multi.get('chartMetrics').selected],['amount']);
 });
 
 test('a daily month keeps observed days and gaps identical in charts and tables',async()=>{

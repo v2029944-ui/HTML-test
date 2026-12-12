@@ -131,6 +131,11 @@
      }));
     }
     case 'native_composition_page':return {rows:[],total_rows:0,reconciled:true};
+    case 'native_analysis_timeline': {
+     const {from,to,grouping,organizations,selectedNames}=args;
+     return {granularity:grouping==='day'||!grouping?'period':grouping,
+      points:periods(from,to,grouping,organizations,works(selectedNames)),zero_buckets_with_nonzero_works:[]};
+    }
     case 'native_analysis_work_timelines': {
      const {from,to,grouping,keys,control,organizations}=args;
      control?.onmessage?.('fixture-cancel-'+from);
